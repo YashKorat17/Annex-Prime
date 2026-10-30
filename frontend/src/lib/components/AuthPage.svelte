@@ -11,7 +11,7 @@
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
- let biz=$state({company:'',slug:'',businessType:'Retailer',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',email:'',password:'',confirm:'',otp:''});
+ let biz=$state({company:'',slug:'',businessType:'Retailer',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
  let slugEdited=$state(false);
  // Forgot password
  let reset=$state({email:'',otp:'',password:'',confirm:''});let codeSent=$state(false);
@@ -78,6 +78,7 @@
       </div>
      {:else if step===2}
       <label class="grid gap-1.5"><span class="label">Your full name</span><Input bind:value={biz.name} oninput={title} required minlength={2} maxlength={100} autocomplete="name" autofocus/></label>
+      <label class="grid gap-1.5"><span class="label">Username (sign in with it or your email)</span><Input bind:value={biz.username} required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
       <label class="grid gap-1.5"><span class="label">Email (we send a code to verify it)</span><Input bind:value={biz.email} type="email" required maxlength={254} autocomplete="email"/></label>
       <label class="grid gap-1.5"><span class="label">Password (12–72 characters)</span><Input bind:value={biz.password} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
       <label class="grid gap-1.5"><span class="label">Confirm password</span><Input bind:value={biz.confirm} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>

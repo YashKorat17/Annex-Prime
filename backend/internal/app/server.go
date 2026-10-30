@@ -121,11 +121,11 @@ func (a *App) Router() *gin.Engine {
 		// Uploads, backups and their downloads move large bodies; everything else stays small and quick.
 		limit, timeout := int64(1<<20), 12*time.Second
 		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/files") || strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") {
-			limit, timeout = maxFileBytes+1<<20, 10*time.Minute
+			limit, timeout = maxVideoBytes+1<<20, time.Hour
 			if strings.HasPrefix(p, "/api/backups") {
-				limit = maxBackupUpload
+				limit, timeout = maxBackupUpload, 10*time.Minute
 			} else if strings.HasPrefix(p, "/api/images") {
-				limit = maxImageBytes + 1<<20
+				limit, timeout = maxImageBytes+1<<20, 10*time.Minute
 			}
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))

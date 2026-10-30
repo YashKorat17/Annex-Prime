@@ -153,4 +153,4 @@ export const pathKind = (p: string): Kind | undefined => p === 'metal-stock' ? '
 export interface LabelSize { w: number; h: number; m: number }
 // A rack label this big also lists what is on the rack; smaller ones hold only the QR code and the name.
 export const fullRackLabel = (s: LabelSize) => s.w >= 90 && s.h >= 130;
-export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/1024).toFixed(1)} KB` : `${(n/1048576).toFixed(1)} MB`;
+export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/1024).toFixed(1)} KB` : n < 1073741824 ? `${(n/1048576).toFixed(1)} MB` : `${(n/1073741824).toFixed(2)} GB`;

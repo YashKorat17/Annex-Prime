@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,11 +22,16 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-const maxFileBytes = 25 << 20
+const (
+	maxFileBytes  = 25 << 20
+	maxVideoBytes = 2 << 30
+)
 
 // fileTypes are the documents people may upload, by extension. Anything that a browser
-// could run as a page (HTML, SVG, scripts) is refused.
+// could run as a page (HTML, SVG, scripts) is refused. MOV is the same container as MP4,
+// and browsers play it under the MP4 type.
 var fileTypes = map[string]string{
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
 	".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
 	".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8", ".doc": "application/msword", ".xls": "application/vnd.ms-excel",
 	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".zip": "application/zip",
@@ -85,18 +92,25 @@ func (a *App) uploadFile(c *gin.Context) {
 	if !requireWrite(c, "files") {
 		return
 	}
+	// ponytail: a video passes through the OS temp folder before UPLOAD_DIR, and a dropped connection
+	// restarts it; read the multipart stream and send it in pieces if 2 GB uploads become common.
 	header, err := c.FormFile("file")
 	if err != nil {
-		fail(c, 400, "Choose a file of up to 25 MB")
+		fail(c, 400, "Choose a file of up to 25 MB, or a video of up to 2 GB")
 		return
 	}
 	name := cleanFileName(header.Filename)
 	kind, allowed := fileTypes[strings.ToLower(filepath.Ext(name))]
 	if !allowed || name == "" {
-		fail(c, 400, "Upload a PDF, image, Word, Excel, CSV, text or ZIP file")
+		fail(c, 400, "Upload a PDF, image, Word, Excel, CSV, text or ZIP file, or an MP4, MOV or WebM video")
 		return
 	}
-	if header.Size < 1 || header.Size > maxFileBytes {
+	video := strings.HasPrefix(kind, "video/")
+	if video && (header.Size < 1 || header.Size > maxVideoBytes) {
+		fail(c, 400, "Videos must be between 1 byte and 2 GB")
+		return
+	}
+	if !video && (header.Size < 1 || header.Size > maxFileBytes) {
 		fail(c, 400, "Files must be between 1 byte and 25 MB")
 		return
 	}
@@ -112,6 +126,10 @@ func (a *App) uploadFile(c *gin.Context) {
 	// Images and PDFs open in the browser, so their bytes must really be what the name says.
 	if (strings.HasPrefix(kind, "image/") || kind == "application/pdf") && !strings.HasPrefix(sniffed, strings.Split(kind, ";")[0]) {
 		fail(c, 400, "The file's contents do not match its .pdf or image extension")
+		return
+	}
+	if video && !videoBytes(head[:n]) {
+		fail(c, 400, "The file's contents do not match its video extension")
 		return
 	}
 	if _, err = src.Seek(0, io.SeekStart); err != nil {
@@ -138,6 +156,11 @@ func (a *App) uploadFile(c *gin.Context) {
 		return
 	}
 	ok(c, 201, f.Name+" uploaded", f)
+}
+
+// videoBytes: MP4 and MOV name their first box at byte 4; WebM starts with the EBML mark.
+func videoBytes(b []byte) bool {
+	return bytes.HasPrefix(b, []byte("\x1a\x45\xdf\xa3")) || (len(b) >= 8 && slices.Contains([]string{"ftyp", "moov", "mdat", "wide", "free"}, string(b[4:8])))
 }
 
 // writeFile copies into a temporary file beside path and renames it, so no half-written file is ever served.
@@ -175,16 +198,22 @@ func (a *App) getFile(c *gin.Context) {
 	}
 	defer file.Close()
 	disposition := "attachment"
-	if c.Query("download") == "" && (strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf") {
+	video := strings.HasPrefix(f.Type, "video/")
+	if c.Query("download") == "" && (strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" || video) {
 		disposition = "inline"
 		if f.Type == "application/pdf" {
 			// The browser's PDF viewer needs to run inside the page; nothing else may.
 			c.Header("Content-Security-Policy", "frame-ancestors 'none'")
 		}
+		if video {
+			// Opened in its own tab, the browser's player loads the video under this page's policy.
+			c.Header("Content-Security-Policy", "default-src 'none'; media-src 'self'; frame-ancestors 'none'")
+		}
 	}
 	c.Header("Content-Type", f.Type)
 	c.Header("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
 	c.Header("Cache-Control", "private, max-age=3600")
+	// ServeContent answers byte ranges: a <video> fetches the piece it needs as it plays or seeks, never the whole file.
 	http.ServeContent(c.Writer, c.Request, "", f.CreatedAt, file)
 }
 

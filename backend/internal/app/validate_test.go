@@ -4,12 +4,45 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+func TestVideoBytes(t *testing.T) {
+	for head, want := range map[string]bool{"\x00\x00\x00\x18ftypisom": true, "\x00\x00\x00\x14ftypqt  ": true, "\x00\x00\x00\x08wide....": true, "\x1a\x45\xdf\xa3....": true, "<html><body>": false, "short": false, "": false} {
+		if got := videoBytes([]byte(head)); got != want {
+			t.Errorf("videoBytes(%q) = %v", head, got)
+		}
+	}
+}
+
+// The setting people write by hand as SMTP_PASS works, and a blank password stops production at startup.
+func TestSMTPSettings(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("SMTP_HOST", "smtp.gmail.com")
+	t.Setenv("SMTP_USER", "owner")
+	t.Setenv("SMTP_FROM", "owner@gmail.com")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("SMTP_PASS", "app-password")
+	c, err := LoadConfig()
+	if err != nil || c.SMTPPassword != "app-password" || c.SMTPUser != "owner@gmail.com" {
+		t.Fatalf("user %q, password set %v, error %v", c.SMTPUser, c.SMTPPassword != "", err)
+	}
+	t.Setenv("SMTP_PASSWORD", "right")
+	if c, _ = LoadConfig(); c.SMTPPassword != "right" {
+		t.Fatal("SMTP_PASSWORD must win over SMTP_PASS")
+	}
+	for key, value := range map[string]string{"APP_ENV": "production", "COOKIE_SECURE": "true", "APP_ORIGIN": "https://localhost", "MONGODB_URI": "mongodb://127.0.0.1:27017", "REDIS_PASSWORD": "x", "SMTP_PASSWORD": "", "SMTP_PASS": ""} {
+		t.Setenv(key, value)
+	}
+	if _, err = LoadConfig(); err == nil || !strings.Contains(err.Error(), "SMTP_PASSWORD") {
+		t.Fatal("production started with a blank SMTP password:", err)
+	}
+}
 
 func TestTitleWords(t *testing.T) {
 	for in, want := range map[string]string{"silver payal chain": "Silver Payal Chain", "  YASH   patel ": "Yash Patel", "GSTIN traders": "Gstin Traders", "": "", "ā gold": "Ā Gold", "a-01": "A-01"} {

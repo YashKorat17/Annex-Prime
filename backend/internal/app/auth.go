@@ -28,6 +28,8 @@ var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 // A username has no @, so it can never read as someone's email at sign-in.
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,29}$`)
 
+const usernameRule = "A username is 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number"
+
 func randomToken() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -136,6 +138,7 @@ func (a *App) register(c *gin.Context) {
 		GSTIN        string `json:"gstin"`
 		PAN          string `json:"pan"`
 		Name         string `json:"name"`
+		Username     string `json:"username"`
 		Email        string `json:"email"`
 		Password     string `json:"password"`
 		OTP          string `json:"otp"`
@@ -144,6 +147,7 @@ func (a *App) register(c *gin.Context) {
 		fail(c, 400, "Invalid registration")
 		return
 	}
+	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
 	company, msg := cleanCompany(Company{Name: in.Company, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
 	company.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
 	in.Name = titleWords(in.Name)
@@ -154,14 +158,26 @@ func (a *App) register(c *gin.Context) {
 		fail(c, 400, "Company ID must be 3–50 lowercase letters, numbers and single hyphens")
 	case len(in.Name) < 2 || len(in.Name) > 100:
 		fail(c, 400, "Your name must be 2–100 characters")
+	case in.Username != "" && !usernamePattern.MatchString(in.Username):
+		fail(c, 400, usernameRule)
 	case !validPassword(in.Password):
 		fail(c, 400, "Password must be 12–72 characters")
 	default:
+		// A taken username is refused before the emailed code is spent, so going back to change it keeps the code.
+		if in.Username != "" {
+			if n, err := a.db.Collection("users").CountDocuments(c.Request.Context(), bson.M{"uname": in.Username}); err != nil {
+				dbError(c, err)
+				return
+			} else if n > 0 {
+				fail(c, 409, "This username is taken; choose another")
+				return
+			}
+		}
 		if err := a.checkOTP(c.Request.Context(), "register", company.Email, in.OTP); err != nil {
 			operationError(c, err)
 			return
 		}
-		a.createCompany(c, company, in.Name, in.Password)
+		a.createCompany(c, company, in.Name, in.Username, in.Password)
 	}
 }
 
@@ -194,14 +210,14 @@ func cleanCompany(in Company) (Company, string) {
 	}
 	return in, ""
 }
-func (a *App) createCompany(c *gin.Context, company Company, name, password string) {
+func (a *App) createCompany(c *gin.Context, company Company, name, username, password string) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
 	if err != nil {
 		fail(c, 500, "Unable to secure password")
 		return
 	}
 	company.ID, company.Currency, company.CreatedAt = uuid.NewString(), "INR", time.Now().UTC()
-	u := User{ID: uuid.NewString(), TenantID: company.ID, Name: name, Email: company.Email, PasswordHash: string(hash), Role: "owner", Active: true, CreatedAt: time.Now().UTC()}
+	u := User{ID: uuid.NewString(), TenantID: company.ID, Name: name, Username: username, Email: company.Email, PasswordHash: string(hash), Role: "owner", Active: true, CreatedAt: time.Now().UTC()}
 	c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID})
 	c.Set("user", u)
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
@@ -317,7 +333,7 @@ func (a *App) updateAccount(c *gin.Context) {
 	}
 	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
 	if in.Username != "" && !usernamePattern.MatchString(in.Username) {
-		fail(c, 400, "A username is 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number")
+		fail(c, 400, usernameRule)
 		return
 	}
 	before, after := actor(c), actor(c)

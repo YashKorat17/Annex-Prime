@@ -12,6 +12,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -21,7 +22,7 @@ import (
 )
 
 // A backup is a zip holding manifest.json, one <collection>.jsonl per collection (MongoDB
-// canonical extended JSON, so dates survive) and uploads/<path> for each image and file.
+// canonical extended JSON, so dates survive) and uploads/<path> for each image and file except videos.
 // Version 1 backups held image bytes in images.jsonl and files as files/<id>; they still restore.
 const (
 	maxBackupUpload = 1 << 30
@@ -99,7 +100,11 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 			}
 			if col.name == "files" || col.name == "images" {
 				rel, _ := cur.Current.Lookup("path").StringValueOK()
-				uploads = append(uploads, rel)
+				// ponytail: videos stay in UPLOAD_DIR only, or seven daily zips would each hold
+				// another copy of them; a move to a new server copies that folder by hand.
+				if kind, _ := cur.Current.Lookup("type").StringValueOK(); !strings.HasPrefix(kind, "video/") {
+					uploads = append(uploads, rel)
+				}
 			}
 			counts[col.name]++
 		}

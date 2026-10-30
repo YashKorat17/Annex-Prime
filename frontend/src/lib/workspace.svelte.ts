@@ -1,4 +1,4 @@
-import { api, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
+import { api, sendFile, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
 import { inMetal, normalize, settingsOf, setWeightDecimals, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
@@ -71,7 +71,7 @@ export class WorkspaceStore {
  // Saving settings opens this tab in the saved metal.
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company/settings', 'PATCH', input); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); return reply; }
  async loadFiles() { this.files = (await api<Reply<FileMeta[]>>('/files')).data; }
- async uploadFile(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/files', 'POST', form); await this.loadFiles(); return reply; }
+ async uploadFile(file: File, progress: (percent: number) => void) { const form = new FormData(); form.append('file', file); const reply = await sendFile('/files', form, progress); await this.loadFiles(); return reply; }
  async deleteFile(f: FileMeta) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }
  async loadBackups() { this.backups = (await api<Reply<Backup[]>>('/backups')).data; }
  async backupNow() { const reply = await api('/backups', 'POST'); await this.loadBackups(); return reply; }

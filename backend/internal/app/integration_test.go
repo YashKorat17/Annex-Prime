@@ -1,6 +1,7 @@
 package app
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -181,6 +182,25 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	noAuth := &testClient{router: router, ip: "192.0.2.43"}
 	owner := register(first, "Company A", "owner@example.test")
 	register(second, "Company B", "second@example.test")
+	// A new owner signs in with the email or the username, and a taken username does not spend the emailed code.
+	signer := &testClient{router: router, ip: "192.0.2.44"}
+	withUsername := func(email, username string) gin.H {
+		_ = a.redis.Del(context.Background(), otpKey("register", email)+":wait").Err()
+		expectStatus(t, signer.request("POST", "/api/auth/otp", gin.H{"email": email, "purpose": "register"}), 200)
+		return gin.H{"company": "Company N", "slug": "test-" + uuid.NewString(), "businessType": "Retailer", "phone": "+91 98765 43210", "address": "12 Test Market", "city": "ahmedabad", "state": "Gujarat", "pincode": "380001", "name": "test owner", "username": username, "email": email, "password": password, "otp": codes[email]}
+	}
+	if u := signer.authenticate(t, signer.request("POST", "/api/auth/register", withUsername("named@example.test", " Suresh.Shah "))); u.Username != "suresh.shah" {
+		t.Fatal("username not saved in lower case", u.Username)
+	}
+	taken := withUsername("taken@example.test", "suresh.shah")
+	expectStatus(t, signer.request("POST", "/api/auth/register", taken), 409)
+	taken["username"] = "suresh-2"
+	signer.authenticate(t, signer.request("POST", "/api/auth/register", taken))
+	expectStatus(t, signer.request("POST", "/api/auth/register", withUsername("bad@example.test", "no spaces allowed")), 400)
+	for _, login := range []string{"suresh.shah", " SURESH.SHAH ", "named@example.test", "NAMED@example.test"} {
+		signer.authenticate(t, signer.request("POST", "/api/auth/login", gin.H{"login": login, "password": password}))
+	}
+	expectStatus(t, signer.request("POST", "/api/auth/login", gin.H{"login": "suresh.shah", "password": "the wrong password"}), 401)
 	// One email, one account: a second company cannot register with it.
 	expectStatus(t, noAuth.request("POST", "/api/auth/otp", gin.H{"email": "owner@example.test", "purpose": "register"}), 200)
 	expectStatus(t, noAuth.request("POST", "/api/auth/register", gin.H{"company": "Company C", "slug": "test-" + uuid.NewString(), "businessType": "Retailer", "phone": "+91 98765 43210", "address": "12 Test Market", "city": "ahmedabad", "state": "Gujarat", "pincode": "380001", "name": "copy cat", "email": "owner@example.test", "password": password, "otp": codes["owner@example.test"]}), 409)
@@ -640,6 +660,52 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	}
 	expectStatus(t, upload(first, "/api/files", "page.html", []byte("<script>alert(1)</script>")), 400)
 	expectStatus(t, upload(first, "/api/files", "fake.pdf", []byte("not a pdf")), 400)
+	// Videos: refused unless the bytes are a video, played by byte range, downloaded whole, left out of backups.
+	expectStatus(t, upload(first, "/api/files", "fake.mp4", []byte("this is not a video")), 400)
+	movie := append([]byte("\x00\x00\x00\x18ftypisom"), make([]byte, 1<<20)...)
+	up = upload(first, "/api/files", "Shop tour.mov", movie)
+	expectStatus(t, up, 201)
+	var video struct{ Data File }
+	_ = json.Unmarshal(up.Body.Bytes(), &video)
+	if video.Data.Type != "video/mp4" {
+		t.Fatal("video type", video.Data)
+	}
+	play := func(query, byteRange string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/files/"+video.Data.ID+query, nil)
+		req.Header.Set("Range", byteRange)
+		req.RemoteAddr = first.ip + ":1234"
+		req.AddCookie(first.cookie)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	if w := play("", "bytes=0-99"); w.Code != 206 || w.Body.Len() != 100 || w.Header().Get("Content-Range") != fmt.Sprintf("bytes 0-99/%d", len(movie)) {
+		t.Fatal("first piece", w.Code, w.Body.Len(), w.Header())
+	}
+	if w := play("", fmt.Sprintf("bytes=%d-", len(movie)-100)); w.Code != 206 || !bytes.Equal(w.Body.Bytes(), movie[len(movie)-100:]) {
+		t.Fatal("last piece", w.Code, w.Body.Len())
+	}
+	if w := play("", ""); w.Code != 200 || w.Body.Len() != len(movie) || !strings.Contains(w.Header().Get("Content-Security-Policy"), "media-src 'self'") || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
+		t.Fatal("video without a range", w.Code, w.Body.Len(), w.Header())
+	}
+	if w := play("?download=1", ""); w.Body.Len() != len(movie) || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatal("video download", w.Body.Len(), w.Header())
+	}
+	videoZip := filepath.Join(t.TempDir(), "backup.zip")
+	if _, _, err := a.writeBackup(context.Background(), dbOwner.TenantID, videoZip); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.OpenReader(videoZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range zr.File {
+		if strings.HasSuffix(entry.Name, ".mov") {
+			t.Fatal("video copied into a backup", entry.Name)
+		}
+	}
+	zr.Close()
+	expectStatus(t, first.request("DELETE", "/api/files/"+video.Data.ID, nil), 200)
 	got := first.request("GET", "/api/files/"+stored.Data.ID, nil)
 	if got.Code != 200 || !bytes.Equal(got.Body.Bytes(), pdf) || !strings.HasPrefix(got.Header().Get("Content-Disposition"), "inline") {
 		t.Fatal("file download", got.Code, got.Header())

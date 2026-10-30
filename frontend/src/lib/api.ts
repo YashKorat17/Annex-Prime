@@ -17,6 +17,23 @@ export async function api<T = Reply>(path: string, method = 'GET', body?: unknow
  }
  return data as T;
 }
+// XMLHttpRequest because fetch cannot report how much has gone, and a video can take minutes to send.
+export function sendFile<T = Reply>(path: string, form: FormData, progress: (percent: number) => void): Promise<T> {
+ return new Promise((done, failed) => {
+  const request = new XMLHttpRequest();
+  request.open('POST', `/api${path}`);
+  request.responseType = 'json';
+  request.setRequestHeader('X-CSRF-Token', csrf);
+  request.upload.onprogress = e => progress(Math.round(e.loaded * 100 / e.total));
+  request.onerror = () => failed(new Error('The connection dropped during the upload; try again.'));
+  request.onload = () => {
+   if (request.status >= 200 && request.status < 300) return done(request.response);
+   if (request.status === 401) signedOut();
+   failed(new Error(request.response?.error || 'The server is unavailable. Start the API and database services, then try again.'));
+  };
+  request.send(form);
+ });
+}
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; }
 export async function loadWorkspace(role: string): Promise<Workspace & { company: Company }> {
  const lists = await Promise.all(kinds.map(async kind => { let page = 1; const rows = []; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=200&page=${page}`); rows.push(...result.data); if(rows.length>=(result.total??0) || !result.data.length) break; page++; } return rows; }));

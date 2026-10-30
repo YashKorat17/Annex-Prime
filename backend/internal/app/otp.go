@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -24,6 +25,9 @@ const (
 	otpWait     = time.Minute
 	otpAttempts = 5
 )
+
+// errMailLogin means the mail server refused this server's own account, so the person's address is not at fault.
+var errMailLogin = errors.New("the mail server refused the login")
 
 func otpKey(purpose, email string) string {
 	sum := sha256.Sum256([]byte(email))
@@ -84,6 +88,10 @@ func (a *App) sendOTP(c *gin.Context) {
 	if err = a.mail(email, "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"); err != nil {
 		log.Printf("verification email to %s failed: %v", email, err)
 		_ = a.redis.Del(ctx, key, key+":wait").Err()
+		if errors.Is(err, errMailLogin) {
+			fail(c, 502, "This server could not sign in to its email account. Ask the administrator to check the email settings.")
+			return
+		}
 		fail(c, 502, "The code email could not be sent; check the email address or try later")
 		return
 	}
@@ -145,7 +153,7 @@ func (a *App) sendMail(to, subject, body string) error {
 	}
 	if cfg.SMTPUser != "" {
 		if err = client.Auth(smtp.PlainAuth("", cfg.SMTPUser, cfg.SMTPPassword, cfg.SMTPHost)); err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errMailLogin, err)
 		}
 	}
 	if err = client.Mail(cfg.SMTPFrom); err != nil {

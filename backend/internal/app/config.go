@@ -35,8 +35,12 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
-		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: os.Getenv("SMTP_PASSWORD"), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
+		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), FilesDir: env("FILES_DIR", "data/files"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ","))}
+	// Gmail signs in with the whole address, not only the part before the @.
+	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
+		c.SMTPUser += "@gmail.com"
+	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return c, fmt.Errorf("set both TLS_CERT and TLS_KEY, or neither")
 	}
@@ -69,6 +73,9 @@ func LoadConfig() (Config, error) {
 	// Without SMTP, development prints sign-up and reset codes in the API terminal; production must email them.
 	if production && (c.SMTPHost == "" || c.SMTPFrom == "") {
 		return c, fmt.Errorf("production requires SMTP_HOST and SMTP_FROM to email verification codes")
+	}
+	if production && c.SMTPUser != "" && c.SMTPPassword == "" {
+		return c, fmt.Errorf("production requires SMTP_PASSWORD with SMTP_USER; a blank one fails every email")
 	}
 	return c, nil
 }
