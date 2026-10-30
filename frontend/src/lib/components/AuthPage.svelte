@@ -41,7 +41,7 @@
    <h1 class="text-4xl leading-tight font-semibold tracking-tight">Gold and silver business, weighed to the milligram.</h1>
    <ul class="grid gap-4 text-sm text-white/80">
     <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Stock by touch, metal stock of fine gold and silver, low-stock alerts.</li>
-    <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Weight-based invoices, estimates, orders, payments and rate cuts.</li>
+    <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Weight-based invoices, estimates, orders, payments and fine cuts.</li>
     <li class="flex gap-3"><Warehouse class="size-5 shrink-0"/>Racks with 4 × 6 QR sheets; scan a product to stock a rack.</li>
     <li class="flex gap-3"><ShieldCheck class="size-5 shrink-0"/>Email-verified accounts, roles, daily backups and a full activity log.</li>
    </ul>

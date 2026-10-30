@@ -1,25 +1,29 @@
 import { api, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
-import { inMetal, normalize, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings } from './types';
+import { inMetal, normalize, settingsOf, setWeightDecimals, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
+// The header switch's choice lasts for this tab; a new tab opens in the company's metal (Settings).
 const metalKey = 'annexprime-metal';
-const savedMetal = (): Metal => { try { return localStorage.getItem(metalKey) === 'Silver' ? 'Silver' : 'Gold'; } catch { return 'Gold'; } };
+const savedMetal = (): Metal | null => { try { const m = sessionStorage.getItem(metalKey); return m === 'Gold' || m === 'Silver' ? m : null; } catch { return null; } };
 // Everything comes from the API; each change refreshes the workspace and returns the API's message.
 // Saves and deletes show their record at once and reload the rest in the background.
 export class WorkspaceStore {
  data = $state<Workspace>({ records:[], team:[], audit:[] });
  records = $derived(this.data.records.filter(r=>!r.is_delete));
- // The metal the app works in, chosen in the header and kept per browser; lists show only its records.
- metal = $state<Metal>(savedMetal());
+ // The metal the app works in: the company's (Settings), or the header switch's choice for this tab; lists show only its records.
+ metal = $state<Metal>(savedMetal() ?? 'Gold');
  view = $derived(this.records.filter(r=>inMetal(r, this.metal)));
- setMetal(metal: Metal) { this.metal = metal; try { localStorage.setItem(metalKey, metal); } catch { /* no storage */ } }
+ setMetal(metal: Metal) { if (this.settings.oneMetal) return; this.metal = metal; try { sessionStorage.setItem(metalKey, metal); } catch { /* no storage */ } }
+ // Every company the API returns passes here, so its weight decimals and metal apply at once.
+ private setCompany(c: Company) { this.company = c; const s = settingsOf(c); setWeightDecimals(s.weightDecimals); if (s.oneMetal || !savedMetal()) this.metal = s.metal; }
  files = $state<FileMeta[]>([]);
  backups = $state<Backup[]>([]);
  user = $state<User | null>(null);
  company = $state<Company>(noCompany());
+ settings = $derived(settingsOf(this.company));
  async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.company = auth.company; await this.refresh(); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.setCompany(auth.company); await this.refresh(); }
  // A slower, older reload never overwrites a newer one.
  private loads = 0;
  private loadedAt = 0;
@@ -27,8 +31,8 @@ export class WorkspaceStore {
  // app reloads when it comes back into view and when a form opens, at most every 5 seconds.
  // ponytail: reloads every record; send only changes (SSE from Redis) once lists grow large.
  sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
- async refresh() { if (!this.user) return; this.loadedAt = Date.now(); const n = ++this.loads; const { company, ...data } = await loadWorkspace(this.user.role); if (n !== this.loads) return; this.data = data; this.company = company; }
- signedOut() { this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.backups = []; this.company = noCompany(); }
+ async refresh() { if (!this.user) return; this.loadedAt = Date.now(); const n = ++this.loads; const { company, ...data } = await loadWorkspace(this.user.role); if (n !== this.loads) return; this.data = data; this.setCompany(company); }
+ signedOut() { this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.backups = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -61,8 +65,10 @@ export class WorkspaceStore {
  }
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
- async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.company = reply.data; return reply; }
- async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.company = reply.data; return reply; }
+ async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
+ async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
+ // Saving settings opens this tab in the saved metal.
+ async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company/settings', 'PATCH', input); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); return reply; }
  async loadFiles() { this.files = (await api<Reply<FileMeta[]>>('/files')).data; }
  async uploadFile(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/files', 'POST', form); await this.loadFiles(); return reply; }
  async deleteFile(f: FileMeta) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }

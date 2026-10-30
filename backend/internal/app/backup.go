@@ -82,6 +82,8 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 		if err != nil {
 			return counts, 0, err
 		}
+		// Uploads go in after the collection's file: a new zip entry closes the one being written.
+		uploads := []string{}
 		for cur.Next(ctx) {
 			line, err := bson.MarshalExtJSON(cur.Current, true, false)
 			if err != nil {
@@ -96,9 +98,8 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 				_ = bson.Unmarshal(cur.Current, &company)
 			}
 			if col.name == "files" || col.name == "images" {
-				if rel, _ := cur.Current.Lookup("path").StringValueOK(); a.zipUpload(z, rel) != nil {
-					counts["missingFiles"]++
-				}
+				rel, _ := cur.Current.Lookup("path").StringValueOK()
+				uploads = append(uploads, rel)
 			}
 			counts[col.name]++
 		}
@@ -107,6 +108,11 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 			return counts, 0, err
 		}
 		cur.Close(ctx)
+		for _, rel := range uploads {
+			if a.zipUpload(z, rel) != nil {
+				counts["missingFiles"]++
+			}
+		}
 	}
 	manifest, _ := json.MarshalIndent(backupManifest{Version: backupVersion, CompanyID: tid, Company: company.Name, CreatedAt: time.Now().UTC(), Counts: counts}, "", "  ")
 	w, err := z.Create("manifest.json")

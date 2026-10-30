@@ -29,6 +29,18 @@ type Company struct {
 	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
 	// Print is how documents print; nil until first saved, when the app uses its defaults.
 	Print *PrintSettings `bson:"print,omitempty" json:"print,omitempty"`
+	// Settings is how the company works; nil until first saved (see settingsOf).
+	Settings *Settings `bson:"set,omitempty" json:"settings,omitempty"`
+}
+
+// Settings: the metal the app opens in (OneMetal: the company works only in it, so there is no
+// Gold | Silver switch), how many decimals weights show, and the low-stock emails (MailTo blank: the business email).
+type Settings struct {
+	Metal          Metal    `bson:"c" json:"metal"`
+	OneMetal       bool     `bson:"one_c" json:"oneMetal"`
+	WeightDecimals int      `bson:"w_dec" json:"weightDecimals"`
+	LowStockMail   bool     `bson:"low_ml" json:"lowStockMail"`
+	MailTo         []string `bson:"ml_to" json:"mailTo"`
 }
 
 // PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
@@ -108,6 +120,16 @@ type Line struct {
 	// Optional rack: issuing takes the net weight off it (stock out) or stores it there (stock in).
 	RackID   string `bson:"rac_id" json:"rackId"`
 	RackName string `bson:"rac_n" json:"rackName"`
+}
+
+// PayPart is one row of a payment: cash (amount and method), fine metal (fine), or a fine cut, which
+// settles fine at a rate per gram: amount = fine × rate.
+type PayPart struct {
+	Mode        string `bson:"mode" json:"mode"` // cash, fine or cut
+	AmountPaise int64  `bson:"amt" json:"amountPaise"`
+	Method      string `bson:"method" json:"method"`
+	FineMg      int64  `bson:"fine" json:"fineMg"`
+	RatePaise   int64  `bson:"rate" json:"ratePaise"`
 }
 
 // PartyBalance is the party's closing amount and fine (in the document's metal) just before and
@@ -195,8 +217,9 @@ type Record struct {
 	PaymentID           string       `bson:"pay_id" json:"paymentId"` // metal stock: the fine payment that made the entry
 	Type                string       `bson:"type" json:"type"`        // invoices: sales, purchase, sales_return, purchase_return
 	Direction           string       `bson:"dir" json:"direction"`    // payments: received or paid; metal stock: in or out
-	// A payment holds any of cash (amount and method), fine metal (fine) and a rate cut
-	// (cut fine × rate per gram = cut amount), all posted together.
+	// A payment's rows (Parts) are any number of cash, fine and fine cut rows, posted together; the
+	// fields below hold their totals: cash (amount, methods), fine, and fine cut (fine and amount).
+	Parts       []PayPart     `bson:"parts" json:"parts"`
 	FineMg      int64         `bson:"fine" json:"fineMg"`
 	CutFineMg   int64         `bson:"cut_fine" json:"cutFineMg"`
 	CutPaise    int64         `bson:"cut_amt" json:"cutPaise"`

@@ -165,6 +165,21 @@ function Start-WindowsMongo {
     }
 }
 
+# Development works on its own database (DEV_MONGODB_DATABASE). The first time, it is filled with a copy of the
+# business data (MONGODB_DATABASE, read only), leaving out its backups, whose files belong to production.
+function Copy-DevDatabase([string]$uri, [string]$from, [string]$to) {
+    if (-not $from) { $from = 'annexprime' }
+    if (-not $to) { $to = 'annexprime_dev' }
+    $mongosh = Find-Mongosh
+    $state = (& $mongosh --quiet $uri --eval "const n = db.getMongo().getDBNames(); print(n.includes('$to') ? 'ready' : n.includes('$from') ? 'copy' : 'empty')" | Select-Object -Last 1)
+    if ($state -ne 'copy') { return }
+    if (-not (YesNo "Development uses its own database, $to. Copy the data from $from into it now? ($from is only read.)" $true)) { return }
+    $copy = "const from = db.getSiblingDB('$from'); for (const n of from.getCollectionNames()) { if (n === 'backups') continue;" +
+        " from.getCollection(n).aggregate([{ `$match: {} }, { `$out: { db: '$to', coll: n } }]).toArray(); print(n + ': ' + db.getSiblingDB('$to').getCollection(n).countDocuments()) }"
+    & $mongosh --quiet $uri --eval $copy
+    if ($LASTEXITCODE -ne 0) { throw 'Copying the data into the development database failed.' }
+}
+
 # The Wi-Fi/LAN address belongs to the adapter Windows uses for its default route; HOST_IP in .env overrides it.
 function Get-HostIp([string]$preferred) {
     if ($preferred) { return $preferred }

@@ -1,27 +1,45 @@
 <script lang="ts">
- import { LogOut, Printer, Save } from '@lucide/svelte';
+ import { Tabs } from 'bits-ui';
+ import { Bell, Building2, Gem, LogOut, Printer, Save, Tag, UserRound } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts } from '$lib/types';
- import { patterns, upper, validPhone, validGSTIN, title } from '$lib/validate';
+ import { route, go } from '$lib/router.svelte';
+ import { businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, metals, type Metal } from '$lib/types';
+ import { patterns, upper, validPhone, validGSTIN, validEmail, title } from '$lib/validate';
  import { labelPresets, getLabelSize, setLabelSize, printLabels } from '$lib/labels';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
+ // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
+ const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
+ let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
  let labelSize=$state(getLabelSize());let busy=$state(false);let error=$state('');
  let c=$derived(store.company);
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
+ // Working settings (metal, weight decimals, low-stock emails) also belong to the company.
+ const saved=(()=>store.settings)();
+ let mode=$state<'both'|Metal>(saved.oneMetal?saved.metal:'both');let opensIn=$state<Metal>(saved.metal);let decimals=$state(saved.weightDecimals);
+ let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  const toggle=(list:string[],key:string,on:boolean)=>on?[...list,key]:list.filter(x=>x!==key);
+ const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
  async function uploadSign(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{ps.signImage=await store.addImage(file,'signatures')}catch(err){printError=(err as Error).message}finally{printBusy=false;input.value=''}}
  async function savePrint(){if(!ps.copies.length){printError='Choose at least one copy to print.';return}printBusy=true;printError='';try{toast.success((await store.updatePrint({...ps,copies:copyNames.filter(x=>ps.copies.includes(x))})).message)}catch(err){printError=(err as Error).message}finally{printBusy=false}}
+ async function saveSettings(){setError='';const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
+  if(emails.some(x=>!validEmail(x))||emails.length>5){setError='Enter up to 5 valid email addresses, separated by commas.';return}
+  setBusy=true;try{toast.success((await store.updateSettings({metal:mode==='both'?opensIn:mode,oneMetal:mode!=='both',weightDecimals:decimals,lowStockMail:lowMail,mailTo:emails})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
  async function save(e:SubmitEvent){e.preventDefault();error='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
   if(!validPhone(f.phone)){error='Enter a valid business phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
   busy=true;try{toast.success((await store.updateCompany({...c,...f})).message)}catch(err){error=(err as Error).message}finally{busy=false}}
 </script>
-<div class="grid max-w-3xl gap-6">
- <section class="rounded-lg border p-5">
+{#snippet onlyAdmins(what:string)}<p class="label">Only the owner and administrators can change {what}.</p>{/snippet}
+<Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-3xl gap-4">
+ <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Settings">
+  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+ </Tabs.List>
+
+ <Tabs.Content value="business" class="rounded-lg border p-5">
   <h2 class="font-semibold">Business details</h2><p class="label mb-4">Printed on statements and record printouts. Company ID: <strong>{c.slug}</strong> · Fine in metal stock: Gold {grams(c.goldMg||0)} · Silver {grams(c.silverMg||0)}</p>
   <form class="grid gap-4" onsubmit={save}>
    <fieldset class="grid gap-4 sm:grid-cols-2" disabled={!canEdit||busy}>
@@ -37,10 +55,40 @@
     <label class="grid gap-1.5"><span class="label">State</span><Input name="state" value={c.state} required minlength={2} maxlength={80} oninput={title}/></label>
    </fieldset>
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
-   {#if canEdit}<Button type="submit" class="justify-self-start" disabled={busy}><Save data-icon="inline-start"/>{busy?'Saving…':'Save business details'}</Button>{:else}<p class="label">Only the owner and administrators can change business details.</p>{/if}
+   {#if canEdit}<Button type="submit" class="justify-self-start" disabled={busy}><Save data-icon="inline-start"/>{busy?'Saving…':'Save business details'}</Button>{:else}{@render onlyAdmins('business details')}{/if}
   </form>
- </section>
- <section class="rounded-lg border p-5"><h2 class="font-semibold">Printing</h2><p class="label mb-4">Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business.</p>
+ </Tabs.Content>
+
+ <Tabs.Content value="working" class="grid gap-5 rounded-lg border p-5">
+  <div><h2 class="font-semibold">Metal and weights</h2><p class="label">For everyone in the business.</p></div>
+  <fieldset class="grid gap-5" disabled={!canEdit||setBusy}>
+   <div class="grid gap-1.5"><span class="label">The business works in</span>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The business works in">{#each [['both','Gold and silver'],['Gold','Gold only'],['Silver','Silver only']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={mode}/>{label}</label>{/each}</div>
+    <span class="label">{mode==='both'?'The Gold | Silver switch in the header changes the metal for that browser tab.':`The app always works in ${mode.toLowerCase()}, without the Gold | Silver switch.`}</span>
+   </div>
+   {#if mode==='both'}<div class="grid gap-1.5"><span class="label">The app opens in</span>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The app opens in">{#each metals as m}<label class="choice"><input type="radio" class="sr-only" value={m} bind:group={opensIn}/><span class={['metal-dot',m.toLowerCase()]}></span>{m}</label>{/each}</div>
+   </div>{/if}
+   <div class="grid gap-1.5"><span class="label">Decimals shown for weights and fine</span>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Decimals for weights">{#each [0,1,2,3] as n}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={decimals}/>{n} · {sample(n)}</label>{/each}</div>
+    <span class="label">Only how weights show on screen, in PDFs and printouts; entries and stock keep every milligram.</span>
+   </div>
+  </fieldset>
+  {#if setError&&tab==='working'}<p class="text-destructive" role="alert">{setError}</p>{/if}
+  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
+ </Tabs.Content>
+
+ <Tabs.Content value="notifications" class="grid gap-5 rounded-lg border p-5">
+  <div><h2 class="font-semibold">Notifications</h2><p class="label">Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock (the product's own, or one of its stock groups'). Each product is emailed once each time it goes low.</p></div>
+  <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
+   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={lowMail}/>Email when stock is low</label>
+   <label class="grid gap-1.5"><span class="label">Send to (up to 5, separated by commas; blank sends to the business email{c.email?`, ${c.email}`:''})</span><Input type="text" inputmode="email" maxlength={1300} disabled={!lowMail} bind:value={mailTo} placeholder={c.email||'owner@example.com'}/></label>
+  </fieldset>
+  {#if setError&&tab==='notifications'}<p class="text-destructive" role="alert">{setError}</p>{/if}
+  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('notifications')}{/if}
+ </Tabs.Content>
+
+ <Tabs.Content value="printing" class="rounded-lg border p-5"><h2 class="font-semibold">Printing</h2><p class="label mb-4">Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business.</p>
   <fieldset class="grid gap-5" disabled={!canEdit||printBusy}>
    <div class="grid gap-4 sm:grid-cols-2">
     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
@@ -58,15 +106,20 @@
    </div>
   </fieldset>
   {#if printError}<p class="mt-3 text-destructive" role="alert">{printError}</p>{/if}
-  <div class="mt-4">{#if canEdit}<Button onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{:else}<p class="label">Only the owner and administrators can change print settings.</p>{/if}</div>
- </section>
- {#if store.user}<section class="rounded-lg border p-5"><h2 class="mb-4 font-semibold">Your account</h2><dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Password</dt><dd>Change it with “Forgot password” on the sign-in page.</dd></div></dl>
-  <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div></section>{/if}
- <section class="rounded-lg border p-5"><h2 class="mb-1 font-semibold">Label printing</h2><p class="label mb-4">Rack and product QR labels print one per page at this size, saved for this computer and its label printer. Rack 4 × 6 sheets always print at 4 × 6 inches.</p>
+  <div class="mt-4">{#if canEdit}<Button onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{:else}{@render onlyAdmins('print settings')}{/if}</div>
+ </Tabs.Content>
+
+ <Tabs.Content value="labels" class="rounded-lg border p-5"><h2 class="mb-1 font-semibold">Label printing</h2><p class="label mb-4">Rack and product QR labels print one per page at this size, saved for this computer and its label printer. Rack 4 × 6 sheets always print at 4 × 6 inches.</p>
   <div class="grid gap-4 sm:grid-cols-3">
    <label class="grid gap-1.5 sm:col-span-3"><span class="label">Label size</span><select class="select" value={labelPresets.find(p=>p.w===labelSize.w&&p.h===labelSize.h)?.name??'custom'} onchange={e=>{const p=labelPresets.find(x=>x.name===e.currentTarget.value);if(p){labelSize={w:p.w,h:p.h};setLabelSize(labelSize)}}}>{#each labelPresets as p}<option value={p.name}>{p.name}</option>{/each}<option value="custom">Custom size</option></select></label>
    <label class="grid gap-1.5"><span class="label">Width (mm)</span><Input type="number" min="10" max="300" step="1" value={labelSize.w} onchange={e=>{const w=Number(e.currentTarget.value);if(w>=10&&w<=300){labelSize={...labelSize,w};setLabelSize(labelSize)}}}/></label>
    <label class="grid gap-1.5"><span class="label">Height (mm)</span><Input type="number" min="10" max="300" step="1" value={labelSize.h} onchange={e=>{const h=Number(e.currentTarget.value);if(h>=10&&h<=300){labelSize={...labelSize,h};setLabelSize(labelSize)}}}/></label>
    <div class="grid content-end"><Button variant="outline" onclick={()=>printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSize.w} × ${labelSize.h} mm`,'AnnexPrime']}],labelSize)}><Printer data-icon="inline-start"/>Print test label</Button></div>
-  </div></section>
-</div>
+  </div>
+ </Tabs.Content>
+
+ <Tabs.Content value="account" class="rounded-lg border p-5">
+  {#if store.user}<h2 class="mb-4 font-semibold">Your account</h2><dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Password</dt><dd>Change it with “Forgot password” on the sign-in page.</dd></div></dl>
+   <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>{/if}
+ </Tabs.Content>
+</Tabs.Root>

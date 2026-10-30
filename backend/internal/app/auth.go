@@ -423,6 +423,60 @@ func (a *App) updatePrint(c *gin.Context) {
 	}
 	ok(c, 200, "Print settings saved", after)
 }
+
+// settingsOf is the company's settings, or the defaults before they are first saved:
+// Gold with the Gold | Silver switch, weights to 3 decimals, low-stock emails to the business email.
+func settingsOf(c Company) Settings {
+	if c.Settings != nil {
+		return *c.Settings
+	}
+	return Settings{Metal: "Gold", WeightDecimals: 3, LowStockMail: true, MailTo: []string{}}
+}
+
+// updateSettings saves how the company works, shared by everyone in it.
+func (a *App) updateSettings(c *gin.Context) {
+	if !requireWrite(c, "team") {
+		return
+	}
+	var in Settings
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid settings")
+		return
+	}
+	mailTo := []string{}
+	for _, e := range cleanList(in.MailTo) {
+		if e = strings.ToLower(e); !validEmail(e) {
+			fail(c, 400, "Enter valid email addresses for low-stock emails")
+			return
+		}
+		if !slices.Contains(mailTo, e) {
+			mailTo = append(mailTo, e)
+		}
+	}
+	in.MailTo = mailTo
+	if (in.Metal != "Gold" && in.Metal != "Silver") || in.WeightDecimals < 0 || in.WeightDecimals > 3 || len(in.MailTo) > 5 {
+		fail(c, 400, "Choose Gold or Silver, 0 to 3 decimals for weights and up to 5 email addresses")
+		return
+	}
+	var after Company
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		var before Company
+		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+			return e
+		}
+		after = before
+		after.Settings = &in
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"set": in}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated settings", "companies", after.ID, after.Name, before, after)
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Settings saved", after)
+}
 func (a *App) me(c *gin.Context) {
 	var company Company
 	if err := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": tenant(c)}).Decode(&company); err != nil {

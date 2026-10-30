@@ -402,6 +402,19 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	}
 	balance(13500, -30, 0)
 	metalStock(926, 0)
+	// Rows: Rs 5 cash and Rs 3 UPI, 5 mg fine, and fine cuts of 10 mg at Rs 1,000/g and 10 mg at Rs 2,000/g
+	// (Rs 30): the amount moves −8 + 30, the fine −25 mg; deleting it puts everything back.
+	rows := recordResponse(t, first.request("POST", "/api/records/payments", gin.H{"customerId": customer.ID, "metal": "Gold", "parts": []gin.H{
+		{"mode": "cash", "amountPaise": 500, "method": "Cash"}, {"mode": "cash", "amountPaise": 300, "method": "UPI"}, {"mode": "fine", "fineMg": 5},
+		{"mode": "cut", "fineMg": 10, "ratePaise": 100000}, {"mode": "cut", "fineMg": 10, "ratePaise": 200000}}}))
+	if rows.AmountPaise != 800 || rows.Method != "Cash, UPI" || rows.FineMg != 5 || rows.CutFineMg != 20 || rows.CutPaise != 3000 || len(rows.Parts) != 5 {
+		t.Fatalf("payment rows %+v", rows)
+	}
+	balance(13500+2200, -55, 0)
+	metalStock(931, 0)
+	expectStatus(t, first.request("DELETE", "/api/records/payments/"+rows.ID, nil), 200)
+	balance(13500, -30, 0)
+	metalStock(926, 0)
 	expectStatus(t, first.request("POST", "/api/records/payments", gin.H{"customerId": customer.ID, "metal": "Gold"}), 422)
 	purchase := recordResponse(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Gold", "type": "purchase", "lines": []gin.H{{"productId": product.ID, "touchBps": 9250, "weightMg": 3000, "bags": []gin.H{{"count": 2, "bagWeightMg": 500}}, "ratePaise": 1000000}}}))
 	p, _ = a.getRecord(context.Background(), dbOwner.TenantID, "products", product.ID)

@@ -42,6 +42,11 @@ func LoadConfig() (Config, error) {
 	}
 	production := os.Getenv("APP_ENV") == "production"
 	c.Production = production
+	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
+	// once), with its own search collection and backups, so trying things never touches the business's records.
+	if !production {
+		c.Database, c.QdrantCollection, c.BackupDir = env("DEV_MONGODB_DATABASE", "annexprime_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
+	}
 	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.
 	for _, origin := range strings.Split(env("APP_ORIGIN", "http://localhost:5173"), ",") {
 		origin = strings.TrimSpace(origin)

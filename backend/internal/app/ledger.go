@@ -83,13 +83,13 @@ func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, de
 	return e == nil && res.ModifiedCount == 1, e
 }
 
-// payParts names the parts a payment holds, for audit details: "cash, fine, rate cut".
+// payParts names the parts a payment holds, for audit details: "cash, fine, fine cut".
 func payParts(r Record) string {
 	parts := []string{}
 	for _, p := range []struct {
 		on   bool
 		name string
-	}{{r.AmountPaise > 0, "cash"}, {r.FineMg > 0, "fine"}, {r.CutFineMg > 0, "rate cut"}} {
+	}{{r.AmountPaise > 0, "cash"}, {r.FineMg > 0, "fine"}, {r.CutFineMg > 0, "fine cut"}} {
 		if p.on {
 			parts = append(parts, p.name)
 		}
@@ -97,10 +97,77 @@ func payParts(r Record) string {
 	return strings.Join(parts, ", ")
 }
 
+var payMethods = []string{"Cash", "Bank transfer", "UPI", "Card", "Cheque"}
+
+// sumPayment checks a payment's rows and totals them: cash amount and its methods, fine, and fine
+// cut fine and amount (each row's fine × rate per gram). Requests without rows (older clients) send
+// one total of each, which become rows.
+func sumPayment(r *Record) error {
+	if len(r.Parts) == 0 {
+		if r.AmountPaise > 0 {
+			method := r.Method
+			if !slices.Contains(payMethods, method) {
+				method = "Cash"
+			}
+			r.Parts = append(r.Parts, PayPart{Mode: "cash", AmountPaise: r.AmountPaise, Method: method})
+		}
+		if r.FineMg > 0 {
+			r.Parts = append(r.Parts, PayPart{Mode: "fine", FineMg: r.FineMg})
+		}
+		if r.CutFineMg > 0 {
+			r.Parts = append(r.Parts, PayPart{Mode: "cut", FineMg: r.CutFineMg, RatePaise: r.RatePaise})
+		}
+	}
+	if len(r.Parts) == 0 || len(r.Parts) > 20 {
+		return businessError("Enter 1 to 20 rows of cash, fine or fine cut")
+	}
+	r.AmountPaise, r.FineMg, r.CutFineMg, r.CutPaise, r.RatePaise = 0, 0, 0, 0, 0
+	methods, rates := []string{}, []int64{}
+	for i := range r.Parts {
+		p := &r.Parts[i]
+		switch p.Mode {
+		case "cash":
+			if p.AmountPaise < 1 || p.AmountPaise > maxMoney || !slices.Contains(payMethods, p.Method) {
+				return businessError("Each cash row needs an amount and a method")
+			}
+			p.FineMg, p.RatePaise = 0, 0
+			r.AmountPaise += p.AmountPaise
+			if !slices.Contains(methods, p.Method) {
+				methods = append(methods, p.Method)
+			}
+		case "fine":
+			if p.FineMg < 1 || p.FineMg > maxWeight {
+				return businessError("Each fine row needs a fine weight")
+			}
+			p.AmountPaise, p.Method, p.RatePaise = 0, "", 0
+			r.FineMg += p.FineMg
+		case "cut":
+			if p.FineMg < 1 || p.FineMg > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/p.FineMg {
+				return businessError("Each fine cut row needs a fine weight and a rate per gram")
+			}
+			p.Method, p.AmountPaise = "", (p.FineMg*p.RatePaise+500)/1000
+			r.CutFineMg += p.FineMg
+			r.CutPaise += p.AmountPaise
+			rates = append(rates, p.RatePaise)
+		default:
+			return businessError("Choose cash, fine or fine cut for each row")
+		}
+	}
+	if r.AmountPaise > maxMoney || r.CutPaise > maxMoney || r.FineMg > maxWeight || r.CutFineMg > maxWeight {
+		return businessError("Cash, fine and fine cut totals are outside the supported range")
+	}
+	r.Method = strings.Join(methods, ", ")
+	// The payment shows one rate when every fine cut uses it.
+	if len(rates) > 0 && !slices.ContainsFunc(rates, func(v int64) bool { return v != rates[0] }) {
+		r.RatePaise = rates[0]
+	}
+	return nil
+}
+
 // postPayment settles a party's balance. Received payments reduce what they owe us; paid ones
-// (to vendors) reduce what we owe them. One payment can hold cash, fine metal and a rate cut
-// together: cash moves the amount, fine moves metal, and a rate cut converts fine into an
-// amount at the agreed rate per gram. Fine and rate cut are in the payment's metal.
+// (to vendors) reduce what we owe them. One payment holds rows of cash, fine metal and fine cut
+// together: cash moves the amount, fine moves metal, and a fine cut converts fine into an
+// amount at the agreed rate per gram. Fine and fine cut are in the payment's metal.
 // The fine part also moves metal stock: fine received comes in, fine paid goes out.
 func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Record, error) {
 	if r.Direction == "" {
@@ -110,23 +177,8 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 	if sign == 0 {
 		return nil, businessError("Choose received or paid")
 	}
-	if r.AmountPaise < 0 || r.FineMg < 0 || r.FineMg > maxWeight || r.CutFineMg < 0 || r.CutFineMg > maxWeight {
-		return nil, businessError("Cash, fine and rate cut cannot be negative or outside the supported range")
-	}
-	if r.AmountPaise == 0 && r.FineMg == 0 && r.CutFineMg == 0 {
-		return nil, businessError("Enter cash, fine or a rate cut")
-	}
-	if r.AmountPaise == 0 {
-		r.Method = ""
-	}
-	r.CutPaise = 0
-	if r.CutFineMg == 0 {
-		r.RatePaise = 0
-	} else {
-		if r.RatePaise < 1 || r.RatePaise > maxMoney*1000/r.CutFineMg {
-			return nil, businessError("Enter a rate per gram for the rate cut")
-		}
-		r.CutPaise = (r.CutFineMg*r.RatePaise + 500) / 1000
+	if e := sumPayment(r); e != nil {
+		return nil, e
 	}
 	if r.InvoiceID != "" {
 		if e := a.allocatePayment(ctx, c, r); e != nil {

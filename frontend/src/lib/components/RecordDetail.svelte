@@ -6,10 +6,11 @@
  import Status from './Status.svelte';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
+ import BalanceChange from './BalanceChange.svelte';
  import type { Scan } from '$lib/scan';
- import { api } from '$lib/api';
+ import { api, searchRecords } from '$lib/api';
  import { printLabels, productLabel, printRackSheets } from '$lib/labels';
- import { money, grams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, paymentParts, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Audit, type Metal } from '$lib/types';
+ import { money, grams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Audit, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,audit,canAudit}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;audit:Audit[];canAudit:boolean}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let history=$state<Audit[]>([]);let historyError=$state('');let commentText=$state('');
@@ -62,7 +63,7 @@
 </script>
 {#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
 {#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-2"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
- <div class="grid gap-3 sm:grid-cols-2">{@render stat('Balance before',owed(b.beforePaise,money),`Fine ${r.metal.toLowerCase()} before: ${owed(b.beforeFineMg,grams)}`,r.metal)}{@render stat(r.kind==='payments'?'Balance after payment':'Balance after this bill',owed(b.afterPaise,money),`Fine ${r.metal.toLowerCase()} after: ${owed(b.afterFineMg,grams)}`,r.metal)}</div></section>{/snippet}
+ <BalanceChange wide entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg}/></section>{/snippet}
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
@@ -119,7 +120,7 @@
    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">The weight goes onto this rack and into the product's stock at that touch.</span></div>
    {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
    <form class="grid gap-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end" onsubmit={addToRack}>
-    <div class="field"><span class="label">Product: search by name, or type or scan its barcode</span><Combobox label="Product" placeholder="Product name, code or barcode" options={productOptions} bind:value={pickId} onchange={pickProduct}/></div>
+    <div class="field"><span class="label">Product: search by name, or type or scan its barcode</span><Combobox label="Product" placeholder="Product name, code or barcode" options={productOptions} search={q=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id))} bind:value={pickId} onchange={pickProduct}/></div>
     <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="scan-touches" bind:value={scanTouch}/></label><datalist id="scan-touches">{#each picked?.stocks??[] as s}<option value={s.touchBps/100}></option>{/each}</datalist>
     <label class="field"><span class="label">Weight (g)</span><Input id="rack-weight" type="number" min="0.001" step="0.001" required bind:value={scanWeight}/></label>
     <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add</Button>
@@ -161,8 +162,11 @@
   <div class="grid gap-3 sm:grid-cols-3">
    {@render stat('Cash',r.amountPaise?money(r.amountPaise):'—',r.amountPaise?r.method:undefined)}
    {@render stat(`Fine ${r.metal.toLowerCase()}`,r.fineMg?grams(r.fineMg):'—',r.fineMg?`${r.direction==='paid'?'Removed from':'Added to'} metal stock`:undefined,r.metal)}
-   {@render stat('Rate cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} × ${money(r.ratePaise)} / g`:undefined)}
+   {@render stat('Fine cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} of fine`:undefined)}
   </div>
+  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
+   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${grams(p.fineMg)} × ${money(p.ratePaise)} / g`:`${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
+  </tbody></table></div>
   <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>
    {#if r.invoiceId}<div><dt>Cash against invoice</dt><dd><a class="hover:underline" href={`/invoices/${r.invoiceId}`}>{records.find(x=>x.id===r.invoiceId)?.code||'—'}</a></dd></div>{/if}</dl>
   {#if r.balance}{@render balanceFacts()}{/if}

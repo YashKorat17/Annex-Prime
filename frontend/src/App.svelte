@@ -103,7 +103,7 @@
  const shortcuts:[string,[string,string][]][]=[
   ['Anywhere',[['Ctrl+K','Search'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['F8','Scan with phone'],['Ctrl+S Ctrl+Enter','Save']]],
-  ['Payments',[['F4','Customer or vendor'],['Alt+1','Cash amount'],['Alt+2','Fine'],['Alt+3','Rate cut fine'],['Alt+R','Received or paid'],['Ctrl+S','Record payment']]],
+  ['Payments',[['F4','Customer or vendor'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Ctrl+S','Record payment']]],
   ['Metal stock',[['Alt+R','Add or remove'],['Ctrl+S','Save']]],
  ];
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
@@ -121,7 +121,9 @@
   <Button variant="ghost" size="icon" class="hidden md:inline-flex" aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
   <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
-   <div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each metals as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span>{m}</button>{/each}</div>
+   <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
+   {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
+   {:else}<div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each metals as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span>{m}</button>{/each}</div>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`}><Plus data-icon="inline-start"/><span class="hidden sm:inline">New {kindLabels[newKind].one.toLowerCase()}</span><span class="sm:hidden">New</span></Button>{/if}
    <details class="relative" onfocusout={e=>{const d=e.currentTarget;if(!d.contains(e.relatedTarget as Node))d.open=false}}>
@@ -135,7 +137,8 @@
    </details>
   </div>
  </header>
- <main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
+ <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
+ {#key store.settings.weightDecimals}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
   {#if loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description>{loadError}</Alert.Description></Alert.Root>{/if}
   {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)}/>{/key}
@@ -158,7 +161,7 @@
   {:else if view.page==='activity'}<ActivityLog events={store.data.audit} live canRead={isAdmin}/>
   {:else if view.page==='settings'}<SettingsPage {store} canEdit={isAdmin} {logout}/>
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="text-4xl font-semibold">404</p><p>This page does not exist.</p><Button href="/">Go to overview</Button></div>{/if}
- </main>
+ </main>{/key}
  <footer class="no-print border-t bg-white px-4 py-3 md:px-6">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexPrime</span>

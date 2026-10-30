@@ -452,12 +452,12 @@ func (a *App) createRecord(c *gin.Context) {
 				extra = append(extra, *metal)
 			}
 		} else if kind == "commodities" {
-			r.FineMg, r.CutFineMg, r.CutPaise = 0, 0, 0
+			r.Parts, r.FineMg, r.CutFineMg, r.CutPaise = nil, 0, 0, 0
 			if e := a.moveMetal(ctx, tenant(c), r.Metal, signedMetal(r)); e != nil {
 				return e
 			}
 		} else {
-			r.Direction, r.FineMg, r.CutFineMg, r.CutPaise = "", 0, 0, 0
+			r.Direction, r.Parts, r.FineMg, r.CutFineMg, r.CutPaise = "", nil, 0, 0, 0
 		}
 		if _, e := a.db.Collection("records").InsertOne(ctx, r); e != nil {
 			return e
@@ -555,7 +555,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			if e != nil {
 				return businessError("Select a customer from this company")
 			}
-			r.CustomerID, r.CustomerName, r.Direction, r.AmountPaise, r.Method, r.FineMg, r.CutFineMg, r.RatePaise, r.InvoiceID, r.Date, r.Notes = customer.ID, customer.Name, in.Direction, in.AmountPaise, in.Method, in.FineMg, in.CutFineMg, in.RatePaise, in.InvoiceID, in.Date, in.Notes
+			r.CustomerID, r.CustomerName, r.Direction, r.Parts, r.AmountPaise, r.Method, r.FineMg, r.CutFineMg, r.RatePaise, r.InvoiceID, r.Date, r.Notes = customer.ID, customer.Name, in.Direction, in.Parts, in.AmountPaise, in.Method, in.FineMg, in.CutFineMg, in.RatePaise, in.InvoiceID, in.Date, in.Notes
 			metal, e := a.postPayment(ctx, c, &r)
 			if e != nil {
 				return e

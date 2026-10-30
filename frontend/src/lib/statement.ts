@@ -102,8 +102,8 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
   return { entries, openingPaise, debitPaise, creditPaise, closingPaise: balancePaise, openingFine, closingFine: { goldMg: gold, silverMg: silver }, from, to };
 }
 
-/** Same signs as the API: invoices by type; payments received reduce, paid increase; a rate cut turns fine into an amount.
- * One payment can hold cash, fine and a rate cut: received cash is a credit and its rate cut a debit; paid is the reverse. */
+/** Same signs as the API: invoices by type; payments received reduce, paid increase; a fine cut turns fine into an amount.
+ * One payment can hold rows of cash, fine and fine cut: received cash is a credit and its fine cut a debit; paid is the reverse. */
 function movement(record: ERPRecord, invoices: ERPRecord[]) {
   if (record.kind === 'invoices') {
     const sign = invoiceSign[record.type || 'sales'] ?? 1;
@@ -115,7 +115,7 @@ function movement(record: ERPRecord, invoices: ERPRecord[]) {
   const cash = record.amountPaise || 0, cut = record.cutPaise || 0;
   const fine = -sign * ((record.fineMg || 0) + (record.cutFineMg || 0));
   const invoice = invoices.find(row => row.id === record.invoiceId);
-  const detail = paymentParts(record).map(p => p.label === 'Cash' ? record.method || 'Cash' : p.label === 'Fine' ? `Fine ${record.metal}` : 'Rate cut').join(' + ') || 'Payment';
+  const detail = paymentParts(record).map(p => p.label === 'Fine' ? `Fine ${record.metal}` : p.label).join(' + ') || 'Payment';
   return { debit: sign > 0 ? cut : cash, credit: sign > 0 ? cash : cut, goldMg: record.metal === 'Silver' ? 0 : fine, silverMg: record.metal === 'Silver' ? fine : 0,
     description: `${sign > 0 ? 'Received' : 'Paid'} · ${detail}${invoice ? ` / ${invoice.code}` : ''}` };
 }

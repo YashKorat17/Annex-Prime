@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { fineTotals, printOf, type Company, type ERPRecord, type Metal, type PrintSettings } from './types.ts';
+import { fineTotals, printOf, partsOf, weightNumber, type Company, type ERPRecord, type Metal, type PrintSettings } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -12,7 +12,8 @@ const sheets: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210
 const safeText = (value: unknown) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[‑‒–—]/g, '-');
 const amount = (paise: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
 const date = (value: string) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(`${value.slice(0, 10)}T12:00:00Z`)) : '-';
-const weight = (mg: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(mg / 1000);
+// Weights follow the company's decimals (Settings), like the app.
+const weight = weightNumber;
 const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.abs(mg))}` : '-';
 const pct = (bps: number) => `${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(bps / 100)}%`;
 const fileName = (name: string) => `AnnexPrime-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
@@ -214,15 +215,17 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       y = balanceTable(record, y);
       if (record.kind === 'estimates' || record.status === 'draft') y = table({ startY: y + gap(5), body: [[record.kind === 'estimates' ? 'This estimate is a quotation and does not record a sale or payment.' : 'DRAFT - This invoice has not been issued and has not deducted stock.']], styles: { textColor: 85, cellPadding: gap(3), fillColor: 247, lineWidth: 0 }, pageBreak: 'avoid' });
     } else if (record.kind === 'payments') {
-      // A payment holds any of cash, fine and a rate cut; the first line of each part stands out.
+      // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
+      const several = (mode: string) => partsOf(record).filter(p => p.mode === mode).length > 1;
       const verb = record.direction === 'paid' ? 'paid' : 'received';
-      const parts = [
-        ...(record.amountPaise ? [[[`Cash ${verb} (INR)`, amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')]]] : []),
-        ...(record.fineMg ? [[[`Fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(record.fineMg)]]] : []),
-        ...(record.cutFineMg ? [[['Rate cut amount (INR)', amount(record.cutPaise)], [`Fine ${record.metal.toLowerCase()} settled by rate cut (g)`, weight(record.cutFineMg)], ['Rate per g of fine (INR)', amount(record.ratePaise)]]] : []),
+      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(p.fineMg)] : [`Fine cut: ${weight(p.fineMg)} g x ${amount(p.ratePaise)} / g (INR)`, amount(p.amountPaise)]);
+      const totals = [
+        ...(several('cash') ? [[`Total cash ${verb} (INR)`, amount(record.amountPaise)]] : []),
+        ...(several('fine') ? [[`Total fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(record.fineMg)]] : []),
+        ...(several('cut') ? [[`Total fine cut: ${weight(record.cutFineMg)} g fine (INR)`, amount(record.cutPaise)]] : []),
       ];
-      const strong = new Set(parts.map(rows => rows[0][0]));
-      y = table({ startY: y + gap(9), head: [['PAYMENT DETAILS', '']], body: [...parts.flat(),
+      const strong = new Set((totals.length ? totals : rows).map(row => row[0]));
+      y = table({ startY: y + gap(9), head: [['PAYMENT DETAILS', '']], body: [...rows, ...totals,
         ['Against invoice', safeText(linkedInvoice?.code || record.invoiceId || '-')], ['Payment reference', safeText(record.code)],
       ], columnStyles: { 0: { cellWidth: w(105) }, 1: { cellWidth: w(71), halign: 'right' } },
       didParseCell: ({ section, row, cell }) => { if (section === 'body' && strong.has(String((row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.fontSize = f(12); cell.styles.fillColor = 247; } },
