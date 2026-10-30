@@ -11,3 +11,4 @@ backend/data/
 backend/tmp/
 backend/build-errors.log
 backend/bin/
+uploads/

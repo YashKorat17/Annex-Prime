@@ -12,14 +12,14 @@ WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/files /out/data/backups
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=api /out/annexprime /app/annexprime
 # Uploaded files and backups live in the /data volume, owned by the image's non-root user.
 COPY --from=api --chown=65532:65532 /out/data /data
 COPY --from=web /src/frontend/dist /app/dist
-ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist FILES_DIR=/data/files BACKUP_DIR=/data/backups COOKIE_SECURE=true
+ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads FILES_DIR=/data/files BACKUP_DIR=/data/backups COOKIE_SECURE=true
 WORKDIR /app
 EXPOSE 8080
 USER nonroot

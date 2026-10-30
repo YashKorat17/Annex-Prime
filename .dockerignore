@@ -9,3 +9,4 @@ backend/*.exe
 .env.*
 !.env.example
 **/*.log
+uploads

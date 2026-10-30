@@ -303,10 +303,14 @@ func (a *App) searchRecords(c *gin.Context) {
 	// Records named by the text come first ("ramesh" finds the customer before his bills), then
 	// Qdrant's order, then the rest (newest first).
 	named := func(r Record) int {
-		if strings.Contains(strings.ToLower(r.Name), strings.ToLower(q)) {
+		name, text := strings.ToLower(r.Name), strings.ToLower(q)
+		switch {
+		case strings.HasPrefix(name, text):
 			return 0
+		case strings.Contains(name, text):
+			return 1
 		}
-		return 1
+		return 2
 	}
 	slices.SortStableFunc(literal, func(x, y Record) int {
 		return cmp.Or(cmp.Compare(named(x), named(y)), cmp.Compare(cmp.Or(rank[x.ID], len(ids)+1), cmp.Or(rank[y.ID], len(ids)+1)))
