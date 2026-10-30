@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn-svelte/tailwind.css";
+@import "@fontsource-variable/inter";
+
+/* One plain theme: white background, black text, Inter. */
+:root {
+	--background: #ffffff;
+	--foreground: #000000;
+	--card: #ffffff;
+	--card-foreground: #000000;
+	--popover: #ffffff;
+	--popover-foreground: #000000;
+	--primary: #000000;
+	--primary-foreground: #ffffff;
+	--secondary: #f4f4f5;
+	--secondary-foreground: #000000;
+	--muted: #f4f4f5;
+	--muted-foreground: #52525b;
+	--accent: #f4f4f5;
+	--accent-foreground: #000000;
+	--destructive: #b91c1c;
+	--border: #e4e4e7;
+	--input: #d4d4d8;
+	--ring: #000000;
+	--radius: 0.5rem;
+	/* The only colour: a dot that tells the two metals apart. */
+	--gold: #c99a2e;
+	--silver: #a1a1aa;
+}
+
+@theme inline {
+	--font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
+	--color-ring: var(--ring);
+	--color-input: var(--input);
+	--color-border: var(--border);
+	--color-destructive: var(--destructive);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-accent: var(--accent);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-muted: var(--muted);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-secondary: var(--secondary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-primary: var(--primary);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-popover: var(--popover);
+	--color-card-foreground: var(--card-foreground);
+	--color-card: var(--card);
+	--color-foreground: var(--foreground);
+	--color-background: var(--background);
+	--radius-sm: calc(var(--radius) * 0.6);
+	--radius-md: calc(var(--radius) * 0.8);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) * 1.4);
+	--radius-2xl: calc(var(--radius) * 1.8);
+	--radius-3xl: calc(var(--radius) * 2.2);
+	--radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+	html {
+		@apply font-sans antialiased;
+	}
+	body {
+		@apply bg-background text-foreground min-w-[320px] text-sm;
+	}
+	button:not(:disabled),
+	select {
+		@apply cursor-pointer;
+	}
+	/* Browser autofill paints fields blue or yellow; keep them white with black text. */
+	input:-webkit-autofill,
+	input:-webkit-autofill:hover,
+	input:-webkit-autofill:focus,
+	textarea:-webkit-autofill,
+	select:-webkit-autofill {
+		-webkit-box-shadow: 0 0 0 1000px #ffffff inset !important;
+		-webkit-text-fill-color: #000000 !important;
+		caret-color: #000000;
+		transition: background-color 9999s ease-out 0s;
+	}
+	input:autofill {
+		background-color: #ffffff !important;
+	}
+}
+
+@layer components {
+	.select {
+		@apply border-input h-9 w-full rounded-md border bg-white px-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:opacity-50;
+	}
+	.grid-form {
+		@apply grid gap-4 sm:grid-cols-2;
+	}
+	.label {
+		@apply text-muted-foreground text-xs;
+	}
+	.facts {
+		@apply grid gap-x-6 gap-y-3 sm:grid-cols-2;
+	}
+	.facts > div {
+		@apply flex flex-col gap-0.5 border-b pb-2;
+	}
+	.facts dt {
+		@apply text-muted-foreground text-xs;
+	}
+	.facts dd {
+		@apply font-medium break-words;
+	}
+	.data-table th {
+		@apply text-muted-foreground border-b px-2 py-2 text-left text-xs font-medium whitespace-nowrap;
+	}
+	.data-table td {
+		@apply border-b px-2 py-2 align-top;
+	}
+	.num,
+	.data-table th.num {
+		@apply text-right tabular-nums whitespace-nowrap;
+	}
+	/* Forms: a titled card per group of fields, and a save bar that stays in view. */
+	.form-card {
+		@apply grid min-w-0 content-start gap-4 rounded-lg border bg-white p-4 md:p-5;
+	}
+	.form-card-head {
+		@apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1;
+	}
+	.form-card-head h3 {
+		@apply flex items-center gap-2 font-semibold;
+	}
+	.form-card-head p {
+		@apply text-muted-foreground w-full text-xs;
+	}
+	.field {
+		@apply grid content-start gap-1.5;
+	}
+	/* Pill radio buttons: an input inside a label; the checked one is black. */
+	.choice {
+		@apply flex cursor-pointer items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-sm has-[:checked]:border-black has-[:checked]:bg-black has-[:checked]:text-white has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-black/30;
+	}
+	.sum-row {
+		@apply flex items-baseline justify-between gap-3 tabular-nums;
+	}
+	/* A form's title and Save button: sticky under the header. */
+	.save-bar {
+		@apply sticky top-14 z-10 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b bg-white/95 py-3 backdrop-blur;
+	}
+	.metal-dot {
+		@apply inline-block size-2 shrink-0 rounded-full;
+	}
+	.metal-dot.gold {
+		background: var(--gold);
+	}
+	.metal-dot.silver {
+		background: var(--silver);
+	}
+}
+
+/* Printing a page prints only its content: no sidebar, header, footer or buttons. */
+@media print {
+	@page {
+		margin: 12mm;
+	}
+	.no-print {
+		display: none !important;
+	}
+	body {
+		@apply bg-white text-[11px];
+	}
+	main {
+		@apply max-w-none p-0;
+	}
+	.md\:pl-64,
+	.md\:pl-16 {
+		padding-left: 0 !important;
+	}
+	.data-table tr {
+		break-inside: avoid;
+	}
+}

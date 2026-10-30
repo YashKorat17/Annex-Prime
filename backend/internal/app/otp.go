@@ -1,0 +1,170 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"math/big"
+	"net"
+	"net/smtp"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+const (
+	otpTTL      = 10 * time.Minute
+	otpWait     = time.Minute
+	otpAttempts = 5
+)
+
+func otpKey(purpose, email string) string {
+	sum := sha256.Sum256([]byte(email))
+	return "annexprime:otp:" + purpose + ":" + hex.EncodeToString(sum[:])
+}
+func otpHash(purpose, email, code string) string {
+	sum := sha256.Sum256([]byte(purpose + "\x00" + email + "\x00" + code))
+	return hex.EncodeToString(sum[:])
+}
+
+// sendOTP emails a 6-digit code for sign-up ("register") or a password reset ("reset").
+// A reset code goes only to an existing account, but the reply is the same either way.
+func (a *App) sendOTP(c *gin.Context) {
+	var in struct {
+		Email   string `json:"email"`
+		Purpose string `json:"purpose"`
+	}
+	email := ""
+	if c.ShouldBindJSON(&in) == nil {
+		email = strings.ToLower(strings.TrimSpace(in.Email))
+	}
+	if !validEmail(email) || (in.Purpose != "register" && in.Purpose != "reset") {
+		fail(c, 400, "Enter a valid email")
+		return
+	}
+	ctx := c.Request.Context()
+	sent := "We sent a 6-digit code to " + email + ". It expires in 10 minutes."
+	if in.Purpose == "reset" {
+		if n, err := a.db.Collection("users").CountDocuments(ctx, bson.M{"email": email, "active": true}); err != nil || n == 0 {
+			ok(c, 200, "If an account uses "+email+", we sent it a 6-digit code. It expires in 10 minutes.", nil)
+			return
+		}
+		sent = "If an account uses " + email + ", we sent it a 6-digit code. It expires in 10 minutes."
+	}
+	if fresh, err := a.redis.SetNX(ctx, otpKey(in.Purpose, email)+":wait", 1, otpWait).Result(); err != nil {
+		fail(c, 503, "Verification service unavailable; try again")
+		return
+	} else if !fresh {
+		fail(c, 429, "Wait a minute before asking for another code")
+		return
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		fail(c, 500, "Could not create a code")
+		return
+	}
+	code := fmt.Sprintf("%06d", n.Int64())
+	key := otpKey(in.Purpose, email)
+	pipe := a.redis.TxPipeline()
+	pipe.Del(ctx, key)
+	pipe.HSet(ctx, key, "hash", otpHash(in.Purpose, email, code), "tries", 0)
+	pipe.Expire(ctx, key, otpTTL)
+	if _, err = pipe.Exec(ctx); err != nil {
+		fail(c, 503, "Verification service unavailable; try again")
+		return
+	}
+	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password"}[in.Purpose]
+	if err = a.mail(email, "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"); err != nil {
+		log.Printf("verification email to %s failed: %v", email, err)
+		_ = a.redis.Del(ctx, key, key+":wait").Err()
+		fail(c, 502, "The code email could not be sent; check the email address or try later")
+		return
+	}
+	ok(c, 200, sent, nil)
+}
+
+// checkOTP accepts a code once; five wrong tries cancel it.
+func (a *App) checkOTP(ctx context.Context, purpose, email, code string) error {
+	key := otpKey(purpose, email)
+	saved, err := a.redis.HGetAll(ctx, key).Result()
+	if err != nil {
+		return err
+	}
+	if saved["hash"] == "" {
+		return businessError("The code has expired; ask for a new one")
+	}
+	if len(code) != 6 || subtle.ConstantTimeCompare([]byte(otpHash(purpose, email, strings.TrimSpace(code))), []byte(saved["hash"])) != 1 {
+		if tries, e := a.redis.HIncrBy(ctx, key, "tries", 1).Result(); e == nil && tries >= otpAttempts {
+			_ = a.redis.Del(ctx, key).Err()
+			return businessError("Too many wrong codes; ask for a new one")
+		}
+		return businessError("The code is incorrect")
+	}
+	return a.redis.Del(ctx, key).Err()
+}
+
+// sendMail sends plain text over SMTP: STARTTLS on 587, TLS on 465. Without SMTP_HOST
+// (development only; production refuses to start) the message is printed in the API terminal.
+func (a *App) sendMail(to, subject, body string) error {
+	cfg := a.cfg
+	if cfg.SMTPHost == "" {
+		log.Printf("SMTP is not configured; email to %s: %s", to, subject)
+		return nil
+	}
+	addr := net.JoinHostPort(cfg.SMTPHost, cfg.SMTPPort)
+	tlsConfig := &tls.Config{ServerName: cfg.SMTPHost, MinVersion: tls.VersionTLS12}
+	var conn net.Conn
+	var err error
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	if cfg.SMTPPort == "465" {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
+	} else {
+		conn, err = dialer.Dial("tcp", addr)
+	}
+	if err != nil {
+		return err
+	}
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	client, err := smtp.NewClient(conn, cfg.SMTPHost)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	defer client.Close()
+	if ok, _ := client.Extension("STARTTLS"); ok && cfg.SMTPPort != "465" {
+		if err = client.StartTLS(tlsConfig); err != nil {
+			return err
+		}
+	}
+	if cfg.SMTPUser != "" {
+		if err = client.Auth(smtp.PlainAuth("", cfg.SMTPUser, cfg.SMTPPassword, cfg.SMTPHost)); err != nil {
+			return err
+		}
+	}
+	if err = client.Mail(cfg.SMTPFrom); err != nil {
+		return err
+	}
+	if err = client.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := client.Data()
+	if err != nil {
+		return err
+	}
+	// to is a validated address and subject is ours, so no header can be injected.
+	msg := "From: AnnexPrime <" + cfg.SMTPFrom + ">\r\nTo: " + to + "\r\nSubject: " + subject + "\r\nDate: " + time.Now().Format(time.RFC1123Z) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body
+	if _, err = w.Write([]byte(msg)); err != nil {
+		return err
+	}
+	if err = w.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
+}

@@ -1,0 +1,74 @@
+import { api, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
+import { inMetal, normalize, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings } from './types';
+// The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
+const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
+const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
+const metalKey = 'annexprime-metal';
+const savedMetal = (): Metal => { try { return localStorage.getItem(metalKey) === 'Silver' ? 'Silver' : 'Gold'; } catch { return 'Gold'; } };
+// Everything comes from the API; each change refreshes the workspace and returns the API's message.
+// Saves and deletes show their record at once and reload the rest in the background.
+export class WorkspaceStore {
+ data = $state<Workspace>({ records:[], team:[], audit:[] });
+ records = $derived(this.data.records.filter(r=>!r.is_delete));
+ // The metal the app works in, chosen in the header and kept per browser; lists show only its records.
+ metal = $state<Metal>(savedMetal());
+ view = $derived(this.records.filter(r=>inMetal(r, this.metal)));
+ setMetal(metal: Metal) { this.metal = metal; try { localStorage.setItem(metalKey, metal); } catch { /* no storage */ } }
+ files = $state<FileMeta[]>([]);
+ backups = $state<Backup[]>([]);
+ user = $state<User | null>(null);
+ company = $state<Company>(noCompany());
+ async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.company = auth.company; await this.refresh(); }
+ // A slower, older reload never overwrites a newer one.
+ private loads = 0;
+ private loadedAt = 0;
+ // Another tab, phone or person may have changed records (deleted a customer, issued a bill), so the
+ // app reloads when it comes back into view and when a form opens, at most every 5 seconds.
+ // ponytail: reloads every record; send only changes (SSE from Redis) once lists grow large.
+ sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
+ async refresh() { if (!this.user) return; this.loadedAt = Date.now(); const n = ++this.loads; const { company, ...data } = await loadWorkspace(this.user.role); if (n !== this.loads) return; this.data = data; this.company = company; }
+ signedOut() { this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.backups = []; this.company = noCompany(); }
+ async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
+ async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
+ // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
+ private async quick<T>(call: Promise<Reply<T>>, show: (data: T) => void) { const reply = await call; show(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
+ private put(r: ERPRecord) { const row = normalize(r); const i = this.data.records.findIndex(x => x.id === row.id); if (i < 0) this.data.records.unshift(row); else this.data.records[i] = row; }
+ private drop(id: string) { const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
+ create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
+ update(input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
+ // Several records at once (a run of racks), refreshing once at the end.
+ async createMany(kind: Kind, inputs: ERPRecord[]) { try { for (const r of inputs) await api(`/records/${kind}`, 'POST', body(r)); } finally { await this.refresh(); } return { message: `Created ${inputs.length} records`, data: null }; }
+ // Several records deleted in turn (ticked racks); the first the API refuses stops the rest and says how far it got.
+ async removeMany(records: ERPRecord[]) {
+  let done = 0;
+  try { for (const r of records) { await api(`/records/${r.kind}/${r.id}`, 'DELETE'); this.drop(r.id); done++; } }
+  catch (e) { throw new Error(`Deleted ${done} of ${records.length}. ${(e as Error).message}`); }
+  finally { this.refresh().catch(() => {}); }
+  return { message: `Deleted ${done} record${done === 1 ? '' : 's'}`, data: null };
+ }
+ action(record: ERPRecord, action: 'issue'|'convert'|'stock'|'shift'|'status'|'archive', payload?: unknown) {
+  const path = `/records/${record.kind}/${record.id}${['issue','convert','stock','shift'].includes(action) ? `/${action}` : ''}`;
+  const call = api<Reply>(path, action === 'status' ? 'PATCH' : action === 'archive' ? 'DELETE' : 'POST', payload);
+  return action === 'archive' ? this.quick(call, () => this.drop(record.id)) : this.after(call);
+ }
+ comment(record: ERPRecord, text: string) { return this.after(api(`/records/${record.kind}/${record.id}/comments`, 'POST', { text })); }
+ search(q: string, kind?: Kind) { return searchRecords(q, kind); }
+ // Uploads one photo (product) or signature; the API stores it under uploads/<company>/<use>/ and returns its ID.
+ async addImage(file: File, use: 'products' | 'signatures' = 'products') {
+  const form = new FormData(); form.append('use', use); form.append('file', await shrinkImage(file), file.name.replace(/\.[^.]*$/, '') + '.jpg');
+  return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
+ }
+ addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
+ toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
+ async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.company = reply.data; return reply; }
+ async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.company = reply.data; return reply; }
+ async loadFiles() { this.files = (await api<Reply<FileMeta[]>>('/files')).data; }
+ async uploadFile(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/files', 'POST', form); await this.loadFiles(); return reply; }
+ async deleteFile(f: FileMeta) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }
+ async loadBackups() { this.backups = (await api<Reply<Backup[]>>('/backups')).data; }
+ async backupNow() { const reply = await api('/backups', 'POST'); await this.loadBackups(); return reply; }
+ async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups/upload', 'POST', form); await this.loadBackups(); return reply; }
+ async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups(), this.loadFiles()]); return reply; }
+ async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
+}

@@ -1,0 +1,250 @@
+# Shared by Start.ps1 (development) and the production scripts; dot-source it: . "$PSScriptRoot\Common.ps1"
+# Functions read $Defaults (take every default) and $Distribution (the WSL distribution) from the caller.
+$root = Split-Path -Parent $PSScriptRoot
+
+function Ask([string]$question, [string[]]$choices, [int]$default = 0) {
+    if ($Defaults) { return $default }
+    Write-Host ''
+    Write-Host $question -ForegroundColor Cyan
+    for ($i = 0; $i -lt $choices.Count; $i++) {
+        $mark = ''
+        if ($i -eq $default) { $mark = '  (default)' }
+        Write-Host ('  {0}. {1}{2}' -f ($i + 1), $choices[$i], $mark)
+    }
+    while ($true) {
+        $answer = (Read-Host 'Number, or Enter for the default').Trim()
+        if (-not $answer) { return $default }
+        $n = 0
+        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 1 -and $n -le $choices.Count) { return $n - 1 }
+    }
+}
+function YesNo([string]$question, [bool]$default = $true) {
+    $d = 1
+    if ($default) { $d = 0 }
+    return (Ask $question @('Yes', 'No') $d) -eq 0
+}
+# Several choices at once, such as "1,3"; Enter takes them all.
+function AskMany([string]$question, [string[]]$choices) {
+    if ($Defaults) { return 0..($choices.Count - 1) }
+    Write-Host ''
+    Write-Host $question -ForegroundColor Cyan
+    for ($i = 0; $i -lt $choices.Count; $i++) { Write-Host ('  {0}. {1}' -f ($i + 1), $choices[$i]) }
+    while ($true) {
+        $answer = (Read-Host 'Numbers separated by commas, or Enter for all').Trim()
+        if (-not $answer) { return 0..($choices.Count - 1) }
+        $picked = @($answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { [int]$_ - 1 })
+        if (-not ($picked | Where-Object { $_ -lt 0 -or $_ -ge $choices.Count })) { return $picked }
+    }
+}
+
+# Reads KEY=value lines; blank lines and # comments are skipped.
+function Read-EnvFile([string]$path) {
+    $map = [ordered]@{}
+    if (Test-Path -LiteralPath $path) {
+        foreach ($line in Get-Content -LiteralPath $path) {
+            $text = $line.Trim().TrimStart([char]0xFEFF)
+            if (-not $text -or $text.StartsWith('#') -or -not $text.Contains('=')) { continue }
+            $key, $value = $text -split '=', 2
+            $map[$key.Trim()] = $value.Trim()
+        }
+    }
+    return $map
+}
+# The project's one .env holds every setting. A missing key is added from backend/.env (older setups) or
+# .env.example, and a random Redis password is made once (never printed). Values already set never change.
+function Sync-Env {
+    $path = Join-Path $root '.env'
+    $settings = Read-EnvFile $path
+    $legacy = Read-EnvFile (Join-Path $root 'backend\.env')
+    $added = @()
+    foreach ($entry in (Read-EnvFile (Join-Path $root '.env.example')).GetEnumerator()) {
+        if ($settings.Contains($entry.Key)) { continue }
+        $value = $entry.Value
+        if ($legacy.Contains($entry.Key)) { $value = $legacy[$entry.Key] }
+        if ($entry.Key -eq 'REDIS_PASSWORD' -and -not $value) {
+            $bytes = New-Object byte[] 32
+            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+            try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+            $value = [Convert]::ToBase64String($bytes)
+        }
+        $settings[$entry.Key] = $value
+        $added += "$($entry.Key)=$value"
+    }
+    if ($added) {
+        $text = ''
+        if ((Test-Path -LiteralPath $path) -and -not (Get-Content -LiteralPath $path -Raw).EndsWith("`n")) { $text = "`r`n" }
+        # UTF-8 without a byte order mark, which Docker Compose would read as part of the first key.
+        [IO.File]::AppendAllText($path, $text + ($added -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+        Write-Host "Added $($added.Count) setting(s) to .env"
+    }
+    return $settings
+}
+
+function Invoke-Docker([string]$command) {
+    & wsl.exe -d $Distribution -- sh -c $command
+    return $LASTEXITCODE -eq 0
+}
+# Starts a container that already exists; it never creates one.
+function Start-Container([string]$name) {
+    if (-not (Invoke-Docker "docker start $name >/dev/null")) { throw "Docker container $name was not found or Docker is not running in WSL ($Distribution). Create the project containers once from WSL with: docker compose up -d" }
+    Write-Host "Started $name"
+}
+function Wait-Healthy([string]$name) {
+    for ($i = 0; $i -lt 60; $i++) {
+        $state = (& wsl.exe -d $Distribution -- docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' $name).Trim()
+        if ($state -eq 'healthy' -or $state -eq 'running') { return }
+        Start-Sleep -Seconds 1
+    }
+    throw "$name did not become ready within a minute."
+}
+function Find-Mongosh {
+    $command = Get-Command mongosh -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    # mongosh often sits a few folders above the server's bin folder.
+    $path = (Get-CimInstance Win32_Service -Filter "Name='MongoDB'").PathName
+    $dir = Split-Path -Parent ($path -replace '^"?([^"]*?mongod\.exe)"?.*$', '$1')
+    while ($dir) {
+        $candidate = Join-Path $dir 'mongosh.exe'
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        $dir = Split-Path -Parent $dir
+    }
+    throw 'mongosh was not found. Install MongoDB Shell, or put mongosh on PATH.'
+}
+function Test-Admin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+
+# The app needs MongoDB as a replica set (it uses transactions). The Windows service is turned into a
+# single-node replica set once, with permission; other databases on it keep working as before.
+function Start-WindowsMongo {
+    $service = Get-Service MongoDB -ErrorAction SilentlyContinue
+    if (-not $service) { throw 'The Windows MongoDB service is not installed. Choose the Docker container instead.' }
+    if ($service.Status -ne 'Running') {
+        if (-not (Test-Admin)) { throw 'The Windows MongoDB service is stopped. Start it from an administrator terminal (Start-Service MongoDB), or run this script as administrator.' }
+        Start-Service MongoDB
+    }
+    $mongosh = Find-Mongosh
+    $uri = 'mongodb://127.0.0.1:27017/?directConnection=true'
+    $state = (& $mongosh --quiet $uri --eval 'try { print(rs.status().myState) } catch (e) { print(e.codeName) }' | Select-Object -Last 1)
+    if ($state -eq 'NoReplicationEnabled') {
+        $config = [regex]::Match((Get-CimInstance Win32_Service -Filter "Name='MongoDB'").PathName, '--config\s+"?([^"]+?)"?(\s|$)').Groups[1].Value
+        Write-Host ''
+        Write-Host 'The Windows MongoDB is not a replica set yet, and AnnexPrime needs one for transactions.' -ForegroundColor Yellow
+        Write-Host "This adds 'replication: replSetName: rs0' to $config (a copy is kept as .bak),"
+        Write-Host 'restarts the MongoDB service and initiates the replica set. Other databases on it are not changed.'
+        if (-not $config) { throw 'Could not find the MongoDB service configuration file.' }
+        if (-not (Test-Admin)) { throw 'Run this script once in an administrator PowerShell to set this up, or choose the Docker container.' }
+        if (-not (YesNo 'Set up the Windows MongoDB as a replica set now?' $false)) { throw 'Stopped. Choose the Docker container to run without changing the Windows MongoDB.' }
+        Copy-Item -LiteralPath $config -Destination "$config.bak" -Force
+        $text = Get-Content -LiteralPath $config -Raw
+        if ($text -match '(?m)^#replication:\s*$') { $text = $text -replace '(?m)^#replication:\s*$', "replication:`r`n  replSetName: rs0" }
+        else { $text = $text.TrimEnd() + "`r`n`r`nreplication:`r`n  replSetName: rs0`r`n" }
+        Set-Content -LiteralPath $config -Value $text -Encoding ascii
+        Restart-Service MongoDB
+        Start-Sleep -Seconds 3
+        $state = 'NotYetInitialized'
+    }
+    if ($state -eq 'NotYetInitialized') {
+        & $mongosh --quiet $uri --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:27017'}]})" | Out-Null
+        $state = ''
+    }
+    for ($i = 0; $i -lt 30 -and $state -ne '1'; $i++) {
+        Start-Sleep -Seconds 1
+        $state = (& $mongosh --quiet $uri --eval 'try { print(rs.status().myState) } catch (e) { print(e.codeName) }' | Select-Object -Last 1)
+    }
+    if ($state -ne '1') { throw "The Windows MongoDB replica set is not ready (state $state)." }
+    Write-Host 'Windows MongoDB is running as replica set rs0 on 127.0.0.1:27017'
+    # The first time, the app's data is still in the Docker container; offer to copy it across.
+    $exists = (& $mongosh --quiet $uri --eval "print(db.getMongo().getDBNames().includes('annexprime'))" | Select-Object -Last 1)
+    if ($exists -eq 'false' -and (YesNo 'Windows MongoDB has no AnnexPrime data yet. Copy it from the Docker MongoDB container?' $true)) {
+        Start-Container 'annexprime-mongo-1'
+        Wait-Healthy 'annexprime-mongo-1'
+        $copy = "const from = connect('mongodb://127.0.0.1:27018/annexprime?directConnection=true'); const to = db.getSiblingDB('annexprime');" +
+            "for (const name of from.getCollectionNames()) { let batch = [], n = 0; from.getCollection(name).find().forEach(d => { batch.push(d); n++; if (batch.length === 500) { to.getCollection(name).insertMany(batch); batch = [] } });" +
+            "if (batch.length) to.getCollection(name).insertMany(batch); print(name + ': ' + n) }"
+        & $mongosh --quiet $uri --eval $copy
+        if ($LASTEXITCODE -ne 0) { throw 'Copying the data failed.' }
+    }
+}
+
+# The Wi-Fi/LAN address belongs to the adapter Windows uses for its default route; HOST_IP in .env overrides it.
+function Get-HostIp([string]$preferred) {
+    if ($preferred) { return $preferred }
+    $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+    if ($route) { return (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress }
+    return $null
+}
+# Browsers allow the camera only on HTTPS pages, so a self-signed certificate for this PC's addresses is made by
+# scripts/dev-cert.go and kept in .local/https, reused until the IP changes or it is nearly a year old.
+function Get-Certificate([string]$hostIp) {
+    $cert = Join-Path $root ".local\https\$hostIp.pem"
+    $key = Join-Path $root ".local\https\$hostIp-key.pem"
+    if (-not (Test-Path -LiteralPath $key) -or (Get-Item -LiteralPath $cert -ErrorAction SilentlyContinue).LastWriteTime -lt (Get-Date).AddDays(-330)) {
+        Push-Location $root
+        try { & go run scripts/dev-cert.go -cert $cert -key $key localhost 127.0.0.1 $hostIp } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the HTTPS certificate.' }
+    }
+    return @{ Cert = $cert; Key = $key }
+}
+
+# Production on this PC: the API serves the built app and its data over HTTPS on PROD_PORT, to this PC and to
+# phones and PCs on the Wi-Fi. MongoDB is the Windows service or the WSL container ($Mongo 'Windows' or 'Docker');
+# Redis and Qdrant are the existing WSL containers. Data, uploaded files and backups are the same as in development.
+function Start-Production([string]$Mongo, [switch]$NoBuild) {
+    $settings = Sync-Env
+    if (-not $settings.SMTP_HOST -or -not ($settings.SMTP_FROM -or $settings.SMTP_USER)) {
+        throw "Production emails sign-up and password-reset codes. Fill SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD and SMTP_FROM in $(Join-Path $root '.env') (for Gmail, an app password), then run this again."
+    }
+    $port = 443
+    if ($settings.PROD_PORT) { $port = [int]$settings.PROD_PORT }
+    if ($Mongo -eq 'Windows') { Start-WindowsMongo; $mongoUri = $settings.MONGODB_WINDOWS_URI }
+    else { Start-Container 'annexprime-mongo-1'; Wait-Healthy 'annexprime-mongo-1'; $mongoUri = $settings.MONGODB_DOCKER_URI }
+    Start-Container 'annexprime-redis-1'; Wait-Healthy 'annexprime-redis-1'
+    if (Invoke-Docker 'docker start qdrant >/dev/null 2>&1') { Write-Host 'Started qdrant' }
+    else { Write-Host 'Qdrant container not found; search falls back to MongoDB.' -ForegroundColor Yellow }
+
+    # Build the app (-NoBuild reuses the last build when there is one).
+    $exe = Join-Path $root 'backend\bin\annexprime.exe'
+    $dist = Join-Path $root 'frontend\dist'
+    if (-not $NoBuild -or -not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath (Join-Path $dist 'index.html'))) {
+        Write-Host 'Building the frontend and the API...'
+        Push-Location (Join-Path $root 'frontend')
+        try { & npm.cmd run build; if ($LASTEXITCODE -ne 0) { throw 'The frontend build failed.' } } finally { Pop-Location }
+        Push-Location (Join-Path $root 'backend')
+        try { & go build -trimpath -ldflags '-s -w' -o bin\annexprime.exe ./cmd/server; if ($LASTEXITCODE -ne 0) { throw 'The API build failed.' } } finally { Pop-Location }
+    }
+
+    $hostIp = Get-HostIp $settings.HOST_IP
+    if (-not $hostIp) { throw 'Could not find this PC''s network address. Set HOST_IP in .env.' }
+    $tls = Get-Certificate $hostIp
+    # Browsers leave the default HTTPS port out of the address and its Origin.
+    $suffix = ''
+    if ($port -ne 443) { $suffix = ":$port" }
+    $env:APP_ENV = 'production'
+    $env:COOKIE_SECURE = 'true'
+    $env:API_ADDR = "0.0.0.0:$port"
+    $env:STATIC_DIR = $dist
+    $env:TLS_CERT = $tls.Cert
+    $env:TLS_KEY = $tls.Key
+    $env:MONGODB_URI = $mongoUri
+    $env:APP_ORIGIN = "https://localhost$suffix,https://$hostIp$suffix"
+
+    $api = $null
+    # Docker in WSL stops when WSL goes idle; a sleeping WSL process keeps it running.
+    $keepAlive = Start-Process wsl.exe -ArgumentList '-d', $Distribution, '--', 'sleep', 'infinity' -WindowStyle Hidden -PassThru
+    try {
+        $api = Start-Process $exe -WorkingDirectory (Join-Path $root 'backend') -NoNewWindow -PassThru
+        Write-Host ''
+        Write-Host "  On this PC:                       https://localhost$suffix"
+        Write-Host "  Phones and PCs on the Wi-Fi:      https://$hostIp$suffix"
+        Write-Host 'Each browser warns about the self-signed certificate the first time: choose Advanced, then continue.'
+        Write-Host 'If other devices cannot connect, allow annexprime.exe through Windows Firewall on Private networks, or run once as administrator:'
+        Write-Host "  New-NetFirewallRule -DisplayName 'AnnexPrime $port' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Private"
+        Write-Host 'Press Ctrl+C to stop.'
+        Wait-Process -Id $api.Id
+    }
+    finally {
+        foreach ($process in @($api, $keepAlive)) {
+            if ($process -and -not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
+        }
+        Remove-Item Env:APP_ENV, Env:COOKIE_SECURE, Env:API_ADDR, Env:STATIC_DIR, Env:TLS_CERT, Env:TLS_KEY, Env:MONGODB_URI, Env:APP_ORIGIN -ErrorAction SilentlyContinue
+    }
+}

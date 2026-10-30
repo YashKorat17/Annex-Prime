@@ -1,0 +1,18 @@
+import { svelte } from '@sveltejs/vite-plugin-svelte'
+import { defineConfig } from 'vite'
+import tailwindcss from '@tailwindcss/vite'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath, URL } from 'node:url'
+
+// scripts/Start.ps1 sets these so phones get HTTPS, which browsers require before allowing the camera.
+// ANNEX_API points the /api proxy at another API address, e.g. a second copy on 8081.
+const { ANNEX_TLS_CERT: cert, ANNEX_TLS_KEY: key, ANNEX_API: apiTarget = 'http://127.0.0.1:8080' } = process.env
+
+// https://vite.dev/config/
+export default defineConfig({
+  plugins: [tailwindcss(), svelte()],
+  resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
+  // strictPort: another port would be a different browser origin, which the API rejects.
+  // changeOrigin false keeps the browser's Host, so the API sees a phone on this PC's Wi-Fi IP as the page's own address.
+  server: { host: '127.0.0.1', strictPort: true, https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined, proxy: { '/api': { target: apiTarget, changeOrigin: false } } },
+})

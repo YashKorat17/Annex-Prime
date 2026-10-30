@@ -1,0 +1,29 @@
+name: annexprime
+services:
+  mongo:
+    image: mongo:8.0
+    command: [mongod, --replSet, rs0, --bind_ip_all]
+    ports: ["127.0.0.1:27018:27017"]
+    volumes: ["mongo_data:/data/db"]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}).ok }"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:8-alpine
+    command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --requirepass, "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"]
+    environment:
+      REDISCLI_AUTH: "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis_data:/data"]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+volumes:
+  mongo_data:
+  redis_data:

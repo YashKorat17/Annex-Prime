@@ -1,0 +1,88 @@
+# AnnexPrime on a real server (a Linux machine with Docker): the app, MongoDB (a replica set with a password),
+# Redis, Qdrant, and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
+# 1. Point DOMAIN's DNS at the server and open ports 80 and 443 (nothing else is published).
+# 2. Copy the project to the server, copy .env.example to .env and fill in the "Real server" settings and SMTP_*.
+# 3. docker compose -f compose.production.yaml up -d --build
+# Moving data from this PC: mongodump the annexprime database and mongorestore it into this MongoDB, or upload a
+# backup .zip in the app's Backups page and restore it.
+name: annexprime-production
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
+      MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
+      MONGODB_DATABASE: annexprime
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
+      SMTP_HOST: ${SMTP_HOST:?Production emails verification codes; set SMTP_* in .env}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      # Caddy's address on the network below, so sign-in rate limits see each browser's own address.
+      TRUSTED_PROXIES: 172.30.0.0/24
+    volumes: [app_data:/data]
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [internal]
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: annexprime
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
+      MONGO_KEY: ${MONGO_KEY:?Set MONGO_KEY in .env}
+    # A replica set with a password needs a shared key file; it is written from MONGO_KEY on each start.
+    entrypoint: [bash, -c, 'printf %s "$$MONGO_KEY" > /tmp/mongo.key && chmod 400 /tmp/mongo.key && chown 999:999 /tmp/mongo.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/mongo.key --bind_ip_all']
+    healthcheck:
+      test: [CMD-SHELL, "mongosh --quiet -u annexprime -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }\""]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    volumes: [mongo_data:/data/db]
+    networks: [internal]
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes", --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes: [redis_data:/data]
+    networks: [internal]
+  qdrant:
+    image: qdrant/qdrant:v1.19.1
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
+    volumes: [qdrant_data:/qdrant/storage]
+    networks: [internal]
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
+    depends_on: [app]
+    networks: [internal]
+networks:
+  internal:
+    ipam:
+      config: [{ subnet: 172.30.0.0/24 }]
+volumes:
+  app_data:
+  mongo_data:
+  redis_data:
+  qdrant_data:
+  caddy_data:
+  caddy_config:

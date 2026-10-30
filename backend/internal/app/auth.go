@@ -1,0 +1,470 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"golang.org/x/crypto/bcrypt"
+	"log"
+	"net/http"
+	"net/mail"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+const sessionTTL = 8 * time.Hour
+
+var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+func randomToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+func sessionKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return "annexprime:session:" + hex.EncodeToString(sum[:])
+}
+func validEmail(email string) bool {
+	a, err := mail.ParseAddress(email)
+	return err == nil && a.Address == email && len(email) <= 254
+}
+func validPassword(p string) bool { return len(p) >= 12 && len(p) <= 72 }
+func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		identity := c.ClientIP()
+		if s, ok := c.Get("session"); ok {
+			v := s.(Session)
+			identity = v.TenantID + ":" + v.UserID
+		}
+		key := fmt.Sprintf("annexprime:limit:%s:%s:%d", scope, identity, time.Now().Unix()/int64(duration.Seconds()))
+		n, err := a.redis.Eval(c.Request.Context(), `local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n`, []string{key}, int(duration.Seconds())).Int64()
+		if err != nil {
+			fail(c, 503, "Authentication service unavailable")
+			return
+		}
+		if n > int64(max) {
+			c.Header("Retry-After", fmt.Sprint(int(duration.Seconds())))
+			fail(c, 429, "Too many requests. Please try again later.")
+			return
+		}
+		c.Next()
+	}
+}
+func (a *App) authenticate(c *gin.Context) {
+	token, err := c.Cookie("annexprime_session")
+	if err != nil || len(token) != 64 {
+		fail(c, 401, "Please sign in")
+		return
+	}
+	data, err := a.redis.Get(c.Request.Context(), sessionKey(token)).Bytes()
+	var s Session
+	if err != nil || json.Unmarshal(data, &s) != nil {
+		fail(c, 401, "Session expired. Please sign in.")
+		return
+	}
+	var u User
+	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "tid": s.TenantID, "active": true}).Decode(&u); err != nil {
+		fail(c, 401, "Account unavailable")
+		return
+	}
+	if c.Request.Method != "GET" && subtle.ConstantTimeCompare([]byte(c.GetHeader("X-CSRF-Token")), []byte(s.CSRF)) != 1 {
+		fail(c, 403, "Invalid security token")
+		return
+	}
+	c.Set("session", s)
+	c.Set("user", u)
+	c.Next()
+}
+func (a *App) newSession(c *gin.Context, u User, company Company) {
+	token := randomToken()
+	s := Session{UserID: u.ID, TenantID: u.TenantID, CSRF: randomToken()}
+	data, _ := json.Marshal(s)
+	pipe := a.redis.TxPipeline()
+	pipe.Set(c.Request.Context(), sessionKey(token), data, sessionTTL)
+	pipe.SAdd(c.Request.Context(), userSessionsKey(u.ID), sessionKey(token))
+	pipe.Expire(c.Request.Context(), userSessionsKey(u.ID), sessionTTL)
+	if _, err := pipe.Exec(c.Request.Context()); err != nil {
+		fail(c, 503, "Cannot start a session; try signing in again")
+		return
+	}
+	c.Set("session", s)
+	c.Set("user", u)
+	if err := a.auditChange(c.Request.Context(), c, "signed in", "users", u.ID, u.Name+" signed in", nil, map[string]any{"userId": u.ID, "email": u.Email, "role": u.Role, "companyId": u.TenantID}); err != nil {
+		_ = a.redis.Del(c.Request.Context(), sessionKey(token)).Err()
+		dbError(c, err)
+		return
+	}
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie("annexprime_session", token, int(sessionTTL.Seconds()), "/api", "", a.cfg.SecureCookies, true)
+	c.JSON(200, gin.H{"message": "Welcome, " + u.Name, "user": u, "company": company, "csrfToken": s.CSRF})
+}
+func userSessionsKey(userID string) string { return "annexprime:user-sessions:" + userID }
+
+// endSessions signs a user out everywhere, after a password reset.
+func (a *App) endSessions(ctx context.Context, userID string) error {
+	keys, err := a.redis.SMembers(ctx, userSessionsKey(userID)).Result()
+	if err != nil {
+		return err
+	}
+	return a.redis.Del(ctx, append(keys, userSessionsKey(userID))...).Err()
+}
+func (a *App) register(c *gin.Context) {
+	var in struct {
+		Company      string `json:"company"`
+		Slug         string `json:"slug"`
+		BusinessType string `json:"businessType"`
+		Phone        string `json:"phone"`
+		Address      string `json:"address"`
+		City         string `json:"city"`
+		State        string `json:"state"`
+		Pincode      string `json:"pincode"`
+		GSTIN        string `json:"gstin"`
+		PAN          string `json:"pan"`
+		Name         string `json:"name"`
+		Email        string `json:"email"`
+		Password     string `json:"password"`
+		OTP          string `json:"otp"`
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid registration")
+		return
+	}
+	company, msg := cleanCompany(Company{Name: in.Company, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
+	company.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
+	in.Name = titleWords(in.Name)
+	switch {
+	case msg != "":
+		fail(c, 400, msg)
+	case len(company.Slug) < 3 || len(company.Slug) > 50 || !slugPattern.MatchString(company.Slug):
+		fail(c, 400, "Company ID must be 3–50 lowercase letters, numbers and single hyphens")
+	case len(in.Name) < 2 || len(in.Name) > 100:
+		fail(c, 400, "Your name must be 2–100 characters")
+	case !validPassword(in.Password):
+		fail(c, 400, "Password must be 12–72 characters")
+	default:
+		if err := a.checkOTP(c.Request.Context(), "register", company.Email, in.OTP); err != nil {
+			operationError(c, err)
+			return
+		}
+		a.createCompany(c, company, in.Name, in.Password)
+	}
+}
+
+var businessTypes = []string{"Retailer", "Wholesaler", "Manufacturer", "Refiner", "Trader", "Other"}
+
+// cleanCompany tidies and checks the business details; the message says what to fix.
+func cleanCompany(in Company) (Company, string) {
+	in.Name, in.City, in.State = titleWords(in.Name), titleWords(in.City), titleWords(in.State)
+	in.Email, in.Phone, in.Address, in.Pincode = strings.ToLower(strings.TrimSpace(in.Email)), strings.TrimSpace(in.Phone), strings.TrimSpace(in.Address), strings.TrimSpace(in.Pincode)
+	in.GSTIN, in.PAN = strings.ToUpper(strings.TrimSpace(in.GSTIN)), strings.ToUpper(strings.TrimSpace(in.PAN))
+	switch {
+	case len(in.Name) < 2 || len(in.Name) > 100:
+		return in, "Business name must be 2–100 characters"
+	case !slices.Contains(businessTypes, in.BusinessType):
+		return in, "Choose a business type"
+	case !validEmail(in.Email):
+		return in, "Enter a valid business email"
+	case !validPhone(in.Phone):
+		return in, "Enter a valid business phone number"
+	case len(in.Address) < 5 || len(in.Address) > 500:
+		return in, "Enter the business address (5–500 characters)"
+	case len(in.City) < 2 || len(in.City) > 80 || len(in.State) < 2 || len(in.State) > 80:
+		return in, "Enter the city and state"
+	case !pincodePattern.MatchString(in.Pincode):
+		return in, "Enter a 6-digit PIN code"
+	case !validGSTIN(in.GSTIN):
+		return in, "Enter a valid 15-character GSTIN, or leave it blank"
+	case !validPAN(in.PAN):
+		return in, "Enter a valid 10-character PAN, or leave it blank"
+	}
+	return in, ""
+}
+func (a *App) createCompany(c *gin.Context, company Company, name, password string) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	if err != nil {
+		fail(c, 500, "Unable to secure password")
+		return
+	}
+	company.ID, company.Currency, company.CreatedAt = uuid.NewString(), "INR", time.Now().UTC()
+	u := User{ID: uuid.NewString(), TenantID: company.ID, Name: name, Email: company.Email, PasswordHash: string(hash), Role: "owner", Active: true, CreatedAt: time.Now().UTC()}
+	c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID})
+	c.Set("user", u)
+	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if _, e := a.db.Collection("companies").InsertOne(ctx, company); e != nil {
+			return e
+		}
+		if _, e := a.db.Collection("users").InsertOne(ctx, u); e != nil {
+			return e
+		}
+		if e := a.auditChange(ctx, c, "created company", "companies", company.ID, company.Name, nil, company); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "created owner", "users", u.ID, u.Name, nil, u)
+	})
+	if mongo.IsDuplicateKeyError(err) {
+		fail(c, 409, "This company ID is taken; choose another")
+		return
+	}
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	a.newSession(c, u, company)
+}
+
+// findAccount finds an active user by email, within the company ID when one is given.
+// Without it the email must belong to exactly one company.
+func (a *App) findAccount(ctx context.Context, slug, email string) (User, Company, error) {
+	var u User
+	var company Company
+	email = strings.ToLower(strings.TrimSpace(email))
+	if slug = strings.ToLower(strings.TrimSpace(slug)); slug != "" {
+		if err := a.db.Collection("companies").FindOne(ctx, bson.M{"slug": slug}).Decode(&company); err != nil {
+			return u, company, err
+		}
+		err := a.db.Collection("users").FindOne(ctx, bson.M{"tid": company.ID, "email": email, "active": true}).Decode(&u)
+		return u, company, err
+	}
+	cur, err := a.db.Collection("users").Find(ctx, bson.M{"email": email, "active": true}, options.Find().SetLimit(2))
+	if err != nil {
+		return u, company, err
+	}
+	var users []User
+	if err = cur.All(ctx, &users); err != nil {
+		return u, company, err
+	}
+	if len(users) == 0 {
+		return u, company, mongo.ErrNoDocuments
+	}
+	if len(users) > 1 {
+		return u, company, businessError("This email is used in more than one company; enter your company ID")
+	}
+	u = users[0]
+	err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Decode(&company)
+	return u, company, err
+}
+func (a *App) login(c *gin.Context) {
+	var in struct {
+		Slug     string `json:"slug"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || !validEmail(strings.ToLower(strings.TrimSpace(in.Email))) {
+		fail(c, 400, "Enter your email and password")
+		return
+	}
+	u, company, err := a.findAccount(c.Request.Context(), in.Slug, in.Email)
+	var b businessError
+	if errors.As(err, &b) {
+		fail(c, 409, string(b))
+		return
+	}
+	if err != nil {
+		_ = bcrypt.CompareHashAndPassword([]byte("$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"), []byte(in.Password))
+		fail(c, 401, "Email, password or company ID is incorrect")
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
+		fail(c, 401, "Email, password or company ID is incorrect")
+		return
+	}
+	if old, e := c.Cookie("annexprime_session"); e == nil {
+		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
+	}
+	a.newSession(c, u, company)
+}
+
+// resetPassword sets a new password once the emailed code is confirmed, and ends every session of that account.
+func (a *App) resetPassword(c *gin.Context) {
+	var in struct {
+		Slug     string `json:"slug"`
+		Email    string `json:"email"`
+		OTP      string `json:"otp"`
+		Password string `json:"password"`
+	}
+	email := ""
+	if c.ShouldBindJSON(&in) == nil {
+		email = strings.ToLower(strings.TrimSpace(in.Email))
+	}
+	if !validEmail(email) || !validPassword(in.Password) {
+		fail(c, 400, "Enter your email, the code and a new 12–72 character password")
+		return
+	}
+	if err := a.checkOTP(c.Request.Context(), "reset", email, in.OTP); err != nil {
+		operationError(c, err)
+		return
+	}
+	u, company, err := a.findAccount(c.Request.Context(), in.Slug, email)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
+	if err != nil {
+		fail(c, 500, "Unable to secure password")
+		return
+	}
+	c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID})
+	c.Set("user", u)
+	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": u.TenantID}, bson.M{"$set": bson.M{"pwd_h": string(hash)}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "reset password", "users", u.ID, u.Name+" reset their password with an email code", map[string]any{"passwordChanged": false}, map[string]any{"passwordChanged": true})
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if err = a.endSessions(c.Request.Context(), u.ID); err != nil {
+		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
+	}
+	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
+}
+
+// updateCompany edits the business details; the company ID and metal balances stay as they are.
+func (a *App) updateCompany(c *gin.Context) {
+	if !requireWrite(c, "team") {
+		return
+	}
+	var in Company
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid business details")
+		return
+	}
+	in, msg := cleanCompany(in)
+	if msg != "" {
+		fail(c, 400, msg)
+		return
+	}
+	var after Company
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		var before Company
+		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+			return e
+		}
+		after = before
+		after.Name, after.BusinessType, after.Email, after.Phone, after.Address, after.City, after.State, after.Pincode, after.GSTIN, after.PAN = in.Name, in.BusinessType, in.Email, in.Phone, in.Address, in.City, in.State, in.Pincode, in.GSTIN, in.PAN
+		if _, e := a.db.Collection("companies").ReplaceOne(ctx, bson.M{"_id": tenant(c)}, after); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated company", "companies", after.ID, after.Name, before, after)
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Business details saved", after)
+}
+
+var (
+	pageSizes  = []string{"A4", "A5", "Letter", "Legal"}
+	copyNames  = []string{"Original", "Duplicate", "Triplicate"}
+	printParts = []string{"businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan", "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags", "balance", "notes", "comments", "signature"}
+)
+
+// updatePrint saves the company's print settings, shared by everyone who prints its documents.
+func (a *App) updatePrint(c *gin.Context) {
+	if !requireWrite(c, "team") {
+		return
+	}
+	var in PrintSettings
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid print settings")
+		return
+	}
+	in.SignLabel = strings.TrimSpace(in.SignLabel)
+	valid := slices.Contains(pageSizes, in.PageSize) && (in.PerPage == 1 || in.PerPage == 2) && len(in.Copies) >= 1 && len(in.SignLabel) <= 60
+	for _, list := range []struct{ got, allowed []string }{{in.Copies, copyNames}, {in.Show, printParts}} {
+		for i, x := range list.got {
+			valid = valid && slices.Contains(list.allowed, x) && !slices.Contains(list.got[:i], x)
+		}
+	}
+	if !valid {
+		fail(c, 400, "Choose a page size, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters")
+		return
+	}
+	var after Company
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if in.SignImage != "" {
+			if e := a.validImages(ctx, tenant(c), []string{in.SignImage}); e != nil {
+				return e
+			}
+		}
+		var before Company
+		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+			return e
+		}
+		after = before
+		after.Print = &in
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"print": in}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated print settings", "companies", after.ID, after.Name, before, after)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, "Print settings saved", after)
+}
+func (a *App) me(c *gin.Context) {
+	var company Company
+	if err := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": tenant(c)}).Decode(&company); err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF})
+}
+func (a *App) logout(c *gin.Context) {
+	token, _ := c.Cookie("annexprime_session")
+	if err := a.redis.Del(c.Request.Context(), sessionKey(token)).Err(); err != nil {
+		fail(c, 503, "Could not end session; please retry")
+		return
+	}
+	u := actor(c)
+	if err := a.auditChange(c.Request.Context(), c, "signed out", "users", u.ID, u.Name+" signed out", map[string]any{"signedIn": true}, map[string]any{"signedIn": false}); err != nil {
+		dbError(c, err)
+		return
+	}
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie("annexprime_session", "", -1, "/api", "", a.cfg.SecureCookies, true)
+	ok(c, 200, "Signed out", nil)
+}
+func canWrite(role, kind string) bool {
+	if role == "owner" || role == "admin" {
+		return true
+	}
+	if role == "manager" {
+		return kind != "team"
+	}
+	if role == "accountant" {
+		return kind == "invoices" || kind == "estimates" || kind == "payments" || kind == "expenses" || kind == "customers" || kind == "files"
+	}
+	if role == "staff" {
+		return kind == "customers" || kind == "orders" || kind == "estimates" || kind == "files"
+	}
+	return false
+}
+func requireWrite(c *gin.Context, kind string) bool {
+	if !canWrite(actor(c).Role, kind) {
+		fail(c, 403, "Your role does not allow this action")
+		return false
+	}
+	return true
+}

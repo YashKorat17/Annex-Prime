@@ -1,0 +1,46 @@
+package main
+
+import (
+	"annexprime/backend/internal/app"
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func main() {
+	cfg, err := app.LoadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	a, err := app.New(ctx, cfg)
+	cancel()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer a.Close()
+	srv := &http.Server{Addr: cfg.Addr, Handler: a.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	go func() {
+		serve, scheme := srv.ListenAndServe, "http"
+		if cfg.TLSCert != "" {
+			serve, scheme = func() error { return srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey) }, "https"
+		}
+		log.Printf("AnnexPrime API listening on %s://%s", scheme, cfg.Addr)
+		if cfg.StaticDir != "" {
+			log.Printf("Serving the app from %s", cfg.StaticDir)
+		}
+		if err := serve(); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+}

@@ -1,0 +1,163 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// Snapshots use the public JSON model, which deliberately excludes password
+// hashes and internal session credentials. The recursive denylist also protects
+// future map-based audit inputs from accidentally persisting credentials.
+func auditSnapshot(value any) (map[string]any, error) {
+	result := map[string]any{}
+	if value == nil {
+		return result, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	if result == nil {
+		result = map[string]any{}
+	}
+	sanitizeAuditMap(result)
+	return result, nil
+}
+func sanitizeAuditMap(value map[string]any) {
+	for key, item := range value {
+		normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+		if strings.Contains(normalized, "password") || strings.Contains(normalized, "secret") || strings.Contains(normalized, "token") || strings.Contains(normalized, "cookie") || normalized == "authorization" {
+			delete(value, key)
+			continue
+		}
+		switch v := item.(type) {
+		case map[string]any:
+			sanitizeAuditMap(v)
+		case []any:
+			for _, entry := range v {
+				if obj, ok := entry.(map[string]any); ok {
+					sanitizeAuditMap(obj)
+				}
+			}
+		}
+	}
+}
+func auditChanges(before, after map[string]any) []AuditChange {
+	keys := map[string]bool{}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	sorted := make([]string, 0, len(keys))
+	for k := range keys {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	changes := []AuditChange{}
+	for _, key := range sorted {
+		old, oldOK := before[key]
+		next, nextOK := after[key]
+		if oldOK != nextOK || !reflect.DeepEqual(old, next) {
+			changes = append(changes, AuditChange{Field: key, Before: old, After: next})
+		}
+	}
+	return changes
+}
+func boundAuditText(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	value = value[:limit]
+	for !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
+}
+func (a *App) auditChange(ctx context.Context, c *gin.Context, action, entity, id, detail string, before, after any) error {
+	old, err := auditSnapshot(before)
+	if err != nil {
+		return err
+	}
+	next, err := auditSnapshot(after)
+	if err != nil {
+		return err
+	}
+	u := actor(c)
+	event := Audit{ID: uuid.NewString(), TenantID: tenant(c), Actor: u.Name, ActorID: u.ID, ActorEmail: u.Email, ActorRole: u.Role, Action: action, Entity: entity, RecordID: id, Detail: detail, At: time.Now().UTC(), RequestID: c.Writer.Header().Get("X-Request-ID"), IP: c.ClientIP(), UserAgent: boundAuditText(c.Request.UserAgent(), 512), Method: c.Request.Method, Path: boundAuditText(c.Request.URL.Path, 1024), Before: old, After: next, Changes: auditChanges(old, next)}
+	_, err = a.db.Collection("audit").InsertOne(ctx, event)
+	return err
+}
+func (a *App) listAudit(c *gin.Context) {
+	if !requireWrite(c, "team") {
+		return
+	}
+	page, err := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
+	if err != nil || page < 1 || page > 1000000 {
+		fail(c, 400, "Invalid audit page")
+		return
+	}
+	limit, err := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
+	if err != nil || limit < 1 || limit > 200 {
+		fail(c, 400, "Audit limit must be 1–200")
+		return
+	}
+	filter := bson.M{"tid": tenant(c)}
+	for key, field := range map[string]string{"actorId": "act_id", "entity": "entity", "recordId": "rec_id", "action": "action"} {
+		if value := c.Query(key); value != "" {
+			if len(value) > 100 {
+				fail(c, 400, "Audit filter is too long")
+				return
+			}
+			filter[field] = value
+		}
+	}
+	bounds := bson.M{}
+	for key, op := range map[string]string{"from": "$gte", "to": "$lt"} {
+		if value := c.Query(key); value != "" {
+			date, e := time.ParseInLocation("2006-01-02", value, time.FixedZone("IST", 19800))
+			if e != nil {
+				fail(c, 400, "Audit dates must use YYYY-MM-DD")
+				return
+			}
+			if key == "to" {
+				date = date.AddDate(0, 0, 1)
+			}
+			bounds[op] = date
+		}
+	}
+	if len(bounds) > 0 {
+		filter["at"] = bounds
+	}
+	cur, err := a.db.Collection("audit").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetSkip((page-1)*limit).SetLimit(limit))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	rows := []Audit{}
+	if err = cur.All(c.Request.Context(), &rows); err != nil {
+		dbError(c, err)
+		return
+	}
+	total, err := a.db.Collection("audit").CountDocuments(c.Request.Context(), filter)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"data": rows, "total": total, "page": page, "limit": limit})
+}

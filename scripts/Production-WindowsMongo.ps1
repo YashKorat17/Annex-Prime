@@ -1,0 +1,12 @@
+# Runs AnnexPrime in production on this PC with MongoDB as the Windows service (127.0.0.1:27017, not a container);
+# Redis and Qdrant are the existing containers in WSL. The API serves the built app over HTTPS on PROD_PORT
+# (443 by default) to this PC and to phones and PCs on the Wi-Fi. Settings come from the project's .env.
+#   .\scripts\Production-WindowsMongo.ps1           build, then run
+#   .\scripts\Production-WindowsMongo.ps1 -NoBuild  run the last build
+[CmdletBinding()]
+param([switch]$NoBuild)
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\Common.ps1"
+$Distribution = (Read-EnvFile (Join-Path $root '.env')).WSL_DISTRO
+if (-not $Distribution) { $Distribution = 'Ubuntu' }
+Start-Production -Mongo 'Windows' -NoBuild:$NoBuild

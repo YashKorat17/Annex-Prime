@@ -1,0 +1,36 @@
+<script lang="ts">
+ import QRCode from 'qrcode';
+ import { Smartphone, Camera } from '@lucide/svelte';
+ import { Button } from '$lib/components/ui/button';
+ import QrScanner from './QrScanner.svelte';
+ import RackItems from './RackItems.svelte';
+ import { uid, type ERPRecord } from '$lib/types';
+ import { pairCode, findCode, listenScans, type Scan, type PairTarget } from '$lib/scan';
+ // Scanning for a bill or a rack: with this device's camera, or a paired phone (its Scanner page) that sends what it scans.
+ // A bill also takes racks: pick a line of the scanned rack, or store the next lines on it.
+ let { target, label, records, metal, onscan, pairing = $bindable(false) }: { target: PairTarget; label: string; records: ERPRecord[]; metal?: string; onscan: (s: Scan) => void; pairing?: boolean } = $props();
+ const channel = uid();
+ let connected = $state(false); let qr = $state(''); let camera = $state(false); let rack = $state<ERPRecord>(); let error = $state('');
+ $effect(() => { if (pairing) return listenScans(channel, onscan, c => connected = c); connected = false; });
+ $effect(() => { if (pairing) void QRCode.toDataURL(pairCode(channel, target, label), { width: 220, margin: 1 }).then(url => qr = url); });
+ function scanned(code: string) {
+  error = ''; const r = findCode(code, records);
+  if (!r) { error = `No product or rack has the code “${code}”.`; return; }
+  if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: 0 }); }
+  else if (target === 'doc') rack = r;
+  else error = `${r.name} is a rack; scan a product.`;
+ }
+</script>
+<div class="grid gap-3">
+ <div class="flex flex-wrap gap-2">
+  <Button type="button" variant="outline" size="sm" onclick={() => pairing = !pairing} title="F8"><Smartphone data-icon="inline-start"/>{pairing ? 'Stop phone scanning' : 'Scan with phone'}</Button>
+  <Button type="button" variant="outline" size="sm" onclick={() => camera = !camera}><Camera data-icon="inline-start"/>{camera ? 'Stop camera' : 'Scan with camera'}</Button>
+ </div>
+ {#if pairing}<div class="flex flex-wrap items-center gap-3 rounded-md border p-3">
+  {#if qr}<img src={qr} alt="Pairing QR code" class="size-36"/>{/if}
+  <div class="grid max-w-xs gap-1"><strong>{connected ? 'Ready: scan on the phone' : 'Connecting…'}</strong><span class="label">On the phone open <b>Scanner</b> in the sidebar and scan this code first. Then every product{target === 'doc' ? ' or rack' : ''} it scans appears here.</span></div>
+ </div>{/if}
+ {#if camera}<div class="max-w-sm"><QrScanner continuous onscan={scanned}/></div>{/if}
+ {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
+ {#if rack}<RackItems {rack} {records} {metal} close={() => rack = undefined} onpick={(productId, touchBps) => onscan({ productId, rackId: rack!.id, touchBps })} onrack={() => { onscan({ productId: '', rackId: rack!.id, touchBps: 0 }); rack = undefined; }}/>{/if}
+</div>

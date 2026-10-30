@@ -1,0 +1,285 @@
+package app
+
+import (
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// Stored field names are short (cus_id, inv_id, s_rate); JSON names stay descriptive for the browser.
+// migrate carries documents written with earlier schemas across.
+// Company holds the business details given at registration and the metal stock balances,
+// which move only with metal stock entries (manual ones and fine payments).
+type Company struct {
+	ID           string    `bson:"_id" json:"id"`
+	Name         string    `bson:"name" json:"name"`
+	Slug         string    `bson:"slug" json:"slug"`
+	Currency     string    `bson:"cur" json:"currency"`
+	BusinessType string    `bson:"b_type" json:"businessType"`
+	Email        string    `bson:"email" json:"email"`
+	Phone        string    `bson:"phone" json:"phone"`
+	Address      string    `bson:"addr" json:"address"`
+	City         string    `bson:"city" json:"city"`
+	State        string    `bson:"state" json:"state"`
+	Pincode      string    `bson:"pin" json:"pincode"`
+	GSTIN        string    `bson:"gstin" json:"gstin"`
+	PAN          string    `bson:"pan" json:"pan"`
+	GoldMg       int64     `bson:"fg" json:"goldMg"`
+	SilverMg     int64     `bson:"fs" json:"silverMg"`
+	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
+	// Print is how documents print; nil until first saved, when the app uses its defaults.
+	Print *PrintSettings `bson:"print,omitempty" json:"print,omitempty"`
+}
+
+// PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
+// Triplicate), which business, party and document details show, and the authorised signature.
+type PrintSettings struct {
+	PageSize  string   `bson:"size" json:"pageSize"`
+	PerPage   int      `bson:"per_pg" json:"perPage"`
+	Copies    []string `bson:"copies" json:"copies"`
+	Show      []string `bson:"show" json:"show"`
+	SignImage string   `bson:"sign_img" json:"signImage"` // an uploaded image's ID, or none for a blank line
+	SignLabel string   `bson:"sign_l" json:"signLabel"`
+}
+type User struct {
+	ID           string    `bson:"_id" json:"id"`
+	TenantID     string    `bson:"tid" json:"-"`
+	Name         string    `bson:"name" json:"name"`
+	Email        string    `bson:"email" json:"email"`
+	PasswordHash string    `bson:"pwd_h" json:"-"`
+	Role         string    `bson:"role" json:"role"`
+	Active       bool      `bson:"active" json:"active"`
+	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
+}
+type Session struct {
+	UserID   string `json:"userId"`
+	TenantID string `json:"tenantId"`
+	CSRF     string `json:"csrf"`
+}
+
+// Metal is "Gold" or "Silver" in the API and is stored short, as c: "G" or "S".
+// Products, invoices, estimates, orders, payments and metal stock belong to one metal (the commodity
+// chosen in the app's header); customers, racks and expenses to none.
+type Metal string
+
+func (m Metal) MarshalBSONValue() (byte, []byte, error) {
+	t, b, err := bson.MarshalValue(map[Metal]string{"Gold": "G", "Silver": "S"}[m])
+	return byte(t), b, err
+}
+func (m *Metal) UnmarshalBSONValue(t byte, b []byte) error {
+	var s string
+	if bson.Type(t) != bson.TypeNull {
+		if err := bson.UnmarshalValue(bson.Type(t), b, &s); err != nil {
+			return err
+		}
+	}
+	*m = map[string]Metal{"G": "Gold", "S": "Silver"}[s]
+	return nil
+}
+
+// Bag is a number of bags of one bag (packing) weight on a line.
+type Bag struct {
+	Count       int64 `bson:"cnt" json:"count"`
+	BagWeightMg int64 `bson:"bag_wt" json:"bagWeightMg"`
+}
+
+// Line is a weight-based line. Bag count and bag weight are the totals of its bags.
+// net = weight − bag weight; fine = net × (touch + wastage);
+// amount = net × labour rate per kg, or pieces × rate per piece when RateType is "piece".
+type Line struct {
+	ProductID   string `bson:"pro_id" json:"productId"`
+	Description string `bson:"desc" json:"description"`
+	HSN         string `bson:"hsn" json:"hsn"`
+	Metal       Metal  `bson:"c" json:"metal"`
+	TouchBps    int64  `bson:"touch" json:"touchBps"`
+	WeightMg    int64  `bson:"wt" json:"weightMg"`
+	Bags        []Bag  `bson:"bags" json:"bags"`
+	BagCount    int64  `bson:"bag_c" json:"bagCount"`
+	BagWeightMg int64  `bson:"bag_wt" json:"bagWeightMg"`
+	NetWeightMg int64  `bson:"net" json:"netWeightMg"`
+	WastageBps  int64  `bson:"wst" json:"wastageBps"`
+	FineMg      int64  `bson:"fine" json:"fineMg"`
+	RateType    string `bson:"rate_t" json:"rateType"`
+	Pieces      int64  `bson:"pcs" json:"pieces"`
+	RatePaise   int64  `bson:"rate" json:"ratePaise"`
+	TaxBps      int64  `bson:"tax" json:"taxBps"`
+	AmountPaise int64  `bson:"amt" json:"amountPaise"`
+	TaxPaise    int64  `bson:"tax_amt" json:"taxPaise"`
+	// Optional rack: issuing takes the net weight off it (stock out) or stores it there (stock in).
+	RackID   string `bson:"rac_id" json:"rackId"`
+	RackName string `bson:"rac_n" json:"rackName"`
+}
+
+// PartyBalance is the party's closing amount and fine (in the document's metal) just before and
+// after an invoice was issued or a payment posted.
+type PartyBalance struct {
+	BeforePaise  int64 `bson:"b_amt" json:"beforePaise"`
+	BeforeFineMg int64 `bson:"b_fine" json:"beforeFineMg"`
+	AfterPaise   int64 `bson:"a_amt" json:"afterPaise"`
+	AfterFineMg  int64 `bson:"a_fine" json:"afterFineMg"`
+}
+type Comment struct {
+	ID   string    `bson:"id" json:"id"`
+	Text string    `bson:"text" json:"text"`
+	By   string    `bson:"by" json:"by"`
+	At   time.Time `bson:"at" json:"at"`
+}
+
+// Stock is the weight a product holds at one touch (purity), in hundredths of a percent.
+type Stock struct {
+	TouchBps int64 `bson:"touch" json:"touchBps"`
+	WeightMg int64 `bson:"wt" json:"weightMg"`
+}
+
+// StockGroup is a product's own touch range with a minimum weight; every stock line in the range counts.
+type StockGroup struct {
+	ID          string `bson:"id" json:"id"`
+	Name        string `bson:"name" json:"name"`
+	MinTouchBps int64  `bson:"min_t" json:"minTouchBps"`
+	MaxTouchBps int64  `bson:"max_t" json:"maxTouchBps"`
+	MinStockMg  int64  `bson:"min_wt" json:"minStockMg"`
+}
+
+// RackItem is product weight at one touch kept on a rack.
+type RackItem struct {
+	ProductID   string `bson:"pro_id" json:"productId"`
+	ProductName string `bson:"pro_n" json:"productName"`
+	TouchBps    int64  `bson:"touch" json:"touchBps"`
+	WeightMg    int64  `bson:"wt" json:"weightMg"`
+}
+type Record struct {
+	ID                  string   `bson:"_id" json:"id"`
+	TenantID            string   `bson:"tid" json:"-"`
+	Kind                string   `bson:"kind" json:"kind"`
+	Code                string   `bson:"code" json:"code"`
+	Name                string   `bson:"name" json:"name"`
+	BusinessName        string   `bson:"bus_n" json:"businessName"`
+	Email               string   `bson:"email" json:"email"`
+	Phones              []string `bson:"phones" json:"phones"`
+	Address             string   `bson:"addr" json:"address"`
+	GSTIN               string   `bson:"gstin" json:"gstin"`
+	OpeningFineGoldMg   int64    `bson:"op_fg" json:"openingFineGoldMg"`
+	OpeningFineSilverMg int64    `bson:"op_fs" json:"openingFineSilverMg"`
+	OpeningPaise        int64    `bson:"op_amt" json:"openingPaise"`
+	CreditLimitPaise    int64    `bson:"cr_lim" json:"creditLimitPaise"`
+	DebitLimitPaise     int64    `bson:"dr_lim" json:"debitLimitPaise"`
+	// Closing balances start at the opening ones and move as invoices issue and payments post.
+	ClosingPaise        int64        `bson:"cl_amt" json:"closingPaise"`
+	ClosingFineGoldMg   int64        `bson:"cl_fg" json:"closingFineGoldMg"`
+	ClosingFineSilverMg int64        `bson:"cl_fs" json:"closingFineSilverMg"`
+	Category            string       `bson:"cat" json:"category"`
+	Metal               Metal        `bson:"c" json:"metal"`
+	Purity              string       `bson:"purity" json:"purity"`
+	HSN                 string       `bson:"hsn" json:"hsn"`
+	QRCode              string       `bson:"qr" json:"qrCode"`
+	Images              []string     `bson:"imgs" json:"images"`
+	SaleRatePaise       int64        `bson:"s_rate" json:"saleRatePaise"`
+	PurchaseRatePaise   int64        `bson:"p_rate" json:"purchaseRatePaise"`
+	SaleWastageBps      int64        `bson:"s_wst" json:"saleWastageBps"`
+	PurchaseWastageBps  int64        `bson:"p_wst" json:"purchaseWastageBps"`
+	MinStockMg          int64        `bson:"min_wt" json:"minStockMg"`
+	Stocks              []Stock      `bson:"stk" json:"stocks"`
+	StockGroups         []StockGroup `bson:"st_grp" json:"stockGroups"`
+	RackItems           []RackItem   `bson:"r_items" json:"rackItems"`
+	MinTouchBps         int64        `bson:"min_t" json:"minTouchBps"`
+	MaxTouchBps         int64        `bson:"max_t" json:"maxTouchBps"`
+	WeightMg            int64        `bson:"wt" json:"weightMg"`
+	RatePaise           int64        `bson:"rate" json:"ratePaise"`
+	AmountPaise         int64        `bson:"amt" json:"amountPaise"`
+	PaidPaise           int64        `bson:"paid" json:"paidPaise"`
+	TaxBps              int64        `bson:"tax" json:"taxBps"`
+	NoTax               bool         `bson:"no_tax" json:"noTax"` // invoices: a without-tax bill charges no tax on any line
+	CustomerID          string       `bson:"cus_id" json:"customerId"`
+	CustomerName        string       `bson:"cus_n" json:"customerName"`
+	InvoiceID           string       `bson:"inv_id" json:"invoiceId"`
+	PaymentID           string       `bson:"pay_id" json:"paymentId"` // metal stock: the fine payment that made the entry
+	Type                string       `bson:"type" json:"type"`        // invoices: sales, purchase, sales_return, purchase_return
+	Direction           string       `bson:"dir" json:"direction"`    // payments: received or paid; metal stock: in or out
+	// A payment holds any of cash (amount and method), fine metal (fine) and a rate cut
+	// (cut fine × rate per gram = cut amount), all posted together.
+	FineMg      int64         `bson:"fine" json:"fineMg"`
+	CutFineMg   int64         `bson:"cut_fine" json:"cutFineMg"`
+	CutPaise    int64         `bson:"cut_amt" json:"cutPaise"`
+	Comments    []Comment     `bson:"cmts" json:"comments"`
+	ConvertedID string        `bson:"conv_id" json:"convertedId"`
+	Method      string        `bson:"method" json:"method"`
+	Status      string        `bson:"status" json:"status"`
+	Date        string        `bson:"date" json:"date"`
+	DueDate     string        `bson:"due" json:"dueDate"`
+	Notes       string        `bson:"notes" json:"notes"`
+	Lines       []Line        `bson:"lines" json:"lines"`
+	Balance     *PartyBalance `bson:"bal,omitempty" json:"balance,omitempty"` // issued invoices and payments
+	CreatedAt   time.Time     `bson:"c_at" json:"createdAt"`
+	UpdatedAt   time.Time     `bson:"u_at" json:"updatedAt"`
+	IsDelete    bool          `bson:"is_delete" json:"is_delete"`
+	DeletedAt   *time.Time    `bson:"d_at,omitempty" json:"deletedAt,omitempty"`
+	DeletedBy   string        `bson:"d_by,omitempty" json:"deletedBy,omitempty"`
+}
+
+// Image is a product photo or a signature; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).
+type Image struct {
+	ID        string    `bson:"_id" json:"id"`
+	TenantID  string    `bson:"tid" json:"-"`
+	Use       string    `bson:"use" json:"use"` // products or signatures, the folder it is stored in
+	Name      string    `bson:"name" json:"name"`
+	Type      string    `bson:"type" json:"type"`
+	Size      int64     `bson:"size" json:"size"`
+	Path      string    `bson:"path" json:"-"`
+	CreatedAt time.Time `bson:"c_at" json:"createdAt"`
+	CreatedBy string    `bson:"c_by" json:"-"`
+}
+type AuditChange struct {
+	Field  string `bson:"field" json:"field"`
+	Before any    `bson:"before" json:"before"`
+	After  any    `bson:"after" json:"after"`
+}
+type Audit struct {
+	ID         string         `bson:"_id" json:"id"`
+	TenantID   string         `bson:"tid" json:"companyId"`
+	Actor      string         `bson:"actor" json:"actor"`
+	ActorID    string         `bson:"act_id" json:"actorId"`
+	ActorEmail string         `bson:"act_em" json:"actorEmail"`
+	ActorRole  string         `bson:"act_role" json:"actorRole"`
+	Action     string         `bson:"action" json:"action"`
+	Entity     string         `bson:"entity" json:"entity"`
+	RecordID   string         `bson:"rec_id" json:"recordId"`
+	Detail     string         `bson:"detail" json:"detail"`
+	At         time.Time      `bson:"at" json:"at"`
+	RequestID  string         `bson:"req_id" json:"requestId"`
+	IP         string         `bson:"ip" json:"ip"`
+	UserAgent  string         `bson:"ua" json:"userAgent"`
+	Method     string         `bson:"method" json:"method"`
+	Path       string         `bson:"path" json:"path"`
+	Before     map[string]any `bson:"before" json:"before"`
+	After      map[string]any `bson:"after" json:"after"`
+	Changes    []AuditChange  `bson:"changes" json:"changes"`
+}
+
+// File is an uploaded document; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).
+type File struct {
+	ID        string     `bson:"_id" json:"id"`
+	TenantID  string     `bson:"tid" json:"-"`
+	Name      string     `bson:"name" json:"name"`
+	Type      string     `bson:"type" json:"type"`
+	Size      int64      `bson:"size" json:"size"`
+	Path      string     `bson:"path" json:"-"`
+	CreatedAt time.Time  `bson:"c_at" json:"createdAt"`
+	CreatedBy string     `bson:"c_by" json:"createdBy"`
+	ByName    string     `bson:"by_n" json:"createdByName"`
+	IsDelete  bool       `bson:"is_delete" json:"is_delete"`
+	DeletedAt *time.Time `bson:"d_at,omitempty" json:"deletedAt,omitempty"`
+}
+
+// Backup is a zip of one company's data and files under BACKUP_DIR/<company>/<id>.zip.
+type Backup struct {
+	ID        string    `bson:"_id" json:"id"`
+	TenantID  string    `bson:"tid" json:"-"`
+	Status    string    `bson:"status" json:"status"` // running, ready or failed
+	Auto      bool      `bson:"auto" json:"auto"`
+	Size      int64     `bson:"size" json:"size"`
+	Counts    bson.M    `bson:"counts" json:"counts"`
+	Error     string    `bson:"err,omitempty" json:"error,omitempty"`
+	CreatedAt time.Time `bson:"c_at" json:"createdAt"`
+	CreatedBy string    `bson:"c_by" json:"createdBy"`
+	ByName    string    `bson:"by_n" json:"createdByName"`
+}

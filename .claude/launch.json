@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "preview-api",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\Yash\\AppData\\Local\\Temp\\claude\\F--Annex-Prime\\d4a99a55-c180-4dc7-b073-20461b8057d2\\scratchpad\\preview-api.ps1"],
+      "port": 8081
+    },
+    {
+      "name": "preview-web",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-Command", "$env:ANNEX_API='http://127.0.0.1:8081'; Set-Location 'F:\\Annex Prime\\frontend'; npx.cmd vite --port 5174"],
+      "port": 5174
+    }
+  ]
+}

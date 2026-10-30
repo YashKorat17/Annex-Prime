@@ -1,0 +1,214 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+const maxFileBytes = 25 << 20
+
+// fileTypes are the documents people may upload, by extension. Anything that a browser
+// could run as a page (HTML, SVG, scripts) is refused.
+var fileTypes = map[string]string{
+	".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
+	".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8", ".doc": "application/msword", ".xls": "application/vnd.ms-excel",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".zip": "application/zip",
+}
+
+// Every upload is stored under UPLOAD_DIR as <company>/<use>/<year>/<month>/<id><ext>, where use is
+// products or signatures for images and files for documents. Records keep that relative path.
+func uploadRel(tid, use, id, ext string, at time.Time) string {
+	return path.Join(tid, use, at.UTC().Format("2006"), at.UTC().Format("01"), id+ext)
+}
+func (a *App) uploadPath(rel string) string {
+	return filepath.Join(a.cfg.UploadDir, filepath.FromSlash(rel))
+}
+
+// validUpload: a stored path stays inside its company's folder. Paths in an uploaded backup are untrusted.
+func validUpload(tid, rel string) bool {
+	return tid != "" && strings.HasPrefix(rel, tid+"/") && path.Clean(rel) == rel && filepath.IsLocal(filepath.FromSlash(rel))
+}
+
+// openUpload opens a stored upload; a record without a path (bytes lost before a move) has none.
+func (a *App) openUpload(rel string) (*os.File, error) {
+	if rel == "" {
+		return nil, os.ErrNotExist
+	}
+	return os.Open(a.uploadPath(rel))
+}
+
+// cleanFileName keeps the visible name of an upload without folders or control characters.
+func cleanFileName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return -1
+		}
+		return r
+	}, filepath.Base(strings.ReplaceAll(name, `\`, "/")))
+	if len(name) > 200 {
+		ext := filepath.Ext(name)
+		name = name[:200-len(ext)] + ext
+	}
+	return strings.TrimSpace(name)
+}
+
+func (a *App) listFiles(c *gin.Context) {
+	cur, err := a.db.Collection("files").Find(c.Request.Context(), bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(1000))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	rows := []File{}
+	if err = cur.All(c.Request.Context(), &rows); err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d files", len(rows)), "data": rows})
+}
+
+func (a *App) uploadFile(c *gin.Context) {
+	if !requireWrite(c, "files") {
+		return
+	}
+	header, err := c.FormFile("file")
+	if err != nil {
+		fail(c, 400, "Choose a file of up to 25 MB")
+		return
+	}
+	name := cleanFileName(header.Filename)
+	kind, allowed := fileTypes[strings.ToLower(filepath.Ext(name))]
+	if !allowed || name == "" {
+		fail(c, 400, "Upload a PDF, image, Word, Excel, CSV, text or ZIP file")
+		return
+	}
+	if header.Size < 1 || header.Size > maxFileBytes {
+		fail(c, 400, "Files must be between 1 byte and 25 MB")
+		return
+	}
+	src, err := header.Open()
+	if err != nil {
+		fail(c, 400, "The file could not be read")
+		return
+	}
+	defer src.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(src, head)
+	sniffed := http.DetectContentType(head[:n])
+	// Images and PDFs open in the browser, so their bytes must really be what the name says.
+	if (strings.HasPrefix(kind, "image/") || kind == "application/pdf") && !strings.HasPrefix(sniffed, strings.Split(kind, ";")[0]) {
+		fail(c, 400, "The file's contents do not match its .pdf or image extension")
+		return
+	}
+	if _, err = src.Seek(0, io.SeekStart); err != nil {
+		fail(c, 400, "The file could not be read")
+		return
+	}
+	f := File{ID: uuid.NewString(), TenantID: tenant(c), Name: name, Type: kind, Size: header.Size, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name}
+	f.Path = uploadRel(f.TenantID, "files", f.ID, strings.ToLower(filepath.Ext(name)), f.CreatedAt)
+	stored := a.uploadPath(f.Path)
+	if err = writeFile(stored, src); err != nil {
+		log.Printf("request %s storing file failed: %v", c.Writer.Header().Get("X-Request-ID"), err)
+		fail(c, 500, "The file could not be stored")
+		return
+	}
+	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if _, e := a.db.Collection("files").InsertOne(ctx, f); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "uploaded file", "files", f.ID, fmt.Sprintf("%s · %d KB", f.Name, f.Size/1024), nil, f)
+	})
+	if err != nil {
+		_ = os.Remove(stored)
+		dbError(c, err)
+		return
+	}
+	ok(c, 201, f.Name+" uploaded", f)
+}
+
+// writeFile copies into a temporary file beside path and renames it, so no half-written file is ever served.
+func writeFile(path string, src io.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".upload-*")
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(tmp, src)
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
+}
+
+func (a *App) getFile(c *gin.Context) {
+	var f File
+	if err := a.db.Collection("files").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c), "is_delete": bson.M{"$ne": true}}).Decode(&f); err != nil {
+		dbError(c, err)
+		return
+	}
+	file, err := a.openUpload(f.Path)
+	if err != nil {
+		fail(c, 404, "The file is missing from storage; restore it from a backup")
+		return
+	}
+	defer file.Close()
+	disposition := "attachment"
+	if c.Query("download") == "" && (strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf") {
+		disposition = "inline"
+		if f.Type == "application/pdf" {
+			// The browser's PDF viewer needs to run inside the page; nothing else may.
+			c.Header("Content-Security-Policy", "frame-ancestors 'none'")
+		}
+	}
+	c.Header("Content-Type", f.Type)
+	c.Header("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
+	c.Header("Cache-Control", "private, max-age=3600")
+	http.ServeContent(c.Writer, c.Request, "", f.CreatedAt, file)
+}
+
+// deleteFile is a soft delete like every other record: the bytes stay on disk and in backups.
+func (a *App) deleteFile(c *gin.Context) {
+	if !requireWrite(c, "files") {
+		return
+	}
+	var f File
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if e := a.db.Collection("files").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c), "is_delete": bson.M{"$ne": true}}).Decode(&f); e != nil {
+			return e
+		}
+		before := f
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f.IsDelete, f.DeletedAt = true, &now
+		if _, e := a.db.Collection("files").UpdateOne(ctx, bson.M{"_id": f.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "deleted file", "files", f.ID, f.Name+" · soft deleted", before, f)
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, f.Name+" deleted", nil)
+}

@@ -1,0 +1,120 @@
+package app
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+)
+
+type Config struct {
+	Addr, MongoURI, Database, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
+	// UploadDir holds every upload (images and files); FilesDir is where older versions kept files.
+	UploadDir, FilesDir, BackupDir, QdrantCollection string
+	// Production: the built frontend to serve, and the HTTPS certificate when the API terminates TLS itself.
+	StaticDir, TLSCert, TLSKey string
+	Origins, TrustedProxies    []string
+	SecureCookies, Production  bool
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+func LoadConfig() (Config, error) {
+	// The project's one .env (next to compose.yaml) holds every variable; backend/.env, from before,
+	// only fills in what it lacks. Values set by the host or deployment always win.
+	for _, file := range []string{"../.env", ".env"} {
+		if err := loadEnvFile(file); err != nil {
+			return Config{}, err
+		}
+	}
+	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
+		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: os.Getenv("SMTP_PASSWORD"), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
+		UploadDir: env("UPLOAD_DIR", "../uploads"), FilesDir: env("FILES_DIR", "data/files"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ","))}
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return c, fmt.Errorf("set both TLS_CERT and TLS_KEY, or neither")
+	}
+	production := os.Getenv("APP_ENV") == "production"
+	c.Production = production
+	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.
+	for _, origin := range strings.Split(env("APP_ORIGIN", "http://localhost:5173"), ",") {
+		origin = strings.TrimSpace(origin)
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" {
+			return c, fmt.Errorf("APP_ORIGIN must be a comma-separated list of origins without paths")
+		}
+		if production && u.Scheme != "https" {
+			return c, fmt.Errorf("production requires HTTPS origins")
+		}
+		c.Origins = append(c.Origins, origin)
+		if u.Hostname() == "localhost" {
+			c.Origins = append(c.Origins, strings.Replace(origin, "//localhost", "//127.0.0.1", 1))
+		}
+	}
+	// MongoDB reachable only on this machine (a Windows service other apps share) may run without a password.
+	if production && (!c.SecureCookies || (!strings.Contains(c.MongoURI, "@") && !loopbackURI(c.MongoURI)) || c.RedisPassword == "") {
+		return c, fmt.Errorf("production requires HTTPS, secure cookies, authenticated MongoDB (or one on 127.0.0.1) and a Redis password")
+	}
+	// Without SMTP, development prints sign-up and reset codes in the API terminal; production must email them.
+	if production && (c.SMTPHost == "" || c.SMTPFrom == "") {
+		return c, fmt.Errorf("production requires SMTP_HOST and SMTP_FROM to email verification codes")
+	}
+	return c, nil
+}
+
+// loopbackURI reports whether every host of a MongoDB URI is this machine.
+func loopbackURI(uri string) bool {
+	u, err := url.Parse(uri)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	for _, h := range strings.Split(u.Host, ",") {
+		if host, _, e := net.SplitHostPort(h); e == nil {
+			h = host
+		}
+		if ip := net.ParseIP(strings.Trim(h, "[]")); h != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return false
+		}
+	}
+	return true
+}
+
+// Local configuration never overrides values supplied by the deployment environment.
+func loadEnvFile(path string) error {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read environment file: %w", err)
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for line := 1; scanner.Scan(); line++ {
+		value := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
+		if value == "" || strings.HasPrefix(value, "#") {
+			continue
+		}
+		key, val, ok := strings.Cut(value, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || strings.ContainsAny(key, " \t\r\n") {
+			return fmt.Errorf("invalid environment entry on line %d", line)
+		}
+		val = strings.TrimSpace(val)
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		if _, present := os.LookupEnv(key); !present {
+			if err := os.Setenv(key, val); err != nil {
+				return fmt.Errorf("invalid environment key on line %d", line)
+			}
+		}
+	}
+	return scanner.Err()
+}

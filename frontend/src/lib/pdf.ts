@@ -1,0 +1,377 @@
+import { jsPDF } from 'jspdf';
+import { autoTable, type UserOptions } from 'jspdf-autotable';
+import QRCode from 'qrcode';
+import { fineTotals, printOf, type Company, type ERPRecord, type Metal, type PrintSettings } from './types.ts';
+import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
+
+export interface PDFFonts { regular: string; semibold: string }
+let fontPromise: Promise<PDFFonts> | undefined;
+// Portrait sheets in millimetres.
+const sheets: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
+
+const safeText = (value: unknown) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[‑‒–—]/g, '-');
+const amount = (paise: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
+const date = (value: string) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(`${value.slice(0, 10)}T12:00:00Z`)) : '-';
+const weight = (mg: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(mg / 1000);
+const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.abs(mg))}` : '-';
+const pct = (bps: number) => `${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(bps / 100)}%`;
+const fileName = (name: string) => `AnnexPrime-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
+const businessToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+// Dr: the party owes us; Cr: we owe them.
+const owedText = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} Dr` : v < 0 ? `${format(-v)} Cr` : 'Nil';
+
+async function loadFonts(): Promise<PDFFonts> {
+  if (!fontPromise) fontPromise = Promise.all(['Inter-Regular.ttf', 'Inter-SemiBold.ttf'].map(async file => {
+    const response = await fetch(`/fonts/${file}`);
+    if (!response.ok) throw new Error('PDF font could not be loaded. Refresh the page and try again.');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(binary);
+  })).then(([regular, semibold]) => ({ regular, semibold })).catch(error => { fontPromise = undefined; throw error; });
+  return fontPromise;
+}
+
+async function withFonts(doc: jsPDF, fonts?: PDFFonts) {
+  const face = fonts || await loadFonts();
+  doc.addFileToVFS('Inter-Regular.ttf', face.regular);
+  doc.addFont('Inter-Regular.ttf', 'Inter', 'normal');
+  doc.addFileToVFS('Inter-SemiBold.ttf', face.semibold);
+  doc.addFont('Inter-SemiBold.ttf', 'Inter', 'bold');
+  doc.setFont('Inter', 'normal');
+  return doc;
+}
+
+// The signature image, fetched once per document; a missing one prints a blank line to sign on.
+async function signatureImage(settings: PrintSettings) {
+  if (!settings.signImage || !settings.show.includes('signature') || typeof window === 'undefined') return '';
+  try {
+    const response = await fetch(`/api/images/${settings.signImage}`, { credentials: 'same-origin' });
+    if (!response.ok) return '';
+    const blob = await response.blob();
+    return await new Promise<string>((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.onerror = fail; r.readAsDataURL(blob); });
+  } catch { return ''; }
+}
+
+/** What a document's body draws with: `table` keeps every table inside this copy's area and repeats the
+ * header and footer on each page it runs onto; `f` scales a font size and `w` a column width given for A4. */
+interface Pen { table: (options: UserOptions) => number; top: number; left: number; width: number; f: (pt: number) => number; gap: (mm: number) => number; w: (mm: number) => number; sign: (y: number) => number }
+
+/** Draws one copy of a document per entry of `copies` (Original, Duplicate…) at the company's page size.
+ * Two copies a sheet turn the sheet landscape and put them side by side (two A5 on an A4), with a cut line. */
+async function render(company: Company, title: string, reference: string, status: string, demo: boolean, fonts: PDFFonts | undefined, copies: string[], body: (pen: Pen) => void) {
+  const settings = printOf(company);
+  const show = new Set(settings.show);
+  const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
+  const per = settings.perPage === 2 ? 2 : 1;
+  const [W, H] = per === 2 ? [ph, pw] : [pw, ph];
+  const doc = await withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), fonts);
+  doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexPrime' });
+  const sign = await signatureImage(settings);
+  // Each copy's frame; type and spacing shrink with it, and rows tighten on frames narrower than A4.
+  const fw = W / per;
+  const s = Math.min(1, Math.max(0.78, fw / 210));
+  const c = fw < 200 ? 0.6 : 1;
+  const m = fw * 0.075;
+  const width = fw - 2 * m;
+  const f = (pt: number) => pt * s;
+  const gap = (mm: number) => mm * s * c;
+  const w = (mm: number) => mm * width / 176;
+  const lineMm = (pt: number, factor: number) => pt * 0.3528 * factor;
+  const details = [show.has('businessType') ? company.businessType : '',
+    show.has('companyAddress') ? [company.address, [company.city, company.state].filter(Boolean).join(', ') + (company.pincode ? ` - ${company.pincode}` : '')].filter(x => x?.trim()).join(', ') : '',
+    [show.has('companyPhone') && company.phone ? `Phone ${company.phone}` : '', show.has('companyEmail') ? company.email : ''].filter(Boolean).join('  ·  '),
+    [show.has('companyGstin') && company.gstin ? `GSTIN ${company.gstin}` : '', show.has('companyPan') && company.pan ? `PAN ${company.pan}` : ''].filter(Boolean).join('  ·  ')].filter(Boolean).map(safeText);
+
+  let fx = 0, copy = '', pages = new Set<number>();
+  const left = () => fx + m, right = () => fx + fw - m;
+  // The header's height depends on the business details shown, not on the page, so it is measured once.
+  doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
+  const nameLines: string[] = doc.splitTextToSize(safeText(company.name), width * 0.6);
+  doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
+  const detailLines: string[] = details.flatMap(d => doc.splitTextToSize(d, width * 0.6));
+  const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s);
+  const pad = m * 0.75;
+  const contentTop = pad + headerHeight + 7 * s;
+  const footerLine = H - m * 0.9;
+
+  const header = () => {
+    pages.add(doc.getCurrentPageInfo().pageNumber);
+    const y = pad + lineMm(f(15), 0.8);
+    doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
+    doc.text(nameLines, left(), y, { lineHeightFactor: 1.15 });
+    doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
+    if (detailLines.length) doc.text(detailLines, left(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
+    doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
+    doc.text(safeText(title), right(), y, { align: 'right' });
+    doc.setFont('Inter', 'normal'); doc.setFontSize(f(8)); doc.setTextColor(90);
+    doc.text(doc.splitTextToSize(safeText(reference), width * 0.35), right(), y + 5.5 * s, { align: 'right', lineHeightFactor: 1.25 });
+    if (copy) { doc.setFont('Inter', 'bold'); doc.setTextColor(23); doc.text(safeText(copy.toUpperCase()), right(), y + 11 * s, { align: 'right' }); doc.setFont('Inter', 'normal'); doc.setTextColor(90); }
+    doc.setFontSize(f(7.5));
+    doc.text(safeText(status.replaceAll('_', ' ').toUpperCase()), right(), y + (copy ? 15.5 : 11) * s, { align: 'right' });
+    doc.setDrawColor(30); doc.setLineWidth(.4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
+  };
+  const table = (options: UserOptions) => {
+    autoTable(doc, {
+      theme: 'plain', rowPageBreak: 'avoid', showHead: 'everyPage', willDrawPage: header, ...options,
+      margin: { left: left(), right: W - right(), top: contentTop, bottom: H - footerLine + 4, ...(options.margin as object) },
+      styles: { font: 'Inter', fontStyle: 'normal', fontSize: f(9), textColor: 45, cellPadding: { top: gap(3.2), right: 2.5 * s, bottom: gap(3.2), left: 2.5 * s }, overflow: 'linebreak', lineColor: 225, lineWidth: { bottom: .15 }, valign: 'top', ...options.styles },
+      headStyles: { fillColor: 242, textColor: 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
+    });
+    return (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+  };
+  // "For <business>", the signature (or a blank line to sign on) and its label, kept together at the right.
+  const signature = (y: number) => !show.has('signature') ? y : table({ startY: y + gap(8), pageBreak: 'avoid', tableWidth: w(70), margin: { left: right() - w(70) },
+    body: [[`For ${safeText(company.name)}`], [''], [safeText(settings.signLabel || 'Authorised Signatory')]],
+    styles: { halign: 'center', fontSize: f(8.5), cellPadding: 1.5 * s, lineWidth: 0 },
+    didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = 15 * s; if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; },
+    didDrawCell: ({ row, cell }) => {
+      if (row.index !== 1 || !sign) return;
+      const p = doc.getImageProperties(sign), h = cell.height - 2, wd = Math.min(cell.width - 4, h * p.width / p.height);
+      doc.addImage(sign, cell.x + (cell.width - wd) / 2, cell.y + 1, wd, wd * p.height / p.width);
+    } });
+
+  let slot = 0, startPage = 1;
+  for (const [i, name] of copies.entries()) {
+    // Two a sheet: the next copy takes the right half unless the last one ran onto another page.
+    if (i > 0) {
+      if (slot < per - 1 && doc.getNumberOfPages() === startPage) slot++;
+      else { doc.addPage([W, H], W > H ? 'landscape' : 'portrait'); slot = 0; }
+    }
+    startPage = doc.getNumberOfPages();
+    doc.setPage(startPage);
+    fx = slot * fw; copy = name; pages = new Set();
+    if (slot > 0) { doc.setDrawColor(150); doc.setLineWidth(.2); doc.setLineDashPattern([2, 2], 0); doc.line(fx, 4, fx, H - 4); doc.setLineDashPattern([], 0); }
+    body({ table, top: contentTop, left: left(), width, f, gap, w, sign: signature });
+    // Each copy's footer numbers its own pages.
+    const own = [...pages].sort((a, b) => a - b);
+    for (const [k, page] of own.entries()) {
+      doc.setPage(page); doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.5)); doc.setTextColor(110);
+      doc.setDrawColor(225); doc.setLineWidth(.15); doc.line(left(), footerLine, right(), footerLine);
+      doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : `Generated ${date(businessToday())} - Amounts in INR`, left(), footerLine + 5 * s);
+      doc.text([copy, own.length > 1 ? `${k + 1} / ${own.length}` : ''].filter(Boolean).join('  ·  '), right(), footerLine + 5 * s, { align: 'right' });
+    }
+    doc.setPage(doc.getNumberOfPages());
+  }
+  return doc;
+}
+
+// The party's details, each shown or left out by the print settings.
+function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set<string>) {
+  return [customer?.name || fallback || '-', show.has('partyBusiness') ? customer?.businessName : '', show.has('partyAddress') ? customer?.address : '', show.has('partyEmail') ? customer?.email : '',
+    show.has('partyPhone') ? customer?.phones?.join(', ') : '', show.has('partyGstin') && customer?.gstin ? `GSTIN: ${customer.gstin}` : ''].filter(Boolean).map(safeText).join('\n');
+}
+
+/** Builds a downloadable document without invoking browser print. Optional fonts support repeatable server-side QA. */
+export async function buildRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+  if (record.kind === 'customers') return buildCustomerStatementPDF(record, company, records, {}, metal, demo, fonts);
+  const settings = printOf(company);
+  const show = new Set(settings.show);
+  const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
+  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: 'METAL STOCK ENTRY' };
+  const customer = records.find(row => row.kind === 'customers' && row.id === record.customerId);
+  const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);
+  const vendor = (record.kind === 'invoices' && (record.type || '').startsWith('purchase')) || (record.kind === 'payments' && record.direction === 'paid');
+  const customerLabel = record.kind === 'payments' ? (vendor ? 'PAID TO' : 'RECEIVED FROM') : record.kind === 'estimates' ? 'PREPARED FOR' : vendor ? 'SUPPLIER' : 'CUSTOMER';
+  // Original, Duplicate and Triplicate are copies of documents given to a party.
+  const copies = ['invoices', 'estimates', 'orders', 'payments'].includes(record.kind) ? settings.copies : [''];
+  const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ table, top, left, f, gap, w, sign }) => {
+    let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
+      body: [[record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
+        [`Reference: ${record.code}`, `Date: ${date(record.date)}`, record.dueDate ? `${record.kind === 'estimates' ? 'Valid until' : 'Due date'}: ${date(record.dueDate)}` : '', linkedInvoice ? `Invoice: ${linkedInvoice.code}` : '',
+          record.kind === 'invoices' ? `Bill: ${record.noTax ? 'Without tax' : 'Tax invoice'}` : '', record.metal ? `Metal: ${record.metal}` : ''].filter(Boolean).join('\n')]],
+      columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } },
+    });
+
+    // The party's balance and fine just before and after an issued invoice or a payment posted.
+    const balanceTable = (r: ERPRecord, startY: number) => !r.balance || !show.has('balance') ? startY : table({ startY: startY + gap(5), head: [['PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
+      body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], [`Fine ${r.metal.toLowerCase()} (g)`, owedText(r.balance.beforeFineMg, weight), owedText(r.balance.afterFineMg, weight)]],
+      columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
+    if (record.kind === 'invoices' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
+      // Bag details and HSN codes print only when chosen; the description takes their room.
+      type Column = [string, number, (l: ERPRecord['lines'][number]) => string];
+      const columns: Column[] = [
+        ['Description', 36, l => safeText(`${l.description}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}`)],
+        ['Weight (g)', 18, l => weight(l.weightMg)],
+        ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${weight(l.bagWeightMg)}` : '-'] as Column] : []),
+        ['Net (g)', 18, l => weight(l.netWeightMg || l.weightMg)], ['Touch + wstg', 24, l => `${pct(l.touchBps)} + ${pct(l.wastageBps)}`], ['Fine (g)', 18, l => weight(l.fineMg)],
+        ['Rate', 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : `${amount(l.ratePaise)} / kg`], ['Amount (INR)', 20, l => amount(l.amountPaise)],
+      ];
+      columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
+      y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: (record.lines || []).map(line => columns.map(c => c[2](line))),
+        styles: { fontSize: f(8), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
+        columnStyles: Object.fromEntries(columns.map((c, i) => [i, { cellWidth: w(c[1]), halign: i ? 'right' : 'left' }])),
+      });
+      const subtotal = (record.lines || []).reduce((sum, line) => sum + line.amountPaise, 0);
+      const fine = fineTotals(record.lines || []);
+      const totals = [...(fine.gold ? [['Fine gold (g)', weight(fine.gold)]] : []), ...(fine.silver ? [['Fine silver (g)', weight(fine.silver)]] : []),
+        ['Subtotal', amount(subtotal)], ['Tax', record.noTax ? 'Without tax' : amount(record.amountPaise - subtotal)], ['Total (INR)', amount(record.amountPaise)]];
+      if (record.kind === 'invoices') totals.push(['Paid', amount(record.paidPaise)], ['Balance due', amount(record.amountPaise - record.paidPaise)]);
+      y = table({ startY: y + gap(6), body: totals, tableWidth: w(86), margin: { left: left + w(90) }, pageBreak: 'avoid',
+        columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(42), halign: 'right' } },
+        didParseCell: ({ row, cell }) => { if (['Total (INR)', 'Balance due'].includes(String(row.raw && (row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.textColor = 20; cell.styles.fillColor = 245; } },
+      });
+      y = balanceTable(record, y);
+      if (record.kind === 'estimates' || record.status === 'draft') y = table({ startY: y + gap(5), body: [[record.kind === 'estimates' ? 'This estimate is a quotation and does not record a sale or payment.' : 'DRAFT - This invoice has not been issued and has not deducted stock.']], styles: { textColor: 85, cellPadding: gap(3), fillColor: 247, lineWidth: 0 }, pageBreak: 'avoid' });
+    } else if (record.kind === 'payments') {
+      // A payment holds any of cash, fine and a rate cut; the first line of each part stands out.
+      const verb = record.direction === 'paid' ? 'paid' : 'received';
+      const parts = [
+        ...(record.amountPaise ? [[[`Cash ${verb} (INR)`, amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')]]] : []),
+        ...(record.fineMg ? [[[`Fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(record.fineMg)]]] : []),
+        ...(record.cutFineMg ? [[['Rate cut amount (INR)', amount(record.cutPaise)], [`Fine ${record.metal.toLowerCase()} settled by rate cut (g)`, weight(record.cutFineMg)], ['Rate per g of fine (INR)', amount(record.ratePaise)]]] : []),
+      ];
+      const strong = new Set(parts.map(rows => rows[0][0]));
+      y = table({ startY: y + gap(9), head: [['PAYMENT DETAILS', '']], body: [...parts.flat(),
+        ['Against invoice', safeText(linkedInvoice?.code || record.invoiceId || '-')], ['Payment reference', safeText(record.code)],
+      ], columnStyles: { 0: { cellWidth: w(105) }, 1: { cellWidth: w(71), halign: 'right' } },
+      didParseCell: ({ section, row, cell }) => { if (section === 'body' && strong.has(String((row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.fontSize = f(12); cell.styles.fillColor = 247; } },
+      });
+      y = balanceTable(record, y);
+    } else {
+      const details = record.kind === 'products' ? [
+        ['Product', safeText(record.name)], ['Category / metal', safeText(`${record.category || '-'} / ${record.metal}`)], ['HSN / QR code', safeText(`${record.hsn || '-'} / ${record.qrCode || '-'}`)], ['Tax slab', pct(record.taxBps)],
+        ['Sale rate / g (INR)', amount(record.saleRatePaise)], ['Purchase rate / g (INR)', amount(record.purchaseRatePaise)], ['Sale / purchase wastage', `${pct(record.saleWastageBps)} / ${pct(record.purchaseWastageBps)}`], ['Minimum stock (g)', weight(record.minStockMg)],
+        ...(record.stocks || []).map(stock => [`Stock at ${pct(stock.touchBps)} touch (g)`, weight(stock.weightMg)]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
+      ] : record.kind === 'commodities' ? [
+        ['Entry', safeText(record.name)], ['Metal / purity', safeText(`${record.metal} / ${record.purity || '-'}`)], [record.direction === 'out' ? 'Removed (g)' : 'Added (g)', weight(record.weightMg)],
+        ['Source', safeText(record.paymentId ? `Fine payment from ${record.customerName}` : 'Entered by hand')], ['Date', date(record.date)],
+      ] : [['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [['Payment method', safeText(record.method || '-')]] : [])];
+      y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
+    }
+    if (record.notes && show.has('notes')) y = table({ startY: y + gap(9), head: [['NOTES']], body: [[safeText(record.notes)]], tableWidth: w(176) });
+    if (record.comments?.length && show.has('comments')) y = table({ startY: y + gap(9), head: [['COMMENTS']], body: record.comments.map(c => [safeText(`${c.text}\n${c.by} - ${date(c.at.slice(0, 10))}`)]), tableWidth: w(176) });
+    if (record.kind !== 'products') sign(y);
+  });
+  return { document, filename: fileName(record.code || record.id) };
+}
+
+export async function exportRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false) {
+  const result = await buildRecordPDF(record, company, records, metal, demo);
+  result.document.save(result.filename);
+}
+
+/** Prints a PDF through a hidden frame, so Print and PDF follow the same print settings. Browsers that
+ * cannot show PDFs (most phones) download it instead; one that blocks printing the frame opens it in a tab. */
+export function printPDF(doc: jsPDF, filename: string) {
+  if (navigator.pdfViewerEnabled === false) { doc.save(filename); return; }
+  const url = URL.createObjectURL(doc.output('blob'));
+  const frame = Object.assign(document.createElement('iframe'), { title: 'Print', src: url });
+  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
+  frame.onload = () => {
+    try { frame.contentWindow!.focus(); frame.contentWindow!.print(); } catch { window.open(url, '_blank', 'noopener'); }
+    setTimeout(() => { frame.remove(); URL.revokeObjectURL(url); }, 60000);
+  };
+  document.body.append(frame);
+}
+
+export async function printRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold') {
+  const result = await buildRecordPDF(record, company, records, metal);
+  printPDF(result.document, result.filename);
+}
+
+/** 4 × 6 inch rack labels (101.6 × 152.4 mm), one rack per page like the printed sheet: the name large,
+ * its QR code, and every product on it with its touches and weight. */
+export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts) {
+  const size: [number, number] = [101.6, 152.4];
+  const pad = 6;
+  const doc = await withFonts(new jsPDF({ unit: 'mm', format: size, compress: true, putOnlyUsedFonts: true }), fonts);
+  doc.setProperties({ title: safeText(racks.length === 1 ? `Rack ${racks[0].name}` : 'Rack labels'), creator: 'AnnexPrime' });
+  for (const [i, r] of racks.entries()) {
+    if (i) doc.addPage(size);
+    const byProduct = new Map<string, { name: string; touches: string[]; weight: number }>();
+    for (const item of r.rackItems) {
+      const row = byProduct.get(item.productId) ?? { name: item.productName, touches: [], weight: 0 };
+      row.touches.push(pct(item.touchBps)); row.weight += item.weightMg; byProduct.set(item.productId, row);
+    }
+    doc.setFont('Inter', 'bold'); doc.setTextColor(0);
+    let fontSize = 30;
+    let name = doc.setFontSize(fontSize).splitTextToSize(safeText(r.name), size[0] - 2 * pad);
+    while (name.length > 2 && fontSize > 16) name = doc.setFontSize(fontSize -= 4).splitTextToSize(safeText(r.name), size[0] - 2 * pad);
+    doc.text(name.slice(0, 3), size[0] / 2, pad + fontSize * 0.3, { align: 'center', lineHeightFactor: 1.05 });
+    let y = pad + fontSize * 0.36 * Math.min(name.length, 3) + 3;
+    const qrSide = byProduct.size > 8 ? 42 : 54;
+    doc.addImage(await QRCode.toDataURL(r.qrCode || r.code, { margin: 1, width: 600, errorCorrectionLevel: 'M' }), 'PNG', (size[0] - qrSide) / 2, y, qrSide, qrSide);
+    y += qrSide + 4.5;
+    doc.setFontSize(11); doc.text(safeText(r.qrCode || r.code), size[0] / 2, y, { align: 'center' });
+    y += 4;
+    doc.setLineWidth(.6); doc.line(pad, y, size[0] - pad, y);
+    doc.setFontSize(10);
+    doc.text(`${byProduct.size} product${byProduct.size === 1 ? '' : 's'}`, pad, y + 5);
+    doc.text(`Total ${weight(r.weightMg)} g`, size[0] - pad, y + 5, { align: 'right' });
+    const metalOf = (id: string) => records.find(p => p.id === id)?.metal || '';
+    const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.join(', ')}`), `${weight(p.weight)} g`]);
+    autoTable(doc, {
+      startY: y + 8, theme: 'plain', margin: { left: pad, right: pad, top: pad, bottom: pad }, head: [['Product type · touch', 'Weight']],
+      body: rows.length ? rows : [[{ content: 'Empty rack', colSpan: 2 }]],
+      styles: { font: 'Inter', fontSize: byProduct.size > 8 ? 7 : 8, textColor: 0, cellPadding: { top: 1, right: 0, bottom: 1, left: 0 }, lineColor: 150, lineWidth: { bottom: .2 }, valign: 'top' },
+      headStyles: { font: 'Inter', fontStyle: 'bold', fontSize: 7.5, lineColor: 0, lineWidth: { bottom: .3 } },
+      columnStyles: { 1: { cellWidth: 26 } },
+      didParseCell: ({ column, cell }) => { if (column.index === 1) cell.styles.halign = 'right'; },
+    });
+  }
+  return { document: doc, filename: fileName(racks.length === 1 ? `Rack-${racks[0].name || racks[0].code}` : `Rack-labels-${racks.length}`) };
+}
+
+export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[]) {
+  if (!racks.length) return;
+  const result = await buildRackSheetsPDF(racks, records);
+  result.document.save(result.filename);
+}
+
+/** A customer statement in two parts, invoices then payments, each with its totals, after the balances. */
+export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+  const statement = buildCustomerStatement(customer.id, records, range);
+  const { invoices, payments } = statementParts(statement);
+  const show = new Set(printOf(company).show);
+  const fineOf = (gold: number, silver: number) => metal === 'Silver' ? silver : gold;
+  const period = `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
+  const document = await render(company, 'CUSTOMER STATEMENT', customer.code, 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+    let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
+    y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
+      body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
+        [`Fine ${owedText(fineOf(statement.openingFine.goldMg, statement.openingFine.silverMg), weight)}`, `Fine ${signedWeight(fineOf(invoices.goldMg, invoices.silverMg))}`, `Fine ${signedWeight(fineOf(payments.goldMg, payments.silverMg))}`, `Fine ${owedText(fineOf(statement.closingFine.goldMg, statement.closingFine.silverMg), weight)}`]],
+      styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 },
+      didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 1) { cell.styles.fontSize = f(8.5); cell.styles.fontStyle = 'normal'; } },
+      columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid',
+    });
+    // Part 1 lists the invoices and part 2 the payments, each with its own total row.
+    const part = (titleText: string, rows: typeof invoices, empty: string) => {
+      const body = rows.entries.map(e => [date(e.date), `${safeText(e.reference)}\n${safeText(e.description)}`, signedWeight(fineOf(e.goldMg, e.silverMg)), e.debitPaise ? amount(e.debitPaise) : '-', e.creditPaise ? amount(e.creditPaise) : '-']);
+      y = table({ startY: y + gap(10), head: [[{ content: titleText, colSpan: 5, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Date', 'Reference / description', `Fine ${metal.toLowerCase()} (g)`, 'Debit (INR)', 'Credit (INR)']],
+        body: body.length ? [...body, ['', 'Total', signedWeight(fineOf(rows.goldMg, rows.silverMg)), amount(rows.debitPaise), amount(rows.creditPaise)]] : [[{ content: empty, colSpan: 5, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
+        columnStyles: { 0: { cellWidth: w(24) }, 1: { cellWidth: w(62) }, 2: { cellWidth: w(30), halign: 'right' }, 3: { cellWidth: w(30), halign: 'right' }, 4: { cellWidth: w(30), halign: 'right' } },
+        styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
+        didParseCell: ({ section, row, cell }) => { if (section === 'body' && body.length && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
+      });
+    };
+    part('PART 1 - INVOICES', invoices, 'No issued invoices in the selected period.');
+    part('PART 2 - PAYMENTS', payments, 'No payments in the selected period.');
+    y = table({ startY: y + gap(8), body: [[`Dr: payable by the customer; Cr: owed to the customer. Draft invoices and estimates are excluded. The opening balance includes the opening amount and everything before the start date. Fine is shown for ${metal.toLowerCase()}.`]],
+      styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
+    sign(y);
+  });
+  return { document, filename: fileName(`Statement-${customer.code || customer.id}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
+}
+
+export async function exportCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false) {
+  const result = await buildCustomerStatementPDF(customer, company, records, range, metal, demo);
+  result.document.save(result.filename);
+}
+
+/** The metal stock ledger of one metal: opening balance, every entry added or removed, running and closing balance. */
+export async function buildMetalStatementPDF(company: Company, records: ERPRecord[], metal: Metal, range: StatementRange = {}, demo = false, fonts?: PDFFonts) {
+  const s = buildMetalStatement(records, metal, range);
+  const period = `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
+  const document = await render(company, 'METAL STOCK STATEMENT', `Fine ${metal.toLowerCase()}`, period, demo, fonts, [''], ({ table, top, f, gap, w }) => {
+    let y = table({ startY: top, head: [['Opening (g)', 'Added (g)', 'Removed (g)', 'Closing (g)']], body: [[weight(s.openingMg), weight(s.inMg), weight(s.outMg), weight(s.closingMg)]],
+      styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid' });
+    const rows = s.entries.map(e => [date(e.date), `${safeText(e.name)}\n${safeText(e.reference)} - ${safeText(e.source)}`, e.inMg ? weight(e.inMg) : '-', e.outMg ? weight(e.outMg) : '-', weight(e.balanceMg)]);
+    y = table({ startY: y + gap(10), head: [['Date', 'Entry / source', 'Added (g)', 'Removed (g)', 'Balance (g)']],
+      body: rows.length ? rows : [[{ content: 'No metal stock entries in the selected period.', colSpan: 5, styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]],
+      columnStyles: { 0: { cellWidth: w(24) }, 1: { cellWidth: w(68) }, 2: { cellWidth: w(28), halign: 'right' }, 3: { cellWidth: w(28), halign: 'right' }, 4: { cellWidth: w(28), halign: 'right' } },
+      styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) } });
+    table({ startY: y + gap(8), body: [['Fine payments received add to metal stock and fine paid out removes from it; entries by hand add or remove it directly. Deleted entries are reversed and left out.']], styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
+  });
+  return { document, filename: fileName(`Metal-stock-${metal}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
+}

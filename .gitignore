@@ -1,0 +1,13 @@
+node_modules/
+frontend/dist/
+.env
+.env.*
+!.env.example
+*.log
+backend/annexprime.exe
+backend/coverage.out
+.local/
+backend/data/
+backend/tmp/
+backend/build-errors.log
+backend/bin/

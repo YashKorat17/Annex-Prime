@@ -1,0 +1,11 @@
+**/node_modules
+frontend/dist
+backend/tmp
+backend/bin
+backend/data
+backend/*.exe
+.local
+.env
+.env.*
+!.env.example
+**/*.log

@@ -1,0 +1,321 @@
+package app
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// searchIndex keeps a searchable copy of every record (customers, products, racks, invoices…)
+// in Qdrant, filtered by company and kind. MongoDB stays the source of truth: index failures
+// are logged and search falls back to MongoDB.
+type searchIndex struct {
+	base, url, key string
+	client         *http.Client
+}
+
+func newSearchIndex(cfg Config) *searchIndex {
+	return &searchIndex{base: cfg.QdrantURL + "/collections/", url: cfg.QdrantURL + "/collections/" + cfg.QdrantCollection, key: cfg.QdrantKey, client: &http.Client{Timeout: 5 * time.Second}}
+}
+func (q *searchIndex) call(ctx context.Context, method, path string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	url := q.url + path
+	if strings.HasPrefix(path, "../") {
+		url = q.base + strings.TrimPrefix(path, "../")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if q.key != "" {
+		req.Header.Set("api-key", q.key)
+	}
+	res, err := q.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("qdrant %s %s: HTTP %d", method, path, res.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(res.Body).Decode(out)
+}
+func (q *searchIndex) ensure(ctx context.Context) error {
+	// Collections of earlier versions (products only, then records without IDF) are replaced by this one.
+	for _, old := range []string{"annexprime_product_search", "annexprime_record_search"} {
+		_ = q.call(ctx, "DELETE", "../"+old, nil, nil)
+	}
+	// IDF weighs rare words and trigrams above ones most records share ("payal" over "silver").
+	if q.call(ctx, "GET", "", nil, nil) != nil {
+		if err := q.call(ctx, "PUT", "", gin.H{"sparse_vectors": gin.H{"text": gin.H{"modifier": "idf"}}}, nil); err != nil {
+			return err
+		}
+	}
+	// Every search filters by company, and most by kind.
+	for _, field := range []gin.H{{"field_name": "tenantId", "field_schema": gin.H{"type": "keyword", "is_tenant": true}}, {"field_name": "kind", "field_schema": "keyword"}} {
+		if err := q.call(ctx, "PUT", "/index?wait=true", field, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (q *searchIndex) upsert(ctx context.Context, rows []Record) error {
+	points, deleted := []gin.H{}, []string{}
+	for _, p := range rows {
+		if p.IsDelete {
+			deleted = append(deleted, p.ID)
+			continue
+		}
+		vector := embed(recordText(p))
+		if vector == nil {
+			deleted = append(deleted, p.ID)
+			continue
+		}
+		points = append(points, gin.H{"id": p.ID, "vector": gin.H{"text": vector}, "payload": gin.H{"tenantId": p.TenantID, "kind": p.Kind, "code": p.Code, "name": p.Name}})
+	}
+	if len(points) > 0 {
+		if err := q.call(ctx, "PUT", "/points?wait=true", gin.H{"points": points}, nil); err != nil {
+			return err
+		}
+	}
+	if len(deleted) > 0 {
+		return q.call(ctx, "POST", "/points/delete?wait=true", gin.H{"points": deleted}, nil)
+	}
+	return nil
+}
+func (q *searchIndex) search(ctx context.Context, tid, kind, text string, limit int) ([]string, error) {
+	vector := embed(text)
+	if vector == nil {
+		return []string{}, nil
+	}
+	var out struct {
+		Result struct {
+			Points []struct {
+				ID    string  `json:"id"`
+				Score float64 `json:"score"`
+			} `json:"points"`
+		} `json:"result"`
+	}
+	must := []gin.H{{"key": "tenantId", "match": gin.H{"value": tid}}}
+	if kind != "" {
+		must = append(must, gin.H{"key": "kind", "match": gin.H{"value": kind}})
+	}
+	err := q.call(ctx, "POST", "/points/query", gin.H{"query": vector, "using": "text", "limit": limit, "filter": gin.H{"must": must}}, &out)
+	// IDF scores have no fixed scale, so weak matches are cut relative to the best one.
+	ids := []string{}
+	for _, p := range out.Result.Points {
+		if p.Score >= out.Result.Points[0].Score*0.3 {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids, err
+}
+
+// recordText is what a record is found by: every name, code and detail a person may type. The name
+// (or the customer, on documents) is repeated so it outweighs codes, categories and line descriptions.
+func recordText(r Record) string {
+	parts := []string{r.Name, r.Name, r.CustomerName, r.CustomerName, r.BusinessName, r.Code, r.Category, string(r.Metal), r.Purity, r.HSN, r.Email, r.GSTIN, r.Method,
+		r.Address, r.Type, r.Status, r.Date, r.Notes}
+	if r.QRCode != r.Code {
+		parts = append(parts, r.QRCode)
+	}
+	// Phones also as bare digits, so "9876543210" finds "+91 98765 43210".
+	for _, p := range r.Phones {
+		parts = append(parts, p, strings.Map(func(c rune) rune {
+			if unicode.IsDigit(c) {
+				return c
+			}
+			return -1
+		}, p))
+	}
+	for _, l := range r.Lines {
+		parts = append(parts, l.Description, l.RackName)
+	}
+	for _, i := range r.RackItems {
+		parts = append(parts, i.ProductName)
+	}
+	for _, g := range r.StockGroups {
+		parts = append(parts, g.Name)
+	}
+	return strings.Join(parts, " ")
+}
+
+type sparseVector struct {
+	Indices []uint32  `json:"indices"`
+	Values  []float32 `json:"values"`
+}
+
+// embed turns text into a unit-length sparse vector of hashed words and character trigrams,
+// or nil for text without letters or digits. Shared trigrams survive typos ("paayal" ~ "payal").
+// ponytail: spelling-level matching without an embedding model; add a dense sentence-model vector
+// if meaning-based matches ("band" ~ "ring") are needed. The next API start reindexes every product.
+func embed(text string) *sparseVector {
+	weights := map[uint32]float32{}
+	add := func(feature string, weight float32) {
+		h := fnv.New32a()
+		h.Write([]byte(feature))
+		weights[h.Sum32()] += weight
+	}
+	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		add("w:"+word, 2)
+		runes := []rune(" " + word + " ")
+		for i := 0; i+3 <= len(runes); i++ {
+			add(string(runes[i:i+3]), 1)
+		}
+	}
+	if len(weights) == 0 {
+		return nil
+	}
+	var norm float64
+	for _, w := range weights {
+		norm += float64(w * w)
+	}
+	v := &sparseVector{}
+	for index, w := range weights {
+		v.Indices = append(v.Indices, index)
+		v.Values = append(v.Values, w/float32(math.Sqrt(norm)))
+	}
+	return v
+}
+
+// syncSearchIndex rebuilds the Qdrant copy on start (and after a restore) so it heals after Qdrant was down.
+// ponytail: full resync per start; move to change streams or an outbox past a few hundred thousand records.
+func (a *App) syncSearchIndex() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := a.index.ensure(ctx); err != nil {
+		log.Printf("search: Qdrant is unavailable, using MongoDB search: %v", err)
+		return
+	}
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{})
+	if err != nil {
+		log.Printf("search: reading records failed: %v", err)
+		return
+	}
+	defer cur.Close(ctx)
+	batch, total := []Record{}, 0
+	for more := true; more; {
+		more = cur.Next(ctx)
+		if more {
+			var p Record
+			if err = cur.Decode(&p); err != nil {
+				log.Printf("search: %v", err)
+				return
+			}
+			batch = append(batch, p)
+		}
+		if len(batch) == 256 || (!more && len(batch) > 0) {
+			if err = a.index.upsert(ctx, batch); err != nil {
+				log.Printf("search: indexing failed: %v", err)
+				return
+			}
+			total += len(batch)
+			batch = batch[:0]
+		}
+	}
+	log.Printf("search: %d records synced to Qdrant", total)
+}
+func (a *App) indexRecords(rows ...Record) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.index.upsert(ctx, rows); err != nil {
+		log.Printf("search: index update failed; the next API start resyncs Qdrant: %v", err)
+	}
+}
+
+// searchRecords is hybrid: an exact QR or code match first (typed, or sent by a barcode scanner),
+// then records holding the typed text (MongoDB), then Qdrant's spelling-tolerant matches. Literal
+// matches keep Qdrant's order among themselves. kind narrows it to one module.
+func (a *App) searchRecords(c *gin.Context) {
+	q, kind := strings.TrimSpace(c.Query("q")), c.Query("kind")
+	if q == "" || len(q) > 100 {
+		fail(c, 400, "Enter a search of up to 100 characters")
+		return
+	}
+	if _, known := kinds[kind]; kind != "" && !known {
+		fail(c, 404, "Unknown module")
+		return
+	}
+	ctx := c.Request.Context()
+	base := bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}
+	if kind != "" {
+		base["kind"] = kind
+	}
+	find := func(extra bson.M, opts ...options.Lister[options.FindOptions]) ([]Record, error) {
+		rows := []Record{}
+		cur, err := a.db.Collection("records").Find(ctx, merge(base, extra), opts...)
+		if err == nil {
+			err = cur.All(ctx, &rows)
+		}
+		return rows, err
+	}
+	exact, err := find(bson.M{"$or": bson.A{bson.M{"qr": q}, bson.M{"code": q}}})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	literal, err := find(bson.M{"$or": textMatch(q)}, options.Find().SetLimit(30).SetSort(bson.D{{Key: "c_at", Value: -1}}))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	engine, rank, similar := "qdrant", map[string]int{}, []Record{}
+	ids, err := a.index.search(ctx, tenant(c), kind, q, 30)
+	if err != nil {
+		log.Printf("search: Qdrant query failed, using MongoDB only: %v", err)
+		engine = "mongodb"
+	} else if len(ids) > 0 {
+		for i, id := range ids {
+			rank[id] = i + 1
+		}
+		if similar, err = find(bson.M{"_id": bson.M{"$in": ids}}); err != nil {
+			dbError(c, err)
+			return
+		}
+		slices.SortFunc(similar, func(x, y Record) int { return rank[x.ID] - rank[y.ID] })
+	}
+	// Records named by the text come first ("ramesh" finds the customer before his bills), then
+	// Qdrant's order, then the rest (newest first).
+	named := func(r Record) int {
+		if strings.Contains(strings.ToLower(r.Name), strings.ToLower(q)) {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(literal, func(x, y Record) int {
+		return cmp.Or(cmp.Compare(named(x), named(y)), cmp.Compare(cmp.Or(rank[x.ID], len(ids)+1), cmp.Or(rank[y.ID], len(ids)+1)))
+	})
+	rows := []Record{}
+	for _, m := range slices.Concat(exact, literal, similar) {
+		if !slices.ContainsFunc(rows, func(r Record) bool { return r.ID == m.ID }) {
+			rows = append(rows, m)
+		}
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d matches", len(rows)), "data": rows, "engine": engine})
+}

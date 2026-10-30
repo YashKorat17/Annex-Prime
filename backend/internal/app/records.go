@@ -1,0 +1,1015 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var kinds = map[string]string{"customers": "CUS", "products": "PRD", "racks": "RAC", "invoices": "INV", "estimates": "EST", "payments": "PAY", "orders": "ORD", "expenses": "EXP", "commodities": "COM"}
+
+// metalKinds belong to one metal, Gold or Silver; the rest (customers, racks, expenses) to none.
+var metalKinds = []string{"products", "invoices", "estimates", "orders", "payments", "commodities"}
+
+// singular names a kind in messages: "Customer saved".
+var singular = map[string]string{"customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry"}
+
+type businessError string
+
+func (e businessError) Error() string { return string(e) }
+func operationError(c *gin.Context, err error) {
+	var b businessError
+	if errors.As(err, &b) {
+		fail(c, 422, string(b))
+	} else {
+		dbError(c, err)
+	}
+}
+func scope(c *gin.Context) bson.M {
+	return bson.M{"tid": tenant(c), "kind": c.Param("kind"), "is_delete": bson.M{"$ne": true}}
+}
+func (a *App) getRecord(ctx context.Context, tid, kind, id string) (Record, error) {
+	var r Record
+	err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": id, "tid": tid, "kind": kind, "is_delete": bson.M{"$ne": true}}).Decode(&r)
+	return r, err
+}
+func (a *App) listRecords(c *gin.Context) {
+	if _, ok := kinds[c.Param("kind")]; !ok {
+		fail(c, 404, "Unknown module")
+		return
+	}
+	filter := scope(c)
+	q := strings.TrimSpace(c.Query("q"))
+	if len(q) > 100 {
+		fail(c, 400, "Search is too long")
+		return
+	}
+	if q != "" {
+		filter["$or"] = textMatch(q)
+	}
+	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
+	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
+	if page < 1 || page > 1000000 || limit < 1 || limit > 200 {
+		fail(c, 400, "Invalid pagination")
+		return
+	}
+	cur, err := a.db.Collection("records").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	rows := []Record{}
+	if err = cur.All(c.Request.Context(), &rows); err != nil {
+		dbError(c, err)
+		return
+	}
+	total, err := a.db.Collection("records").CountDocuments(c.Request.Context(), filter)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", total, c.Param("kind")), "data": rows, "total": total, "page": page, "limit": limit})
+}
+func textMatch(q string) bson.A {
+	pattern := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
+	out := bson.A{}
+	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "email", "gstin", "addr", "purity", "lines.desc", "r_items.pro_n"} {
+		out = append(out, bson.M{field: pattern})
+	}
+	return out
+}
+
+// Monetary values are integer paise; weights are integer milligrams; touch,
+// wastage and tax are integer hundredths of a percent (9160 = 91.60%).
+const maxMoney int64 = 1000000000000
+const maxWeight int64 = 100000000000
+
+func abs(v int64) int64 { return max(v, -v) }
+func validateRecord(r Record) error {
+	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
+		return businessError("One or more fields are too long")
+	}
+	for _, phone := range r.Phones {
+		if !validPhone(phone) {
+			return businessError("Each phone number needs 7–15 digits; use only digits, spaces, +, - and brackets")
+		}
+	}
+	if !validGSTIN(r.GSTIN) {
+		return businessError("GSTIN must be 15 characters, like 24ABCDE1234F1Z5")
+	}
+	if !validHSN(r.HSN) {
+		return businessError("HSN code must be 4–8 digits")
+	}
+	if r.Email != "" && !validEmail(r.Email) {
+		return businessError("Enter a valid email")
+	}
+	for _, v := range []int64{r.AmountPaise, r.RatePaise, r.SaleRatePaise, r.PurchaseRatePaise, r.CreditLimitPaise, r.DebitLimitPaise} {
+		if v < 0 || v > maxMoney {
+			return businessError("Amounts and rates are outside the supported range")
+		}
+	}
+	if r.WeightMg < 0 || r.WeightMg > maxWeight || r.MinStockMg < 0 || r.MinStockMg > maxWeight || abs(r.OpeningPaise) > maxMoney || abs(r.OpeningFineGoldMg) > maxWeight || abs(r.OpeningFineSilverMg) > maxWeight {
+		return businessError("Weights and opening balances are outside the supported range")
+	}
+	for _, v := range []int64{r.TaxBps, r.SaleWastageBps, r.PurchaseWastageBps, r.MinTouchBps, r.MaxTouchBps} {
+		if v < 0 || v > 10000 {
+			return businessError("Tax, wastage and touch must be between 0 and 100 percent")
+		}
+	}
+	touches := map[int64]bool{}
+	for _, s := range r.Stocks {
+		if s.TouchBps < 1 || s.TouchBps > 10000 || s.WeightMg < 0 || s.WeightMg > maxWeight || touches[s.TouchBps] {
+			return businessError("Each stock line needs a different touch of 0.01–100% and a valid weight")
+		}
+		touches[s.TouchBps] = true
+	}
+	for _, g := range r.StockGroups {
+		if strings.TrimSpace(g.Name) == "" || len(g.Name) > 80 || g.MinTouchBps < 0 || g.MaxTouchBps < 1 || g.MaxTouchBps > 10000 || g.MinTouchBps > g.MaxTouchBps || g.MinStockMg < 0 || g.MinStockMg > maxWeight {
+			return businessError("Each stock group needs a name, a touch range from low to high within 0–100% and a valid minimum")
+		}
+	}
+	for _, item := range r.RackItems {
+		if item.TouchBps < 1 || item.TouchBps > 10000 || item.WeightMg < 1 || item.WeightMg > maxWeight {
+			return businessError("Each rack line needs a touch of 0.01–100% and a weight")
+		}
+	}
+	if slices.Contains([]string{"customers", "products", "racks", "expenses", "commodities"}, r.Kind) && len(r.Name) < 2 {
+		return businessError("A name or description of at least 2 characters is required")
+	}
+	if slices.Contains(metalKinds, r.Kind) && r.Metal != "Gold" && r.Metal != "Silver" {
+		return businessError("Select Gold or Silver")
+	}
+	if r.Kind == "commodities" && (r.WeightMg <= 0 || (r.Direction != "in" && r.Direction != "out")) {
+		return businessError("Choose add or remove, and a weight greater than zero")
+	}
+	if r.Kind == "expenses" && r.AmountPaise <= 0 {
+		return businessError("Amount must be greater than zero")
+	}
+	for _, s := range []string{r.Date, r.DueDate} {
+		if s != "" {
+			if _, err := time.Parse("2006-01-02", s); err != nil {
+				return businessError("Dates must use YYYY-MM-DD")
+			}
+		}
+	}
+	return nil
+}
+func touchLabel(bps int64) string { return strconv.FormatFloat(float64(bps)/100, 'f', -1, 64) + "%" }
+
+// cleanList trims entries and drops blanks, e.g. phone numbers typed with spare commas.
+func cleanList(values []string) []string {
+	out := []string{}
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// sumBags totals a line's bags (count × bag weight per row); priceLine deducts the total bag
+// weight from the line's weight. A line without bags has no bag weight.
+func sumBags(line *Line) error {
+	if len(line.Bags) > 100 {
+		return businessError("A line can have up to 100 bag rows")
+	}
+	line.BagCount, line.BagWeightMg = 0, 0
+	for _, b := range line.Bags {
+		if b.Count < 1 || b.Count > 10000 || b.BagWeightMg < 0 || b.BagWeightMg > maxWeight/10000 {
+			return businessError("Each bag row needs 1–10,000 bags and a valid bag weight")
+		}
+		line.BagCount += b.Count
+		line.BagWeightMg += b.Count * b.BagWeightMg
+	}
+	return nil
+}
+
+// priceLine fills a line from its product and the entered weight, bags, wastage and labour rate
+// (per kg of net weight, or per piece);
+// the API always works out net weight, fine, amount and tax itself.
+func priceLine(line *Line, p Record) error {
+	line.Description, line.HSN, line.Metal, line.TaxBps = p.Name, p.HSN, p.Metal, p.TaxBps
+	if line.WastageBps < 0 || line.WastageBps > 10000 || line.RatePaise < 0 || line.RatePaise > maxMoney || line.Pieces < 0 || line.Pieces > 1000000 {
+		return businessError("Wastage, rate and pieces are outside the supported range")
+	}
+	line.NetWeightMg = line.WeightMg - line.BagWeightMg
+	if line.NetWeightMg < 1 {
+		return businessError("Net weight must be more than zero; check the bags and bag weight")
+	}
+	line.FineMg = (line.NetWeightMg*(line.TouchBps+line.WastageBps) + 5000) / 10000
+	units, per := line.NetWeightMg, int64(1000000) // rate is per kg; weight is in mg
+	if line.RateType == "piece" {
+		if line.Pieces < 1 {
+			return businessError("Enter the number of pieces for a per-piece rate")
+		}
+		units, per = line.Pieces, 1
+	} else {
+		line.RateType, line.Pieces = "weight", max(line.Pieces, 0)
+	}
+	if line.RatePaise > 0 && units > maxMoney*per/line.RatePaise {
+		return businessError("Line total exceeds the supported amount")
+	}
+	line.AmountPaise = (units*line.RatePaise + per/2) / per
+	line.TaxPaise = (line.AmountPaise*line.TaxBps + 5000) / 10000
+	return nil
+}
+func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
+	if len(r.Lines) < 1 || len(r.Lines) > 100 {
+		return businessError("Add between 1 and 100 product lines")
+	}
+	var total int64
+	for i := range r.Lines {
+		line := &r.Lines[i]
+		if err := sumBags(line); err != nil {
+			return err
+		}
+		if line.WeightMg < 1 || line.WeightMg > maxWeight || line.TouchBps < 1 || line.TouchBps > 10000 {
+			return businessError("Each line needs a weight and a touch of 0.01–100%")
+		}
+		p, err := a.getRecord(ctx, tid, "products", line.ProductID)
+		if err != nil {
+			return businessError("A selected product is unavailable")
+		}
+		if p.Metal != r.Metal {
+			return businessError("Every product on a " + string(r.Metal) + " document must be " + string(r.Metal) + "; " + p.Name + " is " + string(p.Metal))
+		}
+		if err = priceLine(line, p); err != nil {
+			return err
+		}
+		if r.NoTax {
+			line.TaxBps, line.TaxPaise = 0, 0
+		}
+		line.RackName = ""
+		if line.RackID != "" {
+			rack, err := a.getRecord(ctx, tid, "racks", line.RackID)
+			if err != nil {
+				return businessError("A selected rack is unavailable")
+			}
+			line.RackName = rack.Name
+		}
+		total += line.AmountPaise + line.TaxPaise
+		if total > maxMoney {
+			return businessError("Invoice total is too large")
+		}
+	}
+	// A fine-only bill (rate 0) is valid: the party owes metal, not money.
+	r.TaxBps = 0
+	r.AmountPaise = total
+	return nil
+}
+func (a *App) validImages(ctx context.Context, tid string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	n, err := a.db.Collection("images").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid})
+	if err != nil {
+		return err
+	}
+	if int(n) != len(ids) || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+		return businessError("An image is missing; upload it again")
+	}
+	return nil
+}
+func sortStocks(stocks []Stock) []Stock {
+	stocks = slices.DeleteFunc(stocks, func(s Stock) bool { return s.WeightMg == 0 })
+	slices.SortFunc(stocks, func(a, b Stock) int { return cmp.Compare(a.TouchBps, b.TouchBps) })
+	return stocks
+}
+
+// cleanGroups gives product stock group names capital first letters and gives new groups an ID.
+func cleanGroups(groups []StockGroup) []StockGroup {
+	for i := range groups {
+		groups[i].Name = titleWords(groups[i].Name)
+		if groups[i].ID == "" {
+			groups[i].ID = uuid.NewString()
+		}
+	}
+	return groups
+}
+
+// fillRack checks each rack line's product, copies its name and totals the rack weight.
+func (a *App) fillRack(ctx context.Context, tid string, r *Record) error {
+	r.WeightMg = 0
+	for i := range r.RackItems {
+		p, err := a.getRecord(ctx, tid, "products", r.RackItems[i].ProductID)
+		if err != nil {
+			return businessError("A product on this rack is unavailable")
+		}
+		r.RackItems[i].ProductName = p.Name
+		r.WeightMg += r.RackItems[i].WeightMg
+	}
+	if r.WeightMg > maxWeight {
+		return businessError("Rack weight is outside the supported range")
+	}
+	return nil
+}
+func (a *App) createRecord(c *gin.Context) {
+	kind := c.Param("kind")
+	prefix, known := kinds[kind]
+	if !known {
+		fail(c, 404, "Unknown module")
+		return
+	}
+	if !requireWrite(c, kind) {
+		return
+	}
+	var r Record
+	if c.ShouldBindJSON(&r) != nil {
+		fail(c, 400, "Invalid record")
+		return
+	}
+	var extra []Record
+	r.ID = uuid.NewString()
+	r.TenantID = tenant(c)
+	r.Kind = kind
+	r.IsDelete = false
+	r.DeletedAt = nil
+	r.DeletedBy = ""
+	r.PaidPaise = 0
+	r.ConvertedID = ""
+	r.Comments = nil
+	r.Balance = nil
+	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = 0, 0, 0
+	if kind == "customers" {
+		r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningPaise, r.OpeningFineGoldMg, r.OpeningFineSilverMg
+	}
+	if kind == "invoices" {
+		r.Type = typeOf(r.Type)
+		if _, ok := invoiceSign[r.Type]; !ok {
+			fail(c, 400, "Choose sales, purchase, sales return or purchase return")
+			return
+		}
+	} else if kind == "estimates" {
+		r.Type = "sales"
+	} else {
+		r.Type = ""
+	}
+	if kind != "invoices" {
+		r.NoTax = false
+	}
+	if !slices.Contains(metalKinds, kind) {
+		r.Metal = ""
+	}
+	r.Name, r.BusinessName, r.Category = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category)
+	r.GSTIN = strings.ToUpper(strings.TrimSpace(r.GSTIN))
+	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
+	r.Phones = cleanList(r.Phones)
+	r.Stocks = sortStocks(r.Stocks)
+	r.StockGroups = cleanGroups(r.StockGroups)
+	r.QRCode = strings.TrimSpace(r.QRCode)
+	if kind != "products" {
+		r.StockGroups = nil
+	}
+	if kind != "racks" {
+		r.RackItems = nil
+	}
+	if kind != "commodities" {
+		r.PaymentID = ""
+	} else {
+		// Manual metal stock entries; fine payments make their own.
+		r.PaymentID, r.CustomerID = "", ""
+	}
+	if r.Code == "" {
+		r.Code = prefix + "-" + strings.ToUpper(r.ID[:8])
+	}
+	if kind != "products" && kind != "racks" {
+		r.QRCode = ""
+	} else if r.QRCode == "" {
+		r.QRCode = r.Code
+	}
+	r.CreatedAt = time.Now().UTC()
+	r.UpdatedAt = r.CreatedAt
+	if r.Date == "" {
+		r.Date = time.Now().In(time.FixedZone("IST", 19800)).Format("2006-01-02")
+	}
+	switch kind {
+	case "invoices":
+		// Saving an invoice issues it: stock and the party balance post at once. Drafts remain only
+		// from earlier versions; saving or issuing one posts it.
+		r.Status = "issued"
+	case "estimates":
+		r.Status = "draft"
+	case "orders":
+		r.Status = "open"
+	case "payments":
+		r.Status = "completed"
+	case "expenses":
+		r.Status = "recorded"
+	default:
+		r.Status = "active"
+	}
+	if err := validateRecord(r); err != nil {
+		operationError(c, err)
+		return
+	}
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		extra = nil // a retried transaction starts again
+		if e := a.validImages(ctx, tenant(c), r.Images); e != nil {
+			return e
+		}
+		if r.CustomerID != "" {
+			customer, e := a.getRecord(ctx, tenant(c), "customers", r.CustomerID)
+			if e != nil {
+				return businessError("Select a customer from this company")
+			}
+			r.CustomerName = customer.Name
+		} else if kind == "invoices" || kind == "estimates" || kind == "orders" || kind == "payments" {
+			return businessError("Select a customer")
+		}
+		if kind == "invoices" || kind == "estimates" || kind == "orders" {
+			if e := a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+		}
+		if kind == "invoices" {
+			balance, e := a.postInvoice(ctx, c, r)
+			if e != nil {
+				return e
+			}
+			r.Balance = balance
+		}
+		if kind == "racks" {
+			if e := a.fillRack(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+		}
+		if kind == "payments" {
+			metal, e := a.postPayment(ctx, c, &r)
+			if e != nil {
+				return e
+			}
+			if metal != nil {
+				extra = append(extra, *metal)
+			}
+		} else if kind == "commodities" {
+			r.FineMg, r.CutFineMg, r.CutPaise = 0, 0, 0
+			if e := a.moveMetal(ctx, tenant(c), r.Metal, signedMetal(r)); e != nil {
+				return e
+			}
+		} else {
+			r.Direction, r.FineMg, r.CutFineMg, r.CutPaise = "", 0, 0, 0
+		}
+		if _, e := a.db.Collection("records").InsertOne(ctx, r); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "created "+kind, kind, r.ID, r.Code, nil, r)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(append(extra, r)...)
+	message := singular[kind] + " " + r.Code + " saved"
+	if kind == "invoices" {
+		message += ". Stock and the party balance are posted."
+	}
+	ok(c, 201, message, r)
+}
+func (a *App) updateRecord(c *gin.Context) {
+	kind := c.Param("kind")
+	if _, ok := kinds[kind]; !ok {
+		fail(c, 404, "Unknown module")
+		return
+	}
+	if !requireWrite(c, kind) {
+		return
+	}
+	var in Record
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid update")
+		return
+	}
+	var saved Record
+	var extra []Record
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		extra = nil // a retried transaction starts again
+		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
+		if e != nil {
+			return e
+		}
+		before := r
+		in.Name, in.BusinessName, in.Category = titleWords(in.Name), titleWords(in.BusinessName), titleWords(in.Category)
+		switch kind {
+		case "customers":
+			r.Name, r.BusinessName, r.Email, r.Phones, r.Address, r.GSTIN, r.Notes = in.Name, in.BusinessName, strings.ToLower(strings.TrimSpace(in.Email)), cleanList(in.Phones), in.Address, strings.ToUpper(strings.TrimSpace(in.GSTIN)), in.Notes
+			// A corrected opening balance shifts the closing balance by the same difference.
+			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
+			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
+			r.ClosingFineSilverMg += in.OpeningFineSilverMg - r.OpeningFineSilverMg
+			r.OpeningFineGoldMg, r.OpeningFineSilverMg, r.OpeningPaise, r.CreditLimitPaise, r.DebitLimitPaise = in.OpeningFineGoldMg, in.OpeningFineSilverMg, in.OpeningPaise, in.CreditLimitPaise, in.DebitLimitPaise
+		case "products":
+			// Metal and stock change only through stock adjustments and invoices, which keep a reason.
+			if e = a.validImages(ctx, tenant(c), in.Images); e != nil {
+				return e
+			}
+			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
+			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
+			r.StockGroups = cleanGroups(in.StockGroups)
+			if r.QRCode == "" {
+				r.QRCode = r.Code
+			}
+		case "racks":
+			r.Name, r.QRCode, r.Notes, r.RackItems = in.Name, strings.TrimSpace(in.QRCode), in.Notes, in.RackItems
+			if r.QRCode == "" {
+				r.QRCode = r.Code
+			}
+			if e = a.fillRack(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+		case "commodities":
+			r.Name, r.Purity, r.Notes = in.Name, in.Purity, in.Notes
+			if in.Date != "" {
+				r.Date = in.Date
+			}
+			// A fine payment's entry follows its payment; a manual entry's new weight or direction moves the balance by the difference.
+			if r.PaymentID == "" && in.WeightMg > 0 && (in.Direction == "in" || in.Direction == "out") {
+				next := r
+				next.WeightMg, next.Direction = in.WeightMg, in.Direction
+				if e = a.moveMetal(ctx, tenant(c), r.Metal, signedMetal(next)-signedMetal(r)); e != nil {
+					return businessError("This change would put " + string(r.Metal) + " metal stock below zero")
+				}
+				r = next
+			}
+		case "expenses":
+			r.Name, r.Category, r.AmountPaise, r.Method, r.Date, r.Notes = in.Name, in.Category, in.AmountPaise, in.Method, in.Date, in.Notes
+		case "payments":
+			// The old payment is reversed and the corrected one posted, in this one transaction.
+			removed, e := a.unpostPayment(ctx, c, r)
+			if e != nil {
+				return e
+			}
+			if removed != nil {
+				extra = append(extra, *removed)
+			}
+			customer, e := a.getRecord(ctx, tenant(c), "customers", in.CustomerID)
+			if e != nil {
+				return businessError("Select a customer from this company")
+			}
+			r.CustomerID, r.CustomerName, r.Direction, r.AmountPaise, r.Method, r.FineMg, r.CutFineMg, r.RatePaise, r.InvoiceID, r.Date, r.Notes = customer.ID, customer.Name, in.Direction, in.AmountPaise, in.Method, in.FineMg, in.CutFineMg, in.RatePaise, in.InvoiceID, in.Date, in.Notes
+			metal, e := a.postPayment(ctx, c, &r)
+			if e != nil {
+				return e
+			}
+			if metal != nil {
+				extra = append(extra, *metal)
+			}
+		case "orders", "invoices", "estimates":
+			if kind == "orders" && in.Status != "" && in.Status != r.Status {
+				allowed := map[string][]string{"open": {"in_progress", "cancelled"}, "in_progress": {"ready", "cancelled"}, "ready": {"completed", "cancelled"}}
+				if !slices.Contains(allowed[r.Status], in.Status) {
+					return businessError("This order cannot move from " + strings.ReplaceAll(r.Status, "_", " ") + " to " + strings.ReplaceAll(in.Status, "_", " "))
+				}
+				r.Status = in.Status
+				break
+			}
+			// An issued invoice is reversed (stock and balance) and the corrected one posted again.
+			posted := kind == "invoices" && r.Status != "draft"
+			if posted {
+				if e = a.unpostInvoice(ctx, c, r); e != nil {
+					return e
+				}
+			}
+			customer, e := a.getRecord(ctx, tenant(c), "customers", in.CustomerID)
+			if e != nil {
+				return businessError("Select a customer from this company")
+			}
+			if kind == "invoices" {
+				if _, ok := invoiceSign[typeOf(in.Type)]; !ok {
+					return businessError("Choose sales, purchase, sales return or purchase return")
+				}
+				r.Type, r.NoTax = typeOf(in.Type), in.NoTax
+			}
+			r.Name, r.CustomerID, r.CustomerName, r.Lines, r.Date, r.DueDate, r.Notes = in.Name, customer.ID, customer.Name, in.Lines, in.Date, in.DueDate, in.Notes
+			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if kind == "invoices" {
+				if r.Balance, e = a.postInvoice(ctx, c, r); e != nil {
+					return e
+				}
+				if r.Status == "draft" {
+					r.Status = "issued"
+				}
+			}
+		}
+		if e = validateRecord(r); e != nil {
+			return e
+		}
+		r.UpdatedAt = time.Now().UTC()
+		if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
+			return e
+		}
+		saved = r
+		return a.auditChange(ctx, c, "updated "+kind, kind, r.ID, r.Code, before, r)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(append(extra, saved)...)
+	ok(c, 200, singular[kind]+" "+saved.Code+" updated", saved)
+}
+func (a *App) archiveRecord(c *gin.Context) {
+	kind := c.Param("kind")
+	if _, ok := kinds[kind]; !ok {
+		fail(c, 404, "Unknown module")
+		return
+	}
+	if !requireWrite(c, kind) {
+		return
+	}
+	var deleted Record
+	var extra []Record
+	message := ""
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		extra, message = nil, ""
+		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
+		if e != nil {
+			return e
+		}
+		if !canSoftDelete(r) {
+			return businessError("This metal stock entry was made by a fine payment; delete or edit the payment instead")
+		}
+		// Posted records are reversed first: an issued invoice's stock and balance, a payment's balance, invoice and metal stock.
+		switch {
+		case kind == "commodities":
+			if e = a.moveMetal(ctx, tenant(c), r.Metal, -signedMetal(r)); e != nil {
+				return businessError("Deleting this entry would put " + r.Metal + " metal stock below zero")
+			}
+		case kind == "invoices" && r.Status != "draft":
+			if e = a.unpostInvoice(ctx, c, r); e != nil {
+				return e
+			}
+			message = ". Its stock and the party balance are reversed."
+		case kind == "payments":
+			removed, e := a.unpostPayment(ctx, c, r)
+			if e != nil {
+				return e
+			}
+			if removed != nil {
+				extra = append(extra, *removed)
+			}
+			message = ". Everything it posted (balance, invoice, metal stock) is reversed."
+		}
+		if kind == "customers" || kind == "products" {
+			used := bson.A{bson.M{"cus_id": r.ID}}
+			if kind == "products" {
+				used = bson.A{bson.M{"lines.pro_id": r.ID}, bson.M{"r_items.pro_id": r.ID}}
+			}
+			n, e := a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "$or": used})
+			if e != nil {
+				return e
+			}
+			if n > 0 {
+				return businessError("This record is used by business documents and must be retained")
+			}
+		}
+		before := r
+		now := time.Now().UTC()
+		r.IsDelete = true
+		r.DeletedAt = &now
+		r.DeletedBy = actor(c).ID
+		r.UpdatedAt = now
+		_, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}})
+		if e != nil {
+			return e
+		}
+		deleted = r
+		return a.auditChange(ctx, c, "deleted "+kind, kind, r.ID, r.Code+" · soft deleted", before, r)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(append(extra, deleted)...)
+	ok(c, 200, singular[kind]+" "+deleted.Code+" deleted"+message, nil)
+}
+func (a *App) issueInvoice(c *gin.Context) {
+	if c.Param("kind") != "invoices" {
+		fail(c, 404, "Unsupported action")
+		return
+	}
+	if !requireWrite(c, "invoices") {
+		return
+	}
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		r, e := a.getRecord(ctx, tenant(c), "invoices", c.Param("id"))
+		if e != nil {
+			return e
+		}
+		if r.Status != "draft" {
+			return businessError("Only a draft invoice can be issued")
+		}
+		changedAt := time.Now().UTC().Truncate(time.Millisecond)
+		res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c), "status": "draft"}, bson.M{"$set": bson.M{"status": "issued", "u_at": changedAt}})
+		if e != nil {
+			return e
+		}
+		if res.ModifiedCount != 1 {
+			return businessError("Only a draft invoice can be issued")
+		}
+		balance, e := a.postInvoice(ctx, c, r)
+		if e != nil {
+			return e
+		}
+		if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"bal": balance}}); e != nil {
+			return e
+		}
+		after := r
+		after.Status, after.Balance = "issued", balance
+		after.UpdatedAt = changedAt
+		return a.auditChange(ctx, c, "issued invoice", "invoices", r.ID, r.Code+" · stock and balance posted", r, after)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, "Invoice issued. Stock and the customer balance are posted.", nil)
+}
+func (a *App) dropEmptyStock(ctx context.Context, tid, id string) error {
+	_, err := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, bson.M{"$pull": bson.M{"stk": bson.M{"wt": 0}}})
+	return err
+}
+
+// convertToInvoice turns a draft estimate, or an order that is ready, into a sales invoice, issued
+// like every saved invoice: its stock and the customer balance post at once.
+func (a *App) convertToInvoice(c *gin.Context) {
+	kind := c.Param("kind")
+	from := map[string]string{"estimates": "draft", "orders": "ready"}[kind]
+	if from == "" {
+		fail(c, 404, "Unsupported action")
+		return
+	}
+	if !requireWrite(c, "invoices") {
+		return
+	}
+	var result Record
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
+		if e != nil {
+			return e
+		}
+		if r.Status != from || r.ConvertedID != "" {
+			return businessError(map[string]string{"estimates": "Only a draft estimate can be converted", "orders": "Mark the order ready before invoicing it"}[kind])
+		}
+		if len(r.Lines) == 0 {
+			return businessError("Add product lines before invoicing")
+		}
+		customer, e := a.getRecord(ctx, tenant(c), "customers", r.CustomerID)
+		if e != nil {
+			return businessError("The customer of " + r.Code + " is deleted; edit it to choose another first")
+		}
+		result = r
+		result.ID = uuid.NewString()
+		result.Kind, result.Type, result.Status, result.Name, result.Comments, result.CustomerName = "invoices", "sales", "issued", "", nil, customer.Name
+		result.Code = "INV-" + strings.ToUpper(result.ID[:8])
+		result.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
+		result.UpdatedAt = result.CreatedAt
+		if result.Balance, e = a.postInvoice(ctx, c, result); e != nil {
+			return e
+		}
+		if _, e = a.db.Collection("records").InsertOne(ctx, result); e != nil {
+			return e
+		}
+		after := r
+		after.Status = map[string]string{"estimates": "converted", "orders": "completed"}[kind]
+		after.ConvertedID = result.ID
+		after.UpdatedAt = result.CreatedAt
+		if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": result.ID, "u_at": result.CreatedAt}}); e != nil {
+			return e
+		}
+		if e = a.auditChange(ctx, c, "created invoices", "invoices", result.ID, result.Code+" · from "+r.Code, nil, result); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "converted "+strings.TrimSuffix(kind, "s"), kind, r.ID, result.Code, r, after)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(result)
+	ok(c, 201, "Invoice "+result.Code+" issued. Stock and the customer balance are posted.", result)
+}
+
+// adjustStock adds or removes weight (milligrams). Products hold weight per touch;
+// a new touch starts a new stock line, which is how it joins any matching stock group.
+func (a *App) adjustStock(c *gin.Context) {
+	kind := c.Param("kind")
+	if kind == "racks" {
+		a.rackStock(c)
+		return
+	}
+	if kind != "products" {
+		fail(c, 404, "Unsupported action")
+		return
+	}
+	if !requireWrite(c, kind) {
+		return
+	}
+	var in struct {
+		Delta    int64  `json:"delta"`
+		TouchBps int64  `json:"touchBps"`
+		Reason   string `json:"reason"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.Delta == 0 || abs(in.Delta) > maxWeight || len(strings.TrimSpace(in.Reason)) < 3 || len(in.Reason) > 500 || in.TouchBps < 1 || in.TouchBps > 10000 {
+		fail(c, 400, "Enter a non-zero weight, a touch of 0.01–100% and a reason of at least 3 characters")
+		return
+	}
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
+		if e != nil {
+			return e
+		}
+		changedAt := time.Now().UTC().Truncate(time.Millisecond)
+		filter := bson.M{"_id": r.ID, "tid": tenant(c)}
+		update := bson.M{"$inc": bson.M{"wt": in.Delta}, "$set": bson.M{"u_at": changedAt}}
+		current := r.WeightMg
+		label := "g"
+		if kind == "products" {
+			label = "g at " + touchLabel(in.TouchBps) + " touch"
+			i := slices.IndexFunc(r.Stocks, func(s Stock) bool { return s.TouchBps == in.TouchBps })
+			if i < 0 {
+				current = 0
+				if len(r.Stocks) >= 100 {
+					return businessError("A product can hold up to 100 touches")
+				}
+				filter["stk.touch"] = bson.M{"$ne": in.TouchBps}
+				update = bson.M{"$push": bson.M{"stk": bson.M{"$each": bson.A{Stock{TouchBps: in.TouchBps, WeightMg: in.Delta}}, "$sort": bson.M{"touch": 1}}}, "$set": bson.M{"u_at": changedAt}}
+			} else {
+				current = r.Stocks[i].WeightMg
+				filter["stk"] = bson.M{"$elemMatch": bson.M{"touch": in.TouchBps, "wt": current}}
+				update = bson.M{"$inc": bson.M{"stk.$.wt": in.Delta}, "$set": bson.M{"u_at": changedAt}}
+			}
+		}
+		if current+in.Delta < 0 || current+in.Delta > maxWeight {
+			return businessError("Adjustment would put stock below zero or outside the supported range")
+		}
+		res, e := a.db.Collection("records").UpdateOne(ctx, filter, update)
+		if e != nil {
+			return e
+		}
+		if res.ModifiedCount != 1 {
+			return businessError("Stock changed while saving; retry")
+		}
+		if kind == "products" {
+			if e = a.dropEmptyStock(ctx, tenant(c), r.ID); e != nil {
+				return e
+			}
+		}
+		after, e := a.getRecord(ctx, tenant(c), kind, r.ID)
+		if e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "adjusted stock", kind, r.ID, fmt.Sprintf("%s: %+.3f %s · %s", r.Code, float64(in.Delta)/1000, label, in.Reason), r, after)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, "Stock saved", nil)
+}
+
+// rackStock places scanned product weight on a rack and adds the same weight to the product's
+// stock at that touch, in one transaction; a write conflict retries it with fresh documents.
+func (a *App) rackStock(c *gin.Context) {
+	if !requireWrite(c, "racks") || !requireWrite(c, "products") {
+		return
+	}
+	var in struct {
+		ProductID string `json:"productId"`
+		TouchBps  int64  `json:"touchBps"`
+		WeightMg  int64  `json:"weightMg"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.ProductID == "" || in.TouchBps < 1 || in.TouchBps > 10000 || in.WeightMg < 1 || in.WeightMg > maxWeight {
+		fail(c, 400, "Scan a product, then enter a touch of 0.01–100% and a weight")
+		return
+	}
+	var rack, product Record
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		r, e := a.getRecord(ctx, tenant(c), "racks", c.Param("id"))
+		if e != nil {
+			return e
+		}
+		p, e := a.getRecord(ctx, tenant(c), "products", in.ProductID)
+		if e != nil {
+			return businessError("The scanned product is unavailable")
+		}
+		if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, in.WeightMg); e != nil || !ok {
+			return cmp.Or(e, error(businessError("Stock changed while saving; retry")))
+		}
+		after, e := a.getRecord(ctx, tenant(c), "products", p.ID)
+		if e != nil {
+			return e
+		}
+		detail := fmt.Sprintf("%s: +%.3f g at %s touch · placed on rack %s", p.Code, float64(in.WeightMg)/1000, touchLabel(in.TouchBps), r.Name)
+		if e = a.auditChange(ctx, c, "adjusted stock", "products", p.ID, detail, p, after); e != nil {
+			return e
+		}
+		product = after
+		rack, e = a.moveRack(ctx, c, r.ID, p.ID, in.TouchBps, in.WeightMg, detail)
+		return e
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(rack, product)
+	ok(c, 200, fmt.Sprintf("Added %.3f g of %s to rack %s and to stock", float64(in.WeightMg)/1000, product.Name, rack.Name), rack)
+}
+
+// moveRack puts weight of a product at one touch on a rack (delta > 0) or takes it off (delta < 0),
+// and audits the rack. Product stock is not touched; callers move it when it changes too.
+func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID string, touchBps, delta int64, detail string) (Record, error) {
+	r, e := a.getRecord(ctx, tenant(c), "racks", rackID)
+	if e != nil {
+		return r, businessError("A selected rack is unavailable")
+	}
+	before := r
+	r.RackItems = slices.Clone(r.RackItems)
+	i := slices.IndexFunc(r.RackItems, func(x RackItem) bool { return x.ProductID == productID && x.TouchBps == touchBps })
+	switch {
+	case i >= 0 && r.RackItems[i].WeightMg+delta > 0:
+		r.RackItems[i].WeightMg += delta
+	case i >= 0 && r.RackItems[i].WeightMg+delta == 0:
+		r.RackItems = slices.Delete(r.RackItems, i, i+1)
+	case i < 0 && delta > 0:
+		r.RackItems = append(r.RackItems, RackItem{ProductID: productID, TouchBps: touchBps, WeightMg: delta})
+	default:
+		held := int64(0)
+		if i >= 0 {
+			held = r.RackItems[i].WeightMg
+		}
+		return r, businessError(fmt.Sprintf("Rack %s holds %.3f g of that product at %s touch, not %.3f g", r.Name, float64(held)/1000, touchLabel(touchBps), float64(-delta)/1000))
+	}
+	if e = a.fillRack(ctx, tenant(c), &r); e != nil {
+		return r, e
+	}
+	if e = validateRecord(r); e != nil {
+		return r, e
+	}
+	r.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
+	if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
+		return r, e
+	}
+	return r, a.auditChange(ctx, c, "updated racks", "racks", r.ID, detail, before, r)
+}
+
+// shiftRack moves product weight at one touch from this rack to another; product stock stays as it is.
+func (a *App) shiftRack(c *gin.Context) {
+	if c.Param("kind") != "racks" {
+		fail(c, 404, "Unsupported action")
+		return
+	}
+	if !requireWrite(c, "racks") {
+		return
+	}
+	var in struct {
+		ToRackID  string `json:"toRackId"`
+		ProductID string `json:"productId"`
+		TouchBps  int64  `json:"touchBps"`
+		WeightMg  int64  `json:"weightMg"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.ToRackID == "" || in.ToRackID == c.Param("id") || in.ProductID == "" || in.WeightMg < 1 || in.WeightMg > maxWeight {
+		fail(c, 400, "Choose a product line, a weight above zero and another rack")
+		return
+	}
+	var from, to Record
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		r, e := a.getRecord(ctx, tenant(c), "racks", c.Param("id"))
+		if e != nil {
+			return e
+		}
+		target, e := a.getRecord(ctx, tenant(c), "racks", in.ToRackID)
+		if e != nil {
+			return businessError("The rack to shift to is unavailable")
+		}
+		detail := fmt.Sprintf("Shifted %.3f g at %s touch from rack %s to rack %s", float64(in.WeightMg)/1000, touchLabel(in.TouchBps), r.Name, target.Name)
+		if from, e = a.moveRack(ctx, c, r.ID, in.ProductID, in.TouchBps, -in.WeightMg, detail); e != nil {
+			return e
+		}
+		to, e = a.moveRack(ctx, c, target.ID, in.ProductID, in.TouchBps, in.WeightMg, detail)
+		return e
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(from, to)
+	ok(c, 200, fmt.Sprintf("Shifted %.3f g to rack %s", float64(in.WeightMg)/1000, to.Name), from)
+}
+
+// canSoftDelete: every record except a metal stock entry made by a fine payment, which goes with its payment.
+// Posted ones are reversed as they are deleted; customers and products in use are kept (archiveRecord checks).
+func canSoftDelete(r Record) bool {
+	return r.Kind != "commodities" || r.PaymentID == ""
+}

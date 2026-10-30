@@ -1,0 +1,218 @@
+<script lang="ts">
+ import QRCode from 'qrcode';
+ import { ArrowRight, ArrowDownLeft, ArrowRightLeft, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus } from '@lucide/svelte';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import Status from './Status.svelte';
+ import Combobox from './Combobox.svelte';
+ import ScanPanel from './ScanPanel.svelte';
+ import type { Scan } from '$lib/scan';
+ import { api } from '$lib/api';
+ import { printLabels, productLabel, printRackSheets } from '$lib/labels';
+ import { money, grams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, paymentParts, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Audit, type Metal } from '$lib/types';
+ type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
+ let {record:r,records,company,metal,busy,writable,action,statement,comment,audit,canAudit}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;audit:Audit[];canAudit:boolean}=$props();
+ let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let history=$state<Audit[]>([]);let historyError=$state('');let commentText=$state('');
+ // Rack "Add stock": pick the product by name search, a typed or scanned barcode, or the camera; then touch and weight.
+ let addOpen=$state(false);let pickId=$state('');let scanTouch=$state<number|undefined>();let scanWeight=$state<number|undefined>();let scanDone=$state('');
+ // Products scanned while one is still being entered wait their turn.
+ let scanQueue=$state<string[]>([]);
+ // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
+ let shiftOpen=$state(false);let shiftLine=$state(0);let shiftWeight=$state<number|undefined>();let shiftTo=$state('');
+ let shiftItem=$derived(r.rackItems[shiftLine]);
+ let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${grams(x.weightMg)}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
+ let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
+ let fine=$derived(fineTotals(r.lines));
+ let racks=$derived(r.kind==='products'?records.filter(x=>x.kind==='racks').flatMap(rack=>rack.rackItems.filter(i=>i.productId===r.id).map(i=>({rack,...i}))):[]);
+ let balance=$derived(r.kind==='customers'?r.closingPaise:0);
+ let overLimit=$derived((r.creditLimitPaise>0&&balance>r.creditLimitPaise)||(r.debitLimitPaise>0&&-balance>r.debitLimitPaise));
+ let subtotal=$derived(r.lines.reduce((s,x)=>s+x.amountPaise,0));
+ let hasLines=$derived(['invoices','estimates','orders'].includes(r.kind)&&r.lines.length>0);
+ let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
+ let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
+ // A customer's latest bills and payments in the metal the app works in.
+ let activity=$derived(r.kind==='customers'?records.filter(x=>(x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.metal===metal&&x.status!=='draft').sort((a,b)=>(b.date||'').localeCompare(a.date||'')||b.createdAt.localeCompare(a.createdAt)).slice(0,8):[]);
+ // Products of the working metal are listed first; a rack can hold either metal.
+ let products=$derived(records.filter(x=>x.kind==='products').sort((a,b)=>Number(a.metal!==metal)-Number(b.metal!==metal)));
+ let productOptions=$derived(products.map(p=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code} · ${p.stocks.map(s=>`${percent(s.touchBps)} ${grams(s.weightMg)}`).join(', ')||'no stock yet'}`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.metal}`,exact:[p.qrCode,p.code]})));
+ let picked=$derived(products.find(p=>p.id===pickId));
+ // The label encodes the record's QR code value, so any scanner or the search box finds it.
+ $effect(()=>{if(r.kind==='products'||r.kind==='racks')QRCode.toDataURL(r.qrCode||r.code,{width:240,margin:2,color:{dark:'#000000',light:'#ffffff'}}).then(url=>qr=url)});
+ $effect(()=>{if(!canAudit)return;const id=r.id;void audit.length;api<{data:Audit[]}>(`/audit?recordId=${encodeURIComponent(id)}&limit=50`).then(x=>{history=x.data;historyError=''}).catch(e=>historyError=(e as Error).message)});
+ const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
+ const isStocks=(v:unknown):v is {touchBps:number;weightMg:number}[]=>Array.isArray(v)&&v.every(x=>x&&typeof x==='object'&&'touchBps' in x&&'weightMg' in x);
+ const show=(v:unknown)=>{const text=v===undefined||v===null?'—':isStocks(v)?v.map(s=>`${percent(s.touchBps)}: ${grams(s.weightMg)}`).join(', ')||'none':typeof v==='object'?JSON.stringify(v):String(v);return text.length>300?text.slice(0,300)+'…':text};
+ async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
+ async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
+ async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
+ async function adjust(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);await run('stock',{delta:Math.round(Number(f.get('delta'))*1000),touchBps:Math.round(Number(f.get('touch')||0)*100),reason:String(f.get('reason'))})}
+ function pickProduct(){scanDone='';scanTouch=picked?.stocks[0]?picked.stocks[0].touchBps/100:undefined;scanWeight=undefined;setTimeout(()=>document.getElementById('rack-weight')?.focus())}
+ // A product scanned with this device's camera or a paired phone.
+ function scanned(s:Scan){if(!s.productId)return;error='';if(pickId&&pickId!==s.productId){scanQueue.push(s.productId);return}pickId=s.productId;pickProduct()}
+ async function addToRack(e:SubmitEvent){e.preventDefault();if(!picked){error='Choose a product: search by name or scan its barcode.';return}const touchBps=Math.round((scanTouch||0)*100),weightMg=Math.round((scanWeight||0)*1000);
+  if(touchBps<1||touchBps>10000||weightMg<1){error='Enter a touch of 0.01–100% and a weight above zero.';return}
+  const name=picked.name;await run('stock',{productId:picked.id,touchBps,weightMg});if(!error){scanDone=`Added ${grams(weightMg)} of ${name}. Add the next product.`;pickId='';scanTouch=undefined;scanWeight=undefined;const next=scanQueue.shift();if(next){pickId=next;pickProduct()}}}
+ async function shift(e:SubmitEvent){e.preventDefault();const weightMg=Math.round((shiftWeight||0)*1000);
+  if(!shiftItem||!shiftTo||weightMg<1||weightMg>shiftItem.weightMg){error=`Choose a line, a rack to shift to, and up to ${shiftItem?grams(shiftItem.weightMg):'its weight'}.`;return}
+  await run('shift',{toRackId:shiftTo,productId:shiftItem.productId,touchBps:shiftItem.touchBps,weightMg});if(!error){shiftLine=0;shiftWeight=r.rackItems[0]?.weightMg/1000;shiftTo=''}}
+ const next:Record<string,string>={open:'in_progress',in_progress:'ready',ready:'completed'};
+</script>
+{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
+{#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-2"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
+ <div class="grid gap-3 sm:grid-cols-2">{@render stat('Balance before',owed(b.beforePaise,money),`Fine ${r.metal.toLowerCase()} before: ${owed(b.beforeFineMg,grams)}`,r.metal)}{@render stat(r.kind==='payments'?'Balance after payment':'Balance after this bill',owed(b.afterPaise,money),`Fine ${r.metal.toLowerCase()} after: ${owed(b.afterFineMg,grams)}`,r.metal)}</div></section>{/snippet}
+<div class="grid gap-5">
+ <div class="flex flex-wrap items-start justify-between gap-3">
+  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
+  <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
+ </div>
+
+ {#if r.kind==='customers'}
+  <div class="grid gap-3 sm:grid-cols-3">
+   {@render stat('Closing balance',owed(r.closingPaise,money),`Opening ${money(r.openingPaise)}`)}
+   {@render stat(`Closing fine ${metal.toLowerCase()}`,owed(fineOf(r,metal),grams),`Opening ${grams(fineOf(r,metal,true))}`,metal)}
+   {@render stat('Credit limit',r.creditLimitPaise?money(r.creditLimitPaise):'None',`Debit limit ${r.debitLimitPaise?money(r.debitLimitPaise):'none'}`)}
+  </div>
+  {#if overLimit}<p class="rounded-md border border-black px-3 py-2">This customer is over their {balance>0?'credit':'debit'} limit.</p>{/if}
+  <dl class="facts">
+   <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div>
+   <div><dt>Email</dt><dd>{r.email||'—'}</dd></div><div><dt>GSTIN</dt><dd>{r.gstin||'—'}</dd></div>
+   <div class="sm:col-span-2"><dt>Address</dt><dd>{r.address||'—'}</dd></div>
+  </dl>
+  {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+  <section class="grid gap-2"><h3 class="font-medium">Latest {metal.toLowerCase()} bills and payments</h3>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
+    {#each activity as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/${kindPath(x.kind)}/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`}</td><td class="num">{x.kind==='invoices'?money(x.amountPaise):paymentParts(x).map(p=>p.short).join(' + ')}</td><td><Status value={x.status}/></td></tr>{:else}<tr><td colspan="5" class="label">No issued {metal.toLowerCase()} bills or payments yet.</td></tr>{/each}
+   </tbody></table></div></section>
+ {:else if r.kind==='products'}
+  {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<a href={imageSrc(image)} target="_blank" rel="noopener" class="shrink-0"><img src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></a>{/each}</div>{/if}
+  <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
+   <dl class="facts">
+    <div><dt>Category</dt><dd>{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>
+    <div><dt>HSN code</dt><dd>{r.hsn||'—'}</dd></div><div><dt>Tax slab</dt><dd>{percent(r.taxBps)}</dd></div>
+    <div><dt>Sale rate</dt><dd>{money(r.saleRatePaise)} / g</dd></div><div><dt>Purchase rate</dt><dd>{money(r.purchaseRatePaise)} / g</dd></div>
+    <div><dt>Sale wastage</dt><dd>{percent(r.saleWastageBps)}</dd></div><div><dt>Purchase wastage</dt><dd>{percent(r.purchaseWastageBps)}</dd></div>
+    <div><dt>Minimum stock</dt><dd>{r.minStockMg?grams(r.minStockMg):'No alert'}</dd></div><div><dt>Total stock</dt><dd>{grams(stockTotal(r))}</dd></div>
+   </dl>
+   {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
+  </div>
+  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th></tr></thead><tbody>
+   {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
+  </tbody></table></div>
+  <section class="grid gap-2"><h3 class="font-medium">Stock groups</h3>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Group</th><th>Touch range</th><th class="num">Minimum</th><th class="num">In stock</th><th>Status</th></tr></thead><tbody>
+    {#each r.stockGroups as g (g.id)}{@const held=groupStock(r,g)}<tr><td>{g.name}</td><td class="tabular-nums">{percent(g.minTouchBps)} – {percent(g.maxTouchBps)}</td><td class="num">{g.minStockMg?grams(g.minStockMg):'No alert'}</td><td class="num">{grams(held)}</td><td><Status value={g.minStockMg>0&&held<=g.minStockMg?'low':'ok'}/></td></tr>{:else}<tr><td colspan="5" class="label">No stock groups. Edit the product to add touch ranges with their own minimum stock.</td></tr>{/each}
+   </tbody></table></div></section>
+  {#if racks.length}<section class="grid gap-2"><h3 class="font-medium">Kept on racks</h3>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Rack</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+    {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{/each}
+   </tbody></table></div></section>{/if}
+  {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+ {:else if r.kind==='racks'}
+  <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
+   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Total weight</dt><dd>{grams(r.weightMg)}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div></dl>
+   {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
+  </div>
+  {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
+   <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">The weight goes onto this rack and into the product's stock at that touch.</span></div>
+   {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
+   <form class="grid gap-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end" onsubmit={addToRack}>
+    <div class="field"><span class="label">Product: search by name, or type or scan its barcode</span><Combobox label="Product" placeholder="Product name, code or barcode" options={productOptions} bind:value={pickId} onchange={pickProduct}/></div>
+    <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="scan-touches" bind:value={scanTouch}/></label><datalist id="scan-touches">{#each picked?.stocks??[] as s}<option value={s.touchBps/100}></option>{/each}</datalist>
+    <label class="field"><span class="label">Weight (g)</span><Input id="rack-weight" type="number" min="0.001" step="0.001" required bind:value={scanWeight}/></label>
+    <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add</Button>
+   </form>
+   {#if picked}<p class="label">{picked.code} · {picked.metal} · in stock: {picked.stocks.map(s=>`${percent(s.touchBps)} ${grams(s.weightMg)}`).join(', ')||'none yet'}</p>{/if}
+   {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <button type="button" class="underline" onclick={()=>scanQueue=[]}>clear</button></p>{/if}
+   <ScanPanel target="rack" label={`rack ${r.name}`} {records} onscan={scanned}/>
+  </section>{/if}
+  {#if shiftOpen}<form class="no-print grid gap-3 rounded-lg border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
+   <h3 class="font-medium sm:col-span-4">Shift stock to another rack <span class="label font-normal">· product stock stays the same</span></h3>
+   <label class="field"><span class="label">Line on this rack</span><select class="select" bind:value={shiftLine} onchange={()=>shiftWeight=shiftItem?shiftItem.weightMg/1000:undefined}>{#each r.rackItems as i,n}<option value={n}>{i.productName} · {percent(i.touchBps)} · {grams(i.weightMg)}</option>{/each}</select></label>
+   <label class="field"><span class="label">Weight (g)</span><Input type="number" min="0.001" max={shiftItem?shiftItem.weightMg/1000:undefined} step="0.001" required bind:value={shiftWeight}/></label>
+   <div class="field"><span class="label">To rack: name, code or scan</span><Combobox label="To rack" placeholder="Rack name or code" options={otherRacks} bind:value={shiftTo}/></div>
+   <Button type="submit" disabled={busy}><ArrowRightLeft data-icon="inline-start"/>Shift</Button>
+  </form>{/if}
+  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+   {#each r.rackItems as i}{@const p=records.find(x=>x.id===i.productId)}<tr><td><a class="hover:underline" href={`/products/${i.productId}`}>{i.productName}</a><div class="label">{[p?.code,p?.metal].filter(Boolean).join(' · ')}</div></td><td class="tabular-nums">{percent(i.touchBps)}</td><td class="num">{grams(i.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Nothing on this rack yet. Use “Add stock”, or edit the rack.</td></tr>{/each}
+  </tbody></table></div>
+  {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
+ {:else if r.kind==='invoices'||r.kind==='estimates'||r.kind==='orders'}
+  <dl class="facts"><div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>
+   {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}</dl>
+  {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th class="num">Weight</th><th class="num">Bags</th><th class="num">Net</th><th class="num">Touch + wstg</th><th class="num">Fine</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>
+   {#each r.lines as line}<tr><td>{line.description}<div class="label">{line.metal}{line.hsn?` · HSN ${line.hsn}`:''}{line.rackName?` · rack ${line.rackName}`:''}</div></td><td class="num">{grams(line.weightMg)}</td><td class="num">{bagsLabel(line)}{#if line.bags.length}<div class="label">{bagRowsLabel(line)}</div>{/if}</td><td class="num">{grams(line.netWeightMg)}</td><td class="num">{percent(line.touchBps)} + {percent(line.wastageBps)}</td><td class="num">{grams(line.fineMg)}</td><td class="num">{line.rateType==='piece'?`${line.pieces} pc × ${money(line.ratePaise)}`:`${money(line.ratePaise)}/kg`}</td><td class="num">{money(line.amountPaise)}{#if line.taxPaise}<div class="label">+ tax {money(line.taxPaise)} ({percent(line.taxBps)})</div>{/if}</td></tr>{/each}
+  </tbody></table></div>
+  <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
+   <div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')||'—'}</dd></div>
+   <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div><div class="flex justify-between"><dt>Tax</dt><dd>{r.noTax?'Without tax':money(r.amountPaise-subtotal)}</dd></div>
+   <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(r.amountPaise)}</dd></div>
+   {#if r.kind==='invoices'}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div><div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
+  </dl>
+  {#if r.balance}{@render balanceFacts()}{/if}
+  {:else}<p class="label">{r.kind==='orders'?`Estimated amount ${money(r.amountPaise)}. This order was saved before orders had product lines.`:'No lines.'}</p>{/if}
+ {:else if r.kind==='commodities'}
+  <dl class="facts"><div><dt>Metal and purity</dt><dd>{r.metal} · {r.purity||'—'}</dd></div><div><dt>{r.direction==='out'?'Removed':'Added'}</dt><dd>{grams(r.weightMg)}</dd></div>
+   <div><dt>Source</dt><dd>{#if payment}Fine payment <a class="hover:underline" href={`/payments/${payment.id}`}>{payment.code}</a> · {r.customerName}{:else}Entered by hand{/if}</dd></div>
+   <div><dt>{r.metal} in metal stock now</dt><dd>{grams((r.metal==='Silver'?company.silverMg:company.goldMg)||0)}</dd></div></dl>
+ {:else if r.kind==='payments'}
+  <div class="grid gap-3 sm:grid-cols-3">
+   {@render stat('Cash',r.amountPaise?money(r.amountPaise):'—',r.amountPaise?r.method:undefined)}
+   {@render stat(`Fine ${r.metal.toLowerCase()}`,r.fineMg?grams(r.fineMg):'—',r.fineMg?`${r.direction==='paid'?'Removed from':'Added to'} metal stock`:undefined,r.metal)}
+   {@render stat('Rate cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} × ${money(r.ratePaise)} / g`:undefined)}
+  </div>
+  <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>
+   {#if r.invoiceId}<div><dt>Cash against invoice</dt><dd><a class="hover:underline" href={`/invoices/${r.invoiceId}`}>{records.find(x=>x.id===r.invoiceId)?.code||'—'}</a></dd></div>{/if}</dl>
+  {#if r.balance}{@render balanceFacts()}{/if}
+ {:else}
+  <dl class="facts"><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Category</dt><dd>{r.category}</dd></div>{#if r.method}<div><dt>Method</dt><dd>{r.method}</dd></div>{/if}</dl>
+ {/if}
+ {#if r.notes&&!['customers','products','racks'].includes(r.kind)}<div><div class="label">Notes</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+ {#if r.kind==='invoices'||r.kind==='estimates'}<section class="grid gap-2"><h3 class="flex items-center gap-2 font-medium"><MessageSquare class="size-4"/>Comments ({r.comments.length})</h3>
+  {#each r.comments as c (c.id)}<div class="rounded-md border px-3 py-2"><p class="whitespace-pre-wrap">{c.text}</p><div class="label">{c.by} · {when(c.at)}</div></div>{/each}
+  {#if writable}<form class="no-print flex gap-2" onsubmit={addComment}><Input aria-label="Add a comment" placeholder="Add a comment" maxlength={1000} required bind:value={commentText}/><Button type="submit" variant="outline" disabled={busy||!commentText.trim()}>Comment</Button></form>{/if}
+ </section>{/if}
+
+ {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
+ <div class="no-print flex flex-wrap gap-2 border-t pt-4">
+  {#if r.kind==='racks'}
+   <!-- A rack prints and exports only as its 4 × 6 inch label. -->
+   <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print 4 × 6 label</Button>
+   <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'4 × 6 label PDF'}</Button>
+  {:else}
+   {#if r.kind==='customers'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
+   <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
+   {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
+  {/if}
+  {#if writable}
+   {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
+    {#if r.rackItems.length}<Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=r.rackItems[0].weightMg/1000;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
+   {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('issue')}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='invoices'&&['issued','partial'].includes(r.status)}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}
+   {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='orders'&&r.status==='ready'&&r.lines.length}<Button disabled={busy} onclick={()=>run('convert')}>Invoice this order<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
+   {#if r.kind==='products'}<Button variant="outline" onclick={()=>stockOpen=!stockOpen}><PackagePlus data-icon="inline-start"/>Adjust stock</Button>{/if}
+   {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
+   {#if canDelete(r)}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}
+  {/if}
+ </div>
+ {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
+ {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
+ {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
+  <label class="grid gap-1.5"><span class="label">Touch (%)</span><Input name="touch" type="number" min="0.01" max="100" step="0.01" required list="stock-touches"/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>
+  <label class="grid gap-1.5"><span class="label">Weight (g): plus adds, minus removes</span><Input name="delta" type="number" step="0.001" required placeholder="e.g. 250 or -12.5"/></label>
+  <label class="grid gap-1.5"><span class="label">Reason</span><Input name="reason" minlength={3} maxlength={500} required placeholder="e.g. New stock received"/></label>
+  <div class="sm:col-span-3"><Button type="submit" disabled={busy}>Save stock</Button></div>
+ </form>{/if}
+
+ {#if canAudit}<details class="no-print rounded-md border px-3 py-2"><summary class="cursor-pointer font-medium">History ({history.length})</summary>
+  {#if historyError}<p class="text-destructive">{historyError}</p>{/if}
+  <ol class="mt-2 grid gap-3">{#each history as e (e.id)}<li class="border-t pt-2">
+   <div class="flex flex-wrap justify-between gap-2"><span class="font-medium">{e.action}</span><span class="label">{when(e.at)} · {e.actor}</span></div>{#if e.detail}<div class="label">{e.detail}</div>{/if}
+   {#if e.before&&Object.keys(e.before).length&&e.changes?.length}<div class="overflow-x-auto"><table class="data-table mt-1 w-full text-xs"><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>{#each e.changes.filter(c=>c.field!=='updatedAt') as c}<tr><td>{c.field}</td><td class="break-all">{show(c.before)}</td><td class="break-all">{show(c.after)}</td></tr>{/each}</tbody></table></div>{/if}
+  </li>{:else}<li class="label">No changes recorded yet.</li>{/each}</ol>
+ </details>{/if}
+</div>

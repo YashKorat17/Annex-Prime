@@ -1,0 +1,375 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"slices"
+	"strings"
+	"time"
+)
+
+// invoiceSign is +1 when the party owes us more and stock leaves us, −1 for the reverse.
+var invoiceSign = map[string]int64{"sales": 1, "purchase": -1, "sales_return": -1, "purchase_return": 1}
+
+// fineByMetal splits a fine weight into the gold and silver balances.
+func fineByMetal(metal Metal, mg int64) (gold, silver int64) {
+	if metal == "Silver" {
+		return 0, mg
+	}
+	return mg, 0
+}
+
+// postBalance moves a party's closing amount and fine (positive = they owe us), audits the change
+// and returns the balance before and after it, with the fine in the document's metal.
+func (a *App) postBalance(ctx context.Context, c *gin.Context, customerID, detail string, metal Metal, paise, goldMg, silverMg int64) (*PartyBalance, error) {
+	before, e := a.getRecord(ctx, tenant(c), "customers", customerID)
+	if e != nil {
+		return nil, businessError("The customer for this entry is unavailable")
+	}
+	after := before
+	after.ClosingPaise += paise
+	after.ClosingFineGoldMg += goldMg
+	after.ClosingFineSilverMg += silverMg
+	if abs(after.ClosingPaise) > maxMoney || abs(after.ClosingFineGoldMg) > maxWeight || abs(after.ClosingFineSilverMg) > maxWeight {
+		return nil, businessError("The customer balance would be outside the supported range")
+	}
+	after.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
+	if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": bson.M{"cl_amt": paise, "cl_fg": goldMg, "cl_fs": silverMg}, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
+		return nil, e
+	}
+	fine := func(r Record) int64 {
+		if metal == "Silver" {
+			return r.ClosingFineSilverMg
+		}
+		return r.ClosingFineGoldMg
+	}
+	return &PartyBalance{before.ClosingPaise, fine(before), after.ClosingPaise, fine(after)}, a.auditChange(ctx, c, "balance posted", "customers", customerID, detail, before, after)
+}
+
+// moveStock adds (delta > 0) or removes weight at one touch of a product; false means not enough stock.
+func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, delta int64) (bool, error) {
+	col := a.db.Collection("records")
+	base := bson.M{"_id": productID, "tid": tid, "kind": "products", "is_delete": bson.M{"$ne": true}}
+	changedAt := time.Now().UTC().Truncate(time.Millisecond)
+	if delta < 0 {
+		filter := bson.M{"stk": bson.M{"$elemMatch": bson.M{"touch": touchBps, "wt": bson.M{"$gte": -delta}}}}
+		for k, v := range base {
+			filter[k] = v
+		}
+		res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": bson.M{"stk.$.wt": delta}, "$set": bson.M{"u_at": changedAt}})
+		if e != nil || res.ModifiedCount != 1 {
+			return false, e
+		}
+		return true, a.dropEmptyStock(ctx, tid, productID)
+	}
+	filter := bson.M{"stk.touch": touchBps}
+	for k, v := range base {
+		filter[k] = v
+	}
+	res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": bson.M{"stk.$.wt": delta}, "$set": bson.M{"u_at": changedAt}})
+	if e != nil || res.ModifiedCount == 1 {
+		return e == nil, e
+	}
+	filter = bson.M{"stk.touch": bson.M{"$ne": touchBps}}
+	for k, v := range base {
+		filter[k] = v
+	}
+	res, e = col.UpdateOne(ctx, filter, bson.M{"$push": bson.M{"stk": bson.M{"$each": bson.A{Stock{TouchBps: touchBps, WeightMg: delta}}, "$sort": bson.M{"touch": 1}}}, "$set": bson.M{"u_at": changedAt}})
+	return e == nil && res.ModifiedCount == 1, e
+}
+
+// payParts names the parts a payment holds, for audit details: "cash, fine, rate cut".
+func payParts(r Record) string {
+	parts := []string{}
+	for _, p := range []struct {
+		on   bool
+		name string
+	}{{r.AmountPaise > 0, "cash"}, {r.FineMg > 0, "fine"}, {r.CutFineMg > 0, "rate cut"}} {
+		if p.on {
+			parts = append(parts, p.name)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// postPayment settles a party's balance. Received payments reduce what they owe us; paid ones
+// (to vendors) reduce what we owe them. One payment can hold cash, fine metal and a rate cut
+// together: cash moves the amount, fine moves metal, and a rate cut converts fine into an
+// amount at the agreed rate per gram. Fine and rate cut are in the payment's metal.
+// The fine part also moves metal stock: fine received comes in, fine paid goes out.
+func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Record, error) {
+	if r.Direction == "" {
+		r.Direction = "received"
+	}
+	sign := map[string]int64{"received": 1, "paid": -1}[r.Direction]
+	if sign == 0 {
+		return nil, businessError("Choose received or paid")
+	}
+	if r.AmountPaise < 0 || r.FineMg < 0 || r.FineMg > maxWeight || r.CutFineMg < 0 || r.CutFineMg > maxWeight {
+		return nil, businessError("Cash, fine and rate cut cannot be negative or outside the supported range")
+	}
+	if r.AmountPaise == 0 && r.FineMg == 0 && r.CutFineMg == 0 {
+		return nil, businessError("Enter cash, fine or a rate cut")
+	}
+	if r.AmountPaise == 0 {
+		r.Method = ""
+	}
+	r.CutPaise = 0
+	if r.CutFineMg == 0 {
+		r.RatePaise = 0
+	} else {
+		if r.RatePaise < 1 || r.RatePaise > maxMoney*1000/r.CutFineMg {
+			return nil, businessError("Enter a rate per gram for the rate cut")
+		}
+		r.CutPaise = (r.CutFineMg*r.RatePaise + 500) / 1000
+	}
+	if r.InvoiceID != "" {
+		if e := a.allocatePayment(ctx, c, r); e != nil {
+			return nil, e
+		}
+	}
+	gold, silver := fineByMetal(r.Metal, -sign*(r.FineMg+r.CutFineMg))
+	balance, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" · "+r.Direction+" "+payParts(*r), r.Metal, -sign*r.AmountPaise+sign*r.CutPaise, gold, silver)
+	if r.Balance = balance; e != nil || r.FineMg == 0 {
+		return nil, e
+	}
+	entry := Record{ID: uuid.NewString(), TenantID: r.TenantID, Kind: "commodities", Metal: r.Metal, WeightMg: r.FineMg, PaymentID: r.ID, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Date: r.Date, Status: "active", CreatedAt: r.CreatedAt, UpdatedAt: r.CreatedAt}
+	entry.Code = "COM-" + strings.ToUpper(entry.ID[:8])
+	entry.Direction, entry.Name = "in", titleWords("Fine Received From "+r.CustomerName)
+	if r.Direction == "paid" {
+		entry.Direction, entry.Name = "out", titleWords("Fine Paid To "+r.CustomerName)
+	}
+	if e := a.moveMetal(ctx, r.TenantID, r.Metal, signedMetal(entry)); e != nil {
+		return nil, e
+	}
+	if _, e := a.db.Collection("records").InsertOne(ctx, entry); e != nil {
+		return nil, e
+	}
+	return &entry, a.auditChange(ctx, c, "created commodities", "commodities", entry.ID, entry.Code+" · from "+r.Code, nil, entry)
+}
+
+// signedMetal is a metal stock entry's effect on the balance: + for in, − for out.
+func signedMetal(r Record) int64 {
+	if r.Direction == "out" {
+		return -r.WeightMg
+	}
+	return r.WeightMg
+}
+
+// moveMetal changes the company's gold or silver stock; it never lets the balance go below zero.
+func (a *App) moveMetal(ctx context.Context, tid string, metal Metal, delta int64) error {
+	field := map[Metal]string{"Gold": "fg", "Silver": "fs"}[metal]
+	if field == "" {
+		return businessError("Select Gold or Silver")
+	}
+	filter := bson.M{"_id": tid}
+	if delta < 0 {
+		filter[field] = bson.M{"$gte": -delta}
+	}
+	res, err := a.db.Collection("companies").UpdateOne(ctx, filter, bson.M{"$inc": bson.M{field: delta}})
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount != 1 {
+		return businessError("Not enough " + string(metal) + " in metal stock")
+	}
+	return nil
+}
+
+// allocatePayment marks a payment's cash against an issued invoice of the same party:
+// received money against a sales invoice, paid money against a purchase invoice.
+func (a *App) allocatePayment(ctx context.Context, c *gin.Context, r *Record) error {
+	inv, e := a.getRecord(ctx, tenant(c), "invoices", r.InvoiceID)
+	if e != nil || inv.CustomerID != r.CustomerID || inv.Metal != r.Metal {
+		return businessError("Invoice not found for this customer and metal")
+	}
+	want := map[string]string{"received": "sales", "paid": "purchase"}[r.Direction]
+	if r.AmountPaise < 1 || typeOf(inv.Type) != want {
+		return businessError("Link only cash received against a sales invoice, or paid against a purchase invoice")
+	}
+	if inv.Status != "issued" && inv.Status != "partial" {
+		return businessError("Only issued, unpaid invoices accept payments")
+	}
+	if r.AmountPaise > inv.AmountPaise-inv.PaidPaise {
+		return businessError("Payment exceeds the remaining balance")
+	}
+	paid := inv.PaidPaise + r.AmountPaise
+	status := "partial"
+	if paid == inv.AmountPaise {
+		status = "paid"
+	}
+	changedAt := time.Now().UTC().Truncate(time.Millisecond)
+	res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": inv.ID, "tid": tenant(c), "paid": inv.PaidPaise}, bson.M{"$set": bson.M{"paid": paid, "status": status, "u_at": changedAt}})
+	if e != nil {
+		return e
+	}
+	if res.ModifiedCount != 1 {
+		return businessError("Invoice changed; retry payment")
+	}
+	after := inv
+	after.PaidPaise, after.Status, after.UpdatedAt = paid, status, changedAt
+	return a.auditChange(ctx, c, "payment allocated", "invoices", inv.ID, r.Code+" · "+inv.Code, inv, after)
+}
+
+// typeOf reads invoices saved before types existed as sales.
+func typeOf(t string) string {
+	if t == "" {
+		return "sales"
+	}
+	return t
+}
+
+// postInvoice applies an issued invoice: stock moves at each touch (and on or off each line's rack),
+// and the party's closing amount and fine move by the invoice totals, both signed by the invoice type.
+func (a *App) postInvoice(ctx context.Context, c *gin.Context, r Record) (*PartyBalance, error) {
+	return a.applyInvoice(ctx, c, r, 1)
+}
+
+// unpostInvoice reverses an issued invoice before it is edited or deleted: stock goes back at each
+// touch and rack, and the party balance moves back. Cash set against it must be removed first.
+func (a *App) unpostInvoice(ctx context.Context, c *gin.Context, r Record) error {
+	if r.PaidPaise > 0 {
+		return businessError("Payments are set against " + r.Code + ": edit or delete those payments first")
+	}
+	_, e := a.applyInvoice(ctx, c, r, -1)
+	return e
+}
+
+// applyInvoice posts an invoice (dir 1) or reverses it (dir −1).
+func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir int64) (*PartyBalance, error) {
+	sign := invoiceSign[typeOf(r.Type)] * dir
+	label := " · "
+	if dir < 0 {
+		label = " reversed · "
+	}
+	var gold, silver int64
+	for _, line := range r.Lines {
+		net := line.NetWeightMg
+		if net == 0 {
+			net = line.WeightMg // drafts saved before bags existed
+		}
+		product, e := a.getRecord(ctx, tenant(c), "products", line.ProductID)
+		if e != nil {
+			return nil, businessError("A product on this invoice is unavailable: " + line.Description)
+		}
+		ok, e := a.moveStock(ctx, tenant(c), product.ID, line.TouchBps, -sign*net)
+		if e != nil {
+			return nil, e
+		}
+		if !ok {
+			return nil, businessError(fmt.Sprintf("Insufficient stock for %s at %s touch", line.Description, touchLabel(line.TouchBps)))
+		}
+		after, e := a.getRecord(ctx, tenant(c), "products", product.ID)
+		if e != nil {
+			return nil, e
+		}
+		if e = a.auditChange(ctx, c, "stock moved", "products", product.ID, r.Code+label+product.Code, product, after); e != nil {
+			return nil, e
+		}
+		if line.RackID != "" {
+			// A rack deleted since the invoice was issued has nothing to put back.
+			if _, missing := a.getRecord(ctx, tenant(c), "racks", line.RackID); dir > 0 || missing == nil {
+				if _, e = a.moveRack(ctx, c, line.RackID, product.ID, line.TouchBps, -sign*net, r.Code+label+product.Code); e != nil {
+					return nil, e
+				}
+			}
+		}
+		g, s := fineByMetal(line.Metal, line.FineMg)
+		gold, silver = gold+g, silver+s
+	}
+	return a.postBalance(ctx, c, r.CustomerID, r.Code+label+strings.ReplaceAll(typeOf(r.Type), "_", " "), r.Metal, sign*r.AmountPaise, sign*gold, sign*silver)
+}
+
+// unpostPayment reverses a payment before it is edited or deleted: its cash comes off the invoice,
+// the party balance moves back, and the metal stock entry of its fine is reversed and deleted,
+// which is returned for the search index.
+func (a *App) unpostPayment(ctx context.Context, c *gin.Context, r Record) (*Record, error) {
+	sign := map[string]int64{"received": 1, "paid": -1}[r.Direction]
+	if r.InvoiceID != "" && r.AmountPaise > 0 {
+		if inv, e := a.getRecord(ctx, tenant(c), "invoices", r.InvoiceID); e == nil {
+			after := inv
+			after.PaidPaise = max(inv.PaidPaise-r.AmountPaise, 0)
+			after.Status = "issued"
+			if after.PaidPaise > 0 {
+				after.Status = "partial"
+			}
+			after.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
+			res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": inv.ID, "tid": tenant(c), "paid": inv.PaidPaise}, bson.M{"$set": bson.M{"paid": after.PaidPaise, "status": after.Status, "u_at": after.UpdatedAt}})
+			if e != nil {
+				return nil, e
+			}
+			if res.ModifiedCount != 1 {
+				return nil, businessError("Invoice changed; retry")
+			}
+			if e = a.auditChange(ctx, c, "payment removed", "invoices", inv.ID, r.Code+" · "+inv.Code, inv, after); e != nil {
+				return nil, e
+			}
+		}
+	}
+	gold, silver := fineByMetal(r.Metal, sign*(r.FineMg+r.CutFineMg))
+	if _, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" reversed · "+r.Direction+" "+payParts(r), r.Metal, sign*r.AmountPaise-sign*r.CutPaise, gold, silver); e != nil {
+		return nil, e
+	}
+	var entry Record
+	if e := a.db.Collection("records").FindOne(ctx, bson.M{"tid": tenant(c), "kind": "commodities", "pay_id": r.ID, "is_delete": bson.M{"$ne": true}}).Decode(&entry); errors.Is(e, mongo.ErrNoDocuments) {
+		return nil, nil
+	} else if e != nil {
+		return nil, e
+	}
+	if e := a.moveMetal(ctx, tenant(c), entry.Metal, -signedMetal(entry)); e != nil {
+		return nil, businessError("Reversing " + r.Code + " would put " + string(entry.Metal) + " metal stock below zero")
+	}
+	before := entry
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	entry.IsDelete, entry.DeletedAt, entry.DeletedBy, entry.UpdatedAt = true, &now, actor(c).ID, now
+	if _, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": entry.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); e != nil {
+		return nil, e
+	}
+	return &entry, a.auditChange(ctx, c, "deleted commodities", "commodities", entry.ID, entry.Code+" · with "+r.Code, before, entry)
+}
+
+// addComment appends a note to an invoice or estimate; the document itself stays immutable.
+func (a *App) addComment(c *gin.Context) {
+	kind := c.Param("kind")
+	if kind != "invoices" && kind != "estimates" {
+		fail(c, 404, "Unsupported action")
+		return
+	}
+	if !requireWrite(c, kind) {
+		return
+	}
+	var in struct {
+		Text string `json:"text"`
+	}
+	if c.ShouldBindJSON(&in) != nil || strings.TrimSpace(in.Text) == "" || len(in.Text) > 1000 {
+		fail(c, 400, "Enter a comment of up to 1000 characters")
+		return
+	}
+	comment := Comment{ID: uuid.NewString(), Text: strings.TrimSpace(in.Text), By: actor(c).Name, At: time.Now().UTC().Truncate(time.Millisecond)}
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
+		if e != nil {
+			return e
+		}
+		res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c), "cmts.199": bson.M{"$exists": false}}, bson.M{"$push": bson.M{"cmts": comment}})
+		if e != nil {
+			return e
+		}
+		if res.ModifiedCount != 1 {
+			return businessError("This document already has 200 comments")
+		}
+		after := r
+		after.Comments = append(slices.Clone(r.Comments), comment)
+		return a.auditChange(ctx, c, "commented", kind, r.ID, r.Code, r, after)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 201, "Comment added", comment)
+}
