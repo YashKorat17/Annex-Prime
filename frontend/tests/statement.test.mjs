@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCustomerStatement, buildMetalStatement, statementParts } from '../src/lib/statement.ts';
+import { gstRows, interState, lineTax } from '../src/lib/types.ts';
 
 const record = (id, kind, date, amount, extra = {}) => ({ id, code:id, kind, date, createdAt:date+'T12:00:00Z', amountPaise:amount, customerId:'c1', status:kind==='payments'?'completed':'issued', invoiceId:'i1', method:'Bank transfer', ...extra });
 const records = [record('i1','invoices','2026-01-01',10000,{paidPaise:4000}),record('p1','payments','2026-01-10',4000),record('i2','invoices','2026-02-01',2500),record('p2','payments','2026-02-02',1000)];
@@ -62,4 +63,21 @@ test('metal stock statement runs the balance and opens with what came before the
  const s=buildMetalStatement(rows,'Gold',{from:'2026-02-01'});
  assert.equal(s.openingMg,3000);assert.equal(s.closingMg,4000);assert.equal(s.inMg,1000);assert.equal(s.outMg,0);
  assert.deepEqual(s.entries.map(e=>[e.reference,e.balanceMg,e.source]),[['c',4000,'Fine payment · Ravi']]);
+ // A stock check shows in the statement with both weights and the difference, and leaves the balance alone.
+ const checked=buildMetalStatement([...rows,entry('f','2026-02-04','check',1000000,{bookMg:998000})],'Gold');
+ const row=checked.entries.at(-1);
+ assert.equal(checked.closingMg,4000);assert.equal(row.balanceMg,4000);assert.equal(row.inMg+row.outMg,0);
+ assert.equal(row.source,'Physical 1,000.000 g · computer 998.000 g · difference +2.000 g');
+});
+test('GST is equal CGST and SGST inside the state, IGST outside',()=>{
+ const line=(amountPaise,taxBps=300)=>({amountPaise,taxBps,taxPaise:0});
+ assert.equal(lineTax(line(100000),false),3000);assert.equal(lineTax(line(100000),true),3000);
+ assert.equal(lineTax(line(33433),false),1002);assert.equal(lineTax(line(33433),true),1003); // each half rounds to 5.01
+ const rows=(amounts,igst)=>gstRows(amounts.map(a=>{const l=line(a);return {...l,taxPaise:lineTax(l,igst)}}),igst);
+ assert.deepEqual(rows([100000,50000],false),[{label:'CGST 1.5%',paise:2250},{label:'SGST 1.5%',paise:2250}]);
+ assert.deepEqual(rows([100000,50000],true),[{label:'IGST 3%',paise:4500}]);
+ assert.deepEqual(gstRows([{...line(0,0)}],false),[]);
+ const home={state:'Gujarat',gstin:'24ABCDE1234F1Z5'};
+ assert.equal(interState(home,{state:'gujarat',gstin:''}),false);assert.equal(interState(home,{state:'',gstin:''}),false);
+ assert.equal(interState(home,{state:'Goa',gstin:''}),true);assert.equal(interState(home,{state:'Gujarat',gstin:'27AAAAA1234F1Z5'}),true);
 });

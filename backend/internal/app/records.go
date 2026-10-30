@@ -96,7 +96,7 @@ const maxWeight int64 = 100000000000
 
 func abs(v int64) int64 { return max(v, -v) }
 func validateRecord(r Record) error {
-	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
+	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.State) > 80 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
 		return businessError("One or more fields are too long")
 	}
 	for _, phone := range r.Phones {
@@ -149,7 +149,7 @@ func validateRecord(r Record) error {
 	if slices.Contains(metalKinds, r.Kind) && r.Metal != "Gold" && r.Metal != "Silver" {
 		return businessError("Select Gold or Silver")
 	}
-	if r.Kind == "commodities" && (r.WeightMg <= 0 || (r.Direction != "in" && r.Direction != "out")) {
+	if r.Kind == "commodities" && r.Direction != "check" && (r.WeightMg <= 0 || (r.Direction != "in" && r.Direction != "out")) {
 		return businessError("Choose add or remove, and a weight greater than zero")
 	}
 	if r.Kind == "expenses" && r.AmountPaise <= 0 {
@@ -223,10 +223,29 @@ func priceLine(line *Line, p Record) error {
 	line.TaxPaise = (line.AmountPaise*line.TaxBps + 5000) / 10000
 	return nil
 }
+
+// interState says the party is outside the company's state, so a bill charges IGST instead of CGST
+// and SGST. A GSTIN starts with its state's code, which decides when both have one; otherwise the
+// state names do, and a party without a state counts as local.
+func interState(company Company, party Record) bool {
+	if len(company.GSTIN) == 15 && len(party.GSTIN) == 15 {
+		return company.GSTIN[:2] != party.GSTIN[:2]
+	}
+	return company.State != "" && party.State != "" && !strings.EqualFold(company.State, party.State)
+}
 func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 	if len(r.Lines) < 1 || len(r.Lines) > 100 {
 		return businessError("Add between 1 and 100 product lines")
 	}
+	var company Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+		return err
+	}
+	party, err := a.getRecord(ctx, tid, "customers", r.CustomerID)
+	if err != nil {
+		return businessError("Select a customer from this company")
+	}
+	r.IGST = !r.NoTax && interState(company, party)
 	var total int64
 	for i := range r.Lines {
 		line := &r.Lines[i]
@@ -248,6 +267,9 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		}
 		if r.NoTax {
 			line.TaxBps, line.TaxPaise = 0, 0
+		} else if !r.IGST {
+			// Inside the state, CGST and SGST are each half the slab, in equal rupees.
+			line.TaxPaise = 2 * ((line.AmountPaise*line.TaxBps + 10000) / 20000)
 		}
 		line.RackName = ""
 		if line.RackID != "" {
@@ -339,6 +361,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.ConvertedID = ""
 	r.Comments = nil
 	r.Balance = nil
+	r.IGST, r.BookMg = false, 0
 	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = 0, 0, 0
 	if kind == "customers" {
 		r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningPaise, r.OpeningFineGoldMg, r.OpeningFineSilverMg
@@ -360,7 +383,7 @@ func (a *App) createRecord(c *gin.Context) {
 	if !slices.Contains(metalKinds, kind) {
 		r.Metal = ""
 	}
-	r.Name, r.BusinessName, r.Category = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category)
+	r.Name, r.BusinessName, r.Category, r.State = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.State)
 	r.GSTIN = strings.ToUpper(strings.TrimSpace(r.GSTIN))
 	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
 	r.Phones = cleanList(r.Phones)
@@ -378,6 +401,9 @@ func (a *App) createRecord(c *gin.Context) {
 	} else {
 		// Manual metal stock entries; fine payments make their own.
 		r.PaymentID, r.CustomerID = "", ""
+		if r.Direction == "check" {
+			r.Name = "Stock Check"
+		}
 	}
 	if r.Code == "" {
 		r.Code = prefix + "-" + strings.ToUpper(r.ID[:8])
@@ -453,7 +479,12 @@ func (a *App) createRecord(c *gin.Context) {
 			}
 		} else if kind == "commodities" {
 			r.Parts, r.FineMg, r.CutFineMg, r.CutPaise = nil, 0, 0, 0
-			if e := a.moveMetal(ctx, tenant(c), r.Metal, signedMetal(r)); e != nil {
+			if r.Direction == "check" {
+				var e error
+				if r.BookMg, e = a.bookMetal(ctx, tenant(c), r.Metal, r.Date); e != nil {
+					return e
+				}
+			} else if e := a.moveMetal(ctx, tenant(c), r.Metal, signedMetal(r)); e != nil {
 				return e
 			}
 		} else {
@@ -501,7 +532,7 @@ func (a *App) updateRecord(c *gin.Context) {
 		in.Name, in.BusinessName, in.Category = titleWords(in.Name), titleWords(in.BusinessName), titleWords(in.Category)
 		switch kind {
 		case "customers":
-			r.Name, r.BusinessName, r.Email, r.Phones, r.Address, r.GSTIN, r.Notes = in.Name, in.BusinessName, strings.ToLower(strings.TrimSpace(in.Email)), cleanList(in.Phones), in.Address, strings.ToUpper(strings.TrimSpace(in.GSTIN)), in.Notes
+			r.Name, r.BusinessName, r.Email, r.Phones, r.Address, r.State, r.GSTIN, r.Notes = in.Name, in.BusinessName, strings.ToLower(strings.TrimSpace(in.Email)), cleanList(in.Phones), in.Address, titleWords(in.State), strings.ToUpper(strings.TrimSpace(in.GSTIN)), in.Notes
 			// A corrected opening balance shifts the closing balance by the same difference.
 			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
 			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
@@ -530,6 +561,16 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.Name, r.Purity, r.Notes = in.Name, in.Purity, in.Notes
 			if in.Date != "" {
 				r.Date = in.Date
+			}
+			// A stock check moves nothing: only what was weighed changes, and the computer's stock with its date.
+			if r.Direction == "check" {
+				r.WeightMg = in.WeightMg
+				if r.Date != before.Date {
+					if r.BookMg, e = a.bookMetal(ctx, tenant(c), r.Metal, r.Date); e != nil {
+						return e
+					}
+				}
+				break
 			}
 			// A fine payment's entry follows its payment; a manual entry's new weight or direction moves the balance by the difference.
 			if r.PaymentID == "" && in.WeightMg > 0 && (in.Direction == "in" || in.Direction == "out") {

@@ -162,25 +162,30 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	}
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 	password := "A strong test password!"
-	register := func(client *testClient, name string) User {
-		expectStatus(t, client.request("POST", "/api/auth/otp", gin.H{"email": "owner@example.test", "purpose": "register"}), 200)
-		details := gin.H{"company": name, "slug": "test-" + uuid.NewString(), "businessType": "Retailer", "phone": "+91 98765 43210", "address": "12 Test Market", "city": "ahmedabad", "state": "Gujarat", "pincode": "380001", "name": "test owner", "email": "owner@example.test", "password": password, "otp": "000000"}
-		if codes["owner@example.test"] == "000000" {
+	register := func(client *testClient, name, email string) User {
+		expectStatus(t, client.request("POST", "/api/auth/otp", gin.H{"email": email, "purpose": "register"}), 200)
+		details := gin.H{"company": name, "slug": "test-" + uuid.NewString(), "businessType": "Retailer", "phone": "+91 98765 43210", "address": "12 Test Market", "city": "ahmedabad", "state": "Gujarat", "pincode": "380001", "name": "test owner", "email": email, "password": password, "otp": "000000"}
+		if codes[email] == "000000" {
 			details["otp"] = "111111"
 		}
 		expectStatus(t, client.request("POST", "/api/auth/register", details), 422)
-		details["otp"] = codes["owner@example.test"]
+		details["otp"] = codes[email]
 		u := client.authenticate(t, client.request("POST", "/api/auth/register", details))
 		expectStatus(t, client.request("POST", "/api/auth/register", details), 422) // a code works once
 		if u.Name != "Test Owner" {
 			t.Fatal("owner name not in title case", u.Name)
 		}
-		_ = a.redis.Del(context.Background(), otpKey("register", "owner@example.test")+":wait").Err()
+		_ = a.redis.Del(context.Background(), otpKey("register", email)+":wait").Err()
 		return u
 	}
-	owner := register(first, "Company A")
-	register(second, "Company B")
 	noAuth := &testClient{router: router, ip: "192.0.2.43"}
+	owner := register(first, "Company A", "owner@example.test")
+	register(second, "Company B", "second@example.test")
+	// One email, one account: a second company cannot register with it.
+	expectStatus(t, noAuth.request("POST", "/api/auth/otp", gin.H{"email": "owner@example.test", "purpose": "register"}), 200)
+	expectStatus(t, noAuth.request("POST", "/api/auth/register", gin.H{"company": "Company C", "slug": "test-" + uuid.NewString(), "businessType": "Retailer", "phone": "+91 98765 43210", "address": "12 Test Market", "city": "ahmedabad", "state": "Gujarat", "pincode": "380001", "name": "copy cat", "email": "owner@example.test", "password": password, "otp": codes["owner@example.test"]}), 409)
+	_ = a.redis.Del(context.Background(), otpKey("register", "owner@example.test")+":wait").Err()
+
 	expectStatus(t, noAuth.request("GET", "/api/records/customers", nil), 401)
 	customer := recordResponse(t, first.request("POST", "/api/records/customers", gin.H{"name": "Original customer", "code": "C-TEST", "email": "customer@example.test", "is_delete": true, "tenantId": "spoofed"}))
 	if customer.ID == "" || customer.IsDelete {
@@ -275,6 +280,19 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 		t.Fatalf("without-tax invoice charged tax: %d %+v", plain.AmountPaise, plain.Lines)
 	}
 	expectStatus(t, first.request("DELETE", "/api/records/invoices/"+plain.ID, nil), 200)
+	// The party's state decides the tax: CGST and SGST at home, IGST elsewhere, fixed when the bill is saved.
+	away := recordResponse(t, first.request("POST", "/api/records/customers", gin.H{"name": "Away Party", "state": "maharashtra"}))
+	if away.State != "Maharashtra" {
+		t.Fatal("customer state not in title case", away.State)
+	}
+	local := recordResponse(t, first.request("POST", "/api/records/estimates", gin.H{"customerId": customer.ID, "metal": "Gold", "lines": invoiceInput["lines"]}))
+	inter := recordResponse(t, first.request("POST", "/api/records/estimates", gin.H{"customerId": away.ID, "metal": "Gold", "igst": false, "lines": invoiceInput["lines"]}))
+	if local.IGST || !inter.IGST || local.AmountPaise != 103000 || inter.AmountPaise != 103000 {
+		t.Fatalf("tax split: local %v %d, other state %v %d", local.IGST, local.AmountPaise, inter.IGST, inter.AmountPaise)
+	}
+	expectStatus(t, first.request("DELETE", "/api/records/estimates/"+local.ID, nil), 200)
+	expectStatus(t, first.request("DELETE", "/api/records/estimates/"+inter.ID, nil), 200)
+	expectStatus(t, first.request("DELETE", "/api/records/customers/"+away.ID, nil), 200)
 	expectStatus(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Silver", "lines": invoiceInput["lines"]}), 422)
 	balance := func(paise, gold, silver int64) {
 		t.Helper()
@@ -348,6 +366,24 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	}
 	metalStock(900, 0)
 	expectStatus(t, first.request("DELETE", "/api/records/commodities/"+manual.ID, nil), 200)
+	// A stock check keeps what was weighed against the computer's stock that day and moves nothing.
+	check := recordResponse(t, first.request("POST", "/api/records/commodities", gin.H{"metal": "Gold", "direction": "check", "weightMg": 1000, "bookMg": 5}))
+	if check.Name != "Stock Check" || check.WeightMg != 1000 || check.BookMg != 916 {
+		t.Fatalf("stock check: %q weighed %d, computer %d", check.Name, check.WeightMg, check.BookMg)
+	}
+	old := recordResponse(t, first.request("POST", "/api/records/commodities", gin.H{"metal": "Gold", "direction": "check", "weightMg": 0, "date": "2020-01-01"}))
+	if old.BookMg != 0 {
+		t.Fatal("a check counted entries after its date", old.BookMg)
+	}
+	expectStatus(t, first.request("PATCH", "/api/records/commodities/"+old.ID, gin.H{"name": old.Name, "direction": "in", "weightMg": 950, "date": check.Date}), 200)
+	edited, _ := a.getRecord(context.Background(), dbOwner.TenantID, "commodities", old.ID)
+	if edited.Direction != "check" || edited.WeightMg != 950 || edited.BookMg != 916 {
+		t.Fatalf("edited stock check: %+v", edited)
+	}
+	metalStock(916, 0)
+	expectStatus(t, first.request("DELETE", "/api/records/commodities/"+check.ID, nil), 200)
+	expectStatus(t, first.request("DELETE", "/api/records/commodities/"+old.ID, nil), 200)
+	metalStock(916, 0)
 	// Posted records can be edited and deleted: the API reverses them and posts the corrected one.
 	stockAt := func(want int64) {
 		t.Helper()
@@ -547,11 +583,9 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	var created struct{ Data User }
 	_ = json.Unmarshal(teamResponse.Body.Bytes(), &created)
 	viewerUser := created.Data
-	var company Company
-	_ = a.db.Collection("companies").FindOne(context.Background(), bson.M{"_id": dbOwner.TenantID}).Decode(&company)
 	viewer := &testClient{router: router, ip: "192.0.2.44"}
 	clients = append(clients, viewer)
-	viewer.authenticate(t, viewer.request("POST", "/api/auth/login", gin.H{"slug": company.Slug, "email": "viewer@example.test", "password": password}))
+	viewer.authenticate(t, viewer.request("POST", "/api/auth/login", gin.H{"login": "viewer@example.test", "password": password}))
 	expectStatus(t, viewer.request("POST", "/api/records/customers", gin.H{"name": "Forbidden"}), 403)
 	expectStatus(t, viewer.request("GET", "/api/audit", nil), 403)
 	expectStatus(t, first.request("PATCH", "/api/team/"+viewerUser.ID, gin.H{"role": "viewer", "active": false}), 200)
@@ -666,8 +700,25 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	if r, _ := a.getRecord(context.Background(), dbOwner.TenantID, "orders", order.ID); r.Status != "completed" {
 		t.Fatal("records not restored")
 	}
-	// The owner's email is used by two companies, so signing in by email alone asks for the company ID.
-	expectStatus(t, noAuth.request("POST", "/api/auth/login", gin.H{"email": "owner@example.test", "password": password}), 409)
+	// An email, a GSTIN and a username belong to one account across all companies.
+	expectStatus(t, second.request("POST", "/api/team", gin.H{"name": "Copy Cat", "email": "OWNER@example.test", "password": password, "role": "staff"}), 409)
+	business := gin.H{"name": "Company A", "businessType": "Retailer", "email": "owner@example.test", "phone": "+91 98765 43210", "address": "12 Test Market", "city": "Ahmedabad", "state": "Gujarat", "pincode": "380001", "gstin": "24ABCDE1234F1Z5"}
+	expectStatus(t, first.request("PATCH", "/api/company", business), 200)
+	business["email"] = "second@example.test"
+	if taken := second.request("PATCH", "/api/company", business); taken.Code != 409 || !strings.Contains(taken.Body.String(), "GSTIN") {
+		t.Fatal("a second company took the GSTIN", taken.Code, taken.Body.String())
+	}
+	business["email"], business["gstin"] = "owner@example.test", ""
+	expectStatus(t, second.request("PATCH", "/api/company", business), 409)
+	expectStatus(t, first.request("PATCH", "/api/account", gin.H{"username": "not a name"}), 400)
+	named := first.request("PATCH", "/api/account", gin.H{"username": " Ramesh.Patel "})
+	expectStatus(t, named, 200)
+	if taken := second.request("PATCH", "/api/account", gin.H{"username": "ramesh.PATEL"}); taken.Code != 409 || !strings.Contains(taken.Body.String(), "username") {
+		t.Fatal("a second account took the username", taken.Code, taken.Body.String())
+	}
+	expectStatus(t, second.request("PATCH", "/api/account", gin.H{"username": ""}), 200) // blanks never collide
+	expectStatus(t, noAuth.request("POST", "/api/auth/login", gin.H{"login": "RAMESH.patel", "password": "wrong password here"}), 401)
+	(&testClient{router: router, ip: "192.0.2.44"}).authenticate(t, noAuth.request("POST", "/api/auth/login", gin.H{"login": "ramesh.patel", "password": password}))
 	// Password reset by emailed code ends the old sessions.
 	expectStatus(t, noAuth.request("POST", "/api/auth/otp", gin.H{"email": "viewer@example.test", "purpose": "reset"}), 200)
 	if codes["viewer@example.test"] != "" {
@@ -675,9 +726,9 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	}
 	expectStatus(t, noAuth.request("POST", "/api/auth/otp", gin.H{"email": "owner@example.test", "purpose": "reset"}), 200)
 	newPassword := "Another strong password!"
-	expectStatus(t, noAuth.request("POST", "/api/auth/reset", gin.H{"slug": company.Slug, "email": "owner@example.test", "otp": codes["owner@example.test"], "password": newPassword}), 200)
+	expectStatus(t, noAuth.request("POST", "/api/auth/reset", gin.H{"email": "owner@example.test", "otp": codes["owner@example.test"], "password": newPassword}), 200)
 	expectStatus(t, first.request("GET", "/api/records/customers", nil), 401)
-	first.authenticate(t, first.request("POST", "/api/auth/login", gin.H{"slug": company.Slug, "email": "owner@example.test", "password": newPassword}))
+	first.authenticate(t, first.request("POST", "/api/auth/login", gin.H{"login": "owner@example.test", "password": newPassword}))
 	searched := first.request("GET", "/api/search?q=Original", nil)
 	expectStatus(t, searched, 200)
 	expectStatus(t, first.request("POST", "/api/auth/logout", nil), 200)

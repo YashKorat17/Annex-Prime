@@ -9,6 +9,7 @@ export const patterns = {
  pincode: '[1-9][0-9]{5}',
  hsn: '[0-9]{4,8}',
  slug: '[a-z0-9]+(-[a-z0-9]+)*',
+ username: String.raw`[a-zA-Z0-9][a-zA-Z0-9._\-]{2,29}`, // stored in lower case
  otp: '[0-9]{6}',
 };
 const full = (p: string) => new RegExp(`^(?:${p})$`);

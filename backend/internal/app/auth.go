@@ -7,13 +7,10 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 	"log"
 	"net/http"
@@ -27,6 +24,9 @@ import (
 const sessionTTL = 8 * time.Hour
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// A username has no @, so it can never read as someone's email at sign-in.
+var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,29}$`)
 
 func randomToken() string {
 	b := make([]byte, 32)
@@ -216,10 +216,6 @@ func (a *App) createCompany(c *gin.Context, company Company, name, password stri
 		}
 		return a.auditChange(ctx, c, "created owner", "users", u.ID, u.Name, nil, u)
 	})
-	if mongo.IsDuplicateKeyError(err) {
-		fail(c, 409, "This company ID is taken; choose another")
-		return
-	}
 	if err != nil {
 		dbError(c, err)
 		return
@@ -227,60 +223,34 @@ func (a *App) createCompany(c *gin.Context, company Company, name, password stri
 	a.newSession(c, u, company)
 }
 
-// findAccount finds an active user by email, within the company ID when one is given.
-// Without it the email must belong to exactly one company.
-func (a *App) findAccount(ctx context.Context, slug, email string) (User, Company, error) {
+// findAccount finds an active user by email or username; each belongs to one account.
+func (a *App) findAccount(ctx context.Context, login string) (User, Company, error) {
 	var u User
 	var company Company
-	email = strings.ToLower(strings.TrimSpace(email))
-	if slug = strings.ToLower(strings.TrimSpace(slug)); slug != "" {
-		if err := a.db.Collection("companies").FindOne(ctx, bson.M{"slug": slug}).Decode(&company); err != nil {
-			return u, company, err
-		}
-		err := a.db.Collection("users").FindOne(ctx, bson.M{"tid": company.ID, "email": email, "active": true}).Decode(&u)
+	login = strings.ToLower(strings.TrimSpace(login))
+	if err := a.db.Collection("users").FindOne(ctx, bson.M{"$or": bson.A{bson.M{"email": login}, bson.M{"uname": login}}, "active": true}).Decode(&u); err != nil {
 		return u, company, err
 	}
-	cur, err := a.db.Collection("users").Find(ctx, bson.M{"email": email, "active": true}, options.Find().SetLimit(2))
-	if err != nil {
-		return u, company, err
-	}
-	var users []User
-	if err = cur.All(ctx, &users); err != nil {
-		return u, company, err
-	}
-	if len(users) == 0 {
-		return u, company, mongo.ErrNoDocuments
-	}
-	if len(users) > 1 {
-		return u, company, businessError("This email is used in more than one company; enter your company ID")
-	}
-	u = users[0]
-	err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Decode(&company)
+	err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Decode(&company)
 	return u, company, err
 }
 func (a *App) login(c *gin.Context) {
 	var in struct {
-		Slug     string `json:"slug"`
-		Email    string `json:"email"`
+		Login    string `json:"login"`
 		Password string `json:"password"`
 	}
-	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || !validEmail(strings.ToLower(strings.TrimSpace(in.Email))) {
-		fail(c, 400, "Enter your email and password")
+	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || strings.TrimSpace(in.Login) == "" || len(in.Login) > 254 {
+		fail(c, 400, "Enter your email or username, and your password")
 		return
 	}
-	u, company, err := a.findAccount(c.Request.Context(), in.Slug, in.Email)
-	var b businessError
-	if errors.As(err, &b) {
-		fail(c, 409, string(b))
-		return
-	}
+	u, company, err := a.findAccount(c.Request.Context(), in.Login)
 	if err != nil {
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"), []byte(in.Password))
-		fail(c, 401, "Email, password or company ID is incorrect")
+		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
-		fail(c, 401, "Email, password or company ID is incorrect")
+		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
 	if old, e := c.Cookie("annexprime_session"); e == nil {
@@ -292,7 +262,6 @@ func (a *App) login(c *gin.Context) {
 // resetPassword sets a new password once the emailed code is confirmed, and ends every session of that account.
 func (a *App) resetPassword(c *gin.Context) {
 	var in struct {
-		Slug     string `json:"slug"`
 		Email    string `json:"email"`
 		OTP      string `json:"otp"`
 		Password string `json:"password"`
@@ -309,7 +278,7 @@ func (a *App) resetPassword(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
-	u, company, err := a.findAccount(c.Request.Context(), in.Slug, email)
+	u, company, err := a.findAccount(c.Request.Context(), email)
 	if err != nil {
 		operationError(c, err)
 		return
@@ -335,6 +304,35 @@ func (a *App) resetPassword(c *gin.Context) {
 		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
 	}
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
+}
+
+// updateAccount sets the signed-in person's own username; blank removes it.
+func (a *App) updateAccount(c *gin.Context) {
+	var in struct {
+		Username string `json:"username"`
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid account details")
+		return
+	}
+	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
+	if in.Username != "" && !usernamePattern.MatchString(in.Username) {
+		fail(c, 400, "A username is 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number")
+		return
+	}
+	before, after := actor(c), actor(c)
+	after.Username = in.Username
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"uname": in.Username}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated username", "users", before.ID, before.Name, before, after)
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Username saved", after)
 }
 
 // updateCompany edits the business details; the company ID and metal balances stay as they are.

@@ -33,7 +33,7 @@ var shortNames = map[string]bson.M{
 		"dueDate": "due", "createdAt": "c_at", "updatedAt": "u_at", "deletedAt": "d_at", "deletedBy": "d_by"},
 }
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 // migrate upgrades stored documents once per database, one schema step at a time.
 func (a *App) migrate(ctx context.Context) error {
@@ -50,7 +50,7 @@ func (a *App) migrate(ctx context.Context) error {
 	for _, step := range []struct {
 		v  int
 		up func(context.Context) error
-	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}} {
+	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}} {
 		if m.V < step.v {
 			if err := step.up(ctx); err != nil {
 				return err
@@ -162,6 +162,17 @@ func (a *App) migrateUploads(ctx context.Context) error {
 	return a.moveUploads(ctx, "", func(tid, id string) (io.ReadCloser, error) {
 		return os.Open(filepath.Join(a.cfg.FilesDir, tid, id))
 	})
+}
+
+// migrateUniqueEmail is schema 7: an email now belongs to one account, and New's unique index on
+// users.email needs the plain index gone. A new database has neither that index nor the collection.
+func (a *App) migrateUniqueEmail(ctx context.Context) error {
+	err := a.db.Collection("users").Indexes().DropOne(ctx, "email_1")
+	var cmd mongo.CommandError
+	if errors.As(err, &cmd) && (cmd.Code == 26 || cmd.Code == 27) {
+		return nil
+	}
+	return err
 }
 
 // moveUploads stores under UPLOAD_DIR what earlier versions kept elsewhere: image bytes in MongoDB

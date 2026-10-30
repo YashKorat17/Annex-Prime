@@ -20,6 +20,27 @@ func TestTitleWords(t *testing.T) {
 }
 
 // Upload paths (stored, or read from an uploaded backup) must stay inside their company's folder.
+func TestInterState(t *testing.T) {
+	home := Company{State: "Gujarat", GSTIN: "24ABCDE1234F1Z5"}
+	for _, c := range []struct {
+		party Record
+		want  bool
+	}{
+		{Record{}, false},
+		{Record{State: "GUJARAT"}, false},
+		{Record{State: "Maharashtra"}, true},
+		{Record{GSTIN: "24AAAAA1234F1Z5"}, false},
+		{Record{GSTIN: "27AAAAA1234F1Z5"}, true},
+		{Record{State: "Gujarat", GSTIN: "27AAAAA1234F1Z5"}, true}, // the GSTIN's state code wins
+	} {
+		if got := interState(home, c.party); got != c.want {
+			t.Errorf("%+v: %v", c.party, got)
+		}
+	}
+	if !interState(Company{State: "Gujarat"}, Record{State: "Goa", GSTIN: "24AAAAA1234F1Z5"}) {
+		t.Error("a company without a GSTIN compares states")
+	}
+}
 func TestValidUpload(t *testing.T) {
 	at := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
 	if got := uploadRel("co1", "products", "img1", ".jpg", at); got != "co1/products/2026/10/img1.jpg" || !validUpload("co1", got) {

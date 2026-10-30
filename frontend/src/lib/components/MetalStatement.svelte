@@ -23,6 +23,6 @@
    {#each s.entries as e (e.id)}<tr><td><a class="font-medium hover:underline" href={`/metal-stock/${e.id}`}>{e.name}</a><div class="label">{dateLabel(e.date)} · {e.reference}</div></td><td>{e.source}</td><td class="num">{e.inMg?grams(e.inMg):'—'}</td><td class="num">{e.outMg?grams(e.outMg):'—'}</td><td class="num">{grams(e.balanceMg)}</td></tr>
    {:else}<tr><td colspan="5"><div class="grid justify-items-center gap-2 py-6 text-muted-foreground"><ReceiptText size={22}/><p>No metal stock entries in this period.</p></div></td></tr>{/each}
   </tbody></table></div>
-  <p class="label">Fine payments received add to metal stock and fine paid out removes from it. Deleted entries were reversed and are left out.</p>
+  <p class="label">Fine payments received add to metal stock and fine paid out removes from it. Stock checks record what was weighed and move nothing. Deleted entries were reversed and are left out.</p>
  {/if}
 </div>

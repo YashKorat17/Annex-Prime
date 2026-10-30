@@ -37,8 +37,13 @@ for (const [filename, print] of [['invoice-two-a-page', { pageSize:'A4', perPage
  console.log(`${filename}: ${result.document.getNumberOfPages()} page(s)`);
 }
 const metalEntries = Array.from({length: 8}, (_, i) => make('commodities',`COM-QA-${i}`,{name:i%3?'Fine Bar From Refinery':'Fine Received From Ananya Sharma',metal:'Gold',direction:i%4===3?'out':'in',weightMg:10000+i*2500,date:`2026-10-${String(i+2).padStart(2,'0')}`,paymentId:i%3?'':'PAY-1',customerName:'Ananya Sharma'}));
-const metalPDF=await buildMetalStatementPDF({...company,...businessDetails},metalEntries,'Gold',{from:'2026-10-03'},true,fonts);
+const check = make('commodities','COM-QA-CHECK',{name:'Stock Check',metal:'Gold',direction:'check',weightMg:40000,bookMg:38000,date:'2026-10-11'});
+const metalPDF=await buildMetalStatementPDF({...company,...businessDetails},[...metalEntries,check],'Gold',{from:'2026-10-03'},true,fonts);
 await writeFile(resolve(output,'metal-stock-statement.pdf'),Buffer.from(metalPDF.document.output('arraybuffer')));
+for (const [filename, record] of [['stock-check',check],['invoice-igst',{...short,igst:true}]]) {
+ const result=await buildRecordPDF(record,{...company,...businessDetails},[...records,short],'Gold',true,fonts);
+ await writeFile(resolve(output,`${filename}.pdf`),Buffer.from(result.document.output('arraybuffer')));
+}
 console.log(`metal-stock-statement: ${metalPDF.document.getNumberOfPages()} page(s)`);
 const ledger = [customer];
 for(let i=0;i<48;i++){
@@ -54,4 +59,8 @@ const racks = [make('racks','RAC-QA-0001',{name:'A-01',qrCode:'RAC-QA-0001',rack
 const rackPDF=await buildRackSheetsPDF(racks,lines.map((l,i)=>({id:`p-${i}`,kind:'products',metal:'Silver'})),fonts);
 await writeFile(resolve(output,'rack-labels-4x6.pdf'),Buffer.from(rackPDF.document.output('arraybuffer')));
 console.log(`rack-labels-4x6: ${rackPDF.document.getNumberOfPages()} page(s)`);
+for (const [w,h,m] of [[50,25,2],[25,50,2],[100,50,4]]) {
+ const small=await buildRackSheetsPDF(racks,[],fonts,{w,h,m});
+ await writeFile(resolve(output,`rack-labels-${w}x${h}.pdf`),Buffer.from(small.document.output('arraybuffer')));
+}
 console.log(output);

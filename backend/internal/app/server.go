@@ -62,9 +62,13 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return d
 	}
+	// once allows a value on one document across all companies; blanks do not count.
+	once := func(field string) mongo.IndexModel {
+		return mongo.IndexModel{Keys: bson.D{{Key: field, Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})}
+	}
 	indexes := map[string][]mongo.IndexModel{
-		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}},
-		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "email", Value: 1}}}},
+		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, once("email"), once("gstin")},
+		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname")},
 		"files":     {{Keys: key("c_at", -1)}},
 		"images":    {{Keys: key("use", 1, "c_at", -1)}},
 		"backups":   {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
@@ -160,6 +164,7 @@ func (a *App) Router() *gin.Engine {
 	api.Use(a.authenticate, a.rateLimit("api", 240, time.Minute), a.watchStock)
 	api.GET("/auth/me", a.me)
 	api.POST("/auth/logout", a.logout)
+	api.PATCH("/account", a.updateAccount)
 	api.PATCH("/company", a.updateCompany)
 	api.PATCH("/company/print", a.updatePrint)
 	api.PATCH("/company/settings", a.updateSettings)
@@ -290,11 +295,21 @@ func dbError(c *gin.Context, err error) {
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		fail(c, 404, "Record not found")
 	} else if mongo.IsDuplicateKeyError(err) {
-		fail(c, 409, "This code, QR code or email already exists")
+		fail(c, 409, takenMessage(err))
 	} else {
 		log.Printf("request %s database operation failed: %v", c.Writer.Header().Get("X-Request-ID"), err)
 		fail(c, 500, "The operation could not be saved")
 	}
+}
+
+// takenMessage names what is already taken, from the index a save collided with.
+func takenMessage(err error) string {
+	for _, t := range [][2]string{{"uname_1", "This username is taken; choose another"}, {"gstin_1", "This GSTIN already belongs to another company"}, {"slug_1", "This company ID is taken; choose another"}, {"email_1", "This email already belongs to another account"}} {
+		if strings.Contains(err.Error(), t[0]) {
+			return t[1]
+		}
+	}
+	return "This code or QR code already exists"
 }
 func tenant(c *gin.Context) string { return c.MustGet("session").(Session).TenantID }
 func actor(c *gin.Context) User    { return c.MustGet("user").(User) }

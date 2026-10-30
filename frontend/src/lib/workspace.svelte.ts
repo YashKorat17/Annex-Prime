@@ -65,6 +65,7 @@ export class WorkspaceStore {
  }
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
+ async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal.

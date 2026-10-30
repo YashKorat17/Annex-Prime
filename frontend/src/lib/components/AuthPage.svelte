@@ -5,22 +5,19 @@
  import { Input } from '$lib/components/ui/input';
  import { api, type AuthResponse, type Reply } from '$lib/api';
  import { go } from '$lib/router.svelte';
- import { businessTypes } from '$lib/types';
+ import { businessTypes, indianStates } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, titleWords, title } from '$lib/validate';
  let {mode, authenticate}:{mode:'login'|'register'|'forgot';authenticate:(r:AuthResponse)=>Promise<void>}=$props();
- const states=['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
  let busy=$state(false);let error=$state('');let notice=$state('');
- // Login
- let needSlug=$state(false);
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
  let biz=$state({company:'',slug:'',businessType:'Retailer',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',email:'',password:'',confirm:'',otp:''});
  let slugEdited=$state(false);
  // Forgot password
- let reset=$state({email:'',slug:'',otp:'',password:'',confirm:''});let codeSent=$state(false);
+ let reset=$state({email:'',otp:'',password:'',confirm:''});let codeSent=$state(false);
  const slugFrom=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,50);
  async function run(fn:()=>Promise<void>){busy=true;error='';try{await fn()}catch(e){error=(e as Error).message}finally{busy=false}}
- function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/login','POST',f))}catch(err){if((err as Error).message.includes('company ID'))needSlug=true;throw err}})}
+ function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));void run(async()=>authenticate(await api<AuthResponse>('/auth/login','POST',f)))}
  function next(e:SubmitEvent){e.preventDefault();error='';
   if(step===1){if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void sendCode('register',biz.email).then(sent=>{if(sent)step=3});return}
@@ -42,7 +39,7 @@
    <ul class="grid gap-4 text-sm text-white/80">
     <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Stock by touch, metal stock of fine gold and silver, low-stock alerts.</li>
     <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Weight-based invoices, estimates, orders, payments and fine cuts.</li>
-    <li class="flex gap-3"><Warehouse class="size-5 shrink-0"/>Racks with 4 × 6 QR sheets; scan a product to stock a rack.</li>
+    <li class="flex gap-3"><Warehouse class="size-5 shrink-0"/>Racks with QR labels at your paper size; scan a product to stock a rack.</li>
     <li class="flex gap-3"><ShieldCheck class="size-5 shrink-0"/>Email-verified accounts, roles, daily backups and a full activity log.</li>
    </ul>
   </div>
@@ -52,12 +49,10 @@
   <div class="grid w-full max-w-md gap-6">
    <div class="flex items-center gap-2 lg:hidden"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexPrime</span></div>
    {#if mode==='login'}
-    <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use the email and password of your company account.</p></div>
+    <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password.</p></div>
     <form class="grid gap-4" onsubmit={login}>
-     <label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254} autocomplete="username" autofocus/></label>
+     <label class="grid gap-1.5"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocapitalize="none" autocomplete="username" autofocus/></label>
      <label class="grid gap-1.5"><span class="flex justify-between"><span class="label">Password</span><a href="/forgot-password" class="label underline underline-offset-2">Forgot password?</a></span><Input name="password" type="password" required maxlength={72} autocomplete="current-password"/></label>
-     {#if needSlug}<label class="grid gap-1.5"><span class="label">Company ID (this email is in more than one company)</span><Input name="slug" required pattern={patterns.slug} minlength={3} maxlength={50} autocapitalize="none" placeholder="annex-jewellers"/></label>
-     {:else}<button type="button" class="label justify-self-start underline underline-offset-2" onclick={()=>needSlug=true}>Sign in to a specific company</button>{/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" size="lg" disabled={busy}>{busy?'Signing in…':'Sign in'}<ArrowRight data-icon="inline-end"/></Button>
     </form>
@@ -79,7 +74,7 @@
       <label class="grid gap-1.5"><span class="label">Address</span><Input bind:value={biz.address} required minlength={5} maxlength={500} autocomplete="street-address"/></label>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">City</span><Input bind:value={biz.city} oninput={title} required minlength={2} maxlength={80} autocomplete="address-level2"/></label>
-       <label class="grid gap-1.5"><span class="label">State</span><Input bind:value={biz.state} oninput={title} list="states" required minlength={2} maxlength={80} autocomplete="address-level1"/><datalist id="states">{#each states as s}<option value={s}></option>{/each}</datalist></label>
+       <label class="grid gap-1.5"><span class="label">State</span><Input bind:value={biz.state} oninput={title} list="states" required minlength={2} maxlength={80} autocomplete="address-level1"/><datalist id="states">{#each indianStates as s}<option value={s}></option>{/each}</datalist></label>
       </div>
      {:else if step===2}
       <label class="grid gap-1.5"><span class="label">Your full name</span><Input bind:value={biz.name} oninput={title} required minlength={2} maxlength={100} autocomplete="name" autofocus/></label>
@@ -102,7 +97,6 @@
      {#if codeSent}
       {#if notice}<div class="flex gap-3 rounded-md border p-3"><MailCheck class="size-5 shrink-0"/><p>{notice}</p></div>{/if}
       <label class="grid gap-1.5"><span class="label">Verification code</span><Input bind:value={reset.otp} required pattern={patterns.otp} inputmode="numeric" maxlength={6} autocomplete="one-time-code" class="text-center text-lg tracking-[0.5em]"/></label>
-      <label class="grid gap-1.5"><span class="label">Company ID (only if this email is in more than one company)</span><Input bind:value={reset.slug} pattern={patterns.slug} maxlength={50} autocapitalize="none"/></label>
       <label class="grid gap-1.5"><span class="label">New password (12–72 characters)</span><Input bind:value={reset.password} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
       <label class="grid gap-1.5"><span class="label">Confirm new password</span><Input bind:value={reset.confirm} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
      {/if}

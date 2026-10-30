@@ -6,14 +6,19 @@
  import { Input } from '$lib/components/ui/input';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
- import { businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, metals, type Metal } from '$lib/types';
+ import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, metals, type LabelSize, type Metal } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title } from '$lib/validate';
- import { labelPresets, getLabelSize, setLabelSize, printLabels } from '$lib/labels';
+ import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
  const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
- let labelSize=$state(getLabelSize());let busy=$state(false);let error=$state('');
+ let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
+ const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
+ const testLabel=(use:LabelUse)=>use==='rack'?printRackSheets([{...blankRecord('racks'),name:'A-01',code:'RAC-TEST'}],[],labelSizes.rack):printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSizes.product.w} × ${labelSizes.product.h} mm`,'AnnexPrime']}],labelSizes.product);
+ // Your own sign-in name; the API refuses one someone else holds.
+ let username=$state((()=>store.user?.username||'')());let nameBusy=$state(false);let nameError=$state('');
+ async function saveUsername(e:SubmitEvent){e.preventDefault();nameBusy=true;nameError='';try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){nameError=(err as Error).message}finally{nameBusy=false}}
  let c=$derived(store.company);
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
@@ -34,6 +39,14 @@
   busy=true;try{toast.success((await store.updateCompany({...c,...f})).message)}catch(err){error=(err as Error).message}finally{busy=false}}
 </script>
 {#snippet onlyAdmins(what:string)}<p class="label">Only the owner and administrators can change {what}.</p>{/snippet}
+{#snippet labelFields(use:LabelUse,heading:string,note:string)}{@const s=labelSizes[use]}<section class="grid gap-4 sm:grid-cols-4">
+ <div class="sm:col-span-4"><h3 class="font-medium">{heading}</h3><p class="label">{note}</p></div>
+ <label class="grid gap-1.5 sm:col-span-4"><span class="label">Paper size</span><select class="select" value={labelPresets.find(p=>p.w===s.w&&p.h===s.h)?.name??'custom'} onchange={e=>{const p=labelPresets.find(x=>x.name===e.currentTarget.value);if(p)setSize(use,{w:p.w,h:p.h,m:marginFor(p.w,p.h)})}}>{#each labelPresets as p}<option value={p.name}>{p.name}</option>{/each}<option value="custom">Custom size</option></select></label>
+ <label class="grid gap-1.5"><span class="label">Width (mm)</span><Input type="number" min="10" max="300" step="0.1" value={s.w} onchange={e=>{const w=Number(e.currentTarget.value);if(w>=10&&w<=300)setSize(use,{...s,w})}}/></label>
+ <label class="grid gap-1.5"><span class="label">Height (mm)</span><Input type="number" min="10" max="300" step="0.1" value={s.h} onchange={e=>{const h=Number(e.currentTarget.value);if(h>=10&&h<=300)setSize(use,{...s,h})}}/></label>
+ <label class="grid gap-1.5"><span class="label">Margin (mm)</span><Input type="number" min="0" max="20" step="0.5" value={s.m} onchange={e=>{const m=Number(e.currentTarget.value);if(m>=0&&m<=20)setSize(use,{...s,m})}}/></label>
+ <div class="grid content-end"><Button variant="outline" onclick={()=>testLabel(use)}><Printer data-icon="inline-start"/>Print test label</Button></div>
+</section>{/snippet}
 <Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-3xl gap-4">
  <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Settings">
   {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
@@ -109,17 +122,18 @@
   <div class="mt-4">{#if canEdit}<Button onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{:else}{@render onlyAdmins('print settings')}{/if}</div>
  </Tabs.Content>
 
- <Tabs.Content value="labels" class="rounded-lg border p-5"><h2 class="mb-1 font-semibold">Label printing</h2><p class="label mb-4">Rack and product QR labels print one per page at this size, saved for this computer and its label printer. Rack 4 × 6 sheets always print at 4 × 6 inches.</p>
-  <div class="grid gap-4 sm:grid-cols-3">
-   <label class="grid gap-1.5 sm:col-span-3"><span class="label">Label size</span><select class="select" value={labelPresets.find(p=>p.w===labelSize.w&&p.h===labelSize.h)?.name??'custom'} onchange={e=>{const p=labelPresets.find(x=>x.name===e.currentTarget.value);if(p){labelSize={w:p.w,h:p.h};setLabelSize(labelSize)}}}>{#each labelPresets as p}<option value={p.name}>{p.name}</option>{/each}<option value="custom">Custom size</option></select></label>
-   <label class="grid gap-1.5"><span class="label">Width (mm)</span><Input type="number" min="10" max="300" step="1" value={labelSize.w} onchange={e=>{const w=Number(e.currentTarget.value);if(w>=10&&w<=300){labelSize={...labelSize,w};setLabelSize(labelSize)}}}/></label>
-   <label class="grid gap-1.5"><span class="label">Height (mm)</span><Input type="number" min="10" max="300" step="1" value={labelSize.h} onchange={e=>{const h=Number(e.currentTarget.value);if(h>=10&&h<=300){labelSize={...labelSize,h};setLabelSize(labelSize)}}}/></label>
-   <div class="grid content-end"><Button variant="outline" onclick={()=>printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSize.w} × ${labelSize.h} mm`,'AnnexPrime']}],labelSize)}><Printer data-icon="inline-start"/>Print test label</Button></div>
-  </div>
+ <Tabs.Content value="labels" class="grid gap-6 rounded-lg border p-5"><div><h2 class="mb-1 font-semibold">Label printing</h2><p class="label">Labels print one per page at these sizes, saved for this computer and its label printer.</p></div>
+  {@render labelFields('rack','Rack labels','From 90 × 130 mm up, the label also lists what is on the rack. Smaller labels hold the QR code and the rack name side by side, or one above the other on a tall label, with the name as large as it fits.')}
+  {@render labelFields('product','Product labels','The QR code, product name, code, metal and stock.')}
  </Tabs.Content>
 
  <Tabs.Content value="account" class="rounded-lg border p-5">
   {#if store.user}<h2 class="mb-4 font-semibold">Your account</h2><dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Password</dt><dd>Change it with “Forgot password” on the sign-in page.</dd></div></dl>
+   <form class="mt-4 grid max-w-sm gap-2" onsubmit={saveUsername}>
+    <label class="grid gap-1.5"><span class="label">Username: sign in with it or your email. Only one account can hold it.</span><Input bind:value={username} pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
+    {#if nameError}<p class="text-destructive" role="alert">{nameError}</p>{/if}
+    <Button type="submit" class="justify-self-start" disabled={nameBusy}><Save data-icon="inline-start"/>{nameBusy?'Saving…':'Save username'}</Button>
+   </form>
    <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>{/if}
  </Tabs.Content>
 </Tabs.Root>

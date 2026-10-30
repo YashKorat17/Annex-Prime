@@ -9,8 +9,8 @@
  import BalanceChange from './BalanceChange.svelte';
  import type { Scan } from '$lib/scan';
  import { api, searchRecords } from '$lib/api';
- import { printLabels, productLabel, printRackSheets } from '$lib/labels';
- import { money, grams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Audit, type Metal } from '$lib/types';
+ import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, gstRows, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Audit, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,audit,canAudit}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;audit:Audit[];canAudit:boolean}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let history=$state<Audit[]>([]);let historyError=$state('');let commentText=$state('');
@@ -47,7 +47,7 @@
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
  async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
- async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
  async function adjust(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);await run('stock',{delta:Math.round(Number(f.get('delta'))*1000),touchBps:Math.round(Number(f.get('touch')||0)*100),reason:String(f.get('reason'))})}
  function pickProduct(){scanDone='';scanTouch=picked?.stocks[0]?picked.stocks[0].touchBps/100:undefined;scanWeight=undefined;setTimeout(()=>document.getElementById('rack-weight')?.focus())}
@@ -66,7 +66,7 @@
  <BalanceChange wide entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg}/></section>{/snippet}
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
+  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
   <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
  </div>
 
@@ -80,7 +80,7 @@
   <dl class="facts">
    <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div>
    <div><dt>Email</dt><dd>{r.email||'—'}</dd></div><div><dt>GSTIN</dt><dd>{r.gstin||'—'}</dd></div>
-   <div class="sm:col-span-2"><dt>Address</dt><dd>{r.address||'—'}</dd></div>
+   <div class="sm:col-span-2"><dt>Address</dt><dd>{[r.address,r.state].filter(Boolean).join(', ')||'—'}</dd></div>
   </dl>
   {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
   <section class="grid gap-2"><h3 class="font-medium">Latest {metal.toLowerCase()} bills and payments</h3>
@@ -148,12 +148,20 @@
   </tbody></table></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    <div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')||'—'}</dd></div>
-   <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div><div class="flex justify-between"><dt>Tax</dt><dd>{r.noTax?'Without tax':money(r.amountPaise-subtotal)}</dd></div>
+   <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
+   {#if r.noTax}<div class="flex justify-between"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(r.lines,r.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
    <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(r.amountPaise)}</dd></div>
    {#if r.kind==='invoices'}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div><div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
   </dl>
   {#if r.balance}{@render balanceFacts()}{/if}
   {:else}<p class="label">{r.kind==='orders'?`Estimated amount ${money(r.amountPaise)}. This order was saved before orders had product lines.`:'No lines.'}</p>{/if}
+ {:else if r.direction==='check'}
+  <div class="grid gap-3 sm:grid-cols-3">
+   {@render stat('Physical stock',grams(r.weightMg),'Weighed',r.metal)}
+   {@render stat('Computer stock',grams(r.bookMg),`On ${dateLabel(r.date)}`)}
+   {@render stat('Difference',signedGrams(r.weightMg-r.bookMg),r.weightMg===r.bookMg?'Matches the computer':'Physical minus computer')}
+  </div>
+  <p class="label">A stock check moves nothing. To correct metal stock, add or remove an entry.</p>
  {:else if r.kind==='commodities'}
   <dl class="facts"><div><dt>Metal and purity</dt><dd>{r.metal} · {r.purity||'—'}</dd></div><div><dt>{r.direction==='out'?'Removed':'Added'}</dt><dd>{grams(r.weightMg)}</dd></div>
    <div><dt>Source</dt><dd>{#if payment}Fine payment <a class="hover:underline" href={`/payments/${payment.id}`}>{payment.code}</a> · {r.customerName}{:else}Entered by hand{/if}</dd></div>
@@ -182,9 +190,9 @@
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
  <div class="no-print flex flex-wrap gap-2 border-t pt-4">
   {#if r.kind==='racks'}
-   <!-- A rack prints and exports only as its 4 × 6 inch label. -->
-   <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print 4 × 6 label</Button>
-   <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'4 × 6 label PDF'}</Button>
+   <!-- A rack prints and exports only as its label, at the size in Settings. -->
+   <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print label</Button>
+   <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
    {#if r.kind==='customers'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
    <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
@@ -204,7 +212,7 @@
   {/if}
  </div>
  {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
- {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
+ {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
   <label class="grid gap-1.5"><span class="label">Touch (%)</span><Input name="touch" type="number" min="0.01" max="100" step="0.01" required list="stock-touches"/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>
   <label class="grid gap-1.5"><span class="label">Weight (g): plus adds, minus removes</span><Input name="delta" type="number" step="0.001" required placeholder="e.g. 250 or -12.5"/></label>

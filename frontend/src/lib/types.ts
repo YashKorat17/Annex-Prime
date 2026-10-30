@@ -12,16 +12,17 @@ export interface Stock { touchBps: number; weightMg: number }
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
 export interface RackItem { productId: string; productName: string; touchBps: number; weightMg: number }
 export interface ERPRecord {
- id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; gstin: string;
+ id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; state: string; gstin: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
  category: string; metal: string; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; stockGroups: StockGroup[]; rackItems: RackItem[];
- minTouchBps: number; maxTouchBps: number; weightMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
+ // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
+ minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
  customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; method: string; status: string;
- // noTax: a without-tax invoice. A payment's parts are rows of cash, fine and fine cut; amountPaise (cash, its methods in method),
- // fineMg and cutFineMg / cutPaise hold their totals, and ratePaise the fine cut rate when every row shares it.
- type: string; noTax: boolean; direction: string; parts: PayPart[]; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
+ // noTax: a without-tax invoice; igst: the party was in another state when the bill was saved. A payment's parts are rows of cash, fine and
+ // fine cut; amountPaise (cash, its methods in method), fineMg and cutFineMg / cutPaise hold their totals, and ratePaise the fine cut rate when every row shares it.
+ type: string; noTax: boolean; igst: boolean; direction: string; parts: PayPart[]; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
  date: string; dueDate: string; notes: string; lines: Line[]; createdAt: string; updatedAt: string; is_delete?: boolean;
  // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting.
  balance?: { beforePaise: number; beforeFineMg: number; afterPaise: number; afterFineMg: number };
@@ -29,7 +30,7 @@ export interface ERPRecord {
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
 export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
-export interface User { id: string; name: string; email: string; role: string; active: boolean; createdAt: string }
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; createdAt: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; print?: PrintSettings; settings?: Settings }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
@@ -55,6 +56,7 @@ export interface Backup { id: string; status: 'running'|'ready'|'failed'; auto: 
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; requestId?: string; ip?: string; userAgent?: string; before?: Record<string,unknown>; after?: Record<string,unknown>; changes?: { field: string; before: unknown; after: unknown }[] }
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
+export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
 export const kinds: Kind[] = ['customers','products','racks','invoices','estimates','payments','orders','expenses','commodities'];
 export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
 // Weights show the company's decimals (Settings.weightDecimals), set by setWeightDecimals when the company loads.
@@ -62,13 +64,15 @@ let weightDecimals = 3;
 export const setWeightDecimals = (n: number) => { weightDecimals = n; };
 export const weightNumber = (mg: number) => (mg / 1000).toLocaleString('en-IN', { minimumFractionDigits: weightDecimals, maximumFractionDigits: weightDecimals });
 export const grams = (mg: number) => `${weightNumber(mg)} g`;
+// A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
+export const signedGrams = (mg: number) => `${mg > 0 ? '+' : mg < 0 ? '-' : ''}${grams(Math.abs(mg))}`;
 export const percent = (bps: number) => `${(bps / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`;
 export const today = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date());
 export const dateLabel = (date: string) => date ? new Intl.DateTimeFormat('en-IN', {day:'2-digit',month:'short',year:'numeric'}).format(new Date(date.slice(0,10)+'T12:00:00')) : '—';
 // crypto.randomUUID only exists on HTTPS or localhost; phones on the LAN use plain HTTP.
 export const uid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
 export const imageSrc = (image: string) => image.startsWith('data:') ? image : `/api/images/${image}`;
-export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',gstin:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':'',noTax:false,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
+export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',state:'',gstin:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':'',noTax:false,igst:false,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
 // API rows omit arrays the record never had; give every row the full shape.
 export const normalize = (r: ERPRecord): ERPRecord => ({ ...blankRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r) });
 // Payments saved before rows held one total of each.
@@ -77,7 +81,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.fineMg ? [{ mode:'fine' as const, amountPaise:0, method:'', fineMg:r.fineMg, ratePaise:0 }] : []),
  ...(r.cutFineMg ? [{ mode:'cut' as const, amountPaise:r.cutPaise, method:'', fineMg:r.cutFineMg, ratePaise:r.ratePaise }] : []),
 ];
-export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed'};
+export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check'};
 export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','estimates','payments','expenses','files'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders','files'].includes(kind));
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
 // A product's stock group holds every stock line of that product with a touch in its range, including stock added later.
@@ -114,6 +118,16 @@ export function priceLine(p: ERPRecord, input: LineInput): Line {
  const amountPaise = input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000000);
  return { ...input, rackId: input.rackId ?? '', rackName: input.rackName ?? '', bags, weightMg, bagCount, bagWeightMg, productId: p.id, description: p.name, hsn: p.hsn, metal: p.metal, netWeightMg, fineMg, taxBps: p.taxBps, amountPaise, taxPaise: Math.round(amountPaise * p.taxBps / 10000) };
 }
+// Mirrors the API's interState: outside the company's state a bill charges IGST, inside it CGST and SGST.
+export const interState = (c: Company, party: ERPRecord) => c.gstin?.length === 15 && party.gstin?.length === 15 ? c.gstin.slice(0, 2) !== party.gstin.slice(0, 2) : !!c.state && !!party.state && c.state.toLowerCase() !== party.state.toLowerCase();
+// Mirrors the API's priceLines: IGST is the whole slab; CGST and SGST are each half of it, in equal rupees.
+export const lineTax = (l: Pick<Line,'amountPaise'|'taxBps'>, igst: boolean) => igst ? Math.round(l.amountPaise * l.taxBps / 10000) : 2 * Math.round(l.amountPaise * l.taxBps / 20000);
+// A bill's tax by slab, from its lines' taxPaise: one IGST row, or a CGST and an SGST row.
+export function gstRows(lines: Line[], igst: boolean) {
+ const slabs = new Map<number, number>();
+ for (const l of lines) if (l.taxPaise) slabs.set(l.taxBps, (slabs.get(l.taxBps) ?? 0) + l.taxPaise);
+ return [...slabs].flatMap(([bps, paise]) => igst ? [{ label: `IGST ${percent(bps)}`, paise }] : [{ label: `CGST ${percent(bps / 2)}`, paise: Math.round(paise / 2) }, { label: `SGST ${percent(bps / 2)}`, paise: paise - Math.round(paise / 2) }]);
+}
 export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} · ${grams(l.bagWeightMg)}` : '—';
 export const bagRowsLabel = (l: Line) => l.bags.map(b => `${b.count} × ${grams(b.bagWeightMg)}`).join(' + ');
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
@@ -135,4 +149,8 @@ export const kindLabels: Record<Kind,{one:string;many:string}> = { customers:{on
 // URL path of each module; metal stock reads better than its stored kind.
 export const kindPath = (k: Kind) => k === 'commodities' ? 'metal-stock' : k;
 export const pathKind = (p: string): Kind | undefined => p === 'metal-stock' ? 'commodities' : (kinds as string[]).includes(p) && p !== 'commodities' ? p as Kind : undefined;
+// A label's paper and the clear margin kept inside its edges, in millimetres.
+export interface LabelSize { w: number; h: number; m: number }
+// A rack label this big also lists what is on the rack; smaller ones hold only the QR code and the name.
+export const fullRackLabel = (s: LabelSize) => s.w >= 90 && s.h >= 130;
 export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/1024).toFixed(1)} KB` : `${(n/1048576).toFixed(1)} MB`;

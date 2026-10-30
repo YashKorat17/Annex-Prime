@@ -205,12 +205,33 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 	return &entry, a.auditChange(ctx, c, "created commodities", "commodities", entry.ID, entry.Code+" · from "+r.Code, nil, entry)
 }
 
-// signedMetal is a metal stock entry's effect on the balance: + for in, − for out.
+// signedMetal is a metal stock entry's effect on the balance: + for in, − for out, none for a stock check.
 func signedMetal(r Record) int64 {
-	if r.Direction == "out" {
+	switch r.Direction {
+	case "out":
 		return -r.WeightMg
+	case "check":
+		return 0
 	}
 	return r.WeightMg
+}
+
+// bookMetal is the computer's stock of a metal at the end of a date: the sum of its entries up to
+// then, as the metal stock statement adds them.
+func (a *App) bookMetal(ctx context.Context, tid string, metal Metal, date string) (int64, error) {
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "commodities", "c": metal, "date": bson.M{"$lte": date}, "is_delete": bson.M{"$ne": true}})
+	if err != nil {
+		return 0, err
+	}
+	var rows []Record
+	if err = cur.All(ctx, &rows); err != nil {
+		return 0, err
+	}
+	var mg int64
+	for _, r := range rows {
+		mg += signedMetal(r)
+	}
+	return mg, nil
 }
 
 // moveMetal changes the company's gold or silver stock; it never lets the balance go below zero.

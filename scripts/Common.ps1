@@ -258,7 +258,8 @@ function Start-Production([string]$Mongo, [switch]$NoBuild) {
     }
     finally {
         foreach ($process in @($api, $keepAlive)) {
-            if ($process -and -not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
+            # A child that already exited makes taskkill print an error; it is harmless, so cmd hides it.
+            if ($process -and -not $process.HasExited) { & cmd.exe /c "taskkill /PID $($process.Id) /T /F >nul 2>&1" }
         }
         Remove-Item Env:APP_ENV, Env:COOKIE_SECURE, Env:API_ADDR, Env:STATIC_DIR, Env:TLS_CERT, Env:TLS_KEY, Env:MONGODB_URI, Env:APP_ORIGIN -ErrorAction SilentlyContinue
     }

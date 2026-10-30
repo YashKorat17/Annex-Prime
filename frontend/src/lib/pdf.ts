@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { fineTotals, printOf, partsOf, weightNumber, type Company, type ERPRecord, type Metal, type PrintSettings } from './types.ts';
+import { fineTotals, fullRackLabel, gstRows, printOf, partsOf, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -159,7 +159,7 @@ async function render(company: Company, title: string, reference: string, status
 
 // The party's details, each shown or left out by the print settings.
 function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set<string>) {
-  return [customer?.name || fallback || '-', show.has('partyBusiness') ? customer?.businessName : '', show.has('partyAddress') ? customer?.address : '', show.has('partyEmail') ? customer?.email : '',
+  return [customer?.name || fallback || '-', show.has('partyBusiness') ? customer?.businessName : '', show.has('partyAddress') ? [customer?.address, customer?.state].filter(Boolean).join(', ') : '', show.has('partyEmail') ? customer?.email : '',
     show.has('partyPhone') ? customer?.phones?.join(', ') : '', show.has('partyGstin') && customer?.gstin ? `GSTIN: ${customer.gstin}` : ''].filter(Boolean).map(safeText).join('\n');
 }
 
@@ -169,7 +169,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   const settings = printOf(company);
   const show = new Set(settings.show);
   const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
-  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: 'METAL STOCK ENTRY' };
+  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY' };
   const customer = records.find(row => row.kind === 'customers' && row.id === record.customerId);
   const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);
   const vendor = (record.kind === 'invoices' && (record.type || '').startsWith('purchase')) || (record.kind === 'payments' && record.direction === 'paid');
@@ -206,7 +206,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       const subtotal = (record.lines || []).reduce((sum, line) => sum + line.amountPaise, 0);
       const fine = fineTotals(record.lines || []);
       const totals = [...(fine.gold ? [['Fine gold (g)', weight(fine.gold)]] : []), ...(fine.silver ? [['Fine silver (g)', weight(fine.silver)]] : []),
-        ['Subtotal', amount(subtotal)], ['Tax', record.noTax ? 'Without tax' : amount(record.amountPaise - subtotal)], ['Total (INR)', amount(record.amountPaise)]];
+        ['Subtotal', amount(subtotal)], ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
       if (record.kind === 'invoices') totals.push(['Paid', amount(record.paidPaise)], ['Balance due', amount(record.amountPaise - record.paidPaise)]);
       y = table({ startY: y + gap(6), body: totals, tableWidth: w(86), margin: { left: left + w(90) }, pageBreak: 'avoid',
         columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(42), halign: 'right' } },
@@ -236,6 +236,8 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Product', safeText(record.name)], ['Category / metal', safeText(`${record.category || '-'} / ${record.metal}`)], ['HSN / QR code', safeText(`${record.hsn || '-'} / ${record.qrCode || '-'}`)], ['Tax slab', pct(record.taxBps)],
         ['Sale rate / g (INR)', amount(record.saleRatePaise)], ['Purchase rate / g (INR)', amount(record.purchaseRatePaise)], ['Sale / purchase wastage', `${pct(record.saleWastageBps)} / ${pct(record.purchaseWastageBps)}`], ['Minimum stock (g)', weight(record.minStockMg)],
         ...(record.stocks || []).map(stock => [`Stock at ${pct(stock.touchBps)} touch (g)`, weight(stock.weightMg)]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
+      ] : record.direction === 'check' ? [
+        ['Metal', safeText(record.metal)], ['Physical stock (g)', weight(record.weightMg)], ['Computer stock (g)', weight(record.bookMg)], ['Difference (g)', signedWeight(record.weightMg - record.bookMg)], ['Date', date(record.date)],
       ] : record.kind === 'commodities' ? [
         ['Entry', safeText(record.name)], ['Metal / purity', safeText(`${record.metal} / ${record.purity || '-'}`)], [record.direction === 'out' ? 'Removed (g)' : 'Added (g)', weight(record.weightMg)],
         ['Source', safeText(record.paymentId ? `Fine payment from ${record.customerName}` : 'Entered by hand')], ['Date', date(record.date)],
@@ -273,15 +275,33 @@ export async function printRecordPDF(record: ERPRecord, company: Company, record
   printPDF(result.document, result.filename);
 }
 
-/** 4 × 6 inch rack labels (101.6 × 152.4 mm), one rack per page like the printed sheet: the name large,
- * its QR code, and every product on it with its touches and weight. */
-export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts) {
-  const size: [number, number] = [101.6, 152.4];
-  const pad = 6;
-  const doc = await withFonts(new jsPDF({ unit: 'mm', format: size, compress: true, putOnlyUsedFonts: true }), fonts);
+// A small rack label: the QR code and the name side by side (one above the other on a tall label),
+// the name as large as it fits without breaking a word.
+function smallRackLabel(doc: jsPDF, qr: string, name: string, { w, h, m }: LabelSize) {
+  const wide = w >= h;
+  const side = wide ? Math.min(h - 2 * m, (w - 3 * m) * 0.55) : Math.min(w - 2 * m, (h - 3 * m) * 0.6);
+  const [x, y] = wide ? [2 * m + side, m] : [m, 2 * m + side];
+  const [boxW, boxH] = [w - m - x, h - m - y];
+  doc.addImage(qr, 'PNG', wide ? m : (w - side) / 2, wide ? (h - side) / 2 : m, side, side);
+  doc.setFont('Inter', 'bold'); doc.setTextColor(0);
+  const words = name.split(/\s+/);
+  let pt = 61, lines: string[];
+  do { doc.setFontSize(--pt); lines = doc.splitTextToSize(name, boxW); } while (pt > 5 && (words.some(word => doc.getTextWidth(word) > boxW) || lines.length * pt * 0.388 > boxH));
+  doc.text(lines, x + boxW / 2, y + (boxH - lines.length * pt * 0.388) / 2 + pt * 0.29, { align: 'center', lineHeightFactor: 1.1 });
+}
+
+/** Rack labels at the size in Settings, one rack per page like the printed ones. A big label (4 × 6 inch, 101.6 × 152.4 mm,
+ * by default) has the name large, its QR code, and every product on it with its touches and weight; a small one has the QR code and the name. */
+export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], fonts?: PDFFonts, label: LabelSize = { w: 101.6, h: 152.4, m: 6 }) {
+  const size: [number, number] = [label.w, label.h];
+  const pad = label.m;
+  const orientation = label.w > label.h ? 'landscape' : 'portrait';
+  const doc = await withFonts(new jsPDF({ unit: 'mm', format: size, orientation, compress: true, putOnlyUsedFonts: true }), fonts);
   doc.setProperties({ title: safeText(racks.length === 1 ? `Rack ${racks[0].name}` : 'Rack labels'), creator: 'AnnexPrime' });
   for (const [i, r] of racks.entries()) {
-    if (i) doc.addPage(size);
+    if (i) doc.addPage(size, orientation);
+    const qr = await QRCode.toDataURL(r.qrCode || r.code, { margin: 1, width: 600, errorCorrectionLevel: 'M' });
+    if (!fullRackLabel(label)) { smallRackLabel(doc, qr, safeText(r.name), label); continue; }
     const byProduct = new Map<string, { name: string; touches: string[]; weight: number }>();
     for (const item of r.rackItems) {
       const row = byProduct.get(item.productId) ?? { name: item.productName, touches: [], weight: 0 };
@@ -294,7 +314,7 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
     doc.text(name.slice(0, 3), size[0] / 2, pad + fontSize * 0.3, { align: 'center', lineHeightFactor: 1.05 });
     let y = pad + fontSize * 0.36 * Math.min(name.length, 3) + 3;
     const qrSide = byProduct.size > 8 ? 42 : 54;
-    doc.addImage(await QRCode.toDataURL(r.qrCode || r.code, { margin: 1, width: 600, errorCorrectionLevel: 'M' }), 'PNG', (size[0] - qrSide) / 2, y, qrSide, qrSide);
+    doc.addImage(qr, 'PNG', (size[0] - qrSide) / 2, y, qrSide, qrSide);
     y += qrSide + 4.5;
     doc.setFontSize(11); doc.text(safeText(r.qrCode || r.code), size[0] / 2, y, { align: 'center' });
     y += 4;
@@ -316,9 +336,9 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
   return { document: doc, filename: fileName(racks.length === 1 ? `Rack-${racks[0].name || racks[0].code}` : `Rack-labels-${racks.length}`) };
 }
 
-export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[]) {
+export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[], label: LabelSize) {
   if (!racks.length) return;
-  const result = await buildRackSheetsPDF(racks, records);
+  const result = await buildRackSheetsPDF(racks, records, undefined, label);
   result.document.save(result.filename);
 }
 
@@ -374,7 +394,7 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
       body: rows.length ? rows : [[{ content: 'No metal stock entries in the selected period.', colSpan: 5, styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]],
       columnStyles: { 0: { cellWidth: w(24) }, 1: { cellWidth: w(68) }, 2: { cellWidth: w(28), halign: 'right' }, 3: { cellWidth: w(28), halign: 'right' }, 4: { cellWidth: w(28), halign: 'right' } },
       styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) } });
-    table({ startY: y + gap(8), body: [['Fine payments received add to metal stock and fine paid out removes from it; entries by hand add or remove it directly. Deleted entries are reversed and left out.']], styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
+    table({ startY: y + gap(8), body: [['Fine payments received add to metal stock and fine paid out removes from it; entries by hand add or remove it directly. Stock checks record what was weighed and move nothing. Deleted entries are reversed and left out.']], styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
   return { document, filename: fileName(`Metal-stock-${metal}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
 }

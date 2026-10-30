@@ -93,7 +93,8 @@ try {
 }
 finally {
     foreach ($process in @($processes + $keepAlive)) {
-        if ($process -and -not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
+        # A child that already exited makes taskkill print an error; it is harmless, so cmd hides it.
+        if ($process -and -not $process.HasExited) { & cmd.exe /c "taskkill /PID $($process.Id) /T /F >nul 2>&1" }
     }
     # Leave this terminal as it was.
     Remove-Item Env:APP_ORIGIN, Env:MONGODB_URI, Env:ANNEX_TLS_CERT, Env:ANNEX_TLS_KEY -ErrorAction SilentlyContinue

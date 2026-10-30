@@ -1,4 +1,4 @@
-import { fineTotals, invoiceSign, invoiceTypes, paymentParts, type ERPRecord } from './types.ts';
+import { fineTotals, grams, invoiceSign, invoiceTypes, paymentParts, signedGrams, type ERPRecord } from './types.ts';
 
 export interface StatementRange { from?: string; to?: string }
 export interface StatementEntry {
@@ -135,6 +135,7 @@ export interface MetalEntry { id: string; date: string; reference: string; name:
 export interface MetalStatement { entries: MetalEntry[]; openingMg: number; inMg: number; outMg: number; closingMg: number; from: string; to: string }
 
 /** The metal stock ledger of one metal: every entry (by hand or from a fine payment) with the running balance.
+ * Stock checks show what was weighed against the computer's stock and move nothing.
  * Deleted entries were reversed, so they are left out; the opening balance covers entries before the start date. */
 export function buildMetalStatement(records: ERPRecord[], metal: string, range: StatementRange = {}): MetalStatement {
   const from = range.from || '', to = range.to || '';
@@ -148,11 +149,13 @@ export function buildMetalStatement(records: ERPRecord[], metal: string, range: 
   for (const r of rows) {
     const date = businessDate(r);
     if (to && date > to) continue;
-    const signed = r.direction === 'out' ? -r.weightMg : r.weightMg;
+    const check = r.direction === 'check';
+    const signed = check ? 0 : r.direction === 'out' ? -r.weightMg : r.weightMg;
     balance += signed;
     if (from && date < from) { openingMg = balance; continue; }
     if (signed > 0) inMg += signed; else outMg -= signed;
-    entries.push({ id: r.id, date, reference: r.code, name: r.name, source: r.paymentId ? `Fine payment · ${r.customerName}` : 'By hand', inMg: Math.max(signed, 0), outMg: Math.max(-signed, 0), balanceMg: balance });
+    const source = check ? `Physical ${grams(r.weightMg)} · computer ${grams(r.bookMg)} · difference ${signedGrams(r.weightMg - r.bookMg)}` : r.paymentId ? `Fine payment · ${r.customerName}` : 'By hand';
+    entries.push({ id: r.id, date, reference: r.code, name: r.name, source, inMg: Math.max(signed, 0), outMg: Math.max(-signed, 0), balanceMg: balance });
   }
   return { entries, openingMg, inMg, outMg, closingMg: balance, from, to };
 }

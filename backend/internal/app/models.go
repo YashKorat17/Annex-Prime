@@ -58,6 +58,7 @@ type User struct {
 	TenantID     string    `bson:"tid" json:"-"`
 	Name         string    `bson:"name" json:"name"`
 	Email        string    `bson:"email" json:"email"`
+	Username     string    `bson:"uname" json:"username"` // optional; signs in like the email, and only one account can hold it
 	PasswordHash string    `bson:"pwd_h" json:"-"`
 	Role         string    `bson:"role" json:"role"`
 	Active       bool      `bson:"active" json:"active"`
@@ -179,6 +180,7 @@ type Record struct {
 	Email               string   `bson:"email" json:"email"`
 	Phones              []string `bson:"phones" json:"phones"`
 	Address             string   `bson:"addr" json:"address"`
+	State               string   `bson:"state" json:"state"` // customers: decides CGST + SGST or IGST (see interState)
 	GSTIN               string   `bson:"gstin" json:"gstin"`
 	OpeningFineGoldMg   int64    `bson:"op_fg" json:"openingFineGoldMg"`
 	OpeningFineSilverMg int64    `bson:"op_fs" json:"openingFineSilverMg"`
@@ -206,17 +208,19 @@ type Record struct {
 	MinTouchBps         int64        `bson:"min_t" json:"minTouchBps"`
 	MaxTouchBps         int64        `bson:"max_t" json:"maxTouchBps"`
 	WeightMg            int64        `bson:"wt" json:"weightMg"`
+	BookMg              int64        `bson:"book_wt" json:"bookMg"` // a metal stock check: the computer's stock that day; WeightMg is what was weighed
 	RatePaise           int64        `bson:"rate" json:"ratePaise"`
 	AmountPaise         int64        `bson:"amt" json:"amountPaise"`
 	PaidPaise           int64        `bson:"paid" json:"paidPaise"`
 	TaxBps              int64        `bson:"tax" json:"taxBps"`
 	NoTax               bool         `bson:"no_tax" json:"noTax"` // invoices: a without-tax bill charges no tax on any line
+	IGST                bool         `bson:"igst" json:"igst"`    // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
 	CustomerID          string       `bson:"cus_id" json:"customerId"`
 	CustomerName        string       `bson:"cus_n" json:"customerName"`
 	InvoiceID           string       `bson:"inv_id" json:"invoiceId"`
 	PaymentID           string       `bson:"pay_id" json:"paymentId"` // metal stock: the fine payment that made the entry
 	Type                string       `bson:"type" json:"type"`        // invoices: sales, purchase, sales_return, purchase_return
-	Direction           string       `bson:"dir" json:"direction"`    // payments: received or paid; metal stock: in or out
+	Direction           string       `bson:"dir" json:"direction"`    // payments: received or paid; metal stock: in, out or check
 	// A payment's rows (Parts) are any number of cash, fine and fine cut rows, posted together; the
 	// fields below hold their totals: cash (amount, methods), fine, and fine cut (fine and amount).
 	Parts       []PayPart     `bson:"parts" json:"parts"`
