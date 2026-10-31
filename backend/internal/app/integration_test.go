@@ -495,7 +495,7 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	}
 	// 2 g net × Rs 10,000/kg = Rs 20 + 3% = Rs 20.60 owed to the vendor; fine 2 g × 92.5% = 1.85 g.
 	balance(13500-2060, -30-1850, 0)
-	rack := recordResponse(t, first.request("POST", "/api/records/racks", gin.H{"name": "Rack A1", "weightMg": 1, "rackItems": []gin.H{{"productId": product.ID, "productName": "spoofed", "touchBps": 9160, "weightMg": 700}, {"productId": product.ID, "touchBps": 9250, "weightMg": 300}}}))
+	rack := recordResponse(t, first.request("POST", "/api/records/racks", gin.H{"name": "Rack A1", "weightMg": 1, "keepStock": true, "rackItems": []gin.H{{"productId": product.ID, "productName": "spoofed", "touchBps": 9160, "weightMg": 700}, {"productId": product.ID, "touchBps": 9250, "weightMg": 300}}}))
 	if rack.WeightMg != 1000 || rack.RackItems[0].ProductName != "Gold Ring" || rack.QRCode != rack.Code {
 		t.Fatal("rack weight, product name or QR code not set by the API", rack)
 	}
@@ -549,6 +549,11 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	if m := <-listener.Channel(); !strings.Contains(m.Payload, `"productId":"`+product.ID+`"`) || !strings.Contains(m.Payload, `"rackId":"`+shelf.ID+`"`) {
 		t.Fatal("scan not published", m.Payload)
 	}
+	expectStatus(t, first.request("POST", "/api/scan/"+channel, gin.H{}), 400)
+	expectStatus(t, first.request("POST", "/api/scan/"+channel, gin.H{"device": "phone-1"}), 200)
+	if m := <-listener.Channel(); !strings.Contains(m.Payload, `"device":"phone-1"`) {
+		t.Fatal("device hello not published", m.Payload)
+	}
 	_ = listener.Close()
 	// Orders: priced lines, edits while open, then ready and invoiced (issued at once).
 	order := recordResponse(t, first.request("POST", "/api/records/orders", gin.H{"customerId": customer.ID, "metal": "Gold", "dueDate": "2030-01-01", "lines": []gin.H{{"productId": product.ID, "touchBps": 9160, "weightMg": 2000, "ratePaise": 100000}}}))
@@ -588,8 +593,72 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	expectStatus(t, first.request("POST", stock, gin.H{"delta": -6000, "touchBps": 9250, "reason": "Too much"}), 422)
 	expectStatus(t, first.request("POST", stock, gin.H{"delta": -5000, "touchBps": 9250, "reason": "Sold out"}), 200)
 	sp, _ := a.getRecord(context.Background(), dbOwner.TenantID, "products", secondProduct.ID)
-	if !slices.Equal(sp.Stocks, []Stock{{TouchBps: 8000, WeightMg: 2000}}) {
+	if len(sp.Stocks) != 1 || sp.Stocks[0].TouchBps != 8000 || sp.Stocks[0].WeightMg != 2000 || sp.Stocks[0].AddedAt.IsZero() {
 		t.Fatal("stock lines were not kept per touch", sp.Stocks)
+	}
+	// Rack and product stock stay together. Edit a rack: weight added enters stock, a line removed or
+	// moved to another product leaves it; a stale form and an over-placement are refused.
+	stockOf := func(id string, touch int64) int64 {
+		x, _ := a.getRecord(context.Background(), dbOwner.TenantID, "products", id)
+		for _, s := range x.Stocks {
+			if s.TouchBps == touch {
+				return s.WeightMg
+			}
+		}
+		return 0
+	}
+	bin := recordResponse(t, first.request("POST", "/api/records/racks", gin.H{"name": "Bin", "rackItems": []gin.H{{"productId": secondProduct.ID, "touchBps": 7000, "weightMg": 1000}}}))
+	if bin.RackItems[0].AddedAt.IsZero() || stockOf(secondProduct.ID, 7000) != 1000 {
+		t.Fatal("a new rack's lines did not enter stock", bin.RackItems, stockOf(secondProduct.ID, 7000))
+	}
+	binPath := "/api/records/racks/" + bin.ID
+	expectStatus(t, first.request("PATCH", binPath, gin.H{"name": "Bin", "baseAt": bin.UpdatedAt.Add(-time.Hour), "rackItems": []gin.H{{"productId": secondProduct.ID, "touchBps": 7000, "weightMg": 1}}}), 422)
+	if stockOf(secondProduct.ID, 7000) != 1000 {
+		t.Fatal("a stale rack form moved stock")
+	}
+	expectStatus(t, first.request("PATCH", binPath, gin.H{"name": "Bin", "rackItems": []gin.H{{"productId": secondProduct.ID, "touchBps": 7000, "weightMg": 400}, {"productId": secondProduct.ID, "touchBps": 7500, "weightMg": 150}}}), 200)
+	if stockOf(secondProduct.ID, 7000) != 400 || stockOf(secondProduct.ID, 7500) != 150 {
+		t.Fatal("rack edit did not move product stock", stockOf(secondProduct.ID, 7000), stockOf(secondProduct.ID, 7500))
+	}
+	expectStatus(t, first.request("PATCH", binPath, gin.H{"name": "Bin", "rackItems": []gin.H{{"productId": product.ID, "touchBps": 7500, "weightMg": 150}}}), 200)
+	if stockOf(secondProduct.ID, 7000) != 0 || stockOf(secondProduct.ID, 7500) != 0 || stockOf(product.ID, 7500) != 150 {
+		t.Fatal("changing a rack line's product did not move stock from one to the other")
+	}
+	// Placing only records the rack, up to what no rack holds yet.
+	expectStatus(t, first.request("POST", binPath+"/stock", gin.H{"productId": secondProduct.ID, "touchBps": 8000, "weightMg": 2001, "keepStock": true}), 422)
+	expectStatus(t, first.request("POST", binPath+"/stock", gin.H{"productId": secondProduct.ID, "touchBps": 8000, "weightMg": 1500, "keepStock": true}), 200)
+	if stockOf(secondProduct.ID, 8000) != 2000 {
+		t.Fatal("placing stock on a rack changed the stock")
+	}
+	// The product form: moves with a reason. Stock below what racks hold takes it off them, and so does a sale without a rack.
+	productPath := "/api/records/products/" + secondProduct.ID
+	moves := gin.H{"name": "Gold chain", "stockMoves": []gin.H{{"touchBps": 8000, "weightMg": -700}, {"touchBps": 8200, "weightMg": 300}}}
+	expectStatus(t, first.request("PATCH", productPath, moves), 422)
+	moves["stockReason"] = "Counted"
+	expectStatus(t, first.request("PATCH", productPath, moves), 200)
+	bin, _ = a.getRecord(context.Background(), dbOwner.TenantID, "racks", bin.ID)
+	if stockOf(secondProduct.ID, 8000) != 1300 || stockOf(secondProduct.ID, 8200) != 300 || bin.WeightMg != 150+1300 {
+		t.Fatal("product form did not move stock and trim the rack", stockOf(secondProduct.ID, 8000), bin.RackItems)
+	}
+	expectStatus(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Gold", "lines": []gin.H{{"productId": secondProduct.ID, "touchBps": 8000, "weightMg": 300}}}), 201)
+	if bin, _ = a.getRecord(context.Background(), dbOwner.TenantID, "racks", bin.ID); bin.WeightMg != 150+1000 {
+		t.Fatal("a sale without a rack left more on the rack than in stock", bin.RackItems)
+	}
+	// A purchase billed at 50% and stored at 50.5%: fine follows the bill, stock and rack the stored purity, also when reversed.
+	bought := recordResponse(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Gold", "type": "purchase", "lines": []gin.H{{"productId": secondProduct.ID, "rackId": bin.ID, "touchBps": 5000, "stockTouchBps": 5050, "weightMg": 1000}}}))
+	if bought.Lines[0].FineMg != 500 || stockOf(secondProduct.ID, 5050) != 1000 || stockOf(secondProduct.ID, 5000) != 0 {
+		t.Fatal("stock purity not kept apart from the bill", bought.Lines[0], stockOf(secondProduct.ID, 5050))
+	}
+	if bin, _ = a.getRecord(context.Background(), dbOwner.TenantID, "racks", bin.ID); !slices.ContainsFunc(bin.RackItems, func(i RackItem) bool { return i.TouchBps == 5050 && i.WeightMg == 1000 }) {
+		t.Fatal("purchase not stored on the rack at its stock purity", bin.RackItems)
+	}
+	expectStatus(t, first.request("DELETE", "/api/records/invoices/"+bought.ID, nil), 200)
+	if stockOf(secondProduct.ID, 5050) != 0 {
+		t.Fatal("deleting the purchase left its stock purity in stock")
+	}
+	sale := recordResponse(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Gold", "lines": []gin.H{{"productId": secondProduct.ID, "touchBps": 8000, "stockTouchBps": 5050, "weightMg": 1}}}))
+	if sale.Lines[0].StockTouchBps != 0 {
+		t.Fatal("stock purity is for purchases only", sale.Lines[0])
 	}
 	estimate := recordResponse(t, first.request("POST", "/api/records/estimates", gin.H{"customerId": customer.ID, "metal": "Gold", "lines": []gin.H{{"productId": product.ID, "touchBps": 9160, "weightMg": 1000}}}))
 	expectStatus(t, first.request("DELETE", "/api/records/estimates/"+estimate.ID, nil), 200)
@@ -634,6 +703,16 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	if err = json.Unmarshal(auditResponse.Body.Bytes(), &auditResult); err != nil {
 		t.Fatal(err)
 	}
+	// stockLines reads a snapshot's stock as touch:weight, without the dates it carries.
+	stockLines := func(v any) string {
+		out := ""
+		rows, _ := v.([]any)
+		for _, row := range rows {
+			s, _ := row.(map[string]any)
+			out += fmt.Sprintf("%v:%v ", s["touchBps"], s["weightMg"])
+		}
+		return out
+	}
 	foundUpdate, foundDelete, foundStock := false, false, false
 	for _, event := range auditResult.Data {
 		if event.ActorID == "" || event.ActorEmail == "" || event.ActorRole == "" || event.RequestID == "" || event.IP == "" || event.UserAgent == "" {
@@ -646,7 +725,7 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 			foundDelete = event.Before["is_delete"] == false && event.After["is_delete"] == true
 		}
 		if event.RecordID == product.ID && event.Action == "stock moved" {
-			foundStock = fmt.Sprint(event.Before["stocks"]) == "[map[touchBps:9160 weightMg:2000]]" && fmt.Sprint(event.After["stocks"]) == "[map[touchBps:9160 weightMg:1000]]"
+			foundStock = stockLines(event.Before["stocks"]) == "9160:2000 " && stockLines(event.After["stocks"]) == "9160:1000 "
 		}
 	}
 	if !foundUpdate || !foundDelete || !foundStock {
@@ -660,6 +739,43 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 	if strings.Contains(otherAudit.Body.String(), customer.ID) {
 		t.Fatal("cross-company audit leaked")
 	}
+	// Rack auto-remove: small lines unused for the set time leave the rack and stay in stock; heavy or recently billed lines stay.
+	idle := recordResponse(t, first.request("POST", "/api/records/racks", gin.H{"name": "Idle", "rackItems": []gin.H{{"productId": secondProduct.ID, "touchBps": 6000, "weightMg": 300}, {"productId": secondProduct.ID, "touchBps": 6100, "weightMg": 2300}, {"productId": secondProduct.ID, "touchBps": 6200, "weightMg": 300}}}))
+	oldBuy := recordResponse(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Gold", "type": "purchase", "date": "2024-01-15", "lines": []gin.H{{"productId": secondProduct.ID, "rackId": idle.ID, "touchBps": 6300, "weightMg": 200}}}))
+	expectStatus(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "metal": "Gold", "lines": []gin.H{{"productId": secondProduct.ID, "touchBps": 6200, "weightMg": 1}}}), 201)
+	longAgo := time.Now().UTC().AddDate(-2, 0, 0)
+	if _, err = a.db.Collection("records").UpdateOne(context.Background(), bson.M{"_id": idle.ID}, bson.M{"$set": bson.M{"r_items.$[].u_at": longAgo, "r_items.$[].at": longAgo}}); err != nil {
+		t.Fatal(err)
+	}
+	rackRule := gin.H{"metal": "Gold", "weightDecimals": 3, "lowStockMail": true, "rackClear": true, "rackClearMg": 300, "rackClearAfter": 3, "rackClearUnit": "months"}
+	expectStatus(t, first.request("PATCH", "/api/company/settings", rackRule), 400)
+	rackRule["rackClearAfter"] = 6
+	ruled := first.request("PATCH", "/api/company/settings", rackRule)
+	expectStatus(t, ruled, 200)
+	if !strings.Contains(ruled.Body.String(), "2 unused rack lines removed") {
+		t.Fatal("saving the rule did not report what came off", ruled.Body.String())
+	}
+	idle, _ = a.getRecord(context.Background(), dbOwner.TenantID, "racks", idle.ID)
+	if idle.WeightMg != 2300+299 || len(idle.RackItems) != 2 || idle.RackItems[0].TouchBps != 6100 || idle.RackItems[1].TouchBps != 6200 {
+		t.Fatal("auto-remove took the wrong lines", idle.WeightMg, idle.RackItems)
+	}
+	if stockOf(secondProduct.ID, 6000) != 300 || stockOf(secondProduct.ID, 6300) != 200 {
+		t.Fatal("auto-remove changed product stock", stockOf(secondProduct.ID, 6000), stockOf(secondProduct.ID, 6300))
+	}
+	var cleared Audit
+	if err = a.db.Collection("audit").FindOne(context.Background(), bson.M{"tid": dbOwner.TenantID, "action": "auto-removed rack stock", "rec_id": idle.ID}).Decode(&cleared); err != nil || cleared.Actor != "Automatic" || !strings.Contains(cleared.Detail, "not used for 6 months") {
+		t.Fatal("auto-remove was not logged", err, cleared)
+	}
+	if removed, e := a.clearRacks(context.Background(), Company{ID: dbOwner.TenantID, Settings: &Settings{RackClear: true, RackClearMg: 300, RackClearAfter: 6, RackClearUnit: "months"}}); e != nil || removed != 0 {
+		t.Fatal("a second check should find nothing", removed, e)
+	}
+	// The purchase stored on the rack still reverses though its line has gone.
+	expectStatus(t, first.request("DELETE", "/api/records/invoices/"+oldBuy.ID, nil), 200)
+	if stockOf(secondProduct.ID, 6300) != 0 {
+		t.Fatal("reversing the purchase left its stock")
+	}
+	rackRule["rackClear"] = false
+	expectStatus(t, first.request("PATCH", "/api/company/settings", rackRule), 200)
 	// Files: upload, list, view, refuse other companies and HTML, delete.
 	pdf := []byte("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF")
 	up := upload(first, "/api/files", "../Bill of sale.pdf", pdf)

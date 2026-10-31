@@ -34,13 +34,18 @@ type Company struct {
 }
 
 // Settings: the metal the app opens in (OneMetal: the company works only in it, so there is no
-// Gold | Silver switch), how many decimals weights show, and the low-stock emails (MailTo blank: the business email).
+// Gold | Silver switch), how many decimals weights show, the low-stock emails (MailTo blank: the business email),
+// and RackClear: a rack line of RackClearMg or less, unused for RackClearAfter months or days, comes off its rack (see clearRacks).
 type Settings struct {
 	Metal          Metal    `bson:"c" json:"metal"`
 	OneMetal       bool     `bson:"one_c" json:"oneMetal"`
 	WeightDecimals int      `bson:"w_dec" json:"weightDecimals"`
 	LowStockMail   bool     `bson:"low_ml" json:"lowStockMail"`
 	MailTo         []string `bson:"ml_to" json:"mailTo"`
+	RackClear      bool     `bson:"rc_on" json:"rackClear"`
+	RackClearMg    int64    `bson:"rc_wt" json:"rackClearMg"`
+	RackClearAfter int      `bson:"rc_n" json:"rackClearAfter"`
+	RackClearUnit  string   `bson:"rc_u" json:"rackClearUnit"` // months or days
 }
 
 // PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
@@ -121,6 +126,16 @@ type Line struct {
 	// Optional rack: issuing takes the net weight off it (stock out) or stores it there (stock in).
 	RackID   string `bson:"rac_id" json:"rackId"`
 	RackName string `bson:"rac_n" json:"rackName"`
+	// Purchases and their returns: the touch the stock is stored at when it differs from the billed touch.
+	StockTouchBps int64 `bson:"s_touch,omitempty" json:"stockTouchBps,omitempty"`
+}
+
+// stockTouch is the touch a line moves stock at.
+func (l Line) stockTouch() int64 {
+	if l.StockTouchBps > 0 {
+		return l.StockTouchBps
+	}
+	return l.TouchBps
 }
 
 // PayPart is one row of a payment: cash (amount and method), fine metal (fine), or a fine cut, which
@@ -149,9 +164,11 @@ type Comment struct {
 }
 
 // Stock is the weight a product holds at one touch (purity), in hundredths of a percent.
+// AddedAt is when weight last came in; bills suggest the latest touch first.
 type Stock struct {
-	TouchBps int64 `bson:"touch" json:"touchBps"`
-	WeightMg int64 `bson:"wt" json:"weightMg"`
+	TouchBps int64     `bson:"touch" json:"touchBps"`
+	WeightMg int64     `bson:"wt" json:"weightMg"`
+	AddedAt  time.Time `bson:"at,omitempty" json:"addedAt,omitzero"`
 }
 
 // StockGroup is a product's own touch range with a minimum weight; every stock line in the range counts.
@@ -169,6 +186,9 @@ type RackItem struct {
 	ProductName string `bson:"pro_n" json:"productName"`
 	TouchBps    int64  `bson:"touch" json:"touchBps"`
 	WeightMg    int64  `bson:"wt" json:"weightMg"`
+	// AddedAt is when weight last came onto the rack; UsedAt when its weight last changed either way.
+	AddedAt time.Time `bson:"at,omitempty" json:"addedAt,omitzero"`
+	UsedAt  time.Time `bson:"u_at,omitempty" json:"usedAt,omitzero"`
 }
 type Record struct {
 	ID                  string   `bson:"_id" json:"id"`
@@ -241,6 +261,12 @@ type Record struct {
 	IsDelete    bool          `bson:"is_delete" json:"is_delete"`
 	DeletedAt   *time.Time    `bson:"d_at,omitempty" json:"deletedAt,omitempty"`
 	DeletedBy   string        `bson:"d_by,omitempty" json:"deletedBy,omitempty"`
+	// Sent with an edit, never stored. Product form: stock changes as signed weights per touch, with
+	// their reason. Rack form: KeepStock leaves product stock alone; BaseAt is the rack the form opened.
+	StockMoves  []Stock    `bson:"-" json:"stockMoves,omitempty"`
+	StockReason string     `bson:"-" json:"stockReason,omitempty"`
+	KeepStock   bool       `bson:"-" json:"keepStock,omitempty"`
+	BaseAt      *time.Time `bson:"-" json:"baseAt,omitempty"`
 }
 
 // Image is a product photo or a signature; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).

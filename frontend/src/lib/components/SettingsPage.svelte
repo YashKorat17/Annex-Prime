@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Bell, Building2, Gem, LogOut, Printer, Save, Tag, UserRound } from '@lucide/svelte';
+ import { Bell, Building2, Gem, LogOut, Printer, Save, Tag, UserRound, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -11,7 +11,7 @@
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
- const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
+ const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['racks','Racks',Warehouse],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
@@ -22,17 +22,23 @@
  let c=$derived(store.company);
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
- // Working settings (metal, weight decimals, low-stock emails) also belong to the company.
+ // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
  const saved=(()=>store.settings)();
  let mode=$state<'both'|Metal>(saved.oneMetal?saved.metal:'both');let opensIn=$state<Metal>(saved.metal);let decimals=$state(saved.weightDecimals);
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
+ // Rack auto-remove: the weight, and 1, 2, 6 or 12 months or a number of days.
+ let rackClear=$state(saved.rackClear);let rackGrams=$state<number|undefined>(saved.rackClearMg?saved.rackClearMg/1000:undefined);
+ let rackTime=$state(saved.rackClearUnit==='days'?'days':String(saved.rackClearAfter));let rackDays=$state<number|undefined>(saved.rackClearUnit==='days'?saved.rackClearAfter:30);
+ const rackTimes=[['1','1 month'],['2','2 months'],['6','6 months'],['12','12 months'],['days','Days']];
+ let rackWait=$derived(rackTime==='days'?`${rackDays||0} day${rackDays===1?'':'s'}`:rackTimes.find(([v])=>v===rackTime)?.[1]);
  const toggle=(list:string[],key:string,on:boolean)=>on?[...list,key]:list.filter(x=>x!==key);
  const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
  async function uploadSign(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{ps.signImage=await store.addImage(file,'signatures')}catch(err){printError=(err as Error).message}finally{printBusy=false;input.value=''}}
  async function savePrint(){if(!ps.copies.length){printError='Choose at least one copy to print.';return}printBusy=true;printError='';try{toast.success((await store.updatePrint({...ps,copies:copyNames.filter(x=>ps.copies.includes(x))})).message)}catch(err){printError=(err as Error).message}finally{printBusy=false}}
  async function saveSettings(){setError='';const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
   if(emails.some(x=>!validEmail(x))||emails.length>5){setError='Enter up to 5 valid email addresses, separated by commas.';return}
-  setBusy=true;try{toast.success((await store.updateSettings({metal:mode==='both'?opensIn:mode,oneMetal:mode!=='both',weightDecimals:decimals,lowStockMail:lowMail,mailTo:emails})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
+  const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){setError='Enter a weight above zero and, for days, 1 to 3650.';return}
+  setBusy=true;try{toast.success((await store.updateSettings({metal:mode==='both'?opensIn:mode,oneMetal:mode!=='both',weightDecimals:decimals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months'})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
  async function save(e:SubmitEvent){e.preventDefault();error='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
   if(!validPhone(f.phone)){error='Enter a valid business phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
@@ -47,7 +53,7 @@
  <label class="grid gap-1.5"><span class="label">Margin (mm)</span><Input type="number" min="0" max="20" step="0.5" value={s.m} onchange={e=>{const m=Number(e.currentTarget.value);if(m>=0&&m<=20)setSize(use,{...s,m})}}/></label>
  <div class="grid content-end"><Button variant="outline" onclick={()=>testLabel(use)}><Printer data-icon="inline-start"/>Print test label</Button></div>
 </section>{/snippet}
-<Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-3xl gap-4">
+<Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-4xl gap-4">
  <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Settings">
   {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
  </Tabs.List>
@@ -99,6 +105,21 @@
   </fieldset>
   {#if setError&&tab==='notifications'}<p class="text-destructive" role="alert">{setError}</p>{/if}
   {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('notifications')}{/if}
+ </Tabs.Content>
+
+ <Tabs.Content value="racks" class="grid gap-5 rounded-lg border p-5">
+  <div><h2 class="font-semibold">Rack auto-remove</h2><p class="label">Takes small lines nobody uses off the racks. Only the rack changes: the product keeps its stock, and you can place the weight on a rack again.</p></div>
+  <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
+   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={rackClear}/>Remove small, unused lines from racks automatically</label>
+   <label class="grid max-w-56 gap-1.5"><span class="label">Weight of the rack line: at or under (g)</span><Input type="number" min="0.001" step="0.001" disabled={!rackClear} bind:value={rackGrams} placeholder="300"/></label>
+   <div class="grid gap-1.5"><span class="label">Not used for</span>
+    <div class="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Not used for">{#each rackTimes as [value,label]}<label class="choice"><input type="radio" class="sr-only" {value} disabled={!rackClear} bind:group={rackTime}/>{label}</label>{/each}{#if rackTime==='days'}<Input class="w-24" type="number" min="1" max="3650" step="1" aria-label="Number of days" disabled={!rackClear} bind:value={rackDays}/>{/if}</div>
+   </div>
+   {#if rackClear}<p class="rounded-md bg-muted px-3 py-2">A rack line of {rackGrams?grams(Math.round(rackGrams*1000)):'the weight above'} or less comes off its rack when its weight has not changed and no issued bill has that product at that touch for {rackWait}.</p>{/if}
+   <span class="label">Saving applies this at once, then it is checked every hour. Each removal is in the activity log.</span>
+  </fieldset>
+  {#if setError&&tab==='racks'}<p class="text-destructive" role="alert">{setError}</p>{/if}
+  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('rack auto-remove')}{/if}
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="rounded-lg border p-5"><h2 class="font-semibold">Printing</h2><p class="label mb-4">Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business.</p>

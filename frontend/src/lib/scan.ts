@@ -3,7 +3,8 @@ import type { ERPRecord } from './types';
 // Scanning with a second device: a page shows a pairing QR code "annexprime:pair:<channel>:<doc|rack>:<label>".
 // The phone's Scanner page reads it, then sends each product (or rack line) it scans to that channel;
 // the API passes it through Redis to the page, which receives it as a server-sent event.
-export interface Scan { productId: string; rackId: string; touchBps: number; by?: string }
+// A paired phone also sends its device ID alone every 20 seconds, so the page can count the phones connected to it.
+export interface Scan { productId: string; rackId: string; touchBps: number; by?: string; device?: string; bye?: boolean }
 export type PairTarget = 'doc' | 'rack';
 export const pairCode = (channel: string, target: PairTarget, label: string) => `annexprime:pair:${channel}:${target}:${label}`;
 export function readPair(code: string) {

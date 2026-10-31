@@ -1,6 +1,7 @@
 <script lang="ts">
  import QRCode from 'qrcode';
- import { ArrowRight, ArrowDownLeft, ArrowRightLeft, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus } from '@lucide/svelte';
+ import { Tabs } from 'bits-ui';
+ import { ArrowRight, ArrowDownLeft, ArrowRightLeft, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import Status from './Status.svelte';
@@ -8,23 +9,27 @@
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import type { Scan } from '$lib/scan';
- import { api, searchRecords } from '$lib/api';
+ import { searchRecords } from '$lib/api';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, gstRows, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Audit, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, gstRows, byStockGroup, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
- let {record:r,records,company,metal,busy,writable,action,statement,comment,audit,canAudit}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;audit:Audit[];canAudit:boolean}=$props();
- let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let history=$state<Audit[]>([]);let historyError=$state('');let commentText=$state('');
+ let {record:r,records,company,metal,busy,writable,action,statement,comment}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>}=$props();
+ let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
  // Rack "Add stock": pick the product by name search, a typed or scanned barcode, or the camera; then touch and weight.
- let addOpen=$state(false);let pickId=$state('');let scanTouch=$state<number|undefined>();let scanWeight=$state<number|undefined>();let scanDone=$state('');
+ let addOpen=$state(false);let pickId=$state('');let scanTouch=$state<number|undefined>();let scanWeight=$state<number|undefined>();let scanDone=$state('');let placeOnly=$state(false);
  // Products scanned while one is still being entered wait their turn.
  let scanQueue=$state<string[]>([]);
  // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
  let shiftOpen=$state(false);let shiftLine=$state(0);let shiftWeight=$state<number|undefined>();let shiftTo=$state('');
  let shiftItem=$derived(r.rackItems[shiftLine]);
+ // A rack lists its stock line by line (Single) or by its products' stock groups (Group wise).
+ let rackView=$state('single');
+ let grouped=$derived(r.kind==='racks'?byStockGroup(r.rackItems,i=>i.touchBps,records):[]);
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${grams(x.weightMg)}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
  let fine=$derived(fineTotals(r.lines));
- let racks=$derived(r.kind==='products'?records.filter(x=>x.kind==='racks').flatMap(rack=>rack.rackItems.filter(i=>i.productId===r.id).map(i=>({rack,...i}))):[]);
+ let racks=$derived(r.kind==='products'?records.filter(x=>x.kind==='racks').flatMap(rack=>rack.rackItems.filter(i=>i.productId===r.id).map(i=>({rack,...i}))).sort((a,b)=>a.rack.name.localeCompare(b.rack.name)||b.touchBps-a.touchBps):[]);
+ let onRacks=$derived(racks.reduce((s,x)=>s+x.weightMg,0));
  let balance=$derived(r.kind==='customers'?r.closingPaise:0);
  let overLimit=$derived((r.creditLimitPaise>0&&balance>r.creditLimitPaise)||(r.debitLimitPaise>0&&-balance>r.debitLimitPaise));
  let subtotal=$derived(r.lines.reduce((s,x)=>s+x.amountPaise,0));
@@ -39,10 +44,7 @@
  let picked=$derived(products.find(p=>p.id===pickId));
  // The label encodes the record's QR code value, so any scanner or the search box finds it.
  $effect(()=>{if(r.kind==='products'||r.kind==='racks')QRCode.toDataURL(r.qrCode||r.code,{width:240,margin:2,color:{dark:'#000000',light:'#ffffff'}}).then(url=>qr=url)});
- $effect(()=>{if(!canAudit)return;const id=r.id;void audit.length;api<{data:Audit[]}>(`/audit?recordId=${encodeURIComponent(id)}&limit=50`).then(x=>{history=x.data;historyError=''}).catch(e=>historyError=(e as Error).message)});
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
- const isStocks=(v:unknown):v is {touchBps:number;weightMg:number}[]=>Array.isArray(v)&&v.every(x=>x&&typeof x==='object'&&'touchBps' in x&&'weightMg' in x);
- const show=(v:unknown)=>{const text=v===undefined||v===null?'—':isStocks(v)?v.map(s=>`${percent(s.touchBps)}: ${grams(s.weightMg)}`).join(', ')||'none':typeof v==='object'?JSON.stringify(v):String(v);return text.length>300?text.slice(0,300)+'…':text};
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
@@ -55,7 +57,7 @@
  function scanned(s:Scan){if(!s.productId)return;error='';if(pickId&&pickId!==s.productId){scanQueue.push(s.productId);return}pickId=s.productId;pickProduct()}
  async function addToRack(e:SubmitEvent){e.preventDefault();if(!picked){error='Choose a product: search by name or scan its barcode.';return}const touchBps=Math.round((scanTouch||0)*100),weightMg=Math.round((scanWeight||0)*1000);
   if(touchBps<1||touchBps>10000||weightMg<1){error='Enter a touch of 0.01–100% and a weight above zero.';return}
-  const name=picked.name;await run('stock',{productId:picked.id,touchBps,weightMg});if(!error){scanDone=`Added ${grams(weightMg)} of ${name}. Add the next product.`;pickId='';scanTouch=undefined;scanWeight=undefined;const next=scanQueue.shift();if(next){pickId=next;pickProduct()}}}
+  const name=picked.name;await run('stock',{productId:picked.id,touchBps,weightMg,keepStock:placeOnly});if(!error){scanDone=`${placeOnly?'Placed':'Added'} ${grams(weightMg)} of ${name}. Add the next product.`;pickId='';scanTouch=undefined;scanWeight=undefined;const next=scanQueue.shift();if(next){pickId=next;pickProduct()}}}
  async function shift(e:SubmitEvent){e.preventDefault();const weightMg=Math.round((shiftWeight||0)*1000);
   if(!shiftItem||!shiftTo||weightMg<1||weightMg>shiftItem.weightMg){error=`Choose a line, a rack to shift to, and up to ${shiftItem?grams(shiftItem.weightMg):'its weight'}.`;return}
   await run('shift',{toRackId:shiftTo,productId:shiftItem.productId,touchBps:shiftItem.touchBps,weightMg});if(!error){shiftLine=0;shiftWeight=r.rackItems[0]?.weightMg/1000;shiftTo=''}}
@@ -102,14 +104,14 @@
   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th></tr></thead><tbody>
    {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
   </tbody></table></div>
+  <section class="grid gap-2"><h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {grams(onRacks)} of {grams(stockTotal(r))} in stock</span>{/if}</h3>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Rack</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+    {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
+   </tbody></table></div></section>
   <section class="grid gap-2"><h3 class="font-medium">Stock groups</h3>
    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Group</th><th>Touch range</th><th class="num">Minimum</th><th class="num">In stock</th><th>Status</th></tr></thead><tbody>
     {#each r.stockGroups as g (g.id)}{@const held=groupStock(r,g)}<tr><td>{g.name}</td><td class="tabular-nums">{percent(g.minTouchBps)} – {percent(g.maxTouchBps)}</td><td class="num">{g.minStockMg?grams(g.minStockMg):'No alert'}</td><td class="num">{grams(held)}</td><td><Status value={g.minStockMg>0&&held<=g.minStockMg?'low':'ok'}/></td></tr>{:else}<tr><td colspan="5" class="label">No stock groups. Edit the product to add touch ranges with their own minimum stock.</td></tr>{/each}
    </tbody></table></div></section>
-  {#if racks.length}<section class="grid gap-2"><h3 class="font-medium">Kept on racks</h3>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Rack</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
-    {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{/each}
-   </tbody></table></div></section>{/if}
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
@@ -117,7 +119,7 @@
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
   {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
-   <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">The weight goes onto this rack and into the product's stock at that touch.</span></div>
+   <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-medium">Add stock to this rack</h3><span class="label">{placeOnly?'The weight goes onto this rack; the product’s stock stays as it is.':'The weight goes onto this rack and into the product’s stock at that touch.'}</span></div>
    {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
    <form class="grid gap-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end" onsubmit={addToRack}>
     <div class="field"><span class="label">Product: search by name, or type or scan its barcode</span><Combobox label="Product" placeholder="Product name, code or barcode" options={productOptions} search={q=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id))} bind:value={pickId} onchange={pickProduct}/></div>
@@ -125,6 +127,7 @@
     <label class="field"><span class="label">Weight (g)</span><Input id="rack-weight" type="number" min="0.001" step="0.001" required bind:value={scanWeight}/></label>
     <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add</Button>
    </form>
+   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={placeOnly}/>Already in stock: only place it on this rack</label>
    {#if picked}<p class="label">{picked.code} · {picked.metal} · in stock: {picked.stocks.map(s=>`${percent(s.touchBps)} ${grams(s.weightMg)}`).join(', ')||'none yet'}</p>{/if}
    {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <button type="button" class="underline" onclick={()=>scanQueue=[]}>clear</button></p>{/if}
    <ScanPanel target="rack" label={`rack ${r.name}`} {records} onscan={scanned}/>
@@ -136,15 +139,24 @@
    <div class="field"><span class="label">To rack: name, code or scan</span><Combobox label="To rack" placeholder="Rack name or code" options={otherRacks} bind:value={shiftTo}/></div>
    <Button type="submit" disabled={busy}><ArrowRightLeft data-icon="inline-start"/>Shift</Button>
   </form>{/if}
-  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
-   {#each r.rackItems as i}{@const p=records.find(x=>x.id===i.productId)}<tr><td><a class="hover:underline" href={`/products/${i.productId}`}>{i.productName}</a><div class="label">{[p?.code,p?.metal].filter(Boolean).join(' · ')}</div></td><td class="tabular-nums">{percent(i.touchBps)}</td><td class="num">{grams(i.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Nothing on this rack yet. Use “Add stock”, or edit the rack.</td></tr>{/each}
-  </tbody></table></div>
+  <Tabs.Root bind:value={rackView} class="grid gap-3">
+   <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock">
+    {#each [['single','Single'],['group','Group wise']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   </Tabs.List>
+   <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+    {#each r.rackItems as i}{@const p=records.find(x=>x.id===i.productId)}<tr><td><a class="hover:underline" href={`/products/${i.productId}`}>{i.productName}</a><div class="label">{[p?.code,p?.metal].filter(Boolean).join(' · ')}</div></td><td class="tabular-nums">{percent(i.touchBps)}</td><td class="num">{grams(i.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
+   </tbody></table></div></Tabs.Content>
+   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+    {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{x.lines[0].productName}</a></td><td>{x.group?.name||'No group'}</td><td class="tabular-nums">{x.group?`${percent(x.group.minTouchBps)} – ${percent(x.group.maxTouchBps)}`:x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
+   </tbody></table></div>
+   {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups come from each product: edit a product to add its stock groups.</p>{/if}</Tabs.Content>
+  </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='estimates'||r.kind==='orders'}
   <dl class="facts"><div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th class="num">Weight</th><th class="num">Bags</th><th class="num">Net</th><th class="num">Touch + wstg</th><th class="num">Fine</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>
-   {#each r.lines as line}<tr><td>{line.description}<div class="label">{line.metal}{line.hsn?` · HSN ${line.hsn}`:''}{line.rackName?` · rack ${line.rackName}`:''}</div></td><td class="num">{grams(line.weightMg)}</td><td class="num">{bagsLabel(line)}{#if line.bags.length}<div class="label">{bagRowsLabel(line)}</div>{/if}</td><td class="num">{grams(line.netWeightMg)}</td><td class="num">{percent(line.touchBps)} + {percent(line.wastageBps)}</td><td class="num">{grams(line.fineMg)}</td><td class="num">{line.rateType==='piece'?`${line.pieces} pc × ${money(line.ratePaise)}`:`${money(line.ratePaise)}/kg`}</td><td class="num">{money(line.amountPaise)}{#if line.taxPaise}<div class="label">+ tax {money(line.taxPaise)} ({percent(line.taxBps)})</div>{/if}</td></tr>{/each}
+   {#each r.lines as line}<tr><td>{line.description}<div class="label">{line.metal}{line.hsn?` · HSN ${line.hsn}`:''}{line.rackName?` · rack ${line.rackName}`:''}{line.stockTouchBps?` · stock at ${percent(line.stockTouchBps)}`:''}</div></td><td class="num">{grams(line.weightMg)}</td><td class="num">{bagsLabel(line)}{#if line.bags.length}<div class="label">{bagRowsLabel(line)}</div>{/if}</td><td class="num">{grams(line.netWeightMg)}</td><td class="num">{percent(line.touchBps)} + {percent(line.wastageBps)}</td><td class="num">{grams(line.fineMg)}</td><td class="num">{line.rateType==='piece'?`${line.pieces} pc × ${money(line.ratePaise)}`:`${money(line.ratePaise)}/kg`}</td><td class="num">{money(line.amountPaise)}{#if line.taxPaise}<div class="label">+ tax {money(line.taxPaise)} ({percent(line.taxBps)})</div>{/if}</td></tr>{/each}
   </tbody></table></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    <div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')||'—'}</dd></div>
@@ -200,7 +212,7 @@
   {/if}
   {#if writable}
    {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
-    {#if r.rackItems.length}<Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=r.rackItems[0].weightMg/1000;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
+    {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=r.rackItems[0].weightMg/1000;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
    {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('issue')}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='invoices'&&['issued','partial'].includes(r.status)}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
@@ -220,11 +232,4 @@
   <div class="sm:col-span-3"><Button type="submit" disabled={busy}>Save stock</Button></div>
  </form>{/if}
 
- {#if canAudit}<details class="no-print rounded-md border px-3 py-2"><summary class="cursor-pointer font-medium">History ({history.length})</summary>
-  {#if historyError}<p class="text-destructive">{historyError}</p>{/if}
-  <ol class="mt-2 grid gap-3">{#each history as e (e.id)}<li class="border-t pt-2">
-   <div class="flex flex-wrap justify-between gap-2"><span class="font-medium">{e.action}</span><span class="label">{when(e.at)} · {e.actor}</span></div>{#if e.detail}<div class="label">{e.detail}</div>{/if}
-   {#if e.before&&Object.keys(e.before).length&&e.changes?.length}<div class="overflow-x-auto"><table class="data-table mt-1 w-full text-xs"><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>{#each e.changes.filter(c=>c.field!=='updatedAt') as c}<tr><td>{c.field}</td><td class="break-all">{show(c.before)}</td><td class="break-all">{show(c.after)}</td></tr>{/each}</tbody></table></div>{/if}
-  </li>{:else}<li class="label">No changes recorded yet.</li>{/each}</ol>
- </details>{/if}
 </div>

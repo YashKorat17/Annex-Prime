@@ -16,11 +16,14 @@ import (
 // server-sent event. Channels live only while a page listens; nothing is stored.
 
 // Scan is one scanned product, or a rack alone (rackId without productId: store the next lines there).
+// A device ID alone is a phone saying it is still paired, so the page can count its devices; Bye says it left.
 type Scan struct {
 	ProductID string `json:"productId"`
 	RackID    string `json:"rackId"`
 	TouchBps  int64  `json:"touchBps"`
 	By        string `json:"by"`
+	Device    string `json:"device"`
+	Bye       bool   `json:"bye"`
 }
 
 func scanKey(c *gin.Context) (string, bool) {
@@ -75,7 +78,7 @@ func (a *App) sendScan(c *gin.Context) {
 		return
 	}
 	var in Scan
-	if c.ShouldBindJSON(&in) != nil || (in.ProductID == "" && in.RackID == "") || len(in.ProductID) > 64 || len(in.RackID) > 64 || in.TouchBps < 0 || in.TouchBps > 10000 {
+	if c.ShouldBindJSON(&in) != nil || (in.ProductID == "" && in.RackID == "" && in.Device == "") || len(in.ProductID) > 64 || len(in.RackID) > 64 || len(in.Device) > 64 || in.TouchBps < 0 || in.TouchBps > 10000 {
 		fail(c, 400, "Scan a product or a rack")
 		return
 	}

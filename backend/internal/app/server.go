@@ -94,6 +94,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	go a.syncSearchIndex()
 	go a.autoBackups()
+	go a.autoClearRacks()
 	return a, nil
 }
 func (a *App) Close() {

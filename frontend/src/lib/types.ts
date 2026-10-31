@@ -5,12 +5,14 @@ export type Page = 'overview' | Kind | 'files' | 'backups' | 'team' | 'activity'
 // Net weight = weight − bag weight. Rate is labour per kg of net weight, or per piece when rateType is 'piece'.
 // A line's optional rack: issuing takes the net weight off it (stock out) or stores it there (stock in).
 export interface Bag { count: number; bagWeightMg: number }
-export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string }
+// stockTouchBps (purchases and their returns): the touch the stock is stored at when it differs from the billed touch.
+export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number }
 export interface Comment { id: string; text: string; by: string; at: string }
-export interface Stock { touchBps: number; weightMg: number }
+// addedAt: when weight last came in; bills suggest the latest touch first.
+export interface Stock { touchBps: number; weightMg: number; addedAt?: string }
 // A product's own touch range with a minimum weight; every stock line in the range counts.
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
-export interface RackItem { productId: string; productName: string; touchBps: number; weightMg: number }
+export interface RackItem extends Stock { productId: string; productName: string; usedAt?: string }
 // One edit for many products: fields left out stay as they are. A stock group replaces the product's group of the same name, or is added.
 export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
 export interface ERPRecord {
@@ -28,6 +30,9 @@ export interface ERPRecord {
  date: string; dueDate: string; notes: string; lines: Line[]; createdAt: string; updatedAt: string; is_delete?: boolean;
  // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting.
  balance?: { beforePaise: number; beforeFineMg: number; afterPaise: number; afterFineMg: number };
+ // Sent with an edit, never returned. Product form: stock changes as signed weights per touch, with their reason.
+ // Rack form: keepStock leaves product stock alone; baseAt is the updatedAt the form opened with.
+ stockMoves?: Stock[]; stockReason?: string; keepStock?: boolean; baseAt?: string;
 }
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
 export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number }
@@ -36,9 +41,10 @@ export interface User { id: string; name: string; email: string; username?: stri
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; print?: PrintSettings; settings?: Settings }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
-// decimals for weights, and low-stock emails (mailTo empty: the business email). Mirrors the API's settingsOf.
-export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; lowStockMail: boolean; mailTo: string[] }
-export const settingsOf = (c: Company): Settings => ({ metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, ...c.settings, mailTo: c.settings?.mailTo ?? [] });
+// decimals for weights, low-stock emails (mailTo empty: the business email), and rack auto-remove: lines of
+// rackClearMg or less, unused for rackClearAfter months or days, come off their rack. Mirrors the API's settingsOf.
+export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days' }
+export const settingsOf = (c: Company): Settings => ({ metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' });
 // How documents print, shared by the company: page size, copies on one sheet, which copies, which details, the signature.
 export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string }
 export const pageSizes = ['A4','A5','Letter','Legal'] as const;
@@ -88,6 +94,26 @@ export const canWrite = (role: string, kind: string) => role === 'owner' || role
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
 // A product's stock group holds every stock line of that product with a touch in its range, including stock added later.
 export const groupStock = (p: ERPRecord, g: StockGroup) => p.stocks.filter(s => s.touchBps >= g.minTouchBps && s.touchBps <= g.maxTouchBps).reduce((sum, s) => sum + s.weightMg, 0);
+// Rack lines by their product's stock groups, counted as groupStock counts them; lines outside every group come last, as group null.
+export function byStockGroup<T extends { productId: string }>(lines: T[], touchBps: (line: T) => number, records: ERPRecord[]) {
+ const out: { productId: string; group: StockGroup | null; lines: T[] }[] = [];
+ for (const productId of new Set(lines.map(x => x.productId))) {
+  const own = lines.filter(x => x.productId === productId), groups = records.find(p => p.id === productId)?.stockGroups ?? [];
+  const inRange = (g: StockGroup, x: T) => touchBps(x) >= g.minTouchBps && touchBps(x) <= g.maxTouchBps;
+  for (const group of groups) { const held = own.filter(x => inRange(group, x)); if (held.length) out.push({ productId, group, lines: held }); }
+  const loose = own.filter(x => !groups.some(g => inRange(g, x)));
+  if (loose.length) out.push({ productId, group: null, lines: loose });
+ }
+ return out;
+}
+// What a bill offers first from a product's touches or a rack's lines: the one added last and the heaviest,
+// then the next 3 by weight. sorted holds every row in that order; the first `top` of them are offered.
+export function suggestTouches<T extends Stock>(rows: T[]) {
+ const heavy = [...rows].sort((a, b) => b.weightMg - a.weightMg);
+ const latest = rows.filter(x => x.addedAt).sort((a, b) => b.addedAt!.localeCompare(a.addedAt!))[0] as T | undefined;
+ return { sorted: [...new Set(latest ? [latest, ...heavy] : heavy)], top: (latest && latest !== heavy[0] ? 2 : 1) + 3, latest, heaviest: heavy[0] as T | undefined };
+}
+export const touchTag = <T extends Stock>(s: ReturnType<typeof suggestTouches<T>>, x: T) => [x === s.latest && 'Latest', x === s.heaviest && 'Highest weight'].filter(Boolean).join(' · ');
 export const lowGroups = (p: ERPRecord) => p.stockGroups.filter(g => g.minStockMg > 0 && groupStock(p, g) <= g.minStockMg);
 export const isLow = (p: ERPRecord) => p.kind === 'products' && ((p.minStockMg > 0 && stockTotal(p) <= p.minStockMg) || lowGroups(p).length > 0);
 export const invoiceTypes: Record<string,string> = { sales:'Sales', purchase:'Purchase', sales_return:'Sales return', purchase_return:'Purchase return' };
@@ -106,7 +132,7 @@ export const metalKinds: Kind[] = ['products','invoices','estimates','orders','p
 export const inMetal = (r: ERPRecord, metal: Metal) => !metalKinds.includes(r.kind) || r.metal === metal;
 // A customer's opening or closing fine in one metal.
 export const fineOf = (c: ERPRecord, metal: string, opening = false) => metal === 'Silver' ? (opening ? c.openingFineSilverMg : c.closingFineSilverMg) : (opening ? c.openingFineGoldMg : c.closingFineGoldMg);
-export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'> & { rackId?: string; rackName?: string };
+export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'> & { rackId?: string; rackName?: string };
 // Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight;
 // net = weight − bag weight; fine = net × (touch + wastage);
 // amount = net × labour rate per kg, or pieces × rate per piece; tax from the product's slab.

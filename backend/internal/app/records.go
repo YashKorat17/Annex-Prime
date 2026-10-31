@@ -265,6 +265,12 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		if err = priceLine(line, p); err != nil {
 			return err
 		}
+		if line.StockTouchBps < 0 || line.StockTouchBps > 10000 {
+			return businessError("Stock purity must be between 0.01 and 100%")
+		}
+		if !strings.HasPrefix(r.Type, "purchase") || line.StockTouchBps == line.TouchBps {
+			line.StockTouchBps = 0
+		}
 		if r.NoTax {
 			line.TaxBps, line.TaxPaise = 0, 0
 		} else if !r.IGST {
@@ -317,6 +323,35 @@ func cleanGroups(groups []StockGroup) []StockGroup {
 		}
 	}
 	return groups
+}
+
+// mergeRack joins a rack's lines of one product and touch, and dates each: a line keeps its added
+// date unless weight was added to it, and its used date unless its weight changed.
+func mergeRack(before, items []RackItem) []RackItem {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	same := func(x RackItem) func(RackItem) bool {
+		return func(y RackItem) bool { return x.ProductID == y.ProductID && x.TouchBps == y.TouchBps }
+	}
+	out := []RackItem{}
+	for _, item := range items {
+		if i := slices.IndexFunc(out, same(item)); i >= 0 {
+			out[i].WeightMg += item.WeightMg
+		} else {
+			out = append(out, item)
+		}
+	}
+	for i := range out {
+		out[i].AddedAt, out[i].UsedAt = now, now
+		if j := slices.IndexFunc(before, same(out[i])); j >= 0 {
+			if out[i].WeightMg <= before[j].WeightMg {
+				out[i].AddedAt = before[j].AddedAt
+			}
+			if out[i].WeightMg == before[j].WeightMg {
+				out[i].UsedAt = before[j].UsedAt
+			}
+		}
+	}
+	return out
 }
 
 // fillRack checks each rack line's product, copies its name and totals the rack weight.
@@ -415,6 +450,9 @@ func (a *App) createRecord(c *gin.Context) {
 	}
 	r.CreatedAt = time.Now().UTC()
 	r.UpdatedAt = r.CreatedAt
+	for i := range r.Stocks {
+		r.Stocks[i].AddedAt = r.CreatedAt
+	}
 	if r.Date == "" {
 		r.Date = time.Now().In(time.FixedZone("IST", 19800)).Format("2006-01-02")
 	}
@@ -465,7 +503,11 @@ func (a *App) createRecord(c *gin.Context) {
 			r.Balance = balance
 		}
 		if kind == "racks" {
+			r.RackItems = mergeRack(nil, r.RackItems)
 			if e := a.fillRack(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if e := a.postRack(ctx, c, nil, r, r.KeepStock); e != nil {
 				return e
 			}
 		}
@@ -539,9 +581,21 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.ClosingFineSilverMg += in.OpeningFineSilverMg - r.OpeningFineSilverMg
 			r.OpeningFineGoldMg, r.OpeningFineSilverMg, r.OpeningPaise, r.CreditLimitPaise, r.DebitLimitPaise = in.OpeningFineGoldMg, in.OpeningFineSilverMg, in.OpeningPaise, in.CreditLimitPaise, in.DebitLimitPaise
 		case "products":
-			// Metal and stock change only through stock adjustments and invoices, which keep a reason.
+			// Metal never changes here. Stock changes only as moves with a reason, so a sale made while
+			// the form was open stays counted.
 			if e = a.validImages(ctx, tenant(c), in.Images); e != nil {
 				return e
+			}
+			if len(in.StockMoves) > 0 && (len(strings.TrimSpace(in.StockReason)) < 3 || len(in.StockReason) > 500) {
+				return businessError("Enter a reason of at least 3 characters for the stock change")
+			}
+			for _, m := range in.StockMoves {
+				if m.TouchBps < 1 || m.TouchBps > 10000 || m.WeightMg == 0 || abs(m.WeightMg) > maxWeight {
+					return businessError("Each stock change needs a touch of 0.01–100% and a weight")
+				}
+				if r, e = a.changeStock(ctx, c, r, m.TouchBps, m.WeightMg, in.StockReason); e != nil {
+					return e
+				}
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
@@ -550,11 +604,19 @@ func (a *App) updateRecord(c *gin.Context) {
 				r.QRCode = r.Code
 			}
 		case "racks":
-			r.Name, r.QRCode, r.Notes, r.RackItems = in.Name, strings.TrimSpace(in.QRCode), in.Notes, in.RackItems
+			// Stock moves by the difference from what the rack holds now, so a form opened before a sale
+			// or a shift would undo it.
+			if in.BaseAt != nil && !in.BaseAt.Truncate(time.Millisecond).Equal(r.UpdatedAt.Truncate(time.Millisecond)) {
+				return businessError("This rack changed while you were editing it; open it again")
+			}
+			r.Name, r.QRCode, r.Notes, r.RackItems = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems)
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
 			if e = a.fillRack(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if e = a.postRack(ctx, c, before.RackItems, r, in.KeepStock); e != nil {
 				return e
 			}
 		case "commodities":
@@ -971,47 +1033,8 @@ func (a *App) adjustStock(c *gin.Context) {
 		if e != nil {
 			return e
 		}
-		changedAt := time.Now().UTC().Truncate(time.Millisecond)
-		filter := bson.M{"_id": r.ID, "tid": tenant(c)}
-		update := bson.M{"$inc": bson.M{"wt": in.Delta}, "$set": bson.M{"u_at": changedAt}}
-		current := r.WeightMg
-		label := "g"
-		if kind == "products" {
-			label = "g at " + touchLabel(in.TouchBps) + " touch"
-			i := slices.IndexFunc(r.Stocks, func(s Stock) bool { return s.TouchBps == in.TouchBps })
-			if i < 0 {
-				current = 0
-				if len(r.Stocks) >= 100 {
-					return businessError("A product can hold up to 100 touches")
-				}
-				filter["stk.touch"] = bson.M{"$ne": in.TouchBps}
-				update = bson.M{"$push": bson.M{"stk": bson.M{"$each": bson.A{Stock{TouchBps: in.TouchBps, WeightMg: in.Delta}}, "$sort": bson.M{"touch": 1}}}, "$set": bson.M{"u_at": changedAt}}
-			} else {
-				current = r.Stocks[i].WeightMg
-				filter["stk"] = bson.M{"$elemMatch": bson.M{"touch": in.TouchBps, "wt": current}}
-				update = bson.M{"$inc": bson.M{"stk.$.wt": in.Delta}, "$set": bson.M{"u_at": changedAt}}
-			}
-		}
-		if current+in.Delta < 0 || current+in.Delta > maxWeight {
-			return businessError("Adjustment would put stock below zero or outside the supported range")
-		}
-		res, e := a.db.Collection("records").UpdateOne(ctx, filter, update)
-		if e != nil {
-			return e
-		}
-		if res.ModifiedCount != 1 {
-			return businessError("Stock changed while saving; retry")
-		}
-		if kind == "products" {
-			if e = a.dropEmptyStock(ctx, tenant(c), r.ID); e != nil {
-				return e
-			}
-		}
-		after, e := a.getRecord(ctx, tenant(c), kind, r.ID)
-		if e != nil {
-			return e
-		}
-		return a.auditChange(ctx, c, "adjusted stock", kind, r.ID, fmt.Sprintf("%s: %+.3f %s · %s", r.Code, float64(in.Delta)/1000, label, in.Reason), r, after)
+		_, e = a.changeStock(ctx, c, r, in.TouchBps, in.Delta, in.Reason)
+		return e
 	})
 	if err != nil {
 		operationError(c, err)
@@ -1022,6 +1045,7 @@ func (a *App) adjustStock(c *gin.Context) {
 
 // rackStock places scanned product weight on a rack and adds the same weight to the product's
 // stock at that touch, in one transaction; a write conflict retries it with fresh documents.
+// keepStock places weight already in stock, so only the rack changes.
 func (a *App) rackStock(c *gin.Context) {
 	if !requireWrite(c, "racks") || !requireWrite(c, "products") {
 		return
@@ -1030,6 +1054,7 @@ func (a *App) rackStock(c *gin.Context) {
 		ProductID string `json:"productId"`
 		TouchBps  int64  `json:"touchBps"`
 		WeightMg  int64  `json:"weightMg"`
+		KeepStock bool   `json:"keepStock"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.ProductID == "" || in.TouchBps < 1 || in.TouchBps > 10000 || in.WeightMg < 1 || in.WeightMg > maxWeight {
 		fail(c, 400, "Scan a product, then enter a touch of 0.01–100% and a weight")
@@ -1045,18 +1070,23 @@ func (a *App) rackStock(c *gin.Context) {
 		if e != nil {
 			return businessError("The scanned product is unavailable")
 		}
-		if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, in.WeightMg); e != nil || !ok {
-			return cmp.Or(e, error(businessError("Stock changed while saving; retry")))
-		}
-		after, e := a.getRecord(ctx, tenant(c), "products", p.ID)
-		if e != nil {
-			return e
-		}
 		detail := fmt.Sprintf("%s: +%.3f g at %s touch · placed on rack %s", p.Code, float64(in.WeightMg)/1000, touchLabel(in.TouchBps), r.Name)
-		if e = a.auditChange(ctx, c, "adjusted stock", "products", p.ID, detail, p, after); e != nil {
-			return e
+		product = p
+		if in.KeepStock {
+			if e = a.checkPlaced(ctx, tenant(c), p, in.TouchBps, in.WeightMg); e != nil {
+				return e
+			}
+		} else {
+			if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, in.WeightMg); e != nil || !ok {
+				return cmp.Or(e, error(businessError("Stock changed while saving; retry")))
+			}
+			if product, e = a.getRecord(ctx, tenant(c), "products", p.ID); e != nil {
+				return e
+			}
+			if e = a.auditChange(ctx, c, "adjusted stock", "products", p.ID, detail, p, product); e != nil {
+				return e
+			}
 		}
-		product = after
 		rack, e = a.moveRack(ctx, c, r.ID, p.ID, in.TouchBps, in.WeightMg, detail)
 		return e
 	})
@@ -1065,7 +1095,11 @@ func (a *App) rackStock(c *gin.Context) {
 		return
 	}
 	a.indexRecords(rack, product)
-	ok(c, 200, fmt.Sprintf("Added %.3f g of %s to rack %s and to stock", float64(in.WeightMg)/1000, product.Name, rack.Name), rack)
+	message := fmt.Sprintf("Added %.3f g of %s to rack %s and to stock", float64(in.WeightMg)/1000, product.Name, rack.Name)
+	if in.KeepStock {
+		message = fmt.Sprintf("Placed %.3f g of %s on rack %s", float64(in.WeightMg)/1000, product.Name, rack.Name)
+	}
+	ok(c, 200, message, rack)
 }
 
 // moveRack puts weight of a product at one touch on a rack (delta > 0) or takes it off (delta < 0),
@@ -1077,14 +1111,19 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 	}
 	before := r
 	r.RackItems = slices.Clone(r.RackItems)
+	now := time.Now().UTC().Truncate(time.Millisecond)
 	i := slices.IndexFunc(r.RackItems, func(x RackItem) bool { return x.ProductID == productID && x.TouchBps == touchBps })
 	switch {
 	case i >= 0 && r.RackItems[i].WeightMg+delta > 0:
 		r.RackItems[i].WeightMg += delta
+		r.RackItems[i].UsedAt = now
+		if delta > 0 {
+			r.RackItems[i].AddedAt = now
+		}
 	case i >= 0 && r.RackItems[i].WeightMg+delta == 0:
 		r.RackItems = slices.Delete(r.RackItems, i, i+1)
 	case i < 0 && delta > 0:
-		r.RackItems = append(r.RackItems, RackItem{ProductID: productID, TouchBps: touchBps, WeightMg: delta})
+		r.RackItems = append(r.RackItems, RackItem{ProductID: productID, TouchBps: touchBps, WeightMg: delta, AddedAt: now, UsedAt: now})
 	default:
 		held := int64(0)
 		if i >= 0 {
@@ -1098,7 +1137,7 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 	if e = validateRecord(r); e != nil {
 		return r, e
 	}
-	r.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
+	r.UpdatedAt = now
 	if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
 		return r, e
 	}

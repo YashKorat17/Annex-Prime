@@ -1,10 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCustomerStatement, buildMetalStatement, statementParts } from '../src/lib/statement.ts';
-import { gstRows, interState, lineTax } from '../src/lib/types.ts';
+import { byStockGroup, gstRows, interState, lineTax, settingsOf, suggestTouches, touchTag } from '../src/lib/types.ts';
 
 const record = (id, kind, date, amount, extra = {}) => ({ id, code:id, kind, date, createdAt:date+'T12:00:00Z', amountPaise:amount, customerId:'c1', status:kind==='payments'?'completed':'issued', invoiceId:'i1', method:'Bank transfer', ...extra });
 const records = [record('i1','invoices','2026-01-01',10000,{paidPaise:4000}),record('p1','payments','2026-01-10',4000),record('i2','invoices','2026-02-01',2500),record('p2','payments','2026-02-02',1000)];
+test('a rack lists its lines by each product\'s stock groups, and the rest as no group',()=>{
+ const items=[{productId:'a',touchBps:5550},{productId:'a',touchBps:5450},{productId:'a',touchBps:7000},{productId:'b',touchBps:5350}];
+ const products=[{id:'a',stockGroups:[{id:'g',name:'Low touch',minTouchBps:5000,maxTouchBps:5999,minStockMg:0}]},{id:'b',stockGroups:[]}];
+ assert.deepEqual(byStockGroup(items,x=>x.touchBps,products).map(x=>[x.productId,x.group?.name??null,x.lines.map(i=>i.touchBps)]),[['a','Low touch',[5550,5450]],['a',null,[7000]],['b',null,[5350]]]);
+ assert.deepEqual(byStockGroup([],x=>x.touchBps,products),[]);
+ assert.strictEqual(byStockGroup(items,x=>x.touchBps,products)[0].lines[0],items[0],'the form edits the rows themselves, so they are not copied');
+});
+test('rack auto-remove defaults to off, 6 months, also for settings saved before it existed',()=>{
+ const none=settingsOf({}),old=settingsOf({settings:{metal:'Silver',oneMetal:true,weightDecimals:2,lowStockMail:false,mailTo:[],rackClearAfter:0,rackClearUnit:''}});
+ assert.deepEqual([none.rackClear,none.rackClearAfter,none.rackClearUnit],[false,6,'months']);
+ assert.deepEqual([old.metal,old.rackClear,old.rackClearAfter,old.rackClearUnit],['Silver',false,6,'months']);
+ assert.equal(settingsOf({settings:{rackClear:true,rackClearAfter:45,rackClearUnit:'days'}}).rackClearAfter,45);
+});
+test('touch suggestions offer the latest and the heaviest, then the next 3 by weight',()=>{
+ const rows=[[5000,10],[5050,90,'2026-10-01T00:00:00Z'],[5100,70],[5150,60],[5200,50],[5250,40,'2026-10-30T00:00:00Z'],[5300,30]].map(([touchBps,weightMg,addedAt])=>({touchBps,weightMg,addedAt}));
+ const s=suggestTouches(rows),picks=s.sorted.slice(0,s.top);
+ assert.deepEqual(picks.map(x=>x.touchBps),[5250,5050,5100,5150,5200]);
+ assert.equal(touchTag(s,picks[0]),'Latest');assert.equal(touchTag(s,picks[1]),'Highest weight');assert.equal(touchTag(s,picks[2]),'');
+ assert.equal(s.sorted.length,7);
+ const one=suggestTouches([{touchBps:9160,weightMg:5,addedAt:'2026-10-01T00:00:00Z'},{touchBps:9250,weightMg:1}]);
+ assert.equal(touchTag(one,one.sorted[0]),'Latest · Highest weight');assert.equal(one.top,4);
+ const old=suggestTouches([{touchBps:9160,weightMg:5},{touchBps:9250,weightMg:9}]);
+ assert.equal(old.latest,undefined);assert.equal(old.sorted[0].touchBps,9250);
+ assert.equal(suggestTouches([]).sorted.length,0);
+});
 test('opening balance, period movement and closing reconcile in integer paise',()=>{
  const statement=buildCustomerStatement('c1',records,{from:'2026-02-01',to:'2026-02-28'});
  assert.equal(statement.openingPaise,6000);assert.equal(statement.debitPaise,2500);assert.equal(statement.creditPaise,1000);assert.equal(statement.closingPaise,7500);assert.deepEqual(statement.entries.map(e=>e.balancePaise),[8500,7500]);

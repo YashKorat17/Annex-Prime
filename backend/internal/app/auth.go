@@ -472,6 +472,10 @@ func (a *App) updateSettings(c *gin.Context) {
 		fail(c, 400, "Choose Gold or Silver, 0 to 3 decimals for weights and up to 5 email addresses")
 		return
 	}
+	if in.RackClear && (in.RackClearMg < 1 || in.RackClearMg > maxWeight || !validRackClear(in.RackClearAfter, in.RackClearUnit)) {
+		fail(c, 400, "For rack auto-remove, enter a weight above zero and 1, 2, 6 or 12 months, or 1–3650 days")
+		return
+	}
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
@@ -489,7 +493,16 @@ func (a *App) updateSettings(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	ok(c, 200, "Settings saved", after)
+	// New rules apply at once; if this check fails, the hourly one catches up.
+	removed, err := a.clearRacks(c.Request.Context(), after)
+	if err != nil {
+		log.Printf("rack auto-remove for %s: %v", after.ID, err)
+	}
+	message := "Settings saved"
+	if removed > 0 {
+		message = fmt.Sprintf("Settings saved. %d unused rack line%s removed", removed, map[bool]string{false: "s"}[removed == 1])
+	}
+	ok(c, 200, message, after)
 }
 func (a *App) me(c *gin.Context) {
 	var company Company

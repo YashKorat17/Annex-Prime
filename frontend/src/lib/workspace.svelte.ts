@@ -70,8 +70,8 @@ export class WorkspaceStore {
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
- // Saving settings opens this tab in the saved metal.
- async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company/settings', 'PATCH', input); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); return reply; }
+ // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
+ async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company/settings', 'PATCH', input); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  async loadFiles() { this.files = (await api<Reply<FileMeta[]>>('/files')).data; }
  async uploadFile(file: File, progress: (percent: number) => void) { const form = new FormData(); form.append('file', file); const reply = await sendFile('/files', form, progress); await this.loadFiles(); return reply; }
  async deleteFile(f: FileMeta) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }

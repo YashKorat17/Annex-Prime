@@ -5,7 +5,7 @@
  import QrScanner from './QrScanner.svelte';
  import RackItems from './RackItems.svelte';
  import { findCode, readPair, sendScan, type Scan } from '$lib/scan';
- import type { ERPRecord } from '$lib/types';
+ import { uid, type ERPRecord } from '$lib/types';
  // The phone side of scanning: scan the pairing code an invoice or rack page shows, then every product
  // scanned here appears on that page. A scanned rack lists its lines to pick, for a bill.
  let { records }: { records: ERPRecord[] } = $props();
@@ -14,9 +14,17 @@
  let pair = $state(saved()); let rack = $state<ERPRecord>(); let log = $state<{ text: string; ok: boolean }[]>([]);
  const note = (text: string, ok = true) => { log = [{ text, ok }, ...log].slice(0, 12); };
  function remember(code: string) { try { sessionStorage.setItem(key, code); } catch { /* no storage */ } }
+ // While paired, this phone says hello so the computer can count it; a page that closed just stops answering.
+ const device = uid();
+ $effect(() => {
+  const channel = pair?.channel; if (!channel) return;
+  const hello = () => void sendScan(channel, { device }).catch(() => { /* the next hello tries again */ });
+  hello(); const t = setInterval(hello, 20000);
+  return () => { clearInterval(t); void sendScan(channel, { device, bye: true }).catch(() => { /* the page drops it by itself */ }); };
+ });
  async function send(scan: Partial<Scan>, what: string) {
   if (!pair) return;
-  try { await sendScan(pair.channel, scan); note(`Sent ${what}`); } catch (e) { note((e as Error).message, false); }
+  try { await sendScan(pair.channel, { ...scan, device }); note(`Sent ${what}`); } catch (e) { note((e as Error).message, false); }
  }
  function scanned(code: string) {
   const p = readPair(code);

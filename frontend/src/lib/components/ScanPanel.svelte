@@ -11,7 +11,19 @@
  let { target, label, records, metal, onscan, pairing = $bindable(false) }: { target: PairTarget; label: string; records: ERPRecord[]; metal?: string; onscan: (s: Scan) => void; pairing?: boolean } = $props();
  const channel = uid();
  let connected = $state(false); let qr = $state(''); let camera = $state(false); let rack = $state<ERPRecord>(); let error = $state('');
- $effect(() => { if (pairing) return listenScans(channel, onscan, c => connected = c); connected = false; });
+ // Phones on this page's code: each says hello every 20 seconds, so one silent for 45 seconds has gone.
+ let phones = $state<Record<string, { by: string; at: number }>>({});
+ let devices = $derived(Object.values(phones));
+ function heard(s: Scan) {
+  if (s.device) { if (s.bye) delete phones[s.device]; else phones[s.device] = { by: s.by || 'Phone', at: Date.now() }; }
+  if (s.productId || s.rackId) onscan(s);
+ }
+ $effect(() => {
+  if (!pairing) { connected = false; phones = {}; return; }
+  const stop = listenScans(channel, heard, c => connected = c);
+  const sweep = setInterval(() => { for (const [id, p] of Object.entries(phones)) if (Date.now() - p.at > 45000) delete phones[id]; }, 5000);
+  return () => { stop(); clearInterval(sweep); };
+ });
  $effect(() => { if (pairing) void QRCode.toDataURL(pairCode(channel, target, label), { width: 220, margin: 1 }).then(url => qr = url); });
  function scanned(code: string) {
   error = ''; const r = findCode(code, records);
@@ -28,7 +40,7 @@
  </div>
  {#if pairing}<div class="flex flex-wrap items-center gap-3 rounded-md border p-3">
   {#if qr}<img src={qr} alt="Pairing QR code" class="size-36"/>{/if}
-  <div class="grid max-w-xs gap-1"><strong>{connected ? 'Ready: scan on the phone' : 'Connecting…'}</strong><span class="label">On the phone open <b>Scanner</b> in the sidebar and scan this code first. Then every product{target === 'doc' ? ' or rack' : ''} it scans appears here.</span></div>
+  <div class="grid max-w-xs gap-1"><strong>{connected ? `${devices.length} device${devices.length === 1 ? '' : 's'} connected` : 'Connecting…'}</strong>{#if devices.length}<span class="label">{[...new Set(devices.map(d => d.by))].join(', ')}</span>{/if}<span class="label">On the phone open <b>Scanner</b> in the sidebar and scan this code first. Then every product{target === 'doc' ? ' or rack' : ''} it scans appears here.</span></div>
  </div>{/if}
  {#if camera}<div class="max-w-sm"><QrScanner continuous onscan={scanned}/></div>{/if}
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
