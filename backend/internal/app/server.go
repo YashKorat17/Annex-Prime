@@ -29,8 +29,7 @@ type App struct {
 	db    *mongo.Database
 	redis *redis.Client
 	index *searchIndex
-	// mail sends one plain-text email; tests replace it to read verification codes.
-	mail func(to, subject, body string) error
+	mail  func(to, subject, body string) error // sends one plain-text email
 }
 
 func New(ctx context.Context, cfg Config) (*App, error) {

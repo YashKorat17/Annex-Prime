@@ -58,6 +58,8 @@ export class WorkspaceStore {
   const call = api<Reply>(path, action === 'status' ? 'PATCH' : action === 'archive' ? 'DELETE' : 'POST', payload);
   return action === 'archive' ? this.quick(call, () => this.drop(record.id)) : this.after(call);
  }
+ // A bill's payment changes the bill and the party too, so everything reloads before the page shows it.
+ pay(input: ERPRecord) { return this.after(api('/records/payments', 'POST', body(input))); }
  comment(record: ERPRecord, text: string) { return this.after(api(`/records/${record.kind}/${record.id}/comments`, 'POST', { text })); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product) or signature; the API stores it under uploads/<company>/<use>/ and returns its ID.

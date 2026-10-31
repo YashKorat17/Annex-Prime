@@ -86,9 +86,10 @@
  const href=(r:ERPRecord)=>`/${kindPath(r.kind)}/${r.id}`;
  // Runs an API call, shows its message, and returns whether it worked.
  async function run(call:()=>Promise<Reply|unknown>,fallback='Saved'){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback);return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
- async function save(r:ERPRecord|ERPRecord[]){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;
-  await run(()=>Array.isArray(r)?store.createMany(kind,r):editing?store.update(r):store.create(kind,r));
-  go(editing?`/${kindPath(kind)}/${view.id}`:`/${kindPath(kind)}`)}
+ async function save(r:ERPRecord|ERPRecord[]){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
+  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply});
+  // A retail bill goes straight on to taking its payment.
+  go(saved?.type==='retail'?`/invoices/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:`/${kindPath(kind)}`)}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
@@ -148,11 +149,11 @@
     <Button variant="ghost" size="sm" class="no-print justify-self-start" href={v.id?`/${kindPath(v.kind)}/${v.id}`:`/${kindPath(v.kind)}`}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)}/>{/key}{/if}
+    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={`/${kindPath(record.kind)}`}><ArrowLeft data-icon="inline-start"/>{kindLabels[record.kind].many}</Button>
-    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))}/>{/key}</section></div>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>store.pay(p))}/>{/key}</section></div>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='files'}<Files {store} writable={canWrite(user.role,'files')}/>

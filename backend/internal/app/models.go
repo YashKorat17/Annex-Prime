@@ -104,6 +104,9 @@ type Bag struct {
 // Line is a weight-based line. Bag count and bag weight are the totals of its bags.
 // net = weight − bag weight; fine = net × (touch + wastage);
 // amount = net × labour rate per kg, or pieces × rate per piece when RateType is "piece".
+// The bills below are in rupees, so they carry no fine. RateType "qty" (With Tax bills): amount = net ×
+// rate per gram, with the line's own HSN and GST. RateType "retail": rate of the quantity per gram =
+// FineRatePaise × (touch + wastage), and amount = net × that rate + net × RatePaise (labour per gram).
 type Line struct {
 	ProductID   string `bson:"pro_id" json:"productId"`
 	Description string `bson:"desc" json:"description"`
@@ -126,8 +129,10 @@ type Line struct {
 	// Optional rack: issuing takes the net weight off it (stock out) or stores it there (stock in).
 	RackID   string `bson:"rac_id" json:"rackId"`
 	RackName string `bson:"rac_n" json:"rackName"`
-	// Purchases and their returns: the touch the stock is stored at when it differs from the billed touch.
+	// The touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 	StockTouchBps int64 `bson:"s_touch,omitempty" json:"stockTouchBps,omitempty"`
+	FineRatePaise int64 `bson:"f_rate,omitempty" json:"fineRatePaise,omitempty"` // retail lines: the current fine rate per gram
+	DiscountPaise int64 `bson:"disc,omitempty" json:"discountPaise,omitempty"`   // this line's share of the bill's discount; tax falls on what is left
 }
 
 // stockTouch is the touch a line moves stock at.
@@ -146,6 +151,12 @@ type PayPart struct {
 	Method      string `bson:"method" json:"method"`
 	FineMg      int64  `bson:"fine" json:"fineMg"`
 	RatePaise   int64  `bson:"rate" json:"ratePaise"`
+}
+
+// NoteCount is how many notes or coins of one value the cash counter holds; "other" cash is one row of its amount.
+type NoteCount struct {
+	ValuePaise int64 `bson:"v" json:"valuePaise"`
+	Count      int64 `bson:"n" json:"count"`
 }
 
 // PartyBalance is the party's closing amount and fine (in the document's metal) just before and
@@ -200,6 +211,7 @@ type Record struct {
 	Email               string   `bson:"email" json:"email"`
 	Phones              []string `bson:"phones" json:"phones"`
 	Address             string   `bson:"addr" json:"address"`
+	City                string   `bson:"city" json:"city"`
 	State               string   `bson:"state" json:"state"` // customers: decides CGST + SGST or IGST (see interState)
 	GSTIN               string   `bson:"gstin" json:"gstin"`
 	OpeningFineGoldMg   int64    `bson:"op_fg" json:"openingFineGoldMg"`
@@ -212,7 +224,7 @@ type Record struct {
 	ClosingFineGoldMg   int64        `bson:"cl_fg" json:"closingFineGoldMg"`
 	ClosingFineSilverMg int64        `bson:"cl_fs" json:"closingFineSilverMg"`
 	Category            string       `bson:"cat" json:"category"`
-	Group               string       `bson:"grp" json:"group"` // products and racks: a product group such as Chain, or a rack group; those sharing the name form it
+	Group               string       `bson:"grp" json:"group"` // products and racks: a product group such as Chain, or a rack group; those sharing the name form it. "Shop / Front Counter" is a group inside a group (see groupPath)
 	Metal               Metal        `bson:"c" json:"metal"`
 	Purity              string       `bson:"purity" json:"purity"`
 	HSN                 string       `bson:"hsn" json:"hsn"`
@@ -234,17 +246,21 @@ type Record struct {
 	AmountPaise         int64        `bson:"amt" json:"amountPaise"`
 	PaidPaise           int64        `bson:"paid" json:"paidPaise"`
 	TaxBps              int64        `bson:"tax" json:"taxBps"`
-	NoTax               bool         `bson:"no_tax" json:"noTax"` // invoices: a without-tax bill charges no tax on any line
-	IGST                bool         `bson:"igst" json:"igst"`    // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
+	NoTax               bool         `bson:"no_tax" json:"noTax"`       // invoices: a without-tax bill charges no tax on any line
+	IGST                bool         `bson:"igst" json:"igst"`          // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
+	DiscountPaise       int64        `bson:"disc" json:"discountPaise"` // retail invoices: taken off before tax
 	CustomerID          string       `bson:"cus_id" json:"customerId"`
 	CustomerName        string       `bson:"cus_n" json:"customerName"`
 	InvoiceID           string       `bson:"inv_id" json:"invoiceId"`
 	PaymentID           string       `bson:"pay_id" json:"paymentId"` // metal stock: the fine payment that made the entry
-	Type                string       `bson:"type" json:"type"`        // invoices: sales, purchase, sales_return, purchase_return
+	Type                string       `bson:"type" json:"type"`        // invoices: sales, retail, purchase, sales_return, purchase_return
 	Direction           string       `bson:"dir" json:"direction"`    // payments: received or paid; metal stock: in, out or check
 	// A payment's rows (Parts) are any number of cash, fine and fine cut rows, posted together; the
 	// fields below hold their totals: cash (amount, methods), fine, and fine cut (fine and amount).
-	Parts       []PayPart     `bson:"parts" json:"parts"`
+	Parts []PayPart `bson:"parts" json:"parts"`
+	// Cash counter: the notes taken over the counter and the change handed back; they pay the Cash rows exactly.
+	Cash        []NoteCount   `bson:"cash,omitempty" json:"cash,omitempty"`
+	ReturnPaise int64         `bson:"ret,omitempty" json:"returnPaise,omitempty"`
 	FineMg      int64         `bson:"fine" json:"fineMg"`
 	CutFineMg   int64         `bson:"cut_fine" json:"cutFineMg"`
 	CutPaise    int64         `bson:"cut_amt" json:"cutPaise"`

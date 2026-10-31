@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, FileDown, BookOpen, ClipboardCheck, Layers } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, FileDown, BookOpen, ClipboardCheck, Layers, Store } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { Button } from '$lib/components/ui/button';
@@ -51,8 +51,8 @@
  async function saveBulk(edit:BulkEdit){const reply=await bulkEdit(edit,kind);chosen=[];return reply}
  // Products and racks list one by one (Single) or under their own groups (Group wise): product groups and rack groups.
  let listView=$state('single');let grouped=$derived(kind==='products'||kind==='racks');
- let groupOpen=$state(false);let groupStart=$state({group:'',ids:[] as string[]});
- function openGroup(group:string,ids:string[]){groupStart={group,ids};groupOpen=true}
+ let groupOpen=$state(false);let groupStart=$state({group:'',parent:'',ids:[] as string[]});
+ function openGroup(group:string,ids:string[],parent=''){groupStart={group,parent,ids};groupOpen=true}
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
 </script>
@@ -64,8 +64,9 @@
 </Tabs.List></Tabs.Root>{/if}
 <div class="no-print flex flex-wrap items-center gap-2">
  <div class="relative min-w-56 flex-1"><Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label={`Search ${label}`} placeholder={kind==='products'||kind==='racks'?'Search name, code or scan a QR code…':`Search ${label}…`} bind:value={query} oninput={()=>page=1}/></div>
- <select class="select w-auto" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'Tax invoices',notax:'Without tax'} as Record<string,string>)[f]||f}</option>{/each}</select>
+ <select class="select w-auto" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'With tax',notax:'Without tax'} as Record<string,string>)[f]||f}</option>{/each}</select>
  {#if grouped&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>{kindLabels[kind].one} group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
+ {#if kind==='invoices'&&writable}<Button variant="outline" href="/invoices/new?retail"><Store data-icon="inline-start"/>Retail invoice</Button>{/if}
  {#if kind==='racks'}
   <!-- Racks print and export only as labels, at the size in Settings: the ticked racks, or all listed. -->
   <Button variant="outline" disabled={!filtered.length} onclick={()=>printRackSheets(picked,records).catch(e=>toast.error((e as Error).message))}><Printer data-icon="inline-start"/>Print label{picked.length===1?'':'s'} ({picked.length})</Button>
@@ -80,7 +81,7 @@
  {/if}
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
-{#if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {racksOf} edit={editGroup}/></div>
+{#if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {racksOf} edit={editGroup} addInside={parent=>openGroup('',[],parent)}/></div>
 {:else}
 <div class="mt-4 overflow-x-auto rounded-lg border px-2">
  {#if rows.length}

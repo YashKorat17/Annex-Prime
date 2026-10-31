@@ -2,6 +2,8 @@
 // Every name is stored with single spaces and only each word's first letter capital: "SILVER payal" → "Silver Payal".
 const titleWord = (w: string) => { const [first = '', ...rest] = w; return first.toUpperCase() + rest.join('').toLowerCase(); };
 export const titleWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).map(titleWord).join(' ');
+// A group inside a group: "shop/front counter" → "Shop / Front Counter". Mirrors the API's groupPath.
+export const groupPath = (s: string) => s.split('/').map(titleWords).filter(Boolean).join(' / ');
 export const patterns = {
  phone: String.raw`\+?[0-9\(][0-9 \(\)\-]{5,18}[0-9]`, // escaped for the browser's v-flag pattern attribute
  gstin: '[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]',

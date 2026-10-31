@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { byGroup, fineTotals, fullRackLabel, gstRows, lowStock, printOf, partsOf, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
+import { billPaid, byGroup, fineTotals, fullRackLabel, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -159,7 +159,7 @@ async function render(company: Company, title: string, reference: string, status
 
 // The party's details, each shown or left out by the print settings.
 function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set<string>) {
-  return [customer?.name || fallback || '-', show.has('partyBusiness') ? customer?.businessName : '', show.has('partyAddress') ? [customer?.address, customer?.state].filter(Boolean).join(', ') : '', show.has('partyEmail') ? customer?.email : '',
+  return [customer?.name || fallback || '-', show.has('partyBusiness') ? customer?.businessName : '', show.has('partyAddress') ? [customer?.address, customer?.city, customer?.state].filter(Boolean).join(', ') : '', show.has('partyEmail') ? customer?.email : '',
     show.has('partyPhone') ? customer?.phones?.join(', ') : '', show.has('partyGstin') && customer?.gstin ? `GSTIN: ${customer.gstin}` : ''].filter(Boolean).map(safeText).join('\n');
 }
 
@@ -168,7 +168,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   if (record.kind === 'customers') return buildCustomerStatementPDF(record, company, records, {}, metal, demo, fonts);
   const settings = printOf(company);
   const show = new Set(settings.show);
-  const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
+  const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
   const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY' };
   const customer = records.find(row => row.kind === 'customers' && row.id === record.customerId);
   const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);
@@ -180,7 +180,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
     let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
       body: [[record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
         [`Reference: ${record.code}`, `Date: ${date(record.date)}`, record.dueDate ? `${record.kind === 'estimates' ? 'Valid until' : 'Due date'}: ${date(record.dueDate)}` : '', linkedInvoice ? `Invoice: ${linkedInvoice.code}` : '',
-          record.kind === 'invoices' ? `Bill: ${record.noTax ? 'Without tax' : 'Tax invoice'}` : '', record.metal ? `Metal: ${record.metal}` : ''].filter(Boolean).join('\n')]],
+          record.kind === 'invoices' ? `Bill: ${record.noTax ? 'Without tax' : 'With tax'}` : '', record.metal ? `Metal: ${record.metal}` : ''].filter(Boolean).join('\n')]],
       columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } },
     });
 
@@ -191,7 +191,14 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
     if (record.kind === 'invoices' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
       type Column = [string, number, (l: ERPRecord['lines'][number]) => string];
-      const columns: Column[] = [
+      const style = lineStyle(record);
+      const columns: Column[] = style === 'retail' ? [
+        ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], ['Rate / g', 30, l => amount(retailRate(l))],
+        ['Labour', 30, l => amount(retailLabour(l))], ['Amount (INR)', 30, l => amount(l.amountPaise)],
+      ] : style === 'tax' ? [
+        ['Name', 40, l => safeText(l.description)], ['HSN', 22, l => safeText(l.hsn || '-')], ['Qty (g)', 26, l => weight(l.netWeightMg)],
+        ['Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
+      ] : [
         ['Description', 36, l => safeText(`${l.description}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}`)],
         ['Weight (g)', 18, l => weight(l.weightMg)],
         ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${weight(l.bagWeightMg)}` : '-'] as Column] : []),
@@ -202,17 +209,21 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: (record.lines || []).map(line => columns.map(c => c[2](line))),
         styles: { fontSize: f(8), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
         columnStyles: Object.fromEntries(columns.map((c, i) => [i, { cellWidth: w(c[1]), halign: i ? 'right' : 'left' }])),
+        didParseCell: ({ section, column, cell }) => { if (section === 'head' && column.index) cell.styles.halign = 'right'; },
       });
       const subtotal = (record.lines || []).reduce((sum, line) => sum + line.amountPaise, 0);
       const fine = fineTotals(record.lines || []);
       const totals = [...(fine.gold ? [['Fine gold (g)', weight(fine.gold)]] : []), ...(fine.silver ? [['Fine silver (g)', weight(fine.silver)]] : []),
-        ['Subtotal', amount(subtotal)], ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
-      if (record.kind === 'invoices') totals.push(['Paid', amount(record.paidPaise)], ['Balance due', amount(record.amountPaise - record.paidPaise)]);
+        ['Subtotal', amount(subtotal)], ...(record.discountPaise ? [['Discount', `- ${amount(record.discountPaise)}`]] : []), ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
+      if (record.kind === 'invoices') {
+        const paid = billPaid(record, records);
+        totals.push(...(paid.methods.length ? paid.methods.map(([method, paise]) => [`Paid by ${safeText(method)}`, amount(paise)]) : [['Paid', amount(record.paidPaise)]]), ...(paid.returned ? [['Change returned', amount(paid.returned)]] : []), ['Balance due', amount(record.amountPaise - record.paidPaise)]);
+      }
       y = table({ startY: y + gap(6), body: totals, tableWidth: w(86), margin: { left: left + w(90) }, pageBreak: 'avoid',
         columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(42), halign: 'right' } },
         didParseCell: ({ row, cell }) => { if (['Total (INR)', 'Balance due'].includes(String(row.raw && (row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.textColor = 20; cell.styles.fillColor = 245; } },
       });
-      y = balanceTable(record, y);
+      if (style !== 'retail') y = balanceTable(record, y);
       if (record.kind === 'estimates' || record.status === 'draft') y = table({ startY: y + gap(5), body: [[record.kind === 'estimates' ? 'This estimate is a quotation and does not record a sale or payment.' : 'DRAFT - This invoice has not been issued and has not deducted stock.']], styles: { textColor: 85, cellPadding: gap(3), fillColor: 247, lineWidth: 0 }, pageBreak: 'avoid' });
     } else if (record.kind === 'payments') {
       // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
@@ -226,6 +237,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       ];
       const strong = new Set((totals.length ? totals : rows).map(row => row[0]));
       y = table({ startY: y + gap(9), head: [['PAYMENT DETAILS', '']], body: [...rows, ...totals,
+        ...(record.cash?.length ? [['Cash counter', record.cash.map(n => `${n.count} x ${amount(n.valuePaise)}`).join(' + ')]] : []), ...(record.returnPaise ? [['Change returned (INR)', amount(record.returnPaise)]] : []),
         ['Against invoice', safeText(linkedInvoice?.code || record.invoiceId || '-')], ['Payment reference', safeText(record.code)],
       ], columnStyles: { 0: { cellWidth: w(105) }, 1: { cellWidth: w(71), halign: 'right' } },
       didParseCell: ({ section, row, cell }) => { if (section === 'body' && strong.has(String((row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.fontSize = f(12); cell.styles.fillColor = 247; } },

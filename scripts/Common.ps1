@@ -97,6 +97,26 @@ function Wait-Healthy([string]$name) {
     }
     throw "$name did not become ready within a minute."
 }
+# Just after WSL wakes, Docker may not answer yet, which would read as a missing container.
+function Wait-Docker {
+    for ($i = 0; $i -lt 60; $i++) {
+        if (Invoke-Docker 'docker info >/dev/null 2>&1') { return }
+        Start-Sleep -Seconds 1
+    }
+    throw "Docker did not start in WSL ($Distribution) within a minute."
+}
+# Windows reaches the containers through WSL's port relay, which can lag behind a healthy container.
+function Wait-Port([string]$address) {
+    $hostName, $number = $address -split ':'
+    $until = (Get-Date).AddMinutes(1)
+    while ((Get-Date) -lt $until) {
+        $client = New-Object Net.Sockets.TcpClient
+        try { $client.Connect($hostName, [int]$number); return $true }
+        catch { Start-Sleep -Seconds 1 }
+        finally { $client.Close() }
+    }
+    return $false
+}
 function Find-Mongosh {
     $command = Get-Command mongosh -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
@@ -210,42 +230,57 @@ function Start-Production([string]$Mongo, [switch]$NoBuild) {
     }
     $port = 443
     if ($settings.PROD_PORT) { $port = [int]$settings.PROD_PORT }
-    if ($Mongo -eq 'Windows') { Start-WindowsMongo; $mongoUri = $settings.MONGODB_WINDOWS_URI }
-    else { Start-Container 'annexprime-mongo-1'; Wait-Healthy 'annexprime-mongo-1'; $mongoUri = $settings.MONGODB_DOCKER_URI }
-    Start-Container 'annexprime-redis-1'; Wait-Healthy 'annexprime-redis-1'
-    if (Invoke-Docker 'docker start qdrant >/dev/null 2>&1') { Write-Host 'Started qdrant' }
-    else { Write-Host 'Qdrant container not found; search falls back to MongoDB.' -ForegroundColor Yellow }
 
-    # Build the app (-NoBuild reuses the last build when there is one).
+    # Asked first, so the rest runs unattended. -NoBuild answers no; with no build yet, it always builds.
     $exe = Join-Path $root 'backend\bin\annexprime.exe'
     $dist = Join-Path $root 'frontend\dist'
-    if (-not $NoBuild -or -not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath (Join-Path $dist 'index.html'))) {
-        Write-Host 'Building the frontend and the API...'
-        Push-Location (Join-Path $root 'frontend')
-        try { & npm.cmd run build; if ($LASTEXITCODE -ne 0) { throw 'The frontend build failed.' } } finally { Pop-Location }
-        Push-Location (Join-Path $root 'backend')
-        try { & go build -trimpath -ldflags '-s -w' -o bin\annexprime.exe ./cmd/server; if ($LASTEXITCODE -ne 0) { throw 'The API build failed.' } } finally { Pop-Location }
+    $build = -not ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $dist 'index.html')))
+    if (-not $build -and -not $NoBuild) {
+        $built = (Get-Item -LiteralPath $exe).LastWriteTime.ToString('d MMM yyyy HH:mm')
+        $build = (Ask 'Build the app first?' @('Yes, build, then run', "No, run the last build ($built)") 0) -eq 0
     }
 
-    $hostIp = Get-HostIp $settings.HOST_IP
-    if (-not $hostIp) { throw 'Could not find this PC''s network address. Set HOST_IP in .env.' }
-    $tls = Get-Certificate $hostIp
-    # Browsers leave the default HTTPS port out of the address and its Origin.
-    $suffix = ''
-    if ($port -ne 443) { $suffix = ":$port" }
-    $env:APP_ENV = 'production'
-    $env:COOKIE_SECURE = 'true'
-    $env:API_ADDR = "0.0.0.0:$port"
-    $env:STATIC_DIR = $dist
-    $env:TLS_CERT = $tls.Cert
-    $env:TLS_KEY = $tls.Key
-    $env:MONGODB_URI = $mongoUri
-    $env:APP_ORIGIN = "https://localhost$suffix,https://$hostIp$suffix"
-
     $api = $null
-    # Docker in WSL stops when WSL goes idle; a sleeping WSL process keeps it running.
+    # Docker in WSL stops when WSL goes idle, and a build takes longer than that, so a sleeping WSL process
+    # keeps it running from the first step.
     $keepAlive = Start-Process wsl.exe -ArgumentList '-d', $Distribution, '--', 'sleep', 'infinity' -WindowStyle Hidden -PassThru
     try {
+        Wait-Docker
+        if ($Mongo -eq 'Windows') { Start-WindowsMongo; $mongoUri = $settings.MONGODB_WINDOWS_URI }
+        else { Start-Container 'annexprime-mongo-1'; Wait-Healthy 'annexprime-mongo-1'; $mongoUri = $settings.MONGODB_DOCKER_URI }
+        Start-Container 'annexprime-redis-1'; Wait-Healthy 'annexprime-redis-1'
+        $qdrant = Invoke-Docker 'docker start qdrant >/dev/null 2>&1'
+        if ($qdrant) { Write-Host 'Started qdrant' }
+        else { Write-Host 'Qdrant container not found; search falls back to MongoDB.' -ForegroundColor Yellow }
+
+        if ($build) {
+            Write-Host 'Building the frontend and the API...'
+            Push-Location (Join-Path $root 'frontend')
+            try { & npm.cmd run build; if ($LASTEXITCODE -ne 0) { throw 'The frontend build failed.' } } finally { Pop-Location }
+            Push-Location (Join-Path $root 'backend')
+            try { & go build -trimpath -ldflags '-s -w' -o bin\annexprime.exe ./cmd/server; if ($LASTEXITCODE -ne 0) { throw 'The API build failed.' } } finally { Pop-Location }
+        }
+
+        $hostIp = Get-HostIp $settings.HOST_IP
+        if (-not $hostIp) { throw 'Could not find this PC''s network address. Set HOST_IP in .env.' }
+        $tls = Get-Certificate $hostIp
+        # Browsers leave the default HTTPS port out of the address and its Origin.
+        $suffix = ''
+        if ($port -ne 443) { $suffix = ":$port" }
+        $env:APP_ENV = 'production'
+        $env:COOKIE_SECURE = 'true'
+        $env:API_ADDR = "0.0.0.0:$port"
+        $env:STATIC_DIR = $dist
+        $env:TLS_CERT = $tls.Cert
+        $env:TLS_KEY = $tls.Key
+        $env:MONGODB_URI = $mongoUri
+        $env:APP_ORIGIN = "https://localhost$suffix,https://$hostIp$suffix"
+
+        # The API stops at once without MongoDB and Redis, and it fills the Qdrant search index only when it starts.
+        foreach ($address in @(([Uri]$mongoUri).Authority, $settings.REDIS_ADDR)) {
+            if (-not (Wait-Port $address)) { throw "The database on $address did not answer within a minute." }
+        }
+        if ($qdrant -and -not (Wait-Port ([Uri]$settings.QDRANT_URL).Authority)) { Write-Host 'Qdrant did not answer within a minute; search falls back to MongoDB.' -ForegroundColor Yellow }
         $api = Start-Process $exe -WorkingDirectory (Join-Path $root 'backend') -NoNewWindow -PassThru
         Write-Host ''
         Write-Host "  On this PC:                       https://localhost$suffix"

@@ -1,20 +1,27 @@
 <script lang="ts">
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { ArrowRight, ArrowDownLeft, ArrowRightLeft, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale } from '@lucide/svelte';
+ import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import Status from './Status.svelte';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
+ import LineTable from './LineTable.svelte';
+ import PayDialog from './PayDialog.svelte';
  import type { Scan } from '$lib/scan';
  import { searchRecords } from '$lib/api';
+ import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, gstRows, byStockGroup, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
- let {record:r,records,company,metal,busy,writable,action,statement,comment}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>}=$props();
+ let {record:r,records,company,metal,busy,writable,action,statement,comment,pay}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
+ // A retail bill's save lands here with ?pay=1 to take its payment.
+ let payOpen=$state(false);
+ $effect(()=>{if(route.query.has('pay')){payOpen=r.amountPaise>r.paidPaise;go(route.path,true)}});
+ let paid=$derived(r.kind==='invoices'?billPaid(r,records):undefined);
  // Rack "Add stock": pick the product by name search, a typed or scanned barcode, or the camera; then touch and weight.
  let addOpen=$state(false);let pickId=$state('');let scanTouch=$state<number|undefined>();let scanWeight=$state<number|undefined>();let scanDone=$state('');let placeOnly=$state(false);
  // Products scanned while one is still being entered wait their turn.
@@ -82,7 +89,7 @@
   <dl class="facts">
    <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div>
    <div><dt>Email</dt><dd>{r.email||'—'}</dd></div><div><dt>GSTIN</dt><dd>{r.gstin||'—'}</dd></div>
-   <div class="sm:col-span-2"><dt>Address</dt><dd>{[r.address,r.state].filter(Boolean).join(', ')||'—'}</dd></div>
+   <div class="sm:col-span-2"><dt>Address</dt><dd>{[r.address,r.city,r.state].filter(Boolean).join(', ')||'—'}</dd></div>
   </dl>
   {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
   <section class="grid gap-2"><h3 class="font-medium">Latest {metal.toLowerCase()} bills and payments</h3>
@@ -154,17 +161,16 @@
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='estimates'||r.kind==='orders'}
-  <dl class="facts"><div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>
+  <dl class="facts"><div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}</dl>
-  {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th class="num">Weight</th><th class="num">Bags</th><th class="num">Net</th><th class="num">Touch + wstg</th><th class="num">Fine</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>
-   {#each r.lines as line}<tr><td>{line.description}<div class="label">{line.metal}{line.hsn?` · HSN ${line.hsn}`:''}{line.rackName?` · rack ${line.rackName}`:''}{line.stockTouchBps?` · stock at ${percent(line.stockTouchBps)}`:''}</div></td><td class="num">{grams(line.weightMg)}</td><td class="num">{bagsLabel(line)}{#if line.bags.length}<div class="label">{bagRowsLabel(line)}</div>{/if}</td><td class="num">{grams(line.netWeightMg)}</td><td class="num">{percent(line.touchBps)} + {percent(line.wastageBps)}</td><td class="num">{grams(line.fineMg)}</td><td class="num">{line.rateType==='piece'?`${line.pieces} pc × ${money(line.ratePaise)}`:`${money(line.ratePaise)}/kg`}</td><td class="num">{money(line.amountPaise)}{#if line.taxPaise}<div class="label">+ tax {money(line.taxPaise)} ({percent(line.taxBps)})</div>{/if}</td></tr>{/each}
-  </tbody></table></div>
+  {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
-   <div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')||'—'}</dd></div>
+   {#if fine.gold||fine.silver}<div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')}</dd></div>{/if}
    <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
+   {#if r.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(r.discountPaise)}</dd></div>{/if}
    {#if r.noTax}<div class="flex justify-between"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(r.lines,r.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
    <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(r.amountPaise)}</dd></div>
-   {#if r.kind==='invoices'}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div><div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
+   {#if r.kind==='invoices'}{#each paid?.methods??[] as [method,paise]}<div class="flex justify-between"><dt>Paid · {method}</dt><dd>{money(paise)}</dd></div>{:else}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div>{/each}{#if paid?.returned}<div class="label flex justify-between"><dt>Change returned</dt><dd>{money(paid.returned)}</dd></div>{/if}<div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
   </dl>
   {#if r.balance}{@render balanceFacts()}{/if}
   {:else}<p class="label">{r.kind==='orders'?`Estimated amount ${money(r.amountPaise)}. This order was saved before orders had product lines.`:'No lines.'}</p>{/if}
@@ -188,6 +194,7 @@
   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
    {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${grams(p.fineMg)} × ${money(p.ratePaise)} / g`:`${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
   </tbody></table></div>
+  {#if r.cash?.length}<p class="rounded-md bg-muted px-3 py-2">Cash counter: {notesLabel(r.cash)}{r.returnPaise?` · ${money(r.returnPaise)} returned`:''}</p>{/if}
   <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>
    {#if r.invoiceId}<div><dt>Cash against invoice</dt><dd><a class="hover:underline" href={`/invoices/${r.invoiceId}`}>{records.find(x=>x.id===r.invoiceId)?.code||'—'}</a></dd></div>{/if}</dl>
   {#if r.balance}{@render balanceFacts()}{/if}
@@ -215,7 +222,7 @@
    {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
     {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=r.rackItems[0].weightMg/1000;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
    {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('issue')}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
-   {#if r.kind==='invoices'&&['issued','partial'].includes(r.status)}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}
+   {#if r.kind==='invoices'&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.status==='ready'&&r.lines.length}<Button disabled={busy} onclick={()=>run('convert')}>Invoice this order<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
@@ -234,3 +241,4 @@
  </form>{/if}
 
 </div>
+{#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay}/>{/if}

@@ -26,6 +26,18 @@ func titleWords(s string) string {
 	return strings.Join(words, " ")
 }
 
+// groupPath tidies a group's place among groups: "shop/front counter" → "Shop / Front Counter", a group
+// inside a group. Levels are held in the one name, so no group record exists and an empty group cannot.
+func groupPath(s string) string {
+	levels := []string{}
+	for _, level := range strings.Split(s, "/") {
+		if level = titleWords(level); level != "" {
+			levels = append(levels, level)
+		}
+	}
+	return strings.Join(levels, " / ")
+}
+
 // validPhone accepts Indian and international numbers with spaces, dashes or brackets: 7–15 digits.
 func validPhone(p string) bool {
 	digits := 0

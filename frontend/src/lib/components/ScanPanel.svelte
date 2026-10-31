@@ -33,16 +33,17 @@
   else error = `${r.name} is a rack; scan a product.`;
  }
 </script>
-<div class="grid gap-3">
+<!-- contents: the buttons sit in the parent's row (a form card's title row) and what they open takes a full row of its own. -->
+<div class="contents">
  <div class="flex flex-wrap gap-2">
-  <Button type="button" variant="outline" size="sm" onclick={() => pairing = !pairing} title="F8"><Smartphone data-icon="inline-start"/>{pairing ? 'Stop phone scanning' : 'Scan with phone'}</Button>
+  <Button type="button" variant="outline" size="sm" onclick={() => pairing = !pairing} title="F8"><Smartphone data-icon="inline-start"/>{pairing ? 'Stop phone' : 'Scan with phone'}</Button>
   <Button type="button" variant="outline" size="sm" onclick={() => camera = !camera}><Camera data-icon="inline-start"/>{camera ? 'Stop camera' : 'Scan with camera'}</Button>
  </div>
- {#if pairing}<div class="flex flex-wrap items-center gap-3 rounded-md border p-3">
+ {#if pairing}<div class="flex w-full flex-wrap items-center gap-3 rounded-md border p-3">
   {#if qr}<img src={qr} alt="Pairing QR code" class="size-36"/>{/if}
   <div class="grid max-w-xs gap-1"><strong>{connected ? `${devices.length} device${devices.length === 1 ? '' : 's'} connected` : 'Connecting…'}</strong>{#if devices.length}<span class="label">{[...new Set(devices.map(d => d.by))].join(', ')}</span>{/if}<span class="label">On the phone open <b>Scanner</b> in the sidebar and scan this code first. Then every product{target === 'doc' ? ' or rack' : ''} it scans appears here.</span></div>
  </div>{/if}
- {#if camera}<div class="max-w-sm"><QrScanner continuous onscan={scanned}/></div>{/if}
- {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
- {#if rack}<RackItems {rack} {records} {metal} close={() => rack = undefined} onpick={(productId, touchBps) => onscan({ productId, rackId: rack!.id, touchBps })} onrack={() => { onscan({ productId: '', rackId: rack!.id, touchBps: 0 }); rack = undefined; }}/>{/if}
+ {#if camera}<div class="w-full max-w-sm"><QrScanner continuous onscan={scanned}/></div>{/if}
+ {#if error}<p class="text-destructive w-full" role="alert">{error}</p>{/if}
+ {#if rack}<div class="w-full"><RackItems {rack} {records} {metal} close={() => rack = undefined} onpick={(productId, touchBps) => onscan({ productId, rackId: rack!.id, touchBps })} onrack={() => { onscan({ productId: '', rackId: rack!.id, touchBps: 0 }); rack = undefined; }}/></div>{/if}
 </div>

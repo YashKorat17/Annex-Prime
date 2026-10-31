@@ -15,7 +15,7 @@ import (
 )
 
 // invoiceSign is +1 when the party owes us more and stock leaves us, −1 for the reverse.
-var invoiceSign = map[string]int64{"sales": 1, "purchase": -1, "sales_return": -1, "purchase_return": 1}
+var invoiceSign = map[string]int64{"sales": 1, "retail": 1, "purchase": -1, "sales_return": -1, "purchase_return": 1}
 
 // fineByMetal splits a fine weight into the gold and silver balances.
 func fineByMetal(metal Metal, mg int64) (gold, silver int64) {
@@ -183,7 +183,7 @@ func (a *App) checkPlaced(ctx context.Context, tid string, p Record, touchBps, d
 	if e != nil {
 		return e
 	}
-	if free := stockAt(p, touchBps) - held; delta > free {
+	if free := stockAt(p, touchBps) - held; delta > 0 && delta > free {
 		return businessError(fmt.Sprintf("Only %.3f g of %s at %s touch is off the racks; add the rest as new stock", float64(max(free, 0))/1000, p.Name, touchLabel(touchBps)))
 	}
 	return nil
@@ -310,10 +310,40 @@ func sumPayment(r *Record) error {
 	if r.AmountPaise > maxMoney || r.CutPaise > maxMoney || r.FineMg > maxWeight || r.CutFineMg > maxWeight {
 		return businessError("Cash, fine and fine cut totals are outside the supported range")
 	}
+	if e := checkCounter(r); e != nil {
+		return e
+	}
 	r.Method = strings.Join(methods, ", ")
 	// The payment shows one rate when every fine cut uses it.
 	if len(rates) > 0 && !slices.ContainsFunc(rates, func(v int64) bool { return v != rates[0] }) {
 		r.RatePaise = rates[0]
+	}
+	return nil
+}
+
+// checkCounter holds a cash counter to its payment: the notes taken must equal the Cash rows plus the change given back.
+func checkCounter(r *Record) error {
+	if len(r.Cash) == 0 {
+		r.ReturnPaise = 0
+		return nil
+	}
+	if len(r.Cash) > 30 || r.ReturnPaise < 0 || r.ReturnPaise > maxMoney {
+		return businessError("The cash counter is outside the supported range")
+	}
+	var counted, cash int64
+	for _, n := range r.Cash {
+		if n.ValuePaise < 1 || n.ValuePaise > maxMoney || n.Count < 1 || n.Count > 100000 || counted+n.ValuePaise*n.Count > 10*maxMoney {
+			return businessError("Each cash counter row needs a value and a count")
+		}
+		counted += n.ValuePaise * n.Count
+	}
+	for _, p := range r.Parts {
+		if p.Mode == "cash" && p.Method == "Cash" {
+			cash += p.AmountPaise
+		}
+	}
+	if counted != cash+r.ReturnPaise {
+		return businessError("The notes counted do not match the cash taken and the change returned")
 	}
 	return nil
 }
@@ -416,7 +446,7 @@ func (a *App) allocatePayment(ctx context.Context, c *gin.Context, r *Record) er
 		return businessError("Invoice not found for this customer and metal")
 	}
 	want := map[string]string{"received": "sales", "paid": "purchase"}[r.Direction]
-	if r.AmountPaise < 1 || typeOf(inv.Type) != want {
+	if r.AmountPaise < 1 || strings.Replace(typeOf(inv.Type), "retail", "sales", 1) != want {
 		return businessError("Link only cash received against a sales invoice, or paid against a purchase invoice")
 	}
 	if inv.Status != "issued" && inv.Status != "partial" {
@@ -513,7 +543,9 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 					}
 				}
 			}
-		} else if sign > 0 {
+		}
+		// Stock left: a line without a rack, or a reversal that found less on its rack, trims the racks.
+		if sign > 0 {
 			if e = a.trimRacks(ctx, c, after, touch, r.Code+label+product.Code); e != nil {
 				return nil, e
 			}

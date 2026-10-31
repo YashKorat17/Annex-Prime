@@ -141,7 +141,7 @@ func (q *searchIndex) search(ctx context.Context, tid, kind, text string, limit 
 // (or the customer, on documents) is repeated so it outweighs codes, categories and line descriptions.
 func recordText(r Record) string {
 	parts := []string{r.Name, r.Name, r.CustomerName, r.CustomerName, r.BusinessName, r.Code, r.Category, string(r.Metal), r.Purity, r.HSN, r.Email, r.GSTIN, r.Method,
-		r.Address, r.Type, r.Status, r.Date, r.Notes}
+		r.Address, r.City, r.Type, r.Status, r.Date, r.Notes}
 	if r.QRCode != r.Code {
 		parts = append(parts, r.QRCode)
 	}

@@ -7,7 +7,7 @@
  // records are those of the metal the app works in, plus customers.
  let {records, company, metal}: {records:ERPRecord[];company:Company;metal:Metal}=$props();
  let invoices=$derived(records.filter(x=>x.kind==='invoices'));
- let sales=$derived(invoices.filter(x=>x.status!=='draft'&&(x.type||'sales')==='sales'));
+ let sales=$derived(invoices.filter(x=>x.status!=='draft'&&['sales','retail'].includes(x.type||'sales')));
  let products=$derived(records.filter(x=>x.kind==='products'));
  let orders=$derived(records.filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
  let low=$derived(lowStock(products));

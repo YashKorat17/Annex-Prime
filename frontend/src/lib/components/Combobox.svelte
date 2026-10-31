@@ -15,10 +15,13 @@
   const similar=ranked.map(id=>options.find(o=>o.value===id)).filter((o):o is Option=>!!o&&!exact.includes(o));
   return [...exact,...similar,...options.filter(o=>!exact.includes(o)&&!similar.includes(o)&&words.every(w=>o.text.toLowerCase().includes(w)))].slice(0,50)});
  let selected=$derived(options.find(o=>o.value===value));
+ // A value cleared from outside (a line just added) empties the box too; the library keeps the last text.
+ let box=$state<HTMLInputElement|null>(null);
+ $effect(()=>{if(!value&&box)box.value=''});
 </script>
 <Combobox.Root type="single" bind:value bind:open items={options} inputValue={selected?.label??''} onValueChange={v=>{query='';onchange?.(v)}} onOpenChangeComplete={o=>{if(!o)query=''}}>
  <div class="relative">
-  <Combobox.Input aria-label={label} {placeholder} class="border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30" oninput={e=>{query=e.currentTarget.value;open=true}}/>
+  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class="border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30" oninput={e=>{query=e.currentTarget.value;open=true}}/>
   <Combobox.Trigger class="text-muted-foreground absolute top-0 right-0 grid h-9 w-8 place-items-center" aria-label={`Show ${label} options`}><ChevronsUpDown class="size-4"/></Combobox.Trigger>
  </div>
  <Combobox.Portal>

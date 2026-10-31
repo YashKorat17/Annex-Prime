@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -83,7 +84,7 @@ func (a *App) listRecords(c *gin.Context) {
 func textMatch(q string) bson.A {
 	pattern := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
 	out := bson.A{}
-	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "addr", "purity", "lines.desc", "r_items.pro_n"} {
+	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "addr", "city", "purity", "lines.desc", "r_items.pro_n"} {
 		out = append(out, bson.M{field: pattern})
 	}
 	return out
@@ -96,7 +97,7 @@ const maxWeight int64 = 100000000000
 
 func abs(v int64) int64 { return max(v, -v) }
 func validateRecord(r Record) error {
-	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.State) > 80 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Group) > 80 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
+	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.City) > 80 || len(r.State) > 80 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Group) > 240 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
 		return businessError("One or more fields are too long")
 	}
 	for _, phone := range r.Phones {
@@ -195,11 +196,12 @@ func sumBags(line *Line) error {
 }
 
 // priceLine fills a line from its product and the entered weight, bags, wastage and labour rate
-// (per kg of net weight, or per piece);
+// (per kg of net weight, or per piece), or the rates of a With Tax or retail line (see Line);
 // the API always works out net weight, fine, amount and tax itself.
 func priceLine(line *Line, p Record) error {
+	hsn, gst := line.HSN, line.TaxBps
 	line.Description, line.HSN, line.Metal, line.TaxBps = p.Name, p.HSN, p.Metal, p.TaxBps
-	if line.WastageBps < 0 || line.WastageBps > 10000 || line.RatePaise < 0 || line.RatePaise > maxMoney || line.Pieces < 0 || line.Pieces > 1000000 {
+	if line.WastageBps < 0 || line.WastageBps > 10000 || line.RatePaise < 0 || line.RatePaise > maxMoney || line.FineRatePaise < 0 || line.FineRatePaise > maxMoney || line.Pieces < 0 || line.Pieces > 1000000 {
 		return businessError("Wastage, rate and pieces are outside the supported range")
 	}
 	line.NetWeightMg = line.WeightMg - line.BagWeightMg
@@ -207,21 +209,57 @@ func priceLine(line *Line, p Record) error {
 		return businessError("Net weight must be more than zero; check the bags and bag weight")
 	}
 	line.FineMg = (line.NetWeightMg*(line.TouchBps+line.WastageBps) + 5000) / 10000
+	if line.RateType != "retail" {
+		line.FineRatePaise = 0
+	}
 	units, per := line.NetWeightMg, int64(1000000) // rate is per kg; weight is in mg
-	if line.RateType == "piece" {
+	switch line.RateType {
+	case "piece":
 		if line.Pieces < 1 {
 			return businessError("Enter the number of pieces for a per-piece rate")
 		}
 		units, per = line.Pieces, 1
-	} else {
+	case "qty":
+		if !validHSN(hsn) || gst < 0 || gst > 10000 {
+			return businessError("HSN code must be 4–8 digits, and GST between 0 and 100 percent")
+		}
+		line.HSN, line.TaxBps, line.FineMg, per = hsn, gst, 0, 1000
+	case "retail":
+		line.FineMg = 0
+		rate := retailRate(*line)
+		if rate+line.RatePaise > 0 && line.NetWeightMg > maxMoney*1000/(rate+line.RatePaise) {
+			return businessError("Line total exceeds the supported amount")
+		}
+		line.AmountPaise = (line.NetWeightMg*rate+500)/1000 + (line.NetWeightMg*line.RatePaise+500)/1000
+		return nil
+	default:
 		line.RateType, line.Pieces = "weight", max(line.Pieces, 0)
 	}
 	if line.RatePaise > 0 && units > maxMoney*per/line.RatePaise {
 		return businessError("Line total exceeds the supported amount")
 	}
 	line.AmountPaise = (units*line.RatePaise + per/2) / per
-	line.TaxPaise = (line.AmountPaise*line.TaxBps + 5000) / 10000
 	return nil
+}
+
+// retailRate is what one gram of a retail line costs before labour: fine rate × (touch + wastage).
+func retailRate(l Line) int64 {
+	return (l.FineRatePaise*(l.TouchBps+l.WastageBps) + 5000) / 10000
+}
+
+// shareDiscount spreads a bill's discount over its lines by their amounts, the last line taking the
+// rounding, so tax falls on what is left. float64 holds the product, which can pass int64; it is
+// rounded to a paisa like the app's own sum.
+func shareDiscount(lines []Line, discount, subtotal int64) {
+	left := discount
+	for i := range lines {
+		share := left
+		if i < len(lines)-1 {
+			share = int64(math.Round(float64(lines[i].AmountPaise) * float64(discount) / float64(max(subtotal, 1))))
+		}
+		lines[i].DiscountPaise = min(share, lines[i].AmountPaise)
+		left -= share
+	}
 }
 
 // interState says the party is outside the company's state, so a bill charges IGST instead of CGST
@@ -246,7 +284,7 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		return businessError("Select a customer from this company")
 	}
 	r.IGST = !r.NoTax && interState(company, party)
-	var total int64
+	var subtotal int64
 	for i := range r.Lines {
 		line := &r.Lines[i]
 		if err := sumBags(line); err != nil {
@@ -262,20 +300,20 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		if p.Metal != r.Metal {
 			return businessError("Every product on a " + string(r.Metal) + " document must be " + string(r.Metal) + "; " + p.Name + " is " + string(p.Metal))
 		}
+		if (r.Type == "retail") != (line.RateType == "retail") {
+			return businessError("A retail invoice takes retail lines, and only a retail invoice does")
+		}
+		if r.NoTax && line.RateType == "qty" {
+			return businessError("A without-tax bill cannot hold With Tax lines")
+		}
 		if err = priceLine(line, p); err != nil {
 			return err
 		}
 		if line.StockTouchBps < 0 || line.StockTouchBps > 10000 {
 			return businessError("Stock purity must be between 0.01 and 100%")
 		}
-		if !strings.HasPrefix(r.Type, "purchase") || line.StockTouchBps == line.TouchBps {
+		if line.StockTouchBps == line.TouchBps {
 			line.StockTouchBps = 0
-		}
-		if r.NoTax {
-			line.TaxBps, line.TaxPaise = 0, 0
-		} else if !r.IGST {
-			// Inside the state, CGST and SGST are each half the slab, in equal rupees.
-			line.TaxPaise = 2 * ((line.AmountPaise*line.TaxBps + 10000) / 20000)
 		}
 		line.RackName = ""
 		if line.RackID != "" {
@@ -285,10 +323,34 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 			}
 			line.RackName = rack.Name
 		}
-		total += line.AmountPaise + line.TaxPaise
-		if total > maxMoney {
+		if subtotal += line.AmountPaise; subtotal > maxMoney {
 			return businessError("Invoice total is too large")
 		}
+	}
+	if r.Type != "retail" {
+		r.DiscountPaise = 0
+	}
+	if r.DiscountPaise < 0 || r.DiscountPaise > subtotal {
+		return businessError("The discount cannot be more than the bill")
+	}
+	shareDiscount(r.Lines, r.DiscountPaise, subtotal)
+	total := subtotal - r.DiscountPaise
+	for i := range r.Lines {
+		line := &r.Lines[i]
+		taxable := line.AmountPaise - line.DiscountPaise
+		switch {
+		case r.NoTax:
+			line.TaxBps, line.TaxPaise = 0, 0
+		case r.IGST:
+			line.TaxPaise = (taxable*line.TaxBps + 5000) / 10000
+		default:
+			// Inside the state, CGST and SGST are each half the slab, in equal rupees.
+			line.TaxPaise = 2 * ((taxable*line.TaxBps + 10000) / 20000)
+		}
+		total += line.TaxPaise
+	}
+	if total > maxMoney {
+		return businessError("Invoice total is too large")
 	}
 	// A fine-only bill (rate 0) is valid: the party owes metal, not money.
 	r.TaxBps = 0
@@ -404,7 +466,7 @@ func (a *App) createRecord(c *gin.Context) {
 	if kind == "invoices" {
 		r.Type = typeOf(r.Type)
 		if _, ok := invoiceSign[r.Type]; !ok {
-			fail(c, 400, "Choose sales, purchase, sales return or purchase return")
+			fail(c, 400, "Choose sales, retail, purchase, sales return or purchase return")
 			return
 		}
 	} else if kind == "estimates" {
@@ -413,12 +475,15 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Type = ""
 	}
 	if kind != "invoices" {
-		r.NoTax = false
+		r.NoTax, r.DiscountPaise = false, 0
 	}
 	if !slices.Contains(metalKinds, kind) {
 		r.Metal = ""
 	}
-	r.Name, r.BusinessName, r.Category, r.State, r.Group = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.State), titleWords(r.Group)
+	if kind != "customers" {
+		r.City = ""
+	}
+	r.Name, r.BusinessName, r.Category, r.City, r.State, r.Group = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.City), titleWords(r.State), groupPath(r.Group)
 	r.GSTIN = strings.ToUpper(strings.TrimSpace(r.GSTIN))
 	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
 	r.Phones = cleanList(r.Phones)
@@ -523,7 +588,7 @@ func (a *App) createRecord(c *gin.Context) {
 				extra = append(extra, *metal)
 			}
 		} else if kind == "commodities" {
-			r.Parts, r.FineMg, r.CutFineMg, r.CutPaise = nil, 0, 0, 0
+			r.Parts, r.Cash, r.ReturnPaise, r.FineMg, r.CutFineMg, r.CutPaise = nil, nil, 0, 0, 0, 0
 			if r.Direction == "check" {
 				var e error
 				if r.BookMg, e = a.bookMetal(ctx, tenant(c), r.Metal, r.Date); e != nil {
@@ -533,7 +598,7 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 		} else {
-			r.Direction, r.Parts, r.FineMg, r.CutFineMg, r.CutPaise = "", nil, 0, 0, 0
+			r.Direction, r.Parts, r.Cash, r.ReturnPaise, r.FineMg, r.CutFineMg, r.CutPaise = "", nil, nil, 0, 0, 0, 0
 		}
 		if _, e := a.db.Collection("records").InsertOne(ctx, r); e != nil {
 			return e
@@ -575,9 +640,11 @@ func (a *App) updateRecord(c *gin.Context) {
 		}
 		before := r
 		in.Name, in.BusinessName, in.Category = titleWords(in.Name), titleWords(in.BusinessName), titleWords(in.Category)
+		// A record keeps its date unless a new one is sent.
+		in.Date = cmp.Or(in.Date, r.Date)
 		switch kind {
 		case "customers":
-			r.Name, r.BusinessName, r.Email, r.Phones, r.Address, r.State, r.GSTIN, r.Notes = in.Name, in.BusinessName, strings.ToLower(strings.TrimSpace(in.Email)), cleanList(in.Phones), in.Address, titleWords(in.State), strings.ToUpper(strings.TrimSpace(in.GSTIN)), in.Notes
+			r.Name, r.BusinessName, r.Email, r.Phones, r.Address, r.City, r.State, r.GSTIN, r.Notes = in.Name, in.BusinessName, strings.ToLower(strings.TrimSpace(in.Email)), cleanList(in.Phones), in.Address, titleWords(in.City), titleWords(in.State), strings.ToUpper(strings.TrimSpace(in.GSTIN)), in.Notes
 			// A corrected opening balance shifts the closing balance by the same difference.
 			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
 			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
@@ -602,7 +669,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
-			r.StockGroups, r.Group = cleanGroups(in.StockGroups), titleWords(in.Group)
+			r.StockGroups, r.Group = cleanGroups(in.StockGroups), groupPath(in.Group)
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -612,7 +679,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			if in.BaseAt != nil && !in.BaseAt.Truncate(time.Millisecond).Equal(r.UpdatedAt.Truncate(time.Millisecond)) {
 				return businessError("This rack changed while you were editing it; open it again")
 			}
-			r.Name, r.QRCode, r.Notes, r.RackItems, r.Group = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems), titleWords(in.Group)
+			r.Name, r.QRCode, r.Notes, r.RackItems, r.Group = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems), groupPath(in.Group)
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -661,7 +728,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			if e != nil {
 				return businessError("Select a customer from this company")
 			}
-			r.CustomerID, r.CustomerName, r.Direction, r.Parts, r.AmountPaise, r.Method, r.FineMg, r.CutFineMg, r.RatePaise, r.InvoiceID, r.Date, r.Notes = customer.ID, customer.Name, in.Direction, in.Parts, in.AmountPaise, in.Method, in.FineMg, in.CutFineMg, in.RatePaise, in.InvoiceID, in.Date, in.Notes
+			r.CustomerID, r.CustomerName, r.Direction, r.Parts, r.Cash, r.ReturnPaise, r.AmountPaise, r.Method, r.FineMg, r.CutFineMg, r.RatePaise, r.InvoiceID, r.Date, r.Notes = customer.ID, customer.Name, in.Direction, in.Parts, in.Cash, in.ReturnPaise, in.AmountPaise, in.Method, in.FineMg, in.CutFineMg, in.RatePaise, in.InvoiceID, in.Date, in.Notes
 			metal, e := a.postPayment(ctx, c, &r)
 			if e != nil {
 				return e
@@ -691,9 +758,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			if kind == "invoices" {
 				if _, ok := invoiceSign[typeOf(in.Type)]; !ok {
-					return businessError("Choose sales, purchase, sales return or purchase return")
+					return businessError("Choose sales, retail, purchase, sales return or purchase return")
 				}
-				r.Type, r.NoTax = typeOf(in.Type), in.NoTax
+				r.Type, r.NoTax, r.DiscountPaise = typeOf(in.Type), in.NoTax, in.DiscountPaise
 			}
 			r.Name, r.CustomerID, r.CustomerName, r.Lines, r.Date, r.DueDate, r.Notes = in.Name, customer.ID, customer.Name, in.Lines, in.Date, in.DueDate, in.Notes
 			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
@@ -752,7 +819,7 @@ func (in bulkEdit) apply(r *Record) {
 		r.Category = titleWords(*in.Category)
 	}
 	if in.Group != nil {
-		r.Group = titleWords(*in.Group)
+		r.Group = groupPath(*in.Group)
 	}
 	if in.HSN != nil {
 		r.HSN = strings.TrimSpace(*in.HSN)
@@ -864,6 +931,12 @@ func (a *App) archiveRecord(c *gin.Context) {
 		case kind == "invoices" && r.Status != "draft":
 			if e = a.unpostInvoice(ctx, c, r); e != nil {
 				return e
+			}
+			// The estimate or order it came from can be invoiced again.
+			for source, status := range map[string]string{"estimates": "draft", "orders": "ready"} {
+				if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"tid": tenant(c), "kind": source, "conv_id": r.ID}, bson.M{"$set": bson.M{"status": status, "conv_id": ""}}); e != nil {
+					return e
+				}
 			}
 			message = ". Its stock and the party balance are reversed."
 		case kind == "payments":
@@ -990,6 +1063,11 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		result.Code = "INV-" + strings.ToUpper(result.ID[:8])
 		result.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
 		result.UpdatedAt = result.CreatedAt
+		// The bill is made today, at today's tax: a quote's date and validity are not a bill's date and due date.
+		result.Date, result.DueDate = result.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), ""
+		if e = a.priceLines(ctx, tenant(c), &result); e != nil {
+			return e
+		}
 		if result.Balance, e = a.postInvoice(ctx, c, result); e != nil {
 			return e
 		}

@@ -1,5 +1,5 @@
 <script lang="ts">
- import { LayoutDashboard, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, FolderOpen, ShieldCheck, DatabaseBackup, History, Settings, X } from '@lucide/svelte';
+ import { LayoutDashboard, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, FolderOpen, ShieldCheck, DatabaseBackup, History, Settings, Store, X } from '@lucide/svelte';
  import { cn } from '$lib/utils';
  import { route } from '$lib/router.svelte';
  import type { Company, User } from '$lib/types';
@@ -8,7 +8,7 @@
  type Item={href:string;label:string;icon:typeof Users};
  let sections=$derived<{title:string;items:Item[]}[]>([
   {title:'',items:[{href:'/',label:'Overview',icon:LayoutDashboard},{href:'/scanner',label:'Scanner',icon:ScanLine}]},
-  {title:'Sales',items:[{href:'/customers',label:'Customers',icon:Users},{href:'/invoices',label:'Invoices',icon:ReceiptText},{href:'/estimates',label:'Estimates',icon:FileText},{href:'/orders',label:'Orders',icon:ShoppingBag},{href:'/payments',label:'Payments',icon:Wallet}]},
+  {title:'Sales',items:[{href:'/customers',label:'Customers',icon:Users},{href:'/invoices',label:'Invoices',icon:ReceiptText},{href:'/invoices/new?retail',label:'Retail invoice',icon:Store},{href:'/estimates',label:'Estimates',icon:FileText},{href:'/orders',label:'Orders',icon:ShoppingBag},{href:'/payments',label:'Payments',icon:Wallet}]},
   {title:'Inventory',items:[{href:'/products',label:'Products',icon:Gem},{href:'/racks',label:'Racks',icon:Warehouse},{href:'/metal-stock',label:'Metal stock',icon:Coins}]},
   {title:'Finance',items:[{href:'/expenses',label:'Expenses',icon:ArrowDownLeft}]},
   {title:'Workspace',items:[{href:'/files',label:'Files',icon:FolderOpen},...(admin?[{href:'/team',label:'Team',icon:ShieldCheck},{href:'/backups',label:'Backups',icon:DatabaseBackup},{href:'/activity',label:'Activity log',icon:History}]:[]),{href:'/settings',label:'Settings',icon:Settings}]},
