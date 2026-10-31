@@ -141,7 +141,7 @@
  {#key store.settings.weightDecimals}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
   {#if loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description>{loadError}</Alert.Description></Alert.Root>{/if}
   {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal}/>
-  {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)}/>{/key}
+  {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={edit=>store.bulkEdit(edit)}/>{/key}
   {:else if view.page==='form'}
    {@const v=view}
    <div class={['mx-auto grid gap-3',['invoices','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>

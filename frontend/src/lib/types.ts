@@ -11,6 +11,8 @@ export interface Stock { touchBps: number; weightMg: number }
 // A product's own touch range with a minimum weight; every stock line in the range counts.
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
 export interface RackItem { productId: string; productName: string; touchBps: number; weightMg: number }
+// One edit for many products: fields left out stay as they are. A stock group replaces the product's group of the same name, or is added.
+export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; state: string; gstin: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;

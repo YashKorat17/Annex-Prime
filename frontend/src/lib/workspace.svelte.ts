@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
-import { inMetal, normalize, settingsOf, setWeightDecimals, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
+import { inMetal, normalize, settingsOf, setWeightDecimals, type BulkEdit, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
@@ -41,6 +41,8 @@ export class WorkspaceStore {
  private drop(id: string) { const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
  create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
  update(input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
+ // One edit for many products, all of them or, if the API refuses one, none.
+ bulkEdit(edit: BulkEdit) { return this.quick<ERPRecord[]>(api('/records/products', 'PATCH', edit), rows => rows.forEach(r => this.put(r))); }
  // Several records at once (a run of racks), refreshing once at the end.
  async createMany(kind: Kind, inputs: ERPRecord[]) { try { for (const r of inputs) await api(`/records/${kind}`, 'POST', body(r)); } finally { await this.refresh(); } return { message: `Created ${inputs.length} records`, data: null }; }
  // Several records deleted in turn (ticked racks); the first the API refuses stops the rest and says how far it got.

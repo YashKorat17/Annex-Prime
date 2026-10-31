@@ -170,6 +170,7 @@ func (a *App) Router() *gin.Engine {
 	api.PATCH("/company/settings", a.updateSettings)
 	api.GET("/records/:kind", a.listRecords)
 	api.POST("/records/:kind", a.createRecord)
+	api.PATCH("/records/:kind", a.bulkUpdate)
 	api.PATCH("/records/:kind/:id", a.updateRecord)
 	api.DELETE("/records/:kind/:id", a.archiveRecord)
 	api.POST("/records/:kind/:id/issue", a.issueInvoice)

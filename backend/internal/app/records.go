@@ -660,6 +660,106 @@ func (a *App) updateRecord(c *gin.Context) {
 	a.indexRecords(append(extra, saved)...)
 	ok(c, 200, singular[kind]+" "+saved.Code+" updated", saved)
 }
+
+// bulkEdit is one change for many products: fields left out stay as they are on each product.
+type bulkEdit struct {
+	IDs                []string     `json:"ids"`
+	Category           *string      `json:"category"`
+	HSN                *string      `json:"hsn"`
+	TaxBps             *int64       `json:"taxBps"`
+	SaleRatePaise      *int64       `json:"saleRatePaise"`
+	PurchaseRatePaise  *int64       `json:"purchaseRatePaise"`
+	SaleWastageBps     *int64       `json:"saleWastageBps"`
+	PurchaseWastageBps *int64       `json:"purchaseWastageBps"`
+	MinStockMg         *int64       `json:"minStockMg"`
+	StockGroups        []StockGroup `json:"stockGroups"`
+}
+
+// apply changes one product. A stock group is added, or replaces the product's group of the same name.
+func (in bulkEdit) apply(r *Record) {
+	for _, f := range []struct{ to, from *int64 }{{&r.TaxBps, in.TaxBps}, {&r.SaleRatePaise, in.SaleRatePaise}, {&r.PurchaseRatePaise, in.PurchaseRatePaise}, {&r.SaleWastageBps, in.SaleWastageBps}, {&r.PurchaseWastageBps, in.PurchaseWastageBps}, {&r.MinStockMg, in.MinStockMg}} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
+	}
+	if in.Category != nil {
+		r.Category = titleWords(*in.Category)
+	}
+	if in.HSN != nil {
+		r.HSN = strings.TrimSpace(*in.HSN)
+	}
+	groups := slices.Clone(r.StockGroups) // the audit's before copy shares the old slice
+	for _, g := range in.StockGroups {
+		g.Name = titleWords(g.Name)
+		if i := slices.IndexFunc(groups, func(x StockGroup) bool { return x.Name == g.Name }); i >= 0 {
+			g.ID = groups[i].ID
+			groups[i] = g
+		} else {
+			g.ID = uuid.NewString()
+			groups = append(groups, g)
+		}
+	}
+	r.StockGroups = groups
+}
+
+// bulkUpdate applies one edit to many products in one transaction: if any product refuses it, none change.
+func (a *App) bulkUpdate(c *gin.Context) {
+	if c.Param("kind") != "products" {
+		fail(c, 404, "Unknown module")
+		return
+	}
+	if !requireWrite(c, "products") {
+		return
+	}
+	var in bulkEdit
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid update")
+		return
+	}
+	in.IDs = slices.Compact(slices.Sorted(slices.Values(in.IDs)))
+	// ponytail: 1,000 keeps one transaction inside the request timeout; batch the calls if a company lists more.
+	if len(in.IDs) < 1 || len(in.IDs) > 1000 {
+		fail(c, 422, "Choose between 1 and 1,000 products")
+		return
+	}
+	var saved []Record
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		saved = nil // a retried transaction starts again
+		rows := []Record{}
+		cur, e := a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": in.IDs}, "tid": tenant(c), "kind": "products", "is_delete": bson.M{"$ne": true}})
+		if e == nil {
+			e = cur.All(ctx, &rows)
+		}
+		if e != nil {
+			return e
+		}
+		if len(rows) != len(in.IDs) {
+			return businessError("A selected product is unavailable; reload and try again")
+		}
+		for _, before := range rows {
+			r := before
+			in.apply(&r)
+			if e = validateRecord(r); e != nil {
+				return businessError(r.Name + ": " + e.Error())
+			}
+			r.UpdatedAt = time.Now().UTC()
+			if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
+				return e
+			}
+			if e = a.auditChange(ctx, c, "updated products", "products", r.ID, r.Code, before, r); e != nil {
+				return e
+			}
+			saved = append(saved, r)
+		}
+		return nil
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.indexRecords(saved...)
+	ok(c, 200, fmt.Sprintf("%d product%s updated", len(saved), map[bool]string{true: "", false: "s"}[len(saved) == 1]), saved)
+}
 func (a *App) archiveRecord(c *gin.Context) {
 	kind := c.Param("kind")
 	if _, ok := kinds[kind]; !ok {

@@ -286,6 +286,22 @@ func TestIntegrationIsolationTransactionsAndAudit(t *testing.T) {
 		t.Fatal("product stock group not saved with an ID", g.StockGroups)
 	}
 	expectStatus(t, first.request("PATCH", "/api/records/products/"+product.ID, gin.H{"name": "Gold ring", "stockGroups": []gin.H{{"name": "Backwards", "minTouchBps": 9200, "maxTouchBps": 9000}}}), 422)
+	// A bulk edit changes only what it sends, on every chosen product or on none.
+	bulkTwin := recordResponse(t, first.request("POST", "/api/records/products", gin.H{"name": "Gold chain", "metal": "Gold", "taxBps": 500, "saleRatePaise": 7000}))
+	bulkIDs := []string{product.ID, bulkTwin.ID}
+	expectStatus(t, first.request("PATCH", "/api/records/products", gin.H{"ids": bulkIDs, "purchaseRatePaise": 90000, "minStockMg": 2000, "stockGroups": []gin.H{{"name": "touch 90-92", "minTouchBps": 9100, "maxTouchBps": 9200, "minStockMg": 1000}, {"name": "Fine", "minTouchBps": 9900, "maxTouchBps": 10000}}}), 200)
+	ring, _ := a.getRecord(context.Background(), dbOwner.TenantID, "products", product.ID)
+	chain, _ := a.getRecord(context.Background(), dbOwner.TenantID, "products", bulkTwin.ID)
+	if ring.PurchaseRatePaise != 90000 || chain.MinStockMg != 2000 || ring.SaleRatePaise != 100000 || chain.SaleRatePaise != 7000 || chain.TaxBps != 500 || len(ring.StockGroups) != 2 || ring.StockGroups[0].MinTouchBps != 9100 || len(chain.StockGroups) != 2 || chain.StockGroups[0].ID == ring.StockGroups[0].ID {
+		t.Fatalf("bulk edit: %+v %+v", ring, chain)
+	}
+	expectStatus(t, first.request("PATCH", "/api/records/products", gin.H{"ids": bulkIDs, "saleRatePaise": 1, "hsn": "12"}), 422)
+	expectStatus(t, first.request("PATCH", "/api/records/products", gin.H{"ids": bulkIDs, "saleRatePaise": 1, "stockGroups": []gin.H{{"name": "Backwards", "minTouchBps": 9200, "maxTouchBps": 9000}}}), 422)
+	expectStatus(t, second.request("PATCH", "/api/records/products", gin.H{"ids": bulkIDs, "saleRatePaise": 1}), 422)
+	expectStatus(t, first.request("PATCH", "/api/records/customers", gin.H{"ids": []string{customer.ID}}), 404)
+	if g, _ := a.getRecord(context.Background(), dbOwner.TenantID, "products", bulkTwin.ID); g.SaleRatePaise != 7000 {
+		t.Fatal("a refused bulk edit changed a product", g.SaleRatePaise)
+	}
 	invoiceInput := gin.H{"customerId": customer.ID, "metal": "Gold", "amountPaise": 1, "lines": []gin.H{{"productId": product.ID, "touchBps": 9160, "weightMg": 1000, "ratePaise": 100000000, "amountPaise": 1, "fineMg": 1}}}
 	expectStatus(t, second.request("POST", "/api/records/invoices", invoiceInput), 422)
 	expectStatus(t, first.request("POST", "/api/records/invoices", gin.H{"customerId": customer.ID, "type": "gift", "lines": invoiceInput["lines"]}), 400)

@@ -7,9 +7,10 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
  import MetalStatement from './MetalStatement.svelte';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, lowGroups, imageSrc, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
+ import ProductBulkEdit from './ProductBulkEdit.svelte';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, lowGroups, imageSrc, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  // records are those of the metal the app works in (plus customers, racks and expenses, which belong to both).
- let {kind, records, company, metal, writable, search, remove, removeMany}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>}=$props();
+ let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit)=>Promise<{message:string}>}=$props();
  let label=$derived(kindLabels[kind].many.toLowerCase());
  const size=20;
  let query=$state('');let filter=$state('all');let page=$state(1);let found=$state<ERPRecord[]|null>(null);let searchError=$state('');let chosen=$state<string[]>([]);
@@ -39,6 +40,10 @@
  let chosenRows=$derived(all.filter(x=>chosen.includes(x.id)));
  let bulkOpen=$state(false);let statementOpen=$state(false);
  async function confirmBulk(){deleteBusy=true;try{toast.success((await removeMany(chosenRows)).message);chosen=[];bulkOpen=false}catch(e){toast.error((e as Error).message)}finally{deleteBusy=false}}
+ // Racks tick for labels and deleting, products for bulk edit (the ticked ones, or all listed).
+ let ticks=$derived(kind==='racks'||(kind==='products'&&writable));
+ let editOpen=$state(false);
+ async function saveBulk(edit:BulkEdit){const reply=await bulkEdit(edit);chosen=[];return reply}
 </script>
 {#if kind==='commodities'}
  <div class="mb-4 rounded-lg border p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine {metal.toLowerCase()} in stock</div><div class="mt-1 text-3xl font-semibold tabular-nums">{grams((metal==='Silver'?company.silverMg:company.goldMg)||0)}</div><div class="label mt-1">Added {grams(metalIn(metal,'in'))} · removed {grams(metalIn(metal,'out'))}. Fine payments received add to it and fine paid out removes from it.</div></div>
@@ -53,6 +58,7 @@
   {#if writable&&chosenRows.length}<Button variant="outline" onclick={()=>bulkOpen=true}><Trash2 data-icon="inline-start"/>Delete ({chosenRows.length})</Button>{/if}
  {:else}
   {#if kind==='commodities'}{#if writable}<Button variant="outline" href="/metal-stock/new?check"><ClipboardCheck data-icon="inline-start"/>Stock check</Button>{/if}<Button variant="outline" onclick={()=>statementOpen=true}><BookOpen data-icon="inline-start"/>Statement</Button>{/if}
+  {#if kind==='products'&&writable}<Button variant="outline" disabled={!picked.length} onclick={()=>editOpen=true}><Pencil data-icon="inline-start"/>Bulk edit ({picked.length})</Button>{/if}
   <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
   <Button variant="outline" onclick={()=>print()}><Printer data-icon="inline-start"/>Print list</Button>
  {/if}
@@ -61,7 +67,7 @@
 <div class="mt-4 overflow-x-auto rounded-lg border px-2">
  {#if rows.length}
  <table class="data-table w-full"><thead><tr>
-  {#if kind==='racks'}<th class="no-print"><input type="checkbox" aria-label="Select all racks on this page" checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onchange={e=>chosen=e.currentTarget.checked?[...new Set([...chosen,...rows.map(x=>x.id)])]:chosen.filter(id=>!rows.some(x=>x.id===id))}/></th>{/if}
+  {#if ticks}<th class="no-print"><input type="checkbox" aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onchange={e=>chosen=e.currentTarget.checked?[...new Set([...chosen,...rows.map(x=>x.id)])]:chosen.filter(id=>!rows.some(x=>x.id===id))}/></th>{/if}
   {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th><th class="num">Balance</th><th class="num">Fine {metal.toLowerCase()}</th>
   {:else if kind==='products'}<th>Product</th><th>Category · HSN</th><th>Stock by touch</th><th class="num">Total</th><th class="num">Sale rate / g</th>
   {:else if kind==='racks'}<th>Rack</th><th>QR code</th><th>Products</th><th class="num">Weight</th>
@@ -70,7 +76,7 @@
   <th>Status</th><th class="no-print text-right">Actions</th>
  </tr></thead><tbody>
  {#each rows as r (r.id)}<tr>
-  {#if kind==='racks'}<td class="no-print"><input type="checkbox" aria-label={`Select ${r.name}`} bind:group={chosen} value={r.id}/></td>{/if}
+  {#if ticks}<td class="no-print"><input type="checkbox" aria-label={`Select ${r.name}`} bind:group={chosen} value={r.id}/></td>{/if}
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{['customers','products','racks','commodities'].includes(kind)?r.name:r.code}</a><div class="label">{kind==='customers'?r.businessName||r.code:['products','racks','commodities'].includes(kind)?r.code:kind==='orders'?r.name||`${r.lines.length} line${r.lines.length===1?'':'s'}`:kind==='payments'?`${r.direction==='paid'?'Paid':'Received'} · ${paymentParts(r).map(p=>p.label).join(' + ')}`:kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}${r.dueDate?` · due ${dateLabel(r.dueDate)}`:''}`:kind==='expenses'?r.category:r.dueDate?`Valid until ${dateLabel(r.dueDate)}`:''}</div></div></div></td>
   {#if kind==='customers'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td><td class="num">{owed(fineOf(r,metal),grams)}</td>
   {:else if kind==='products'}<td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{percent(s.touchBps)} · {grams(s.weightMg)}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="num">{grams(stockTotal(r))}</td><td class="num">{money(r.saleRatePaise)}</td>
@@ -96,4 +102,5 @@
 <Dialog.Root bind:open={bulkOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {chosenRows.length} rack{chosenRows.length===1?'':'s'}?</Dialog.Title><Dialog.Description>They disappear from lists but stay saved in the activity log. Product stock stays as it is.</Dialog.Description></Dialog.Header>
  <ul class="label max-h-48 overflow-y-auto">{#each chosenRows as r (r.id)}<li>{r.name} · {r.code}{r.rackItems.length?` · holds ${grams(r.weightMg)}`:''}</li>{/each}</ul>
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>bulkOpen=false}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmBulk}>{deleteBusy?'Deleting…':`Delete ${chosenRows.length}`}</Button></div></Dialog.Content></Dialog.Root>
+{#if editOpen}<ProductBulkEdit bind:open={editOpen} rows={picked} categories={[...new Set(all.map(x=>x.category).filter(Boolean))].sort()} save={saveBulk}/>{/if}
 {#if kind==='commodities'}<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Metal stock statement</Dialog.Title><Dialog.Description>Fine {metal.toLowerCase()} added and removed, with the running balance.</Dialog.Description></Dialog.Header><MetalStatement {company} {records} {metal}/></Dialog.Content></Dialog.Root>{/if}
