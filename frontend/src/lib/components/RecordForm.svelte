@@ -13,7 +13,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, money, grams, signedGrams, percent, dateLabel, priceLine, fineTotals, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, bagRowsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, type Company, type ERPRecord, type Kind, type Line, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byProductGroup, byStockGroup, money, grams, signedGrams, percent, dateLabel, priceLine, fineTotals, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, bagRowsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, type Company, type ERPRecord, type Kind, type Line, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -67,6 +67,7 @@
  let racks=$derived(records.filter(x=>x.kind==='racks'));
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
  let categories=$derived([...new Set(products.map(p=>p.category).filter(Boolean))]);
+ let groupNames=$derived([...new Set(products.filter(p=>p.metal===recordMetal).map(p=>p.group).filter(Boolean))].sort());
  let customer=$derived(customers.find(x=>x.id===customerId));
  let basePaise=$derived(customer?customer.closingPaise-(own?.customerId===customer.id?own.paise:0):0);
  let baseFine=$derived(customer?fineOf(customer,recordMetal)-(own?.customerId===customer.id?own.fineMg:0):0);
@@ -125,10 +126,10 @@
  let afterFine=$derived(customer?baseFine-sign*(fineMg+cutMg):0);
  let rackNames=$derived.by(()=>{const from=Math.round(rackFrom||0),to=Math.round(rackTo||0);if(from<0||to<from||to-from>=100)return [];const width=String(to).length;return Array.from({length:to-from+1},(_,i)=>`${rackPrefix.trim()}${String(from+i).padStart(width,'0')}`)});
  let rackTotal=$derived(rackRows.reduce((s,x)=>s+Math.round((x.weight||0)*1000),0));
- // The Group wise tab edits the same rows as Single, under each product's stock groups. Only the open tab's
+ // The Group wise tab edits the same rows as Single, under each product's group and stock groups. Only the open tab's
  // inputs exist, so a hidden tab's invalid weight cannot silently block saving.
  let rackView=$state('single');
- let rackByGroup=$derived(byStockGroup(rackRows.filter(x=>x.productId&&x.touch),x=>Math.round((x.touch||0)*100),products));
+ let rackByGroup=$derived(byProductGroup(byStockGroup(rackRows.filter(x=>x.productId&&x.touch),x=>Math.round((x.touch||0)*100),products),g=>products.find(p=>p.id===g.productId)?.group??''));
  // Purchases use the product's purchase wastage; sales and sales returns use its sale wastage.
  function pickProduct(){pickTouch(touchPicks[0]);lineWastage=product?(invType.startsWith('purchase')?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;if(product)setTimeout(()=>weightEl?.focus())}
  // A scan fills the line entry, or waits while another line is being entered.
@@ -186,7 +187,7 @@
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
   const r:ERPRecord={...start};
   if(hasMetal)r.metal=recordMetal;
-  for(const key of ['name','businessName','email','address','state','gstin','category','purity','hsn','qrCode','method','date','dueDate','notes'] as const)if(f.has(key))r[key]=s(key);
+  for(const key of ['name','businessName','email','address','state','gstin','category','group','purity','hsn','qrCode','method','date','dueDate','notes'] as const)if(f.has(key))r[key]=s(key);
   for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
   for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg'] as const)if(f.has(key))r[key]=scaled(key,1000);
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
@@ -266,11 +267,13 @@
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label">Product name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="Silver Payal Chain"/></label>
      <label class="field"><span class="label">Category</span><Input name="category" maxlength={80} list="categories" value={start.category} oninput={title}/></label>
+     <label class="field"><span class="label">Product group</span><Input name="group" maxlength={80} list="product-groups" value={start.group} oninput={title} placeholder="e.g. Chain"/></label>
      <label class="field"><span class="label">QR code (blank = product code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
      <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" value={start.hsn} placeholder="7113"/></label>
      <label class="field"><span class="label">Tax slab (%)</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required value={start.taxBps/100}/></label>
     </div>
     <datalist id="categories">{#each categories as c}<option value={c}></option>{/each}</datalist>
+    <datalist id="product-groups">{#each groupNames as g}<option value={g}></option>{/each}</datalist>
    </section>
    <section class="form-card">{@render head(Percent,'Rates and wastage','Rates are rupees per gram.')}
     <div class="grid-form">
@@ -339,10 +342,11 @@
      </div>{/each}
      {/if}</Tabs.Content>
      <Tabs.Content value="group" class="grid gap-2">{#if rackView==='group'}
-     {#each rackByGroup as g (g.productId+(g.group?.id??''))}{@const p=products.find(x=>x.id===g.productId)}<div class="grid gap-1.5 rounded-md border p-3">
-      <div class="flex flex-wrap items-baseline justify-between gap-2"><span><strong>{p?.name}</strong> · {g.group?.name||'No group'}</span><span class="label tabular-nums">{g.group?`${percent(g.group.minTouchBps)} – ${percent(g.group.maxTouchBps)} · `:''}{grams(Math.round(g.lines.reduce((s,x)=>s+(x.weight||0),0)*1000))}</span></div>
+     {#each rackByGroup as pg (pg.name)}<h4 class="font-medium">{pg.name||'No group'}</h4>
+     {#each pg.rows as g (g.productId+(g.group?.id??''))}{@const p=products.find(x=>x.id===g.productId)}<div class="grid gap-1.5 rounded-md border p-3">
+      <div class="flex flex-wrap items-baseline justify-between gap-2"><span><strong>{p?.name}</strong>{g.group?` · ${g.group.name}`:''}</span><span class="label tabular-nums">{g.group?`${percent(g.group.minTouchBps)} – ${percent(g.group.maxTouchBps)} · `:''}{grams(Math.round(g.lines.reduce((s,x)=>s+(x.weight||0),0)*1000))}</span></div>
       <div class="flex flex-wrap gap-2">{#each g.lines as s}<label class="flex items-center gap-1.5"><span class="label tabular-nums">{s.touch}%</span><Input class="w-28" aria-label={`${p?.name} at ${s.touch}% (g)`} type="number" min="0.001" step="0.001" bind:value={s.weight}/></label>{/each}</div>
-     </div>{:else}<p class="label">Add a product under Single; it shows here under its stock groups.</p>{/each}
+     </div>{/each}{:else}<p class="label">Add a product under Single; it shows here under its product group.</p>{/each}
      {/if}</Tabs.Content>
      </Tabs.Root>
      <div class="flex flex-wrap items-center justify-between gap-2"><Button type="button" variant="outline" size="sm" onclick={()=>{rackView='single';rackRows.push({productId:''})}}><Plus data-icon="inline-start"/>Add product</Button><span class="tabular-nums">Rack weight <strong>{grams(rackTotal)}</strong></span></div>

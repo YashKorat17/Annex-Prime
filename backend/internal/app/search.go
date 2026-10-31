@@ -163,6 +163,7 @@ func recordText(r Record) string {
 	for _, g := range r.StockGroups {
 		parts = append(parts, g.Name)
 	}
+	parts = append(parts, r.Group)
 	return strings.Join(parts, " ")
 }
 

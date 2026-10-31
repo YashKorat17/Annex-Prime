@@ -14,12 +14,14 @@ export interface Stock { touchBps: number; weightMg: number; addedAt?: string }
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
 export interface RackItem extends Stock { productId: string; productName: string; usedAt?: string }
 // One edit for many products: fields left out stay as they are. A stock group replaces the product's group of the same name, or is added.
-export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
+// group is the product group; blank takes the products out of their group.
+export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; state: string; gstin: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
- category: string; metal: string; purity: string; hsn: string; qrCode: string; images: string[];
+ // group: the product group of a product, such as Chain; products sharing the name form it.
+ category: string; group: string; metal: string; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; stockGroups: StockGroup[]; rackItems: RackItem[];
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
@@ -80,7 +82,7 @@ export const dateLabel = (date: string) => date ? new Intl.DateTimeFormat('en-IN
 // crypto.randomUUID only exists on HTTPS or localhost; phones on the LAN use plain HTTP.
 export const uid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
 export const imageSrc = (image: string) => image.startsWith('data:') ? image : `/api/images/${image}`;
-export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',state:'',gstin:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':'',noTax:false,igst:false,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
+export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',state:'',gstin:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':'',noTax:false,igst:false,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
 // API rows omit arrays the record never had; give every row the full shape.
 export const normalize = (r: ERPRecord): ERPRecord => ({ ...blankRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r) });
 // Payments saved before rows held one total of each.
@@ -106,6 +108,11 @@ export function byStockGroup<T extends { productId: string }>(lines: T[], touchB
  }
  return out;
 }
+// Rows under their product group's name, A to Z, with the ungrouped (name '') last.
+export function byProductGroup<T>(rows: T[], groupOf: (row: T) => string) {
+ const names = [...new Set(rows.map(groupOf))].sort((a, b) => Number(!a) - Number(!b) || a.localeCompare(b));
+ return names.map(name => ({ name, rows: rows.filter(x => groupOf(x) === name) }));
+}
 // What a bill offers first from a product's touches or a rack's lines: the one added last and the heaviest,
 // then the next 3 by weight. sorted holds every row in that order; the first `top` of them are offered.
 export function suggestTouches<T extends Stock>(rows: T[]) {
@@ -116,6 +123,8 @@ export function suggestTouches<T extends Stock>(rows: T[]) {
 export const touchTag = <T extends Stock>(s: ReturnType<typeof suggestTouches<T>>, x: T) => [x === s.latest && 'Latest', x === s.heaviest && 'Highest weight'].filter(Boolean).join(' · ');
 export const lowGroups = (p: ERPRecord) => p.stockGroups.filter(g => g.minStockMg > 0 && groupStock(p, g) <= g.minStockMg);
 export const isLow = (p: ERPRecord) => p.kind === 'products' && ((p.minStockMg > 0 && stockTotal(p) <= p.minStockMg) || lowGroups(p).length > 0);
+// One row per product at or below its overall minimum and per product stock group at or below its own.
+export const lowStock = (products: ERPRecord[]) => products.flatMap(p => [...(p.minStockMg > 0 && stockTotal(p) <= p.minStockMg ? [{ key: p.id, product: p, label: p.code, held: stockTotal(p), min: p.minStockMg }] : []), ...lowGroups(p).map(g => ({ key: p.id + g.id, product: p, label: `Stock group ${g.name}`, held: groupStock(p, g), min: g.minStockMg }))]);
 export const invoiceTypes: Record<string,string> = { sales:'Sales', purchase:'Purchase', sales_return:'Sales return', purchase_return:'Purchase return' };
 // +1: the party owes us more and stock goes out; −1: the reverse. Matches the API's invoiceSign.
 export const invoiceSign: Record<string,number> = { sales:1, purchase:-1, sales_return:-1, purchase_return:1 };

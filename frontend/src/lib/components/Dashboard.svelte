@@ -1,16 +1,17 @@
 <script lang="ts">
- import { ArrowRight } from '@lucide/svelte';
+ import { ArrowRight, FileDown } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import Status from './Status.svelte';
- import { money, grams, dateLabel, stockTotal, groupStock, lowGroups, kindPath, fineOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  // records are those of the metal the app works in, plus customers.
  let {records, company, metal}: {records:ERPRecord[];company:Company;metal:Metal}=$props();
  let invoices=$derived(records.filter(x=>x.kind==='invoices'));
  let sales=$derived(invoices.filter(x=>x.status!=='draft'&&(x.type||'sales')==='sales'));
  let products=$derived(records.filter(x=>x.kind==='products'));
  let orders=$derived(records.filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
- // One row per product at or below its overall minimum and per product stock group at or below its own.
- let low=$derived(products.flatMap(p=>[...(p.minStockMg>0&&stockTotal(p)<=p.minStockMg?[{key:p.id,product:p,label:p.code,held:stockTotal(p),min:p.minStockMg}]:[]),...lowGroups(p).map(g=>({key:p.id+g.id,product:p,label:`Stock group ${g.name}`,held:groupStock(p,g),min:g.minStockMg}))]));
+ let low=$derived(lowStock(products));
+ async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
  let fineDue=$derived(records.filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
  let stats=$derived([
   {label:`${metal} sales`,value:money(sales.reduce((s,x)=>s+x.amountPaise,0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
@@ -35,7 +36,7 @@
    <ul>{#each orders.slice(0,5) as o (o.id)}<li><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">No open orders.</li>{/each}</ul>
   </section>
   <section class="min-w-0 rounded-lg border">
-   <div class="border-b px-4 py-3"><h2 class="font-semibold">Low stock</h2><p class="label">Products and their stock groups at or below their minimum.</p></div>
+   <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Products and their stock groups at or below their minimum.</p></div><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
    <ul>{#each low as r (r.key)}<li><a href={`/${kindPath('products')}/${r.product.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block font-medium">{r.product.name}</span><span class="label">{r.label}</span></span><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
   </section>
  </div>

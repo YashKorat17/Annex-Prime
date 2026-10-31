@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { fineTotals, fullRackLabel, gstRows, printOf, partsOf, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
+import { byProductGroup, fineTotals, fullRackLabel, gstRows, lowStock, printOf, partsOf, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -397,4 +397,24 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
     table({ startY: y + gap(8), body: [['Fine payments received add to metal stock and fine paid out removes from it; entries by hand add or remove it directly. Stock checks record what was weighed and move nothing. Deleted entries are reversed and left out.']], styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
   return { document, filename: fileName(`Metal-stock-${metal}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
+}
+
+/** One metal's products and stock groups at or under their minimum, product group by product group, with what is short. */
+export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, demo = false, fonts?: PDFFonts) {
+  const rows = byProductGroup(records.filter(r => r.kind === 'products' && r.metal === metal), p => p.group).flatMap(g => lowStock(g.rows));
+  const today = businessToday();
+  const document = await render(company, 'LOW STOCK STATEMENT', `${metal} products`, `As on ${date(today)}`, demo, fonts, [''], ({ table, top, f, gap, w }) => {
+    const y = table({ startY: top, head: [['Products low', 'Stock groups low']], body: [[String(new Set(rows.map(r => r.product.id)).size), String(rows.filter(r => r.key !== r.product.id).length)]],
+      styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(88) }, 1: { cellWidth: w(88) } }, pageBreak: 'avoid' });
+    table({ startY: y + gap(10), head: [['Product group', 'Product', 'Minimum (g)', 'In stock (g)', 'Short (g)']],
+      body: rows.map(r => [safeText(r.product.group || 'No group'), safeText(`${r.product.name}\n${r.label}`), weight(r.min), weight(r.held), weight(r.min - r.held)]),
+      columnStyles: { 0: { cellWidth: w(36) }, 1: { cellWidth: w(62) }, 2: { cellWidth: w(26), halign: 'right' }, 3: { cellWidth: w(26), halign: 'right' }, 4: { cellWidth: w(26), halign: 'right' } },
+      styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) } });
+  });
+  return { document, filename: fileName(`Low-stock-${metal}-${today}`) };
+}
+
+export async function exportLowStockPDF(company: Company, records: ERPRecord[], metal: Metal) {
+  const result = await buildLowStockPDF(company, records, metal);
+  result.document.save(result.filename);
 }

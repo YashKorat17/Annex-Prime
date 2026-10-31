@@ -83,7 +83,7 @@ func (a *App) listRecords(c *gin.Context) {
 func textMatch(q string) bson.A {
 	pattern := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
 	out := bson.A{}
-	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "email", "gstin", "addr", "purity", "lines.desc", "r_items.pro_n"} {
+	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "addr", "purity", "lines.desc", "r_items.pro_n"} {
 		out = append(out, bson.M{field: pattern})
 	}
 	return out
@@ -96,7 +96,7 @@ const maxWeight int64 = 100000000000
 
 func abs(v int64) int64 { return max(v, -v) }
 func validateRecord(r Record) error {
-	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.State) > 80 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
+	if len(r.Name) > 160 || len(r.BusinessName) > 160 || len(r.Code) > 50 || len(r.Notes) > 2000 || len(r.Address) > 500 || len(r.State) > 80 || len(r.GSTIN) > 30 || len(r.Category) > 80 || len(r.Group) > 80 || len(r.Purity) > 20 || len(r.Method) > 40 || len(r.HSN) > 20 || len(r.QRCode) > 100 || len(r.Phones) > 10 || len(r.Images) > 8 || len(r.Stocks) > 100 || len(r.StockGroups) > 30 || len(r.RackItems) > 200 {
 		return businessError("One or more fields are too long")
 	}
 	for _, phone := range r.Phones {
@@ -418,7 +418,7 @@ func (a *App) createRecord(c *gin.Context) {
 	if !slices.Contains(metalKinds, kind) {
 		r.Metal = ""
 	}
-	r.Name, r.BusinessName, r.Category, r.State = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.State)
+	r.Name, r.BusinessName, r.Category, r.State, r.Group = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.State), titleWords(r.Group)
 	r.GSTIN = strings.ToUpper(strings.TrimSpace(r.GSTIN))
 	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
 	r.Phones = cleanList(r.Phones)
@@ -426,7 +426,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.StockGroups = cleanGroups(r.StockGroups)
 	r.QRCode = strings.TrimSpace(r.QRCode)
 	if kind != "products" {
-		r.StockGroups = nil
+		r.StockGroups, r.Group = nil, ""
 	}
 	if kind != "racks" {
 		r.RackItems = nil
@@ -599,7 +599,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
-			r.StockGroups = cleanGroups(in.StockGroups)
+			r.StockGroups, r.Group = cleanGroups(in.StockGroups), titleWords(in.Group)
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -727,6 +727,7 @@ func (a *App) updateRecord(c *gin.Context) {
 type bulkEdit struct {
 	IDs                []string     `json:"ids"`
 	Category           *string      `json:"category"`
+	Group              *string      `json:"group"` // the product group; blank takes the products out of their group
 	HSN                *string      `json:"hsn"`
 	TaxBps             *int64       `json:"taxBps"`
 	SaleRatePaise      *int64       `json:"saleRatePaise"`
@@ -746,6 +747,9 @@ func (in bulkEdit) apply(r *Record) {
 	}
 	if in.Category != nil {
 		r.Category = titleWords(*in.Category)
+	}
+	if in.Group != nil {
+		r.Group = titleWords(*in.Group)
 	}
 	if in.HSN != nil {
 		r.HSN = strings.TrimSpace(*in.HSN)
