@@ -212,7 +212,7 @@ type Record struct {
 	ClosingFineGoldMg   int64        `bson:"cl_fg" json:"closingFineGoldMg"`
 	ClosingFineSilverMg int64        `bson:"cl_fs" json:"closingFineSilverMg"`
 	Category            string       `bson:"cat" json:"category"`
-	Group               string       `bson:"grp" json:"group"` // products: the product group, such as Chain; products sharing the name form it
+	Group               string       `bson:"grp" json:"group"` // products and racks: a product group such as Chain, or a rack group; those sharing the name form it
 	Metal               Metal        `bson:"c" json:"metal"`
 	Purity              string       `bson:"purity" json:"purity"`
 	HSN                 string       `bson:"hsn" json:"hsn"`

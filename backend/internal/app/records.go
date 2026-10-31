@@ -426,10 +426,13 @@ func (a *App) createRecord(c *gin.Context) {
 	r.StockGroups = cleanGroups(r.StockGroups)
 	r.QRCode = strings.TrimSpace(r.QRCode)
 	if kind != "products" {
-		r.StockGroups, r.Group = nil, ""
+		r.StockGroups = nil
 	}
 	if kind != "racks" {
 		r.RackItems = nil
+	}
+	if kind != "products" && kind != "racks" {
+		r.Group = ""
 	}
 	if kind != "commodities" {
 		r.PaymentID = ""
@@ -609,7 +612,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			if in.BaseAt != nil && !in.BaseAt.Truncate(time.Millisecond).Equal(r.UpdatedAt.Truncate(time.Millisecond)) {
 				return businessError("This rack changed while you were editing it; open it again")
 			}
-			r.Name, r.QRCode, r.Notes, r.RackItems = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems)
+			r.Name, r.QRCode, r.Notes, r.RackItems, r.Group = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems), titleWords(in.Group)
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -727,7 +730,7 @@ func (a *App) updateRecord(c *gin.Context) {
 type bulkEdit struct {
 	IDs                []string     `json:"ids"`
 	Category           *string      `json:"category"`
-	Group              *string      `json:"group"` // the product group; blank takes the products out of their group
+	Group              *string      `json:"group"` // the product or rack group; blank takes them out of their group
 	HSN                *string      `json:"hsn"`
 	TaxBps             *int64       `json:"taxBps"`
 	SaleRatePaise      *int64       `json:"saleRatePaise"`
@@ -768,13 +771,14 @@ func (in bulkEdit) apply(r *Record) {
 	r.StockGroups = groups
 }
 
-// bulkUpdate applies one edit to many products in one transaction: if any product refuses it, none change.
+// bulkUpdate applies one edit to many products or racks in one transaction: if any refuses it, none change.
 func (a *App) bulkUpdate(c *gin.Context) {
-	if c.Param("kind") != "products" {
+	kind := c.Param("kind")
+	if kind != "products" && kind != "racks" {
 		fail(c, 404, "Unknown module")
 		return
 	}
-	if !requireWrite(c, "products") {
+	if !requireWrite(c, kind) {
 		return
 	}
 	var in bulkEdit
@@ -782,17 +786,21 @@ func (a *App) bulkUpdate(c *gin.Context) {
 		fail(c, 400, "Invalid update")
 		return
 	}
+	if kind == "racks" { // a rack takes only its group
+		in = bulkEdit{IDs: in.IDs, Group: in.Group}
+	}
 	in.IDs = slices.Compact(slices.Sorted(slices.Values(in.IDs)))
 	// ponytail: 1,000 keeps one transaction inside the request timeout; batch the calls if a company lists more.
 	if len(in.IDs) < 1 || len(in.IDs) > 1000 {
-		fail(c, 422, "Choose between 1 and 1,000 products")
+		fail(c, 422, "Choose between 1 and 1,000 "+kind)
 		return
 	}
+	one := strings.ToLower(singular[kind])
 	var saved []Record
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		saved = nil // a retried transaction starts again
 		rows := []Record{}
-		cur, e := a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": in.IDs}, "tid": tenant(c), "kind": "products", "is_delete": bson.M{"$ne": true}})
+		cur, e := a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": in.IDs}, "tid": tenant(c), "kind": kind, "is_delete": bson.M{"$ne": true}})
 		if e == nil {
 			e = cur.All(ctx, &rows)
 		}
@@ -800,7 +808,7 @@ func (a *App) bulkUpdate(c *gin.Context) {
 			return e
 		}
 		if len(rows) != len(in.IDs) {
-			return businessError("A selected product is unavailable; reload and try again")
+			return businessError("A selected " + one + " is unavailable; reload and try again")
 		}
 		for _, before := range rows {
 			r := before
@@ -812,7 +820,7 @@ func (a *App) bulkUpdate(c *gin.Context) {
 			if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
 				return e
 			}
-			if e = a.auditChange(ctx, c, "updated products", "products", r.ID, r.Code, before, r); e != nil {
+			if e = a.auditChange(ctx, c, "updated "+kind, kind, r.ID, r.Code, before, r); e != nil {
 				return e
 			}
 			saved = append(saved, r)
@@ -824,7 +832,7 @@ func (a *App) bulkUpdate(c *gin.Context) {
 		return
 	}
 	a.indexRecords(saved...)
-	ok(c, 200, fmt.Sprintf("%d product%s updated", len(saved), map[bool]string{true: "", false: "s"}[len(saved) == 1]), saved)
+	ok(c, 200, fmt.Sprintf("%d %s%s updated", len(saved), one, map[bool]string{true: "", false: "s"}[len(saved) == 1]), saved)
 }
 func (a *App) archiveRecord(c *gin.Context) {
 	kind := c.Param("kind")

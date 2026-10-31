@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCustomerStatement, buildMetalStatement, statementParts } from '../src/lib/statement.ts';
-import { byProductGroup, byStockGroup, gstRows, interState, lineTax, lowStock, settingsOf, suggestTouches, touchTag } from '../src/lib/types.ts';
+import { byGroup, byStockGroup, gstRows, interState, lineTax, lowStock, settingsOf, suggestTouches, touchTag } from '../src/lib/types.ts';
 
 const record = (id, kind, date, amount, extra = {}) => ({ id, code:id, kind, date, createdAt:date+'T12:00:00Z', amountPaise:amount, customerId:'c1', status:kind==='payments'?'completed':'issued', invoiceId:'i1', method:'Bank transfer', ...extra });
 const records = [record('i1','invoices','2026-01-01',10000,{paidPaise:4000}),record('p1','payments','2026-01-10',4000),record('i2','invoices','2026-02-01',2500),record('p2','payments','2026-02-02',1000)];
@@ -14,7 +14,7 @@ test('a rack lists its lines by each product\'s stock groups, and the rest as no
 });
 test('product groups run A to Z with the ungrouped last, and low stock lists a product and its stock group apart',()=>{
  const stocks=[{touchBps:9160,weightMg:500}],chain={id:'a',code:'A',group:'Chain',minStockMg:500,stocks,stockGroups:[{id:'g',name:'Fine',minTouchBps:9000,maxTouchBps:9999,minStockMg:600}]},ring={id:'b',code:'B',group:'',minStockMg:100,stocks,stockGroups:[]},bangle={id:'c',code:'C',group:'Bangle',minStockMg:0,stocks,stockGroups:[]};
- assert.deepEqual(byProductGroup([ring,chain,bangle],p=>p.group).map(g=>[g.name,g.rows.map(p=>p.id)]),[['Bangle',['c']],['Chain',['a']],['',['b']]]);
+ assert.deepEqual(byGroup([ring,chain,bangle],p=>p.group).map(g=>[g.name,g.rows.map(p=>p.id)]),[['Bangle',['c']],['Chain',['a']],['',['b']]]);
  assert.deepEqual(lowStock([chain,ring,bangle]).map(r=>[r.key,r.label,r.held,r.min]),[['a','A',500,500],['ag','Stock group Fine',500,600]]);
 });
 test('rack auto-remove defaults to off, 6 months, also for settings saved before it existed',()=>{

@@ -11,7 +11,7 @@
  import type { Scan } from '$lib/scan';
  import { searchRecords } from '$lib/api';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, gstRows, byProductGroup, byStockGroup, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, bagsLabel, bagRowsLabel, invoiceTypes, taxLabel, gstRows, byStockGroup, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -22,10 +22,9 @@
  // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
  let shiftOpen=$state(false);let shiftLine=$state(0);let shiftWeight=$state<number|undefined>();let shiftTo=$state('');
  let shiftItem=$derived(r.rackItems[shiftLine]);
- // A rack lists its stock line by line (Single) or under its products' groups, then their stock groups (Group wise).
+ // A rack lists its stock line by line (Single) or by its products' stock groups (Group wise).
  let rackView=$state('single');
  let grouped=$derived(r.kind==='racks'?byStockGroup(r.rackItems,i=>i.touchBps,records):[]);
- let rackGroups=$derived(byProductGroup(grouped,x=>records.find(p=>p.id===x.productId)?.group??''));
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${grams(x.weightMg)}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
  let fine=$derived(fineTotals(r.lines));
@@ -117,7 +116,7 @@
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
-   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Total weight</dt><dd>{grams(r.weightMg)}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div></dl>
+   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Total weight</dt><dd>{grams(r.weightMg)}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div></dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
   {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
@@ -148,12 +147,10 @@
    <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
     {#each r.rackItems as i}{@const p=records.find(x=>x.id===i.productId)}<tr><td><a class="hover:underline" href={`/products/${i.productId}`}>{i.productName}</a><div class="label">{[p?.code,p?.metal].filter(Boolean).join(' · ')}</div></td><td class="tabular-nums">{percent(i.touchBps)}</td><td class="num">{grams(i.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></table></div></Tabs.Content>
-   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Stock group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
-    {#each rackGroups as g (g.name)}<tr class="bg-muted"><td colspan="3" class="font-semibold">{g.name||'No group'}</td><td class="num font-semibold">{grams(g.rows.flatMap(x=>x.lines).reduce((s,i)=>s+i.weightMg,0))}</td></tr>
-     {#each g.rows as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{x.lines[0].productName}</a></td><td>{x.group?.name||'—'}</td><td class="tabular-nums">{x.group?`${percent(x.group.minTouchBps)} – ${percent(x.group.maxTouchBps)}`:x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{/each}
-    {:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
+   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+    {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{x.lines[0].productName}</a></td><td>{x.group?.name||'No group'}</td><td class="tabular-nums">{x.group?`${percent(x.group.minTouchBps)} – ${percent(x.group.maxTouchBps)}`:x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></table></div>
-   {#if grouped.length&&!rackGroups.some(g=>g.name)}<p class="label">Groups come from each product: use Product group on the Products or Racks list.</p>{/if}</Tabs.Content>
+   {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups come from each product: edit a product to add its stock groups.</p>{/if}</Tabs.Content>
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='estimates'||r.kind==='orders'}

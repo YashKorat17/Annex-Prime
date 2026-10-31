@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { byProductGroup, fineTotals, fullRackLabel, gstRows, lowStock, printOf, partsOf, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
+import { byGroup, fineTotals, fullRackLabel, gstRows, lowStock, printOf, partsOf, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -401,7 +401,7 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
 
 /** One metal's products and stock groups at or under their minimum, product group by product group, with what is short. */
 export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, demo = false, fonts?: PDFFonts) {
-  const rows = byProductGroup(records.filter(r => r.kind === 'products' && r.metal === metal), p => p.group).flatMap(g => lowStock(g.rows));
+  const rows = byGroup(records.filter(r => r.kind === 'products' && r.metal === metal), p => p.group).flatMap(g => lowStock(g.rows));
   const today = businessToday();
   const document = await render(company, 'LOW STOCK STATEMENT', `${metal} products`, `As on ${date(today)}`, demo, fonts, [''], ({ table, top, f, gap, w }) => {
     const y = table({ startY: top, head: [['Products low', 'Stock groups low']], body: [[String(new Set(rows.map(r => r.product.id)).size), String(rows.filter(r => r.key !== r.product.id).length)]],

@@ -14,13 +14,13 @@ export interface Stock { touchBps: number; weightMg: number; addedAt?: string }
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
 export interface RackItem extends Stock { productId: string; productName: string; usedAt?: string }
 // One edit for many products: fields left out stay as they are. A stock group replaces the product's group of the same name, or is added.
-// group is the product group; blank takes the products out of their group.
+// group is the product or rack group; blank takes them out of their group. Racks take only this.
 export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; state: string; gstin: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
- // group: the product group of a product, such as Chain; products sharing the name form it.
+ // group: a product's group such as Chain, or a rack's group; those sharing the name form it.
  category: string; group: string; metal: string; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; stockGroups: StockGroup[]; rackItems: RackItem[];
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
@@ -108,8 +108,8 @@ export function byStockGroup<T extends { productId: string }>(lines: T[], touchB
  }
  return out;
 }
-// Rows under their product group's name, A to Z, with the ungrouped (name '') last.
-export function byProductGroup<T>(rows: T[], groupOf: (row: T) => string) {
+// Rows under their group's name, A to Z, with the ungrouped (name '') last.
+export function byGroup<T>(rows: T[], groupOf: (row: T) => string) {
  const names = [...new Set(rows.map(groupOf))].sort((a, b) => Number(!a) - Number(!b) || a.localeCompare(b));
  return names.map(name => ({ name, rows: rows.filter(x => groupOf(x) === name) }));
 }
