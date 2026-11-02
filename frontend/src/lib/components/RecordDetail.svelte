@@ -59,7 +59,10 @@
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
  async function adjust(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);await run('stock',{delta:Math.round(Number(f.get('delta'))*1000),touchBps:Math.round(Number(f.get('touch')||0)*100),reason:String(f.get('reason'))})}
- function pickProduct(){scanDone='';scanTouch=picked?.stocks[0]?picked.stocks[0].touchBps/100:undefined;scanWeight=undefined;setTimeout(()=>document.getElementById('rack-weight')?.focus())}
+ // A picked product goes on to its touch, selected so typing replaces it; Enter there goes on to the weight.
+ const focusInput=(id:string)=>{const el=document.getElementById(id);if(el instanceof HTMLInputElement){el.focus();el.select()}};
+ function pickProduct(){scanDone='';scanTouch=picked?.stocks[0]?picked.stocks[0].touchBps/100:undefined;scanWeight=undefined;if(picked)setTimeout(()=>focusInput('rack-touch'))}
+ function touchKey(e:KeyboardEvent){if(e.key!=='Enter')return;e.preventDefault();focusInput('rack-weight')}
  // A product scanned with this device's camera or a paired phone.
  function scanned(s:Scan){if(!s.productId)return;error='';if(pickId&&pickId!==s.productId){scanQueue.push(s.productId);return}pickId=s.productId;pickProduct()}
  async function addToRack(e:SubmitEvent){e.preventDefault();if(!picked){error='Choose a product: search by name or scan its barcode.';return}const touchBps=Math.round((scanTouch||0)*100),weightMg=Math.round((scanWeight||0)*1000);
@@ -131,7 +134,7 @@
    {#if scanDone}<p class="rounded-md bg-muted px-3 py-2">{scanDone}</p>{/if}
    <form class="grid gap-3 sm:grid-cols-[1fr_7rem_8rem_auto] sm:items-end" onsubmit={addToRack}>
     <div class="field"><span class="label">Product: search by name, or type or scan its barcode</span><Combobox label="Product" placeholder="Product name, code or barcode" options={productOptions} search={q=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id))} bind:value={pickId} onchange={pickProduct}/></div>
-    <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="scan-touches" bind:value={scanTouch}/></label><datalist id="scan-touches">{#each picked?.stocks??[] as s}<option value={s.touchBps/100}></option>{/each}</datalist>
+    <label class="field"><span class="label">Touch (%)</span><Input id="rack-touch" type="number" min="0.01" max="100" step="0.01" required list="scan-touches" bind:value={scanTouch} onkeydown={touchKey}/></label><datalist id="scan-touches">{#each picked?.stocks??[] as s}<option value={s.touchBps/100}></option>{/each}</datalist>
     <label class="field"><span class="label">Weight (g)</span><Input id="rack-weight" type="number" min="0.001" step="0.001" required bind:value={scanWeight}/></label>
     <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add</Button>
    </form>

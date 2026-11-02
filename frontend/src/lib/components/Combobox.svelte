@@ -18,6 +18,10 @@
  // A value cleared from outside (a line just added) empties the box too; the library keeps the last text.
  let box=$state<HTMLInputElement|null>(null);
  $effect(()=>{if(!value&&box)box.value=''});
+ // The library makes the first option active only as the text changes, but the list can change after that (the API's
+ // answer, or a selected option taking the highlight as it opens), so its input handler is run again and Enter picks the first.
+ let top=$derived(shown[0]?.value);
+ $effect(()=>{if(!top||!query.trim()||!open)return;const t=setTimeout(()=>box?.dispatchEvent(new Event('input',{bubbles:true})));return()=>clearTimeout(t)});
 </script>
 <Combobox.Root type="single" bind:value bind:open items={options} inputValue={selected?.label??''} onValueChange={v=>{query='';onchange?.(v)}} onOpenChangeComplete={o=>{if(!o)query=''}}>
  <div class="relative">
