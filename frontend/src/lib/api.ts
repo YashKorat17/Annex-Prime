@@ -1,5 +1,5 @@
 import type { Company, ERPRecord, User, Workspace } from './types';
-import { kinds, normalize } from './types';
+import { canRead, kinds, normalize } from './types';
 let csrf = '';
 let signedOut = () => {};
 export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string }
@@ -16,6 +16,13 @@ export async function api<T = Reply>(path: string, method = 'GET', body?: unknow
   throw new Error(data.error || (response.status >= 500 || response.status === 0 ? 'The server is unavailable. Start the API and database services, then try again.' : 'Request failed'));
  }
  return data as T;
+}
+// Pages people outside the company open (links, customer care): no team session and no CSRF token. A failed call is theirs to explain, never a sign-out.
+export async function pub<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<Reply<T>> {
+ const response = await fetch(`/api/public${path}`, { method, credentials:'same-origin', headers: body !== undefined ? {'Content-Type':'application/json'} : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+ const data = await response.json().catch(() => ({}));
+ if (!response.ok) throw Object.assign(new Error(data.error || 'This page is unavailable right now. Please try again in a moment.'), { status: response.status });
+ return data;
 }
 // XMLHttpRequest because fetch cannot report how much has gone, and a video can take minutes to send.
 export function sendFile<T = Reply>(path: string, form: FormData, progress: (percent: number) => void): Promise<T> {
@@ -36,7 +43,7 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
 }
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; }
 export async function loadWorkspace(role: string): Promise<Workspace & { company: Company }> {
- const lists = await Promise.all(kinds.map(async kind => { let page = 1; const rows = []; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=200&page=${page}`); rows.push(...result.data); if(rows.length>=(result.total??0) || !result.data.length) break; page++; } return rows; }));
+ const lists = await Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { let page = 1; const rows = []; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=200&page=${page}`); rows.push(...result.data); if(rows.length>=(result.total??0) || !result.data.length) break; page++; } return rows; }));
  const admin = ['owner','admin'].includes(role);
  const [team, audit, me] = await Promise.all([admin ? api<Reply<User[]>>('/team') : Promise.resolve({data:[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[]}), api<AuthResponse>('/auth/me')]);
  return { records:lists.flat().map(normalize), team:team.data, audit:audit.data, company:me.company };

@@ -17,13 +17,24 @@ import (
 	"time"
 )
 
-var kinds = map[string]string{"customers": "CUS", "products": "PRD", "racks": "RAC", "invoices": "INV", "estimates": "EST", "payments": "PAY", "orders": "ORD", "expenses": "EXP", "commodities": "COM"}
+var kinds = map[string]string{"customers": "CUS", "products": "PRD", "racks": "RAC", "invoices": "INV", "estimates": "EST", "payments": "PAY", "orders": "ORD", "expenses": "EXP", "commodities": "COM", "employees": "EMP", "works": "WRK", "wages": "WGE"}
 
-// metalKinds belong to one metal, Gold or Silver; the rest (customers, racks, expenses) to none.
+// metalKinds belong to one metal, Gold or Silver; the rest (customers, racks, expenses, employees and their work) to none.
 var metalKinds = []string{"products", "invoices", "estimates", "orders", "payments", "commodities"}
 
 // singular names a kind in messages: "Customer saved".
-var singular = map[string]string{"customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry"}
+var singular = map[string]string{"customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry", "employees": "Employee", "works": "Work", "wages": "Work payment"}
+
+// partyOf is the kind of party a record belongs to: work and work payments to employees, the rest to customers.
+func partyOf(kind string) string {
+	if kind == "works" || kind == "wages" {
+		return "employees"
+	}
+	return "customers"
+}
+
+// partyWords names a party in messages: "Select an employee".
+var partyWords = map[string]string{"customers": "a customer", "employees": "an employee"}
 
 type businessError string
 
@@ -37,16 +48,21 @@ func operationError(c *gin.Context, err error) {
 	}
 }
 func scope(c *gin.Context) bson.M {
-	return bson.M{"tid": tenant(c), "kind": c.Param("kind"), "is_delete": bson.M{"$ne": true}}
+	return bson.M{"tid": tenant(c), "kind": c.Param("kind"), "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
 }
+
+// getRecord finds a live record: deleted and settled ones cannot be edited, posted against or linked to.
 func (a *App) getRecord(ctx context.Context, tid, kind, id string) (Record, error) {
 	var r Record
-	err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": id, "tid": tid, "kind": kind, "is_delete": bson.M{"$ne": true}}).Decode(&r)
+	err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": id, "tid": tid, "kind": kind, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}).Decode(&r)
 	return r, err
 }
 func (a *App) listRecords(c *gin.Context) {
 	if _, ok := kinds[c.Param("kind")]; !ok {
 		fail(c, 404, "Unknown module")
+		return
+	}
+	if !requireRead(c, c.Param("kind")) {
 		return
 	}
 	filter := scope(c)
@@ -74,17 +90,40 @@ func (a *App) listRecords(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	total, err := a.db.Collection("records").CountDocuments(c.Request.Context(), filter)
-	if err != nil {
-		dbError(c, err)
-		return
+	// Only a full page can have more after it; a short one is the end of the list, so its total needs no count.
+	total := (page-1)*limit + int64(len(rows))
+	if int64(len(rows)) == limit {
+		if total, err = a.db.Collection("records").CountDocuments(c.Request.Context(), filter); err != nil {
+			dbError(c, err)
+			return
+		}
 	}
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", total, c.Param("kind")), "data": rows, "total": total, "page": page, "limit": limit})
+}
+
+// recordsByID reads live records of one kind in one query; a missing ID is simply not in the map.
+func (a *App) recordsByID(ctx context.Context, tid, kind string, ids []string) (map[string]Record, error) {
+	found := map[string]Record{}
+	if len(ids) == 0 {
+		return found, nil
+	}
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid, "kind": kind, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	if err != nil {
+		return nil, err
+	}
+	rows := []Record{}
+	if err = cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		found[r.ID] = r
+	}
+	return found, nil
 }
 func textMatch(q string) bson.A {
 	pattern := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
 	out := bson.A{}
-	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "addr", "city", "purity", "lines.desc", "r_items.pro_n"} {
+	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "uname", "addr", "city", "purity", "lines.desc", "r_items.pro_n"} {
 		out = append(out, bson.M{field: pattern})
 	}
 	return out
@@ -107,6 +146,9 @@ func validateRecord(r Record) error {
 	}
 	if !validGSTIN(r.GSTIN) {
 		return businessError("GSTIN must be 15 characters, like 24ABCDE1234F1Z5")
+	}
+	if r.Username != "" && !usernamePattern.MatchString(r.Username) {
+		return businessError(usernameRule)
 	}
 	if !validHSN(r.HSN) {
 		return businessError("HSN code must be 4–8 digits")
@@ -144,7 +186,7 @@ func validateRecord(r Record) error {
 			return businessError("Each rack line needs a touch of 0.01–100% and a weight")
 		}
 	}
-	if slices.Contains([]string{"customers", "products", "racks", "expenses", "commodities"}, r.Kind) && len(r.Name) < 2 {
+	if slices.Contains([]string{"customers", "products", "racks", "expenses", "commodities", "employees", "works"}, r.Kind) && len(r.Name) < 2 {
 		return businessError("A name or description of at least 2 characters is required")
 	}
 	if slices.Contains(metalKinds, r.Kind) && r.Metal != "Gold" && r.Metal != "Silver" {
@@ -153,8 +195,11 @@ func validateRecord(r Record) error {
 	if r.Kind == "commodities" && r.Direction != "check" && (r.WeightMg <= 0 || (r.Direction != "in" && r.Direction != "out")) {
 		return businessError("Choose add or remove, and a weight greater than zero")
 	}
-	if r.Kind == "expenses" && r.AmountPaise <= 0 {
+	if (r.Kind == "expenses" || r.Kind == "wages") && r.AmountPaise <= 0 {
 		return businessError("Amount must be greater than zero")
+	}
+	if r.Kind == "wages" && !slices.Contains(payMethods, r.Method) {
+		return businessError("Choose how it was paid")
 	}
 	for _, s := range []string{r.Date, r.DueDate} {
 		if s != "" {
@@ -284,6 +329,22 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		return businessError("Select a customer from this company")
 	}
 	r.IGST = !r.NoTax && interState(company, party)
+	// One query for all of a bill's products and racks, not one for each of up to 100 lines inside a transaction.
+	productIDs, rackIDs := make([]string, 0, len(r.Lines)), make([]string, 0, len(r.Lines))
+	for _, line := range r.Lines {
+		productIDs = append(productIDs, line.ProductID)
+		if line.RackID != "" {
+			rackIDs = append(rackIDs, line.RackID)
+		}
+	}
+	products, err := a.recordsByID(ctx, tid, "products", productIDs)
+	if err != nil {
+		return err
+	}
+	racks, err := a.recordsByID(ctx, tid, "racks", rackIDs)
+	if err != nil {
+		return err
+	}
 	var subtotal int64
 	for i := range r.Lines {
 		line := &r.Lines[i]
@@ -293,8 +354,8 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		if line.WeightMg < 1 || line.WeightMg > maxWeight || line.TouchBps < 1 || line.TouchBps > 10000 {
 			return businessError("Each line needs a weight and a touch of 0.01–100%")
 		}
-		p, err := a.getRecord(ctx, tid, "products", line.ProductID)
-		if err != nil {
+		p, known := products[line.ProductID]
+		if !known {
 			return businessError("A selected product is unavailable")
 		}
 		if p.Metal != r.Metal {
@@ -317,8 +378,8 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		}
 		line.RackName = ""
 		if line.RackID != "" {
-			rack, err := a.getRecord(ctx, tid, "racks", line.RackID)
-			if err != nil {
+			rack, known := racks[line.RackID]
+			if !known {
 				return businessError("A selected rack is unavailable")
 			}
 			line.RackName = rack.Name
@@ -459,9 +520,15 @@ func (a *App) createRecord(c *gin.Context) {
 	r.Comments = nil
 	r.Balance = nil
 	r.IGST, r.BookMg = false, 0
+	r.AESTo, r.AESName, r.AESAt = "", "", time.Time{}
+	r.IsSettle, r.SettleID, r.SettledDocs = false, "", 0
 	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = 0, 0, 0
-	if kind == "customers" {
+	r.Username, r.AESNo = strings.ToLower(strings.TrimSpace(r.Username)), ""
+	if kind == "customers" || kind == "employees" {
 		r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningPaise, r.OpeningFineGoldMg, r.OpeningFineSilverMg
+	}
+	if kind != "customers" {
+		r.Username, r.AESOk = "", ""
 	}
 	if kind == "invoices" {
 		r.Type = typeOf(r.Type)
@@ -471,8 +538,11 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 	} else if kind == "estimates" {
 		r.Type = "sales"
-	} else {
+	} else if kind != "works" {
 		r.Type = ""
+	}
+	if kind != "works" {
+		r.ReturnMg, r.NetMg = 0, 0
 	}
 	if kind != "invoices" {
 		r.NoTax, r.DiscountPaise = false, 0
@@ -535,7 +605,7 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Status = "open"
 	case "payments":
 		r.Status = "completed"
-	case "expenses":
+	case "expenses", "works", "wages":
 		r.Status = "recorded"
 	default:
 		r.Status = "active"
@@ -550,13 +620,13 @@ func (a *App) createRecord(c *gin.Context) {
 			return e
 		}
 		if r.CustomerID != "" {
-			customer, e := a.getRecord(ctx, tenant(c), "customers", r.CustomerID)
+			customer, e := a.getRecord(ctx, tenant(c), partyOf(kind), r.CustomerID)
 			if e != nil {
-				return businessError("Select a customer from this company")
+				return businessError("Select " + partyWords[partyOf(kind)] + " from this company")
 			}
 			r.CustomerName = customer.Name
-		} else if kind == "invoices" || kind == "estimates" || kind == "orders" || kind == "payments" {
-			return businessError("Select a customer")
+		} else if kind == "invoices" || kind == "estimates" || kind == "orders" || kind == "payments" || kind == "works" || kind == "wages" {
+			return businessError("Select " + partyWords[partyOf(kind)])
 		}
 		if kind == "invoices" || kind == "estimates" || kind == "orders" {
 			if e := a.priceLines(ctx, tenant(c), &r); e != nil {
@@ -569,6 +639,9 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 			r.Balance = balance
+			if e = a.shareInvoice(ctx, tenant(c), &r); e != nil {
+				return e
+			}
 		}
 		if kind == "racks" {
 			r.RackItems = mergeRack(nil, r.RackItems)
@@ -578,6 +651,18 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.postRack(ctx, c, nil, r, r.KeepStock); e != nil {
 				return e
 			}
+		}
+		if kind == "works" {
+			if e := priceWork(&r); e != nil {
+				return e
+			}
+		}
+		if kind == "works" || kind == "wages" {
+			balance, e := a.postWork(ctx, c, r, 1)
+			if e != nil {
+				return e
+			}
+			r.Balance = balance
 		}
 		if kind == "payments" {
 			metal, e := a.postPayment(ctx, c, &r)
@@ -610,6 +695,8 @@ func (a *App) createRecord(c *gin.Context) {
 		return
 	}
 	a.indexRecords(append(extra, r)...)
+	a.spawn("invoice notice", func() { a.shareNotice("", r) })
+	a.spawn("customer check", func() { a.askCustomer(r) })
 	message := singular[kind] + " " + r.Code + " saved"
 	if kind == "invoices" {
 		message += ". Stock and the party balance are posted."
@@ -632,13 +719,17 @@ func (a *App) updateRecord(c *gin.Context) {
 	}
 	var saved Record
 	var extra []Record
+	var reached Company // a customer whose new username or GSTIN sent its invoices somewhere
+	var sent int64
+	wasTo, relinked := "", false
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
-		extra = nil // a retried transaction starts again
+		extra, sent = nil, 0 // a retried transaction starts again
 		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
 		if e != nil {
 			return e
 		}
 		before := r
+		wasTo = r.AESTo
 		in.Name, in.BusinessName, in.Category = titleWords(in.Name), titleWords(in.BusinessName), titleWords(in.Category)
 		// A record keeps its date unless a new one is sent.
 		in.Date = cmp.Or(in.Date, r.Date)
@@ -650,6 +741,39 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
 			r.ClosingFineSilverMg += in.OpeningFineSilverMg - r.OpeningFineSilverMg
 			r.OpeningFineGoldMg, r.OpeningFineSilverMg, r.OpeningPaise, r.CreditLimitPaise, r.DebitLimitPaise = in.OpeningFineGoldMg, in.OpeningFineSilverMg, in.OpeningPaise, in.CreditLimitPaise, in.DebitLimitPaise
+			// Find confirms a company; an edit without it leaves the answer given on the AES page.
+			r.Username, r.AESOk = strings.ToLower(strings.TrimSpace(in.Username)), cmp.Or(in.AESOk, r.AESOk)
+			if relinked = r.Username != before.Username || r.GSTIN != before.GSTIN || r.AESOk != before.AESOk; relinked {
+				if reached, sent, _, e = a.shareCustomer(ctx, tenant(c), r); e != nil {
+					return e
+				}
+			}
+		case "employees":
+			r.Name, r.Phones, r.Address, r.Notes = in.Name, cleanList(in.Phones), in.Address, in.Notes
+			// As with customers, a corrected opening balance shifts the closing balance by the same difference.
+			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
+			r.OpeningPaise = in.OpeningPaise
+		case "works", "wages":
+			// The old entry is reversed and the corrected one posted, in this one transaction.
+			if _, e = a.postWork(ctx, c, r, -1); e != nil {
+				return e
+			}
+			employee, e := a.getRecord(ctx, tenant(c), "employees", in.CustomerID)
+			if e != nil {
+				return businessError("Select an employee from this company")
+			}
+			r.CustomerID, r.CustomerName, r.Date, r.Notes = employee.ID, employee.Name, in.Date, in.Notes
+			if kind == "works" {
+				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.RatePaise
+				if e = priceWork(&r); e != nil {
+					return e
+				}
+			} else {
+				r.AmountPaise, r.Method = in.AmountPaise, in.Method
+			}
+			if r.Balance, e = a.postWork(ctx, c, r, 1); e != nil {
+				return e
+			}
 		case "products":
 			// Metal never changes here. Stock changes only as moves with a reason, so a sale made while
 			// the form was open stays counted.
@@ -680,6 +804,7 @@ func (a *App) updateRecord(c *gin.Context) {
 				return businessError("This rack changed while you were editing it; open it again")
 			}
 			r.Name, r.QRCode, r.Notes, r.RackItems, r.Group = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems), groupPath(in.Group)
+			r.MinStockMg = in.MinStockMg // the rack's own low weight; 0 follows Settings.RackLowMg
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -773,6 +898,9 @@ func (a *App) updateRecord(c *gin.Context) {
 				if r.Status == "draft" {
 					r.Status = "issued"
 				}
+				if e = a.shareInvoice(ctx, tenant(c), &r); e != nil {
+					return e
+				}
 			}
 		}
 		if e = validateRecord(r); e != nil {
@@ -790,6 +918,11 @@ func (a *App) updateRecord(c *gin.Context) {
 		return
 	}
 	a.indexRecords(append(extra, saved)...)
+	a.spawn("invoice notice", func() { a.shareNotice(wasTo, saved) })
+	a.spawn("invoice notice", func() { a.sentNotice(context.Background(), reached.ID, sent) })
+	if relinked {
+		a.spawn("customer check", func() { a.askCustomer(saved) })
+	}
 	ok(c, 200, singular[kind]+" "+saved.Code+" updated", saved)
 }
 
@@ -948,8 +1081,13 @@ func (a *App) archiveRecord(c *gin.Context) {
 				extra = append(extra, *removed)
 			}
 			message = ". Everything it posted (balance, invoice, metal stock) is reversed."
+		case kind == "works" || kind == "wages":
+			if _, e = a.postWork(ctx, c, r, -1); e != nil {
+				return e
+			}
+			message = ". The employee's balance is reversed."
 		}
-		if kind == "customers" || kind == "products" {
+		if kind == "customers" || kind == "products" || kind == "employees" {
 			used := bson.A{bson.M{"cus_id": r.ID}}
 			if kind == "products" {
 				used = bson.A{bson.M{"lines.pro_id": r.ID}, bson.M{"r_items.pro_id": r.ID}}
@@ -980,6 +1118,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 		return
 	}
 	a.indexRecords(append(extra, deleted)...)
+	a.spawn("invoice notice", func() { a.shareNotice(deleted.AESTo, deleted) })
 	ok(c, 200, singular[kind]+" "+deleted.Code+" deleted"+message, nil)
 }
 func (a *App) issueInvoice(c *gin.Context) {
@@ -990,6 +1129,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 	if !requireWrite(c, "invoices") {
 		return
 	}
+	var issued Record
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		r, e := a.getRecord(ctx, tenant(c), "invoices", c.Param("id"))
 		if e != nil {
@@ -1010,18 +1150,23 @@ func (a *App) issueInvoice(c *gin.Context) {
 		if e != nil {
 			return e
 		}
-		if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"bal": balance}}); e != nil {
-			return e
-		}
 		after := r
 		after.Status, after.Balance = "issued", balance
 		after.UpdatedAt = changedAt
+		if e = a.shareInvoice(ctx, tenant(c), &after); e != nil {
+			return e
+		}
+		if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, after); e != nil {
+			return e
+		}
+		issued = after
 		return a.auditChange(ctx, c, "issued invoice", "invoices", r.ID, r.Code+" · stock and balance posted", r, after)
 	})
 	if err != nil {
 		operationError(c, err)
 		return
 	}
+	a.spawn("invoice notice", func() { a.shareNotice("", issued) })
 	ok(c, 200, "Invoice issued. Stock and the customer balance are posted.", nil)
 }
 func (a *App) dropEmptyStock(ctx context.Context, tid, id string) error {
@@ -1071,6 +1216,9 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		if result.Balance, e = a.postInvoice(ctx, c, result); e != nil {
 			return e
 		}
+		if e = a.shareInvoice(ctx, tenant(c), &result); e != nil {
+			return e
+		}
 		if _, e = a.db.Collection("records").InsertOne(ctx, result); e != nil {
 			return e
 		}
@@ -1091,6 +1239,7 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		return
 	}
 	a.indexRecords(result)
+	a.spawn("invoice notice", func() { a.shareNotice("", result) })
 	ok(c, 201, "Invoice "+result.Code+" issued. Stock and the customer balance are posted.", result)
 }
 

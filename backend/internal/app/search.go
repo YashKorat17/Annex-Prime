@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -27,7 +29,15 @@ import (
 type searchIndex struct {
 	base, url, key string
 	client         *http.Client
+	down           atomic.Int64 // Unix time until which Qdrant is left alone, after a failure
 }
+
+// errSearchDown: Qdrant failed moments ago. With it down, every search and save would otherwise wait for
+// the same timeout; a pause means MongoDB search answers at once until it may be back.
+var errSearchDown = errors.New("qdrant is resting after a failure")
+
+func (q *searchIndex) resting() bool { return time.Now().Unix() < q.down.Load() }
+func (q *searchIndex) failed()       { q.down.Store(time.Now().Add(30 * time.Second).Unix()) }
 
 func newSearchIndex(cfg Config) *searchIndex {
 	return &searchIndex{base: cfg.QdrantURL + "/collections/", url: cfg.QdrantURL + "/collections/" + cfg.QdrantCollection, key: cfg.QdrantKey, client: &http.Client{Timeout: 5 * time.Second}}
@@ -86,9 +96,12 @@ func (q *searchIndex) ensure(ctx context.Context) error {
 	return nil
 }
 func (q *searchIndex) upsert(ctx context.Context, rows []Record) error {
+	if q.resting() {
+		return errSearchDown
+	}
 	points, deleted := []gin.H{}, []string{}
 	for _, p := range rows {
-		if p.IsDelete {
+		if p.IsDelete || p.IsSettle {
 			deleted = append(deleted, p.ID)
 			continue
 		}
@@ -101,15 +114,22 @@ func (q *searchIndex) upsert(ctx context.Context, rows []Record) error {
 	}
 	if len(points) > 0 {
 		if err := q.call(ctx, "PUT", "/points?wait=true", gin.H{"points": points}, nil); err != nil {
+			q.failed()
 			return err
 		}
 	}
 	if len(deleted) > 0 {
-		return q.call(ctx, "POST", "/points/delete?wait=true", gin.H{"points": deleted}, nil)
+		if err := q.call(ctx, "POST", "/points/delete?wait=true", gin.H{"points": deleted}, nil); err != nil {
+			q.failed()
+			return err
+		}
 	}
 	return nil
 }
 func (q *searchIndex) search(ctx context.Context, tid, kind, text string, limit int) ([]string, error) {
+	if q.resting() {
+		return nil, errSearchDown
+	}
 	vector := embed(text)
 	if vector == nil {
 		return []string{}, nil
@@ -127,6 +147,10 @@ func (q *searchIndex) search(ctx context.Context, tid, kind, text string, limit 
 		must = append(must, gin.H{"key": "kind", "match": gin.H{"value": kind}})
 	}
 	err := q.call(ctx, "POST", "/points/query", gin.H{"query": vector, "using": "text", "limit": limit, "filter": gin.H{"must": must}}, &out)
+	if err != nil {
+		q.failed()
+		return nil, err
+	}
 	// IDF scores have no fixed scale, so weak matches are cut relative to the best one.
 	ids := []string{}
 	for _, p := range out.Result.Points {
@@ -134,13 +158,13 @@ func (q *searchIndex) search(ctx context.Context, tid, kind, text string, limit 
 			ids = append(ids, p.ID)
 		}
 	}
-	return ids, err
+	return ids, nil
 }
 
 // recordText is what a record is found by: every name, code and detail a person may type. The name
 // (or the customer, on documents) is repeated so it outweighs codes, categories and line descriptions.
 func recordText(r Record) string {
-	parts := []string{r.Name, r.Name, r.CustomerName, r.CustomerName, r.BusinessName, r.Code, r.Category, string(r.Metal), r.Purity, r.HSN, r.Email, r.GSTIN, r.Method,
+	parts := []string{r.Name, r.Name, r.CustomerName, r.CustomerName, r.BusinessName, r.Code, r.Category, string(r.Metal), r.Purity, r.HSN, r.Email, r.GSTIN, r.Username, r.Method,
 		r.Address, r.City, r.Type, r.Status, r.Date, r.Notes}
 	if r.QRCode != r.Code {
 		parts = append(parts, r.QRCode)
@@ -242,11 +266,27 @@ func (a *App) syncSearchIndex() {
 	}
 	log.Printf("search: %d records synced to Qdrant", total)
 }
+
+// indexRecords queues saved records for the search copy, so a save never waits for Qdrant. MongoDB is the
+// source of truth: a full queue costs only search freshness, and the next API start resyncs.
 func (a *App) indexRecords(rows ...Record) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := a.index.upsert(ctx, rows); err != nil {
-		log.Printf("search: index update failed; the next API start resyncs Qdrant: %v", err)
+	select {
+	case a.indexQ <- rows:
+	default:
+		log.Printf("search: the queue is full; %d records wait for the next API start", len(rows))
+	}
+}
+
+// indexWorker sends queued records to Qdrant, one batch at a time.
+func (a *App) indexWorker() {
+	for rows := range a.indexQ {
+		safely("search update", func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := a.index.upsert(ctx, rows); err != nil {
+				log.Printf("search: index update failed; the next API start resyncs Qdrant: %v", err)
+			}
+		})
 	}
 }
 
@@ -263,11 +303,33 @@ func (a *App) searchRecords(c *gin.Context) {
 		fail(c, 404, "Unknown module")
 		return
 	}
-	ctx := c.Request.Context()
-	base := bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}
+	if kind != "" && !requireRead(c, kind) {
+		return
+	}
+	ctx, tid := c.Request.Context(), tenant(c)
+	base := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
 	if kind != "" {
 		base["kind"] = kind
+	} else if actor(c).Role == "staff" {
+		base["kind"] = bson.M{"$nin": staffHidden}
 	}
+	// The vector search runs beside the MongoDB ones, and has only a moment: it adds matches, it is not needed for them.
+	type vectorHit struct {
+		ids []string
+		err error
+	}
+	vector := make(chan vectorHit, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				vector <- vectorHit{nil, fmt.Errorf("search stopped: %v", r)}
+			}
+		}()
+		soon, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		ids, err := a.index.search(soon, tid, kind, q, 30)
+		vector <- vectorHit{ids, err}
+	}()
 	find := func(extra bson.M, opts ...options.Lister[options.FindOptions]) ([]Record, error) {
 		rows := []Record{}
 		cur, err := a.db.Collection("records").Find(ctx, merge(base, extra), opts...)
@@ -287,9 +349,12 @@ func (a *App) searchRecords(c *gin.Context) {
 		return
 	}
 	engine, rank, similar := "qdrant", map[string]int{}, []Record{}
-	ids, err := a.index.search(ctx, tenant(c), kind, q, 30)
-	if err != nil {
-		log.Printf("search: Qdrant query failed, using MongoDB only: %v", err)
+	hit := <-vector
+	ids := hit.ids
+	if hit.err != nil {
+		if !errors.Is(hit.err, errSearchDown) {
+			log.Printf("search: Qdrant query failed, using MongoDB only: %v", hit.err)
+		}
 		engine = "mongodb"
 	} else if len(ids) > 0 {
 		for i, id := range ids {

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -24,16 +25,39 @@ import (
 )
 
 type App struct {
-	cfg   Config
-	mongo *mongo.Client
-	db    *mongo.Database
-	redis *redis.Client
-	index *searchIndex
-	mail  func(to, subject, body string) error // sends one plain-text email
+	cfg     Config
+	mongo   *mongo.Client
+	db      *mongo.Database
+	redis   *redis.Client
+	index   *searchIndex
+	indexQ  chan []Record                        // records waiting to reach the search copy
+	mail    func(to, subject, body string) error // sends one plain-text email
+	jobs    sync.WaitGroup                       // work running after its request ended
+	lowWait sync.Map                             // companies with a low stock check waiting to run
+}
+
+// safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
+// so one bad record in background work would otherwise stop the app for every company.
+func safely(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("%s stopped: %v\n%s", name, r, debug.Stack())
+		}
+	}()
+	fn()
+}
+
+// spawn runs work that outlives its request; Close gives it a moment to finish.
+func (a *App) spawn(name string, fn func()) {
+	a.jobs.Add(1)
+	go func() {
+		defer a.jobs.Done()
+		safely(name, fn)
+	}()
 }
 
 func New(ctx context.Context, cfg Config) (*App, error) {
-	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second))
+	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second).SetConnectTimeout(5 * time.Second).SetMinPoolSize(4))
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +71,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		_ = r.Close()
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, index: newSearchIndex(cfg)}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, index: newSearchIndex(cfg), indexQ: make(chan []Record, 256)}
 	a.mail = a.sendMail
 	if err = a.migrate(ctx); err != nil {
 		a.Close()
@@ -71,19 +95,32 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		"files":     {{Keys: key("c_at", -1)}},
 		"images":    {{Keys: key("use", 1, "c_at", -1)}},
 		"backups":   {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
-		// Lists and search read one company's kind newest first; product and rack QR codes are unique
-		// within their kind, so a scan opens one record. The rest find what uses a customer, product or
-		// payment before it changes or is deleted.
+		// Lists and search read one company's kind newest first; the index holds the list's whole sort,
+		// _id too, or MongoDB would sort every record of the kind for each page. Product and rack QR codes
+		// are unique within their kind, so a scan opens one record. The rest find what uses a customer,
+		// product or payment before it changes or is deleted.
 		"records": {
 			{Keys: key("kind", 1, "code", 1), Options: options.Index().SetUnique(true)},
-			{Keys: key("kind", 1, "c_at", -1)},
+			{Keys: key("kind", 1, "c_at", -1, "_id", 1)},
+			{Keys: key("kind", 1, "date", 1)},
+			{Keys: key("kind", 1, "conv_id", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"conv_id": bson.M{"$gt": ""}})},
 			{Keys: key("kind", 1, "qr", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"is_delete": false, "qr": bson.M{"$gt": ""}})},
 			{Keys: key("cus_id", 1, "kind", 1)},
 			{Keys: key("lines.pro_id", 1)},
 			{Keys: key("r_items.pro_id", 1)},
 			{Keys: key("pay_id", 1)},
+			{Keys: key("stl_id", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"stl_id": bson.M{"$gt": ""}})},
+			// AES looks across companies: invoices that reached one, and customers holding its GSTIN or a username.
+			{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"aes_to": bson.M{"$gt": ""}})},
+			{Keys: bson.D{{Key: "kind", Value: 1}, {Key: "gstin", Value: 1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"gstin": bson.M{"$gt": ""}})},
+			{Keys: bson.D{{Key: "kind", Value: 1}, {Key: "uname", Value: 1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"uname": bson.M{"$gt": ""}})},
 		},
-		"audit": {{Keys: key("at", -1)}, {Keys: key("rec_id", 1, "at", -1)}, {Keys: key("entity", 1, "at", -1)}},
+		"audit":   {{Keys: key("at", -1, "_id", -1)}, {Keys: key("rec_id", 1, "at", -1)}, {Keys: key("entity", 1, "at", -1)}},
+		"notices": {{Keys: key("at", -1, "_id", 1)}},
+		// A link opens by its token alone. A customer's user ID is unique within the company that gave it.
+		"links":      {{Keys: bson.D{{Key: "tok", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}, {Keys: key("login", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})}},
+		"web_orders": {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
+		"tickets":    {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
 	}
 	for name, models := range indexes {
 		if _, err = a.db.Collection(name).Indexes().CreateMany(ctx, models); err != nil {
@@ -91,21 +128,45 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 			return nil, err
 		}
 	}
-	go a.syncSearchIndex()
+	go safely("search index", a.indexWorker)
+	go safely("search sync", a.syncSearchIndex)
 	go a.autoBackups()
 	go a.autoClearRacks()
 	return a, nil
 }
 func (a *App) Close() {
+	done := make(chan struct{})
+	go func() {
+		a.jobs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = a.mongo.Disconnect(ctx)
 	_ = a.redis.Close()
 }
+
+// logSlow leaves a line for requests that failed or took long, by their route so a link's token stays out of
+// the log. The request ID ties it to what the person saw and to the activity log.
+func logSlow(c *gin.Context) {
+	start := time.Now()
+	c.Next()
+	route, took := c.FullPath(), time.Since(start)
+	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/")
+	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
+		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
+	}
+}
 func (a *App) Router() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery())
+	// Uploads past this go to a temporary file: several at once must not fill the memory.
+	r.MaxMultipartMemory = 8 << 20
+	r.Use(gin.CustomRecovery(func(c *gin.Context, _ any) { fail(c, 500, "Something went wrong on the server. Please try again.") }))
 	// Behind a reverse proxy (TRUSTED_PROXIES), sign-in rate limits use the browser's address it forwards.
 	_ = r.SetTrustedProxies(a.cfg.TrustedProxies)
 	r.Use(func(c *gin.Context) {
@@ -146,9 +207,11 @@ func (a *App) Router() *gin.Engine {
 		defer cancel()
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
-	}, gzipJSON)
+	}, logSlow, gzipJSON)
 	r.GET("/api/health", func(c *gin.Context) {
-		if a.mongo.Ping(c.Request.Context(), nil) != nil || a.redis.Ping(c.Request.Context()).Err() != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if a.mongo.Ping(ctx, nil) != nil || a.redis.Ping(ctx).Err() != nil {
 			fail(c, 503, "Database services are unavailable")
 			return
 		}
@@ -160,11 +223,28 @@ func (a *App) Router() *gin.Engine {
 	pub.POST("/register", a.register)
 	pub.POST("/login", a.login)
 	pub.POST("/reset", a.resetPassword)
+	// Pages people outside the company open: links and customer care. Nothing here reads a team session.
+	// Each page limits by address before it loads anything, so one visitor cannot use up a company's budget.
+	// The general limit is wide: every product photo is a request, and a mobile network shares one address among many people.
+	open := r.Group("/api/public")
+	open.Use(a.rateLimit("public", 600, time.Minute))
+	open.GET("/links/:token", a.publicLink, a.linkPage)
+	open.GET("/links/:token/images/:id", a.publicLink, a.linkImage)
+	open.POST("/links/:token/sign-in", a.rateLimit("link-sign-in", 10, time.Minute), a.publicLink, a.linkSignIn)
+	open.POST("/links/:token/sign-out", a.linkSignOut)
+	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
+	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
+	open.GET("/orders/:track", a.trackWebOrder)
+	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
+	open.POST("/care/check", a.rateLimit("care-check", 30, time.Minute), a.checkLink)
+	open.GET("/care/:track", a.showTicket)
+	open.POST("/care/:track", a.rateLimit("care-reply", 10, time.Minute), a.answerTicket)
 	api := r.Group("/api")
 	api.Use(a.authenticate, a.rateLimit("api", 240, time.Minute), a.watchStock)
 	api.GET("/auth/me", a.me)
 	api.POST("/auth/logout", a.logout)
 	api.PATCH("/account", a.updateAccount)
+	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
 	api.PATCH("/company", a.updateCompany)
 	api.PATCH("/company/print", a.updatePrint)
 	api.PATCH("/company/settings", a.updateSettings)
@@ -177,6 +257,10 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/records/:kind/:id/convert", a.convertToInvoice)
 	api.POST("/records/:kind/:id/stock", a.adjustStock)
 	api.POST("/records/:kind/:id/shift", a.shiftRack)
+	api.POST("/records/:kind/:id/settle", a.settleParty)
+	api.GET("/settlements", a.listSettlements)
+	api.GET("/settlements/:id", a.getSettlement)
+	api.DELETE("/settlements/:id", a.undoSettlement)
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
 	api.POST("/records/:kind/:id/comments", a.addComment)
@@ -198,6 +282,25 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/team", a.createUser)
 	api.PATCH("/team/:id", a.updateUser)
 	api.GET("/audit", a.listAudit)
+	api.GET("/aes", a.listAES)
+	// Find hands over a business's contact details, so scraping them stays slow: a person adds a few at a time.
+	api.GET("/aes/find", a.rateLimit("aes-find", 60, time.Hour), a.findAES)
+	api.GET("/aes/matches", a.listMatches)
+	api.POST("/aes/matches", a.decideMatch)
+	api.GET("/notices", a.listNotices)
+	api.POST("/notices/read", a.readNotices)
+	api.GET("/links", a.listLinks)
+	api.POST("/links", a.createLink)
+	api.PATCH("/links/:id", a.updateLink)
+	api.POST("/links/:id/state", a.setLinkState)
+	api.DELETE("/links/:id", a.deleteLink)
+	api.GET("/web-orders", a.listWebOrders)
+	api.POST("/web-orders/:id/accept", a.acceptWebOrder)
+	api.POST("/web-orders/:id/reject", a.rejectWebOrder)
+	api.GET("/care", a.listTickets)
+	api.GET("/care/safety", a.safetyReport)
+	api.PATCH("/care/:id", a.setTicketStatus)
+	api.POST("/care/:id/reply", a.replyTicket)
 	if a.cfg.StaticDir != "" {
 		r.NoRoute(a.static)
 	}
@@ -214,9 +317,14 @@ func (a *App) static(c *gin.Context) {
 	}
 	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images.
 	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	c.Header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()")
 	c.Header("Cache-Control", "no-cache")
-	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(path.Clean("/"+p)))
-	if info, err := os.Stat(file); err != nil || info.IsDir() {
+	clean := path.Clean("/" + p)
+	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(clean))
+	// Only plain names inside the folder are files. On Windows path.Clean does not see "..\" or a drive,
+	// so such a path would climb out to .env; ServeFile happens to refuse it, and this no longer relies on that.
+	plain := !strings.ContainsAny(p, "\\:\x00") && !strings.Contains(clean, "/.") && (clean == "/" || filepath.IsLocal(filepath.FromSlash(clean[1:])))
+	if info, err := os.Stat(file); !plain || err != nil || info.IsDir() {
 		file = filepath.Join(a.cfg.StaticDir, "index.html")
 	} else if strings.HasPrefix(p, "/assets/") {
 		c.Header("Cache-Control", "public, max-age=31536000, immutable") // Vite names these by content hash
@@ -273,7 +381,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}
@@ -303,11 +411,14 @@ func dbError(c *gin.Context, err error) {
 	}
 }
 
+// takenWords says what is already taken, by its stored field.
+var takenWords = map[string]string{"uname": "This username is taken; choose another", "gstin": "This GSTIN already belongs to another company", "slug": "This company ID is taken; choose another", "email": "This email already belongs to another account", "login": "Another customer already has this user ID; choose another"}
+
 // takenMessage names what is already taken, from the index a save collided with.
 func takenMessage(err error) string {
-	for _, t := range [][2]string{{"uname_1", "This username is taken; choose another"}, {"gstin_1", "This GSTIN already belongs to another company"}, {"slug_1", "This company ID is taken; choose another"}, {"email_1", "This email already belongs to another account"}} {
-		if strings.Contains(err.Error(), t[0]) {
-			return t[1]
+	for field, words := range takenWords {
+		if strings.Contains(err.Error(), field+"_1") {
+			return words
 		}
 	}
 	return "This code or QR code already exists"

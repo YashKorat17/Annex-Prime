@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineTotals, fullRackLabel, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings } from './types.ts';
+import { billPaid, byGroup, fineTotals, fullRackLabel, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workTemplates, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -20,6 +20,9 @@ const fileName = (name: string) => `AnnexPrime-${name.replace(/[^a-zA-Z0-9_-]+/g
 const businessToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 // Dr: the party owes us; Cr: we owe them.
 const owedText = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} Dr` : v < 0 ? `${format(-v)} Cr` : 'Nil';
+// A work field in a PDF: figures without signs, as in the other tables, and INR for the rupee.
+const workShow = { date, grams: weight, rupees: amount };
+const workHead = (f: WorkField) => safeText(f.unit ? `${f.label} (${f.unit.replace('₹', 'INR')})` : f.type === 'rupees' ? `${f.label} (INR)` : f.label);
 
 async function loadFonts(): Promise<PDFFonts> {
   if (!fontPromise) fontPromise = Promise.all(['Inter-Regular.ttf', 'Inter-SemiBold.ttf'].map(async file => {
@@ -166,14 +169,15 @@ function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set
 /** Builds a downloadable document without invoking browser print. Optional fonts support repeatable server-side QA. */
 export async function buildRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   if (record.kind === 'customers') return buildCustomerStatementPDF(record, company, records, {}, metal, demo, fonts);
+  if (record.kind === 'employees') return buildWorkStatementPDF(record, company, records, demo, fonts);
   const settings = printOf(company);
   const show = new Set(settings.show);
   const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
-  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY' };
-  const customer = records.find(row => row.kind === 'customers' && row.id === record.customerId);
+  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY', works: 'WORK ENTRY', wages: 'WORK PAYMENT VOUCHER' };
+  const customer = records.find(row => ['customers', 'employees'].includes(row.kind) && row.id === record.customerId);
   const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);
   const vendor = (record.kind === 'invoices' && (record.type || '').startsWith('purchase')) || (record.kind === 'payments' && record.direction === 'paid');
-  const customerLabel = record.kind === 'payments' ? (vendor ? 'PAID TO' : 'RECEIVED FROM') : record.kind === 'estimates' ? 'PREPARED FOR' : vendor ? 'SUPPLIER' : 'CUSTOMER';
+  const customerLabel = record.kind === 'payments' ? (vendor ? 'PAID TO' : 'RECEIVED FROM') : record.kind === 'works' ? 'EMPLOYEE' : record.kind === 'wages' ? 'PAID TO' : record.kind === 'estimates' ? 'PREPARED FOR' : vendor ? 'SUPPLIER' : 'CUSTOMER';
   // Original, Duplicate and Triplicate are copies of documents given to a party.
   const copies = ['invoices', 'estimates', 'orders', 'payments'].includes(record.kind) ? settings.copies : [''];
   const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ table, top, left, f, gap, w, sign }) => {
@@ -253,6 +257,10 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       ] : record.kind === 'commodities' ? [
         ['Entry', safeText(record.name)], ['Metal / purity', safeText(`${record.metal} / ${record.purity || '-'}`)], [record.direction === 'out' ? 'Removed (g)' : 'Added (g)', weight(record.weightMg)],
         ['Source', safeText(record.paymentId ? `Fine payment from ${record.customerName}` : 'Entered by hand')], ['Date', date(record.date)],
+      ] : record.kind === 'works' ? [
+        ['Template', safeText(workTemplates[record.type]?.label || record.type)], ...(workTemplates[record.type]?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow))]),
+      ] : record.kind === 'wages' ? [
+        ['Paid (INR)', amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)]] : []),
       ] : [['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [['Payment method', safeText(record.method || '-')]] : [])];
       y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
     }
@@ -354,14 +362,15 @@ export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord
   result.document.save(result.filename);
 }
 
-/** A customer statement in two parts, invoices then payments, each with its totals, after the balances. */
-export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+/** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
+ * `settled`: the period that settlement closed (see buildSettlementPDF). */
+export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
   const statement = buildCustomerStatement(customer.id, records, range);
   const { invoices, payments } = statementParts(statement);
   const show = new Set(printOf(company).show);
   const fineOf = (gold: number, silver: number) => metal === 'Silver' ? silver : gold;
-  const period = `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
-  const document = await render(company, 'CUSTOMER STATEMENT', customer.code, 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+  const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
+  const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
       body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
@@ -386,11 +395,59 @@ export async function buildCustomerStatementPDF(customer: ERPRecord, company: Co
       styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
     sign(y);
   });
-  return { document, filename: fileName(`Statement-${customer.code || customer.id}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
+  return { document, filename: fileName(`Statement-${settled?.code || customer.code || customer.id}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
 }
 
 export async function exportCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false) {
   const result = await buildCustomerStatementPDF(customer, company, records, range, metal, demo);
+  result.document.save(result.filename);
+}
+
+/** An employee's work statement: the balances, their work under each template with its own columns, and what they were paid.
+ * `settled`: the period that settlement closed (see buildSettlementPDF). */
+export async function buildWorkStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts, settled?: Settlement) {
+  const rows = (kind: string) => records.filter(r => r.kind === kind && r.customerId === employee.id).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  const total = (list: ERPRecord[]) => list.reduce((sum, r) => sum + r.amountPaise, 0);
+  const works = rows('works'), wages = rows('wages');
+  const closing = employee.openingPaise - total(works) + total(wages);
+  const show = new Set(printOf(company).show);
+  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'WORK STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+    let y = table({ startY: top, head: [['EMPLOYEE']], body: [[partyLines(employee, employee.name, show)]] });
+    y = table({ startY: y + gap(8), head: [['Opening balance', 'Work', 'Paid', 'Closing balance']], body: [[owedText(employee.openingPaise, amount), amount(total(works)), amount(total(wages)), owedText(closing, amount)]],
+      styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid' });
+    for (const [key, template] of Object.entries(workTemplates)) {
+      const own = works.filter(r => r.type === key);
+      if (!own.length) continue;
+      const fields = template.fields;
+      const figure = (x: WorkField) => x.type === 'grams' || x.type === 'rupees';
+      // The last row totals the weights and the amount; a rate has no total.
+      const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(own.reduce((s, r) => s + Number(r[x.key] ?? 0), 0)) : x.key === 'amountPaise' ? amount(total(own)) : '';
+      y = table({ startY: y + gap(10), head: [[{ content: safeText(template.label.toUpperCase()), colSpan: fields.length, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], fields.map(workHead)],
+        body: [...own.map(r => fields.map(x => safeText(workCell(r, x, workShow)))), fields.map(sum)],
+        // The text column takes what the others leave.
+        columnStyles: Object.fromEntries(fields.map((x, i) => [i, { cellWidth: w(x.type === 'text' ? 176 - 22 * (fields.length - 1) : 22), halign: figure(x) ? 'right' : 'left' }])),
+        styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
+        didParseCell: ({ section, row, column, cell }) => { if (section === 'head' && row.index === 1 && figure(fields[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === own.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
+      });
+    }
+    y = table({ startY: y + gap(10), head: [['Date', 'Reference', 'Method', 'Paid (INR)']],
+      body: wages.length ? [...wages.map(r => [date(r.date), safeText(r.code), safeText(r.method), amount(r.amountPaise)]), ['', '', 'Total', amount(total(wages))]] : [[{ content: 'No payments in this period.', colSpan: 4, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
+      columnStyles: { 0: { cellWidth: w(36) }, 1: { cellWidth: w(50) }, 2: { cellWidth: w(50) }, 3: { cellWidth: w(40), halign: 'right' } }, styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
+      didParseCell: ({ section, row, cell }) => { if (section === 'body' && wages.length && row.index === wages.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
+    y = table({ startY: y + gap(8), body: [['Dr: payable by the employee, as an advance; Cr: owed to the employee.']], styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
+    sign(y);
+  });
+  return { document, filename: fileName(`Work-statement-${settled?.code || employee.code || employee.id}`) };
+}
+
+/** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
+export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+  const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg };
+  return party.kind === 'employees' ? buildWorkStatementPDF(opened, company, docs, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
+}
+
+export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold') {
+  const result = await buildSettlementPDF(s, party, docs, company, metal);
   result.document.save(result.filename);
 }
 

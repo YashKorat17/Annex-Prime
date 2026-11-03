@@ -20,9 +20,11 @@
  function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));void run(async()=>authenticate(await api<AuthResponse>('/auth/login','POST',f)))}
  function next(e:SubmitEvent){e.preventDefault();error='';
   if(step===1){if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
-  if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void sendCode('register',biz.email).then(sent=>{if(sent)step=3});return}
+  if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
   void run(async()=>{const {confirm:_,...details}=biz;await authenticate(await api<AuthResponse>('/auth/register','POST',{...details,company:titleWords(details.company),name:titleWords(details.name),city:titleWords(details.city),state:titleWords(details.state)}))})}
- async function sendCode(purpose:'register'|'reset',email:string){let sent=false;await run(async()=>{const r=await api<Reply>('/auth/otp','POST',{email,purpose});notice=r.message;sent=true});return sent}
+ async function sendCode(purpose:'register'|'reset',email:string,details={}){let sent=false;await run(async()=>{const r=await api<Reply>('/auth/otp','POST',{...details,email,purpose});notice=r.message;sent=true});return sent}
+ // A taken username, company ID or GSTIN is refused here, before a code is emailed.
+ const registerCode=()=>sendCode('register',biz.email,{username:biz.username,slug:biz.slug,gstin:biz.gstin});
  function forgot(e:SubmitEvent){e.preventDefault();error='';
   if(!codeSent){void sendCode('reset',reset.email).then(sent=>codeSent=sent);return}
   if(reset.password!==reset.confirm){error='The two passwords do not match.';return}
@@ -78,14 +80,14 @@
       </div>
      {:else if step===2}
       <label class="grid gap-1.5"><span class="label">Your full name</span><Input bind:value={biz.name} oninput={title} required minlength={2} maxlength={100} autocomplete="name" autofocus/></label>
-      <label class="grid gap-1.5"><span class="label">Username (sign in with it or your email)</span><Input bind:value={biz.username} required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
+      <label class="grid gap-1.5"><span class="label">Username: sign in with it, and other businesses find you by it. It cannot change later.</span><Input bind:value={biz.username} required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
       <label class="grid gap-1.5"><span class="label">Email (we send a code to verify it)</span><Input bind:value={biz.email} type="email" required maxlength={254} autocomplete="email"/></label>
       <label class="grid gap-1.5"><span class="label">Password (12–72 characters)</span><Input bind:value={biz.password} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
       <label class="grid gap-1.5"><span class="label">Confirm password</span><Input bind:value={biz.confirm} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
      {:else}
       <div class="flex gap-3 rounded-md border p-3"><MailCheck class="size-5 shrink-0"/><p>{notice||`Enter the 6-digit code we emailed to ${biz.email}.`}</p></div>
       <label class="grid gap-1.5"><span class="label">Verification code</span><Input bind:value={biz.otp} required pattern={patterns.otp} inputmode="numeric" maxlength={6} autocomplete="one-time-code" autofocus class="text-center text-lg tracking-[0.5em]"/></label>
-      <button type="button" class="label justify-self-start underline underline-offset-2" disabled={busy} onclick={()=>sendCode('register',biz.email)}>Send a new code</button>
+      <button type="button" class="label justify-self-start underline underline-offset-2" disabled={busy} onclick={registerCode}>Send a new code</button>
      {/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <div class="flex gap-2">{#if step>1}<Button type="button" variant="outline" size="lg" onclick={()=>{step--;error=''}}><ArrowLeft data-icon="inline-start"/>Back</Button>{/if}<Button type="submit" size="lg" class="flex-1" disabled={busy}>{busy?'Please wait…':step===1?'Continue':step===2?'Email me a code':'Create company'}{#if !busy}<ArrowRight data-icon="inline-end"/>{/if}</Button></div>

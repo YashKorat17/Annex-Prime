@@ -10,7 +10,7 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canWrite, kindLabels, kindPath, pathKind, metals, metalKinds, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { canSettle, canWrite, kindLabels, kindPath, pathKind, metals, metalKinds, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
  import Sidebar from '$lib/components/Sidebar.svelte';
  import AuthPage from '$lib/components/AuthPage.svelte';
@@ -25,17 +25,22 @@
  import Backups from '$lib/components/Backups.svelte';
  import SettingsPage from '$lib/components/SettingsPage.svelte';
  import QrScanner from '$lib/components/QrScanner.svelte';
+ import RackAlerts from '$lib/components/RackAlerts.svelte';
+ import Notices from '$lib/components/Notices.svelte';
+ import Aes from '$lib/components/Aes.svelte';
+ import Links from '$lib/components/Links.svelte';
+ import CareDesk from '$lib/components/CareDesk.svelte';
  import Scanner from '$lib/components/Scanner.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);let loadError=$state('');
  let menu=$state(false);let collapsed=$state(false);
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let globalSearch=$state('');let hits=$state<ERPRecord[]>([]);let scanning=$state(false);let keysOpen=$state(false);
- const pages=['scanner','files','backups','team','activity','settings'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings'};
- type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string};
- // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit
- let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};const kind=pathKind(a);
+ const pages=['scanner','files','backups','team','activity','settings','links','care'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care'};
+ type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string};
+ // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
+ let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};const kind=pathKind(a);
   if(kind){if(b==='new')return {page:'form',kind,invoice:c};if(b&&c==='edit')return {page:'form',kind,id:b};if(b)return {page:'detail',kind,id:b};return {page:'list',kind}}
   return (pages as readonly string[]).includes(a)&&!b?{page:a as (typeof pages)[number]}:{page:'missing'}});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
@@ -48,7 +53,7 @@
  const authPaths:Record<string,'login'|'register'|'forgot'>={'/login':'login','/register':'register','/forgot-password':'forgot'};
  let authMode=$derived(authPaths[route.path]);
  // Signed-out people see only the sign-in pages; signed-in people skip them.
- $effect(()=>{if(!ready)return;if(!user&&!authMode)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(route.query.get('next')?.startsWith('/')?route.query.get('next')!:'/',true)});
+ $effect(()=>{if(!ready)return;if(!user&&!authMode)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];
   if('kind' in view){const k=kindLabels[view.kind];c.push({label:k.many,href:`/${kindPath(view.kind)}`});if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
@@ -88,8 +93,8 @@
  async function run(call:()=>Promise<Reply|unknown>,fallback='Saved'){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback);return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
  async function save(r:ERPRecord|ERPRecord[]){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply});
-  // A retail bill goes straight on to taking its payment.
-  go(saved?.type==='retail'?`/invoices/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:`/${kindPath(kind)}`)}
+  // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
+  go(saved?.type==='retail'?`/invoices/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`)}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
@@ -127,6 +132,8 @@
    {:else}<div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each metals as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span>{m}</button>{/each}</div>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`}><Plus data-icon="inline-start"/><span class="hidden sm:inline">New {kindLabels[newKind].one.toLowerCase()}</span><span class="sm:hidden">New</span></Button>{/if}
+   <RackAlerts records={store.records} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>
+   <Notices {store}/>
    <details class="relative" onfocusout={e=>{const d=e.currentTarget;if(!d.contains(e.relatedTarget as Node))d.open=false}}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
@@ -142,19 +149,22 @@
  {#key store.settings.weightDecimals}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
   {#if loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description>{loadError}</Alert.Description></Alert.Root>{/if}
   {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal}/>
-  {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)}/>{/key}
+  {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
   {:else if view.page==='form'}
    {@const v=view}
    <div class={['mx-auto grid gap-3',['invoices','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
     <Button variant="ghost" size="sm" class="no-print justify-self-start" href={v.id?`/${kindPath(v.kind)}/${v.id}`:`/${kindPath(v.kind)}`}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)}/>{/key}{/if}
+    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={`/${kindPath(record.kind)}`}><ArrowLeft data-icon="inline-start"/>{kindLabels[record.kind].many}</Button>
-    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>store.pay(p))}/>{/key}</section></div>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}</section></div>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
+  {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
+  {:else if view.page==='links'}<Links {store} role={user.role}/>
+  {:else if view.page==='care'}{#if canWrite(user.role,'customers')}<CareDesk {store}/>{:else}<p>Your role does not allow this.</p>{/if}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='files'}<Files {store} writable={canWrite(user.role,'files')}/>
   {:else if view.page==='backups'}{#if isAdmin}<Backups {store} owner={user.role==='owner'}/>{:else}<p>Only the owner and administrators can manage backups.</p>{/if}

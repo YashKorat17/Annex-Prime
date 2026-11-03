@@ -1,0 +1,130 @@
+<script lang="ts">
+ import { onMount } from 'svelte';
+ import { Tabs } from 'bits-ui';
+ import QRCode from 'qrcode';
+ import { BadgeCheck, Copy, ExternalLink, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import * as Alert from '$lib/components/ui/alert';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import Status from './Status.svelte';
+ import Combobox from './Combobox.svelte';
+ import LinkForm from './LinkForm.svelte';
+ import { route, go } from '$lib/router.svelte';
+ import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, percent, verifiedMatch, whenLabel, type Link, type WebOrder } from '$lib/types';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ // Links: pages shared with people outside the company, and the orders that came in on them. The open tab is in the address, as in Settings.
+ let {store,role}:{store:WorkspaceStore;role:string}=$props();
+ let canLink=$derived(canWrite(role,'links'));let canOrder=$derived(canWrite(role,'orders'));
+ let tabs=$derived([...(canLink?['shop','customer']:[]),...(canOrder?['orders']:[])]);
+ let tab=$derived(tabs.includes(route.query.get('tab')??'')?route.query.get('tab')!:tabs[0]??'');
+ let error=$state('');let loading=$state(true);let busy=$state(false);
+ let form=$state<{type:'shop'|'customer';link?:Link}|null>(null);let shared=$state<{link:Link;password:string}|null>(null);
+ let code=$state<{link:Link;src:string}|null>(null);let moving=$state<Link|null>(null);let removing=$state<Link|null>(null);
+ let order=$state<WebOrder|null>(null);let customerId=$state('');let asNew=$state(false);let touches=$state<(number|undefined)[]>([]);let refusing=$state(false);let reason=$state('');
+ onMount(()=>{Promise.all([canLink?store.loadLinks():null,canOrder?store.loadWebOrders():null]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
+ let shops=$derived(store.links.filter(l=>l.type==='shop'));let accounts=$derived(store.links.filter(l=>l.type==='customer'));
+ let waiting=$derived(store.webOrders.filter(w=>w.status==='new').length);
+ let customers=$derived(store.records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:c.phones[0]||c.code,text:[c.name,c.businessName,c.code,...c.phones].join(' ')})));
+ // On this machine or its own network, a link opens only for people on the same network.
+ const localOnly=/^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
+ const url=(l:Link)=>location.origin+linkPath(l);
+ async function copy(text:string,words='Link copied'){try{await navigator.clipboard.writeText(text);toast.success(words)}catch{toast.error('Copying is blocked in this browser. Select the text and copy it.')}}
+ async function showCode(l:Link){code={link:l,src:await QRCode.toDataURL(url(l),{width:320,margin:2})}}
+ async function act(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message)}catch(e){toast.error((e as Error).message)}finally{busy=false}}
+ function saved(l:Link,password:string){const made=!form?.link;form=null;if(made||password)shared={link:l,password};else toast.success(`${l.name} saved`)}
+ let message=$derived(shared?(shared.link.type==='customer'?`Your account with ${store.company.name}:\n${url(shared.link)}\nUser ID: ${shared.link.login}\n${shared.password?`Password: ${shared.password}\n`:''}Keep these private.`:url(shared.link)):'');
+ function openOrder(w:WebOrder){order=w;asNew=!w.customerId;customerId=w.customerId;touches=w.lines.map(()=>undefined);refusing=false;reason=''}
+ async function accept(){if(!order)return;const o=order;busy=true;try{const reply=await store.acceptWebOrder(o.id,asNew?'':customerId,o.lines.map((_,i)=>Math.round((touches[i]??0)*100)));toast.success(reply.message);order=null;go(`/orders/${reply.data.id}`)}catch(e){toast.error((e as Error).message)}finally{busy=false}}
+ async function reject(){if(!order)return;const o=order;await act(()=>store.rejectWebOrder(o.id,reason));order=null}
+ const stateOf=(w:WebOrder)=>w.orderStatus||w.status;
+</script>
+
+{#snippet rows(list:Link[],customer:boolean)}
+ <div class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Link</th>{#if customer}<th>Customer</th>{/if}<th>Status</th><th>Ends</th><th class="num">Opened</th>{#if !customer}<th class="num">Orders</th>{/if}<th class="text-right">Actions</th></tr></thead><tbody>
+  {#each list as l (l.id)}<tr>
+   <td><div class="font-medium">{l.name}</div><div class="label">{customer?`User ID ${l.login}`:l.productIds?.length?`${l.productIds.length} products · ${l.metal}`:l.group?`${l.group} · ${l.metal}`:`All ${l.metal.toLowerCase()} products`}</div></td>
+   {#if customer}<td>{l.customerName}</td>{/if}
+   <td><Status value={linkState(l)}/></td>
+   <td class="whitespace-nowrap">{l.expiresAt?whenLabel(l.expiresAt):'No end'}</td>
+   <td class="num">{l.views}</td>{#if !customer}<td class="num">{l.orders}</td>{/if}
+   <td><div class="flex justify-end gap-1">
+    <Button variant="ghost" size="icon" title="Copy link" aria-label={`Copy ${l.name}`} onclick={()=>copy(url(l))}><Copy/></Button>
+    <Button variant="ghost" size="icon" title="Open" aria-label={`Open ${l.name}`} href={linkPath(l)} target="_blank" rel="noopener"><ExternalLink/></Button>
+    <Button variant="ghost" size="icon" title="QR code" aria-label={`QR code of ${l.name}`} onclick={()=>showCode(l)}><QrCode/></Button>
+    <Button variant="ghost" size="icon" title="Edit" aria-label={`Edit ${l.name}`} onclick={()=>form={type:l.type,link:l}}><Pencil/></Button>
+    <Button variant="ghost" size="icon" title={l.active?'Pause':'Turn on'} aria-label={`${l.active?'Pause':'Turn on'} ${l.name}`} disabled={busy} onclick={()=>act(()=>store.setLink(l.id,{active:!l.active}))}>{#if l.active}<Pause/>{:else}<Play/>{/if}</Button>
+    <Button variant="ghost" size="icon" title="New address" aria-label={`New address for ${l.name}`} onclick={()=>moving=l}><RefreshCw/></Button>
+    <Button variant="ghost" size="icon" title="Delete" aria-label={`Delete ${l.name}`} onclick={()=>removing=l}><Trash2/></Button>
+   </div></td>
+  </tr>{/each}
+ </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':customer?'No customer links yet. Give a customer their own ID and password to see their account.':'No shopping links yet. Make one to share your products and take orders.'}</p>{/if}</div>
+{/snippet}
+
+{#if !tabs.length}<p>Your role does not allow this.</p>
+{:else}
+<div class="grid gap-3">
+ <p class="label">Share products and take orders, or give a customer their own account. Each link has its own end time, and you can pause it at any moment.</p>
+ {#if localOnly}<Alert.Root><TriangleAlert/><Alert.Title>Customers cannot reach this address</Alert.Title><Alert.Description>This app is open at {location.host}, which works only on your own network. Links copied here will not open for customers elsewhere until the app has a public web address.</Alert.Description></Alert.Root>{/if}
+ {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
+ <Tabs.Root value={tab} onValueChange={v=>go(`/links?tab=${v}`,true)} class="grid gap-3">
+  <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Links">
+   {#each [['shop',`Shopping links (${shops.length})`],['customer',`Customer links (${accounts.length})`],['orders',`Web orders${waiting?` (${waiting} new)`:''}`]].filter(([value])=>tabs.includes(value)) as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+  </Tabs.List>
+  <Tabs.Content value="shop" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'shop'}}><Plus data-icon="inline-start"/>New shopping link</Button></div>{@render rows(shops,false)}</Tabs.Content>
+  <Tabs.Content value="customer" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'customer'}}><Plus data-icon="inline-start"/>New customer link</Button></div>{@render rows(accounts,true)}</Tabs.Content>
+  <Tabs.Content value="orders"><div class="overflow-x-auto rounded-lg border px-2">{#if store.webOrders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Buyer</th><th>Link</th><th>Date</th><th class="num">Weight</th><th>Status</th></tr></thead><tbody>
+   {#each store.webOrders as w (w.id)}<tr><td><button type="button" class="font-medium hover:underline" onclick={()=>openOrder(w)}>{w.code}</button>{#if w.orderCode}<div class="label">{w.orderCode}</div>{/if}</td><td><div class="flex items-center gap-1.5 font-medium">{#if verifiedMatch(w.match)}<BadgeCheck class="size-4 shrink-0" aria-label="Verified"/>{/if}{w.buyer.name}</div><div class="label">{w.buyer.phone}</div></td><td>{w.linkName}</td><td class="whitespace-nowrap">{dateLabel(w.createdAt)}</td><td class="num">{grams(w.lines.reduce((s,l)=>s+l.weightMg,0))}</td><td><Status value={stateOf(w)}/></td></tr>{/each}
+  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Orders placed on your shopping links wait here for you to accept or reject.'}</p>{/if}</div></Tabs.Content>
+ </Tabs.Root>
+</div>
+{/if}
+
+<Dialog.Root open={!!form} onOpenChange={o=>{if(!o)form=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl">{#if form}
+ <Dialog.Header><Dialog.Title>{form.link?`Edit ${form.link.name}`:form.type==='shop'?'New shopping link':'New customer link'}</Dialog.Title><Dialog.Description>{form.type==='shop'?'Choose the products, what customers see of them, and how long the link stays open.':'One customer sees their own invoices, payments and balance, after signing in.'}</Dialog.Description></Dialog.Header>
+ {#key form.link?.id ?? form.type}<LinkForm {store} type={form.type} link={form.link} done={saved}/>{/key}
+{/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!shared} onOpenChange={o=>{if(!o)shared=null}}><Dialog.Content class="sm:max-w-lg">{#if shared}
+ <Dialog.Header><Dialog.Title>Share {shared.link.name}</Dialog.Title><Dialog.Description>{shared.password?'Copy this now: the password cannot be shown again.':'Send this to your customers.'}</Dialog.Description></Dialog.Header>
+ <pre class="rounded-md bg-muted p-3 text-sm whitespace-pre-wrap break-all">{message}</pre>
+ <Button onclick={()=>copy(message,'Copied')}><Copy data-icon="inline-start"/>Copy</Button>
+{/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!code} onOpenChange={o=>{if(!o)code=null}}><Dialog.Content class="sm:max-w-sm">{#if code}
+ <Dialog.Header><Dialog.Title>{code.link.name}</Dialog.Title><Dialog.Description>Customers scan this to open the link.</Dialog.Description></Dialog.Header>
+ <img src={code.src} alt={`QR code of ${code.link.name}`} class="mx-auto w-64"/>
+{/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!moving} onOpenChange={o=>{if(!o)moving=null}}><Dialog.Content class="sm:max-w-md">{#if moving}{@const l=moving}
+ <Dialog.Header><Dialog.Title>Give {l.name} a new address?</Dialog.Title><Dialog.Description>Use this if the link reached the wrong people. The old address stops opening at once, and you will need to send the new one out.</Dialog.Description></Dialog.Header>
+ <Button disabled={busy} onclick={async()=>{await act(()=>store.setLink(l.id,{newAddress:true}));moving=null}}>Change the address</Button>
+{/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!removing} onOpenChange={o=>{if(!o)removing=null}}><Dialog.Content class="sm:max-w-md">{#if removing}{@const l=removing}
+ <Dialog.Header><Dialog.Title>Delete {l.name}?</Dialog.Title><Dialog.Description>Its address stops opening for good. Orders already placed on it stay, with their tracking pages. To stop it for now, pause it instead.</Dialog.Description></Dialog.Header>
+ <Button variant="destructive" disabled={busy} onclick={async()=>{await act(()=>store.deleteLink(l.id));removing=null}}>Delete link</Button>
+{/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!order} onOpenChange={o=>{if(!o)order=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl">{#if order}{@const o=order}
+ <Dialog.Header><Dialog.Title>{o.code}</Dialog.Title><Dialog.Description>{o.metal} · {o.linkName} · {whenLabel(o.createdAt)}</Dialog.Description></Dialog.Header>
+ {#if o.match}<p class={['flex items-center gap-2 rounded-md px-3 py-2',verifiedMatch(o.match)?'bg-black text-white':'bg-muted']}>{#if verifiedMatch(o.match)}<BadgeCheck class="size-4 shrink-0"/>{/if}<span>{matchLabels[o.match]}{o.annexName?` as ${o.annexName}`:''}{o.customerName?`: ${o.customerName}`:''}</span></p>{/if}
+ <dl class="facts"><div><dt>Name</dt><dd>{o.buyer.name}</dd></div>{#if o.buyer.business}<div><dt>Business</dt><dd>{o.buyer.business}</dd></div>{/if}<div><dt>Phone</dt><dd>{o.buyer.phone}</dd></div>{#if o.buyer.email}<div><dt>Email</dt><dd>{o.buyer.email}</dd></div>{/if}{#if o.buyer.address||o.buyer.city}<div><dt>Address</dt><dd>{[o.buyer.address,o.buyer.city,o.buyer.state].filter(Boolean).join(', ')}</dd></div>{/if}{#if o.buyer.gstin}<div><dt>GSTIN</dt><dd>{o.buyer.gstin}</dd></div>{/if}</dl>
+ <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th class="num">Weight</th><th class="num">Pieces</th><th>Touch</th></tr></thead><tbody>
+  {#each o.lines as l,i (i)}<tr><td><div class="font-medium">{l.name}</div>{#if l.note}<div class="label">{l.note}</div>{/if}</td><td class="num">{grams(l.weightMg)}</td><td class="num">{l.pieces||'—'}</td><td>{#if o.status==='new'&&!l.touchBps}<Input class="w-28" type="number" min="0.01" max="100" step="0.01" aria-label={`Touch of ${l.name}`} placeholder="Most stock" bind:value={touches[i]}/>{:else if l.touchBps}{percent(l.touchBps)}{:else}—{/if}</td></tr>{/each}
+ </tbody></table></div>
+ {#if o.note}<div><div class="label">Their note</div><p class="whitespace-pre-wrap">{o.note}</p></div>{/if}
+ {#if o.status==='new'}
+  {#if refusing}<label class="field"><span class="label">Reason, shown to the buyer (optional)</span><Input bind:value={reason} maxlength={300}/></label><div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>refusing=false}>Back</Button><Button variant="destructive" disabled={busy} onclick={reject}>Reject order</Button></div>
+  {:else}
+   <div class="grid gap-2 rounded-md border p-3">
+    <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Customer"><label class="choice"><input type="radio" class="sr-only" name="who" value={false} bind:group={asNew}/>Existing customer</label><label class="choice"><input type="radio" class="sr-only" name="who" value={true} bind:group={asNew}/>New customer from these details</label></div>
+    {#if !asNew}<Combobox options={customers} bind:value={customerId} label="Customer" placeholder="Search customers…"/>{/if}
+    <p class="label">Accepting makes an order with the product's sale wastage and no labour rate, as a line added by hand. Add rates on the order. It moves no stock until invoiced.</p>
+   </div>
+   <div class="flex justify-end gap-2"><Button variant="outline" onclick={()=>refusing=true}>Reject</Button><Button disabled={busy||(!asNew&&!customerId)} onclick={accept}>Accept order</Button></div>
+  {/if}
+ {:else if o.orderId}<Button variant="outline" class="justify-self-start" href={`/orders/${o.orderId}`} onclick={()=>order=null}>Open {o.orderCode}</Button>
+ {:else if o.reason}<p class="rounded-md bg-muted px-3 py-2">Rejected: {o.reason}</p>{/if}
+{/if}</Dialog.Content></Dialog.Root>

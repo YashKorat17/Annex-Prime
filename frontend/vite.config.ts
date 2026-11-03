@@ -15,6 +15,7 @@ export default defineConfig({
   // strictPort: another port would be a different browser origin, which the API rejects.
   // changeOrigin false keeps the browser's Host, so the API sees a phone on this PC's Wi-Fi IP as the page's own address.
   // Libraries change less often than the app: their own chunk stays cached across app updates.
-  build: { rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](svelte|bits-ui|@lucide|@floating-ui|svelte-sonner|qrcode|tailwind-merge|tailwind-variants|clsx|mode-watcher|runed|svelte-toolbelt)/ }] } } } },
+  // pluginTimings only reports that Svelte compiling takes time, on every build.
+  build: { rolldownOptions: { checks: { pluginTimings: false }, output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](svelte|bits-ui|@lucide|@floating-ui|svelte-sonner|qrcode|tailwind-merge|tailwind-variants|clsx|mode-watcher|runed|svelte-toolbelt)/ }] } } } },
   server: { host: '127.0.0.1', strictPort: true, https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined, proxy: { '/api': { target: apiTarget, changeOrigin: false } } },
 })

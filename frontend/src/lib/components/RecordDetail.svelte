@@ -1,7 +1,7 @@
 <script lang="ts">
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale } from '@lucide/svelte';
+ import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import Status from './Status.svelte';
@@ -10,13 +10,17 @@
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
  import PayDialog from './PayDialog.svelte';
+ import WorkTable from './WorkTable.svelte';
+ import SettleDialog from './SettleDialog.svelte';
+ import Settlements from './Settlements.svelte';
  import type { Scan } from '$lib/scan';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, imageSrc, fineTotals, fineOf, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineTotals, fineOf, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTemplates, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
- let {record:r,records,company,metal,busy,writable,action,statement,comment,pay}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>}=$props();
+ let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
  // A retail bill's save lands here with ?pay=1 to take its payment.
  let payOpen=$state(false);
@@ -24,6 +28,9 @@
  let paid=$derived(r.kind==='invoices'?billPaid(r,records):undefined);
  // Rack "Add stock": pick the product by name search, a typed or scanned barcode, or the camera; then touch and weight.
  let addOpen=$state(false);let pickId=$state('');let scanTouch=$state<number|undefined>();let scanWeight=$state<number|undefined>();let scanDone=$state('');let placeOnly=$state(false);
+ // The low rack alert's Fill lands here with ?fill=1.
+ $effect(()=>{if(route.query.has('fill')){addOpen=writable;go(route.path,true)}});
+ let settings=$derived(settingsOf(company));
  // Products scanned while one is still being entered wait their turn.
  let scanQueue=$state<string[]>([]);
  // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
@@ -45,6 +52,11 @@
  let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
  // A customer's latest bills and payments in the metal the app works in.
  let activity=$derived(r.kind==='customers'?records.filter(x=>(x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.metal===metal&&x.status!=='draft').sort((a,b)=>(b.date||'').localeCompare(a.date||'')||b.createdAt.localeCompare(a.createdAt)).slice(0,8):[]);
+ // A party's page: what is open now, or what Settlement closed. An employee's open work and payments, oldest first.
+ let partyView=$state('open');let settleOpen=$state(false);
+ const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:records.filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt.localeCompare(b.createdAt));
+ let works=$derived(ofEmployee('works'));let wages=$derived(ofEmployee('wages'));
+ const sum=(rows:ERPRecord[])=>rows.reduce((s,x)=>s+x.amountPaise,0);
  // Products of the working metal are listed first; a rack can hold either metal.
  let products=$derived(records.filter(x=>x.kind==='products').sort((a,b)=>Number(a.metal!==metal)-Number(b.metal!==metal)));
  let productOptions=$derived(products.map(p=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code} · ${p.stocks.map(s=>`${percent(s.touchBps)} ${grams(s.weightMg)}`).join(', ')||'no stock yet'}`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.metal}`,exact:[p.qrCode,p.code]})));
@@ -76,10 +88,14 @@
 {#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
 {#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-2"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
  <BalanceChange wide entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg}/></section>{/snippet}
+{#snippet partyTabs(tabs:string[][])}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: open and settled data`}>
+ {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+</Tabs.List>{/snippet}
+{#snippet settledTab()}<Tabs.Content value="settled">{#if partyView==='settled'}{#key r.updatedAt}<Settlements {store} type={r.kind==='employees'?'employees':'customers'} party={r} writable={settleable}/>{/key}{/if}</Tabs.Content>{/snippet}
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
-  <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
+  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
+  <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):isLowRack(r,settings)?'low':r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
  </div>
 
  {#if r.kind==='customers'}
@@ -92,13 +108,39 @@
   <dl class="facts">
    <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div>
    <div><dt>Email</dt><dd>{r.email||'—'}</dd></div><div><dt>GSTIN</dt><dd>{r.gstin||'—'}</dd></div>
+   {#if r.username}<div><dt>AnnexPrime username</dt><dd>{r.username}</dd></div>{/if}
    <div class="sm:col-span-2"><dt>Address</dt><dd>{[r.address,r.city,r.state].filter(Boolean).join(', ')||'—'}</dd></div>
   </dl>
   {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
-  <section class="grid gap-2"><h3 class="font-medium">Latest {metal.toLowerCase()} bills and payments</h3>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
+  <Tabs.Root bind:value={partyView} class="grid gap-3">
+   {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills and payments`],['settled','Settled data']])}
+   <Tabs.Content value="open"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
     {#each activity as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/${kindPath(x.kind)}/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`}</td><td class="num">{x.kind==='invoices'?money(x.amountPaise):paymentParts(x).map(p=>p.short).join(' + ')}</td><td><Status value={x.status}/></td></tr>{:else}<tr><td colspan="5" class="label">No issued {metal.toLowerCase()} bills or payments yet.</td></tr>{/each}
-   </tbody></table></div></section>
+   </tbody></table></div></Tabs.Content>
+   {@render settledTab()}
+  </Tabs.Root>
+ {:else if r.kind==='employees'}
+  <div class="grid gap-3 sm:grid-cols-3">
+   {@render stat('Balance',owed(r.closingPaise,money),`Opening ${owed(r.openingPaise,money)}`)}
+   {@render stat('Work',money(sum(works)),`${works.length} since the last settlement`)}
+   {@render stat('Paid',money(sum(wages)),`${wages.length} since the last settlement`)}
+  </div>
+  <dl class="facts"><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div><div><dt>Address</dt><dd>{r.address||'—'}</dd></div></dl>
+  <Tabs.Root bind:value={partyView} class="grid gap-3">
+   {@render partyTabs([['open',`Works (${works.length})`],['paid',`Work payments (${wages.length})`],['settled','Settled data']])}
+   <Tabs.Content value="open"><WorkTable rows={works}/></Tabs.Content>
+   <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead><tbody>
+    {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}</td><td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan="4" class="label">No payments since the last settlement.</td></tr>{/each}
+   </tbody></table></div></Tabs.Content>
+   {@render settledTab()}
+  </Tabs.Root>
+ {:else if r.kind==='works'}
+  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workTemplates[r.type]?.label||r.type}</dd></div>
+   {#each workTemplates[r.type]?.fields??[] as f (f.key)}<div><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})}</dd></div>{/each}
+   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
+ {:else if r.kind==='wages'}
+  <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
+   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
  {:else if r.kind==='products'}
   {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<a href={imageSrc(image)} target="_blank" rel="noopener" class="shrink-0"><img src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></a>{/each}</div>{/if}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
@@ -126,7 +168,7 @@
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
-   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Total weight</dt><dd>{grams(r.weightMg)}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div></dl>
+   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Total weight</dt><dd>{grams(r.weightMg)}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
   {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">
@@ -165,7 +207,8 @@
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='estimates'||r.kind==='orders'}
   <dl class="facts"><div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
-   {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}</dl>
+   {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
+   {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    {#if fine.gold||fine.silver}<div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')}</dd></div>{/if}
@@ -186,7 +229,8 @@
   <p class="label">A stock check moves nothing. To correct metal stock, add or remove an entry.</p>
  {:else if r.kind==='commodities'}
   <dl class="facts"><div><dt>Metal and purity</dt><dd>{r.metal} · {r.purity||'—'}</dd></div><div><dt>{r.direction==='out'?'Removed':'Added'}</dt><dd>{grams(r.weightMg)}</dd></div>
-   <div><dt>Source</dt><dd>{#if payment}Fine payment <a class="hover:underline" href={`/payments/${payment.id}`}>{payment.code}</a> · {r.customerName}{:else}Entered by hand{/if}</dd></div>
+   <!-- A settled payment is in no list, so it shows without its link. -->
+   <div><dt>Source</dt><dd>{#if payment}Fine payment <a class="hover:underline" href={`/payments/${payment.id}`}>{payment.code}</a> · {r.customerName}{:else if r.paymentId}Fine payment · {r.customerName}{:else}Entered by hand{/if}</dd></div>
    <div><dt>{r.metal} in metal stock now</dt><dd>{grams((r.metal==='Silver'?company.silverMg:company.goldMg)||0)}</dd></div></dl>
  {:else if r.kind==='payments'}
   <div class="grid gap-3 sm:grid-cols-3">
@@ -221,6 +265,8 @@
    <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
   {/if}
+  {#if r.kind==='employees'&&writable}<Button href={`/works/new?employee=${r.id}`}><Hammer data-icon="inline-start"/>Add work</Button><Button href={`/wages/new?employee=${r.id}`}><Banknote data-icon="inline-start"/>Pay money</Button>{/if}
+  {#if settleable}<Button variant="outline" onclick={()=>settleOpen=true}><Handshake data-icon="inline-start"/>Settlement</Button>{/if}
   {#if writable}
    {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
     {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=r.rackItems[0].weightMg/1000;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
@@ -235,7 +281,7 @@
   {/if}
  </div>
  {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
- {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
+ {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{r.kind==='works'||r.kind==='wages'?' The employee’s balance moves back.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
   <label class="grid gap-1.5"><span class="label">Touch (%)</span><Input name="touch" type="number" min="0.01" max="100" step="0.01" required list="stock-touches"/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>
   <label class="grid gap-1.5"><span class="label">Weight (g): plus adds, minus removes</span><Input name="delta" type="number" step="0.001" required placeholder="e.g. 250 or -12.5"/></label>
@@ -245,3 +291,4 @@
 
 </div>
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay}/>{/if}
+{#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}

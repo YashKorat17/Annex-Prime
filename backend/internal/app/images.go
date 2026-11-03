@@ -22,14 +22,14 @@ const maxImageBytes = 5 << 20
 var imageExt = map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
 // imageUses: what an image is for, and the module whose write access uploading one needs
-// (signatures belong to print settings, which administrators change).
-var imageUses = map[string]string{"products": "products", "signatures": "team"}
+// (signatures belong to print settings, which administrators change; banners top a shared link).
+var imageUses = map[string]string{"products": "products", "signatures": "team", "banners": "links"}
 
 func (a *App) uploadImage(c *gin.Context) {
 	use := c.DefaultPostForm("use", "products")
 	module, known := imageUses[use]
 	if !known {
-		fail(c, 400, "Images are for products or signatures")
+		fail(c, 400, "Images are for products, signatures or link banners")
 		return
 	}
 	if !requireWrite(c, module) {

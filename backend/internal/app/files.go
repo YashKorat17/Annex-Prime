@@ -47,8 +47,10 @@ func (a *App) uploadPath(rel string) string {
 }
 
 // validUpload: a stored path stays inside its company's folder. Paths in an uploaded backup are untrusted.
+// Windows also reads a backslash as a folder and a colon as a drive or stream, so "<company>/..\<another company>/x"
+// would pass the checks that only know about forward slashes and open another company's file.
 func validUpload(tid, rel string) bool {
-	return tid != "" && strings.HasPrefix(rel, tid+"/") && path.Clean(rel) == rel && filepath.IsLocal(filepath.FromSlash(rel))
+	return tid != "" && strings.HasPrefix(rel, tid+"/") && !strings.ContainsAny(rel, `\:`) && path.Clean(rel) == rel && filepath.IsLocal(filepath.FromSlash(rel))
 }
 
 // openUpload opens a stored upload; a record without a path (bytes lost before a move) has none.

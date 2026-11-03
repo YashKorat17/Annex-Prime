@@ -48,7 +48,6 @@ func validPhone(p string) bool {
 	}
 	return phonePattern.MatchString(p) && digits >= 7 && digits <= 15
 }
-func validGSTIN(s string) bool   { return s == "" || gstinPattern.MatchString(s) }
-func validPAN(s string) bool     { return s == "" || panPattern.MatchString(s) }
-func validPincode(s string) bool { return s == "" || pincodePattern.MatchString(s) }
-func validHSN(s string) bool     { return s == "" || hsnPattern.MatchString(s) }
+func validGSTIN(s string) bool { return s == "" || gstinPattern.MatchString(s) }
+func validPAN(s string) bool   { return s == "" || panPattern.MatchString(s) }
+func validHSN(s string) bool   { return s == "" || hsnPattern.MatchString(s) }

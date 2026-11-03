@@ -33,7 +33,7 @@ var shortNames = map[string]bson.M{
 		"dueDate": "due", "createdAt": "c_at", "updatedAt": "u_at", "deletedAt": "d_at", "deletedBy": "d_by"},
 }
 
-const schemaVersion = 7
+const schemaVersion = 9
 
 // migrate upgrades stored documents once per database, one schema step at a time.
 func (a *App) migrate(ctx context.Context) error {
@@ -50,7 +50,7 @@ func (a *App) migrate(ctx context.Context) error {
 	for _, step := range []struct {
 		v  int
 		up func(context.Context) error
-	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}} {
+	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}, {8, a.migrateAES}, {9, a.migrateListIndexes}} {
 		if m.V < step.v {
 			if err := step.up(ctx); err != nil {
 				return err
@@ -173,6 +173,38 @@ func (a *App) migrateUniqueEmail(ctx context.Context) error {
 		return nil
 	}
 	return err
+}
+
+// migrateAES is schema 8: customers holding a company's GSTIN wait for their seller on the AES page; no
+// notices go out, as nothing has changed for anyone.
+func (a *App) migrateAES(ctx context.Context) error {
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{})
+	if err != nil {
+		return err
+	}
+	var cos []Company
+	if err = cur.All(ctx, &cos); err != nil {
+		return err
+	}
+	for _, co := range cos {
+		if _, _, err = a.claimInvoices(ctx, co); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateListIndexes is schema 9: New builds list indexes that hold the whole sort, _id too, so these
+// shorter ones have no reads left and would only slow every save. A new database has none of them.
+func (a *App) migrateListIndexes(ctx context.Context) error {
+	for _, ix := range []struct{ collection, name string }{{"records", "tid_1_kind_1_c_at_-1"}, {"records", "aes_to_1_aes_at_-1"}, {"audit", "tid_1_at_-1"}, {"notices", "tid_1_at_-1"}} {
+		err := a.db.Collection(ix.collection).Indexes().DropOne(ctx, ix.name)
+		var cmd mongo.CommandError
+		if err != nil && !(errors.As(err, &cmd) && (cmd.Code == 26 || cmd.Code == 27)) {
+			return err
+		}
+	}
+	return nil
 }
 
 // moveUploads stores under UPLOAD_DIR what earlier versions kept elsewhere: image bytes in MongoDB

@@ -24,6 +24,8 @@ const (
 	otpTTL      = 10 * time.Minute
 	otpWait     = time.Minute
 	otpAttempts = 5
+	// Five tries per code: a cap on codes is what keeps guessing a reset code from working in the end.
+	otpDaily = 10
 )
 
 // errMailLogin means the mail server refused this server's own account, so the person's address is not at fault.
@@ -42,8 +44,11 @@ func otpHash(purpose, email, code string) string {
 // A reset code goes only to an existing account, but the reply is the same either way.
 func (a *App) sendOTP(c *gin.Context) {
 	var in struct {
-		Email   string `json:"email"`
-		Purpose string `json:"purpose"`
+		Email    string `json:"email"`
+		Purpose  string `json:"purpose"`
+		Username string `json:"username"`
+		Slug     string `json:"slug"`
+		GSTIN    string `json:"gstin"`
 	}
 	email := ""
 	if c.ShouldBindJSON(&in) == nil {
@@ -54,20 +59,40 @@ func (a *App) sendOTP(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	sent := "We sent a 6-digit code to " + email + ". It expires in 10 minutes."
-	if in.Purpose == "reset" {
-		if n, err := a.db.Collection("users").CountDocuments(ctx, bson.M{"email": email, "active": true}); err != nil || n == 0 {
-			ok(c, 200, "If an account uses "+email+", we sent it a 6-digit code. It expires in 10 minutes.", nil)
+	if in.Purpose == "register" {
+		if words, err := a.taken(ctx, strings.ToLower(strings.TrimSpace(in.Username)), strings.ToLower(strings.TrimSpace(in.Slug)), strings.ToUpper(strings.TrimSpace(in.GSTIN))); err != nil {
+			dbError(c, err)
+			return
+		} else if words != "" {
+			fail(c, 409, words)
 			return
 		}
-		sent = "If an account uses " + email + ", we sent it a 6-digit code. It expires in 10 minutes."
 	}
-	if fresh, err := a.redis.SetNX(ctx, otpKey(in.Purpose, email)+":wait", 1, otpWait).Result(); err != nil {
+	key := otpKey(in.Purpose, email)
+	// Limits come before the account check, so asking twice answers alike for every address and tells no one who has an account.
+	if fresh, err := a.redis.SetNX(ctx, key+":wait", 1, otpWait).Result(); err != nil {
 		fail(c, 503, "Verification service unavailable; try again")
 		return
 	} else if !fresh {
 		fail(c, 429, "Wait a minute before asking for another code")
 		return
+	}
+	if used, err := a.redis.Incr(ctx, key+":day").Result(); err != nil {
+		fail(c, 503, "Verification service unavailable; try again")
+		return
+	} else if used == 1 {
+		a.redis.Expire(ctx, key+":day", 24*time.Hour)
+	} else if used > otpDaily {
+		fail(c, 429, "Too many codes for this email today. Try again tomorrow.")
+		return
+	}
+	sent := "We sent a 6-digit code to " + email + ". It expires in 10 minutes."
+	if in.Purpose == "reset" {
+		sent = "If an account uses " + email + ", we sent it a 6-digit code. It expires in 10 minutes."
+		if n, err := a.db.Collection("users").CountDocuments(ctx, bson.M{"email": email, "active": true}); err != nil || n == 0 {
+			ok(c, 200, sent, nil)
+			return
+		}
 	}
 	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
@@ -75,7 +100,6 @@ func (a *App) sendOTP(c *gin.Context) {
 		return
 	}
 	code := fmt.Sprintf("%06d", n.Int64())
-	key := otpKey(in.Purpose, email)
 	pipe := a.redis.TxPipeline()
 	pipe.Del(ctx, key)
 	pipe.HSet(ctx, key, "hash", otpHash(in.Purpose, email, code), "tries", 0)
@@ -85,7 +109,18 @@ func (a *App) sendOTP(c *gin.Context) {
 		return
 	}
 	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password"}[in.Purpose]
-	if err = a.mail(email, "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"); err != nil {
+	subject, text := "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
+	// A reset answers at once: a reply that waited for the mail server would show the address has an account.
+	if in.Purpose == "reset" {
+		a.spawn("reset email", func() {
+			if err := a.mail(email, subject, text); err != nil {
+				log.Printf("verification email to %s failed: %v", email, err)
+			}
+		})
+		ok(c, 200, sent, nil)
+		return
+	}
+	if err = a.mail(email, subject, text); err != nil {
 		log.Printf("verification email to %s failed: %v", email, err)
 		_ = a.redis.Del(ctx, key, key+":wait").Err()
 		if errors.Is(err, errMailLogin) {

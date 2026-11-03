@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"golang.org/x/crypto/bcrypt"
 	"log"
@@ -21,7 +22,16 @@ import (
 	"time"
 )
 
-const sessionTTL = 8 * time.Hour
+const (
+	sessionTTL = 8 * time.Hour
+	// A hash of no password: checking it takes as long as a real one, so a wrong name answers no faster.
+	dummyHash = "$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"
+	// Wrong passwords for one account, from any address, before it rests for failWindow.
+	maxFails   = 10
+	failWindow = 15 * time.Minute
+)
+
+var limitScript = redis.NewScript(`local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n`)
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
@@ -54,7 +64,7 @@ func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.Handl
 			identity = v.TenantID + ":" + v.UserID
 		}
 		key := fmt.Sprintf("annexprime:limit:%s:%s:%d", scope, identity, time.Now().Unix()/int64(duration.Seconds()))
-		n, err := a.redis.Eval(c.Request.Context(), `local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n`, []string{key}, int(duration.Seconds())).Int64()
+		n, err := limitScript.Run(c.Request.Context(), a.redis, []string{key}, int(duration.Seconds())).Int64()
 		if err != nil {
 			fail(c, 503, "Authentication service unavailable")
 			return
@@ -65,6 +75,25 @@ func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.Handl
 			return
 		}
 		c.Next()
+	}
+}
+
+// failKey counts wrong passwords for one login, whether or not an account holds it, so a lock tells no one
+// who has an account. Rate limits go by address; this stops many addresses guessing one account.
+func failKey(login string) string {
+	sum := sha256.Sum256([]byte(login))
+	return "annexprime:login-fails:" + hex.EncodeToString(sum[:])
+}
+func (a *App) lockedOut(ctx context.Context, key string) bool {
+	n, err := a.redis.Get(ctx, key).Int64()
+	return err == nil && n >= maxFails
+}
+func (a *App) countFail(ctx context.Context, key string) {
+	pipe := a.redis.TxPipeline()
+	pipe.Incr(ctx, key)
+	pipe.Expire(ctx, key, failWindow)
+	if _, err := pipe.Exec(ctx); err != nil {
+		log.Printf("counting a wrong password failed: %v", err)
 	}
 }
 func (a *App) authenticate(c *gin.Context) {
@@ -158,20 +187,18 @@ func (a *App) register(c *gin.Context) {
 		fail(c, 400, "Company ID must be 3–50 lowercase letters, numbers and single hyphens")
 	case len(in.Name) < 2 || len(in.Name) > 100:
 		fail(c, 400, "Your name must be 2–100 characters")
-	case in.Username != "" && !usernamePattern.MatchString(in.Username):
+	case !usernamePattern.MatchString(in.Username):
 		fail(c, 400, usernameRule)
 	case !validPassword(in.Password):
 		fail(c, 400, "Password must be 12–72 characters")
 	default:
-		// A taken username is refused before the emailed code is spent, so going back to change it keeps the code.
-		if in.Username != "" {
-			if n, err := a.db.Collection("users").CountDocuments(c.Request.Context(), bson.M{"uname": in.Username}); err != nil {
-				dbError(c, err)
-				return
-			} else if n > 0 {
-				fail(c, 409, "This username is taken; choose another")
-				return
-			}
+		// Refused before the emailed code is spent, so going back to change it keeps the code.
+		if words, err := a.taken(c.Request.Context(), in.Username, company.Slug, company.GSTIN); err != nil {
+			dbError(c, err)
+			return
+		} else if words != "" {
+			fail(c, 409, words)
+			return
 		}
 		if err := a.checkOTP(c.Request.Context(), "register", company.Email, in.OTP); err != nil {
 			operationError(c, err)
@@ -179,6 +206,23 @@ func (a *App) register(c *gin.Context) {
 		}
 		a.createCompany(c, company, in.Name, in.Username, in.Password)
 	}
+}
+
+// taken says which of a new company's details another account holds, so people hear it before a code
+// is emailed or spent; the unique indexes stay the final word. Email stays out of it: telling who has an
+// account takes the code sent to that address.
+func (a *App) taken(ctx context.Context, username, slug, gstin string) (string, error) {
+	for _, t := range []struct{ collection, field, value string }{{"users", "uname", username}, {"companies", "slug", slug}, {"companies", "gstin", gstin}} {
+		if t.value == "" {
+			continue
+		}
+		if n, err := a.db.Collection(t.collection).CountDocuments(ctx, bson.M{t.field: t.value}); err != nil {
+			return "", err
+		} else if n > 0 {
+			return takenWords[t.field], nil
+		}
+	}
+	return "", nil
 }
 
 var businessTypes = []string{"Retailer", "Wholesaler", "Manufacturer", "Refiner", "Trader", "Other"}
@@ -236,6 +280,7 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 		dbError(c, err)
 		return
 	}
+	a.claimed(c.Request.Context(), company)
 	a.newSession(c, u, company)
 }
 
@@ -259,16 +304,24 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 400, "Enter your email or username, and your password")
 		return
 	}
+	fails := failKey(strings.ToLower(strings.TrimSpace(in.Login)))
+	if a.lockedOut(c.Request.Context(), fails) {
+		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
+		return
+	}
 	u, company, err := a.findAccount(c.Request.Context(), in.Login)
 	if err != nil {
-		_ = bcrypt.CompareHashAndPassword([]byte("$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"), []byte(in.Password))
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(in.Password))
+		a.countFail(c.Request.Context(), fails)
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
+		a.countFail(c.Request.Context(), fails)
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
+	_ = a.redis.Del(c.Request.Context(), fails).Err()
 	if old, e := c.Cookie("annexprime_session"); e == nil {
 		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
 	}
@@ -319,10 +372,49 @@ func (a *App) resetPassword(c *gin.Context) {
 	if err = a.endSessions(c.Request.Context(), u.ID); err != nil {
 		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
 	}
+	_ = a.redis.Del(c.Request.Context(), failKey(u.Email), failKey(u.Username)).Err()
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
 }
 
-// updateAccount sets the signed-in person's own username; blank removes it.
+// changePassword lets a signed-in person replace their password and ends every session of the account,
+// so anyone using the old one is out. A team member's first password is one someone else chose.
+func (a *App) changePassword(c *gin.Context) {
+	var in struct {
+		Current  string `json:"current"`
+		Password string `json:"password"`
+	}
+	if c.ShouldBindJSON(&in) != nil || len(in.Current) > 72 || !validPassword(in.Password) {
+		fail(c, 400, "Enter your current password and a new 12–72 character password")
+		return
+	}
+	u := actor(c)
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Current)) != nil {
+		fail(c, 422, "Your current password is not right")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
+	if err != nil {
+		fail(c, 500, "Unable to secure password")
+		return
+	}
+	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": u.TenantID}, bson.M{"$set": bson.M{"pwd_h": string(hash)}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "changed password", "users", u.ID, u.Name+" changed their password", map[string]any{"passwordChanged": false}, map[string]any{"passwordChanged": true})
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if err = a.endSessions(c.Request.Context(), u.ID); err != nil {
+		log.Printf("password change: could not end the old sessions of %s: %v", u.ID, err)
+	}
+	ok(c, 200, "Password changed. Sign in with your new password.", nil)
+}
+
+// updateAccount sets the signed-in person's own username, for accounts made without one. Once set it
+// stays: a name given up could be taken by someone else, and invoices sent to it would reach them.
 func (a *App) updateAccount(c *gin.Context) {
 	var in struct {
 		Username string `json:"username"`
@@ -332,11 +424,15 @@ func (a *App) updateAccount(c *gin.Context) {
 		return
 	}
 	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
-	if in.Username != "" && !usernamePattern.MatchString(in.Username) {
+	if !usernamePattern.MatchString(in.Username) {
 		fail(c, 400, usernameRule)
 		return
 	}
 	before, after := actor(c), actor(c)
+	if before.Username != "" {
+		fail(c, 409, "A username cannot change once it is set")
+		return
+	}
 	after.Username = in.Username
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"uname": in.Username}}); e != nil {
@@ -347,6 +443,10 @@ func (a *App) updateAccount(c *gin.Context) {
 	if err != nil {
 		dbError(c, err)
 		return
+	}
+	var company Company
+	if e := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": tenant(c)}).Decode(&company); e == nil {
+		a.claimed(c.Request.Context(), company)
 	}
 	ok(c, 200, "Username saved", after)
 }
@@ -367,12 +467,13 @@ func (a *App) updateCompany(c *gin.Context) {
 		return
 	}
 	var after Company
+	oldGSTIN := ""
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
 			return e
 		}
-		after = before
+		after, oldGSTIN = before, before.GSTIN
 		after.Name, after.BusinessType, after.Email, after.Phone, after.Address, after.City, after.State, after.Pincode, after.GSTIN, after.PAN = in.Name, in.BusinessType, in.Email, in.Phone, in.Address, in.City, in.State, in.Pincode, in.GSTIN, in.PAN
 		if _, e := a.db.Collection("companies").ReplaceOne(ctx, bson.M{"_id": tenant(c)}, after); e != nil {
 			return e
@@ -382,6 +483,9 @@ func (a *App) updateCompany(c *gin.Context) {
 	if err != nil {
 		dbError(c, err)
 		return
+	}
+	if after.GSTIN != oldGSTIN {
+		a.claimed(c.Request.Context(), after)
 	}
 	ok(c, 200, "Business details saved", after)
 }
@@ -476,13 +580,18 @@ func (a *App) updateSettings(c *gin.Context) {
 		fail(c, 400, "For rack auto-remove, enter a weight above zero and 1, 2, 6 or 12 months, or 1–3650 days")
 		return
 	}
+	if in.RackLowMg < 0 || in.RackLowMg > maxWeight {
+		fail(c, 400, "Enter a low rack weight of zero or more")
+		return
+	}
 	var after Company
+	wasOff := false
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
 			return e
 		}
-		after = before
+		after, wasOff = before, settingsOf(before).AESReceiveOff
 		after.Settings = &in
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"set": in}}); e != nil {
 			return e
@@ -492,6 +601,9 @@ func (a *App) updateSettings(c *gin.Context) {
 	if err != nil {
 		dbError(c, err)
 		return
+	}
+	if wasOff && !in.AESReceiveOff {
+		a.claimed(c.Request.Context(), after)
 	}
 	// New rules apply at once; if this check fails, the hourly one catches up.
 	removed, err := a.clearRacks(c.Request.Context(), after)
@@ -535,7 +647,7 @@ func canWrite(role, kind string) bool {
 		return kind != "team"
 	}
 	if role == "accountant" {
-		return kind == "invoices" || kind == "estimates" || kind == "payments" || kind == "expenses" || kind == "customers" || kind == "files"
+		return kind == "invoices" || kind == "estimates" || kind == "payments" || kind == "expenses" || kind == "customers" || kind == "employees" || kind == "works" || kind == "wages" || kind == "files"
 	}
 	if role == "staff" {
 		return kind == "customers" || kind == "orders" || kind == "estimates" || kind == "files"
@@ -545,6 +657,20 @@ func canWrite(role, kind string) bool {
 func requireWrite(c *gin.Context, kind string) bool {
 	if !canWrite(actor(c).Role, kind) {
 		fail(c, 403, "Your role does not allow this action")
+		return false
+	}
+	return true
+}
+
+// staffHidden is what staff cannot read at all: what the company spends and pays its people. Every other
+// module stays readable, because orders and estimates need products, customers and past documents.
+var staffHidden = []string{"expenses", "employees", "works", "wages"}
+
+func canRead(role, kind string) bool { return role != "staff" || !slices.Contains(staffHidden, kind) }
+
+func requireRead(c *gin.Context, kind string) bool {
+	if !canRead(actor(c).Role, kind) {
+		fail(c, 403, "Your role does not allow this")
 		return false
 	}
 	return true

@@ -25,12 +25,17 @@ func fineByMetal(metal Metal, mg int64) (gold, silver int64) {
 	return mg, 0
 }
 
-// postBalance moves a party's closing amount and fine (positive = they owe us), audits the change
-// and returns the balance before and after it, with the fine in the document's metal.
+// postBalance moves a customer's closing amount and fine; see postParty.
 func (a *App) postBalance(ctx context.Context, c *gin.Context, customerID, detail string, metal Metal, paise, goldMg, silverMg int64) (*PartyBalance, error) {
-	before, e := a.getRecord(ctx, tenant(c), "customers", customerID)
+	return a.postParty(ctx, c, "customers", customerID, detail, metal, paise, goldMg, silverMg)
+}
+
+// postParty moves a party's closing amount and fine (positive = they owe us), audits the change
+// and returns the balance before and after it, with the fine in the document's metal.
+func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, detail string, metal Metal, paise, goldMg, silverMg int64) (*PartyBalance, error) {
+	before, e := a.getRecord(ctx, tenant(c), kind, customerID)
 	if e != nil {
-		return nil, businessError("The customer for this entry is unavailable")
+		return nil, businessError("The " + strings.ToLower(singular[kind]) + " for this entry is unavailable")
 	}
 	after := before
 	after.ClosingPaise += paise
@@ -49,7 +54,7 @@ func (a *App) postBalance(ctx context.Context, c *gin.Context, customerID, detai
 		}
 		return r.ClosingFineGoldMg
 	}
-	return &PartyBalance{before.ClosingPaise, fine(before), after.ClosingPaise, fine(after)}, a.auditChange(ctx, c, "balance posted", "customers", customerID, detail, before, after)
+	return &PartyBalance{before.ClosingPaise, fine(before), after.ClosingPaise, fine(after)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
 }
 
 // moveStock adds (delta > 0) or removes weight at one touch of a product; false means not enough stock.

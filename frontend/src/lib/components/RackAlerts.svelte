@@ -1,0 +1,37 @@
+<script lang="ts">
+ import { untrack } from 'svelte';
+ import { Bell, PackagePlus, Trash2 } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
+ import { Button } from '$lib/components/ui/button';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import { go } from '$lib/router.svelte';
+ import { grams, isLowRack, rackLimit, settingsOf, type Company, type ERPRecord } from '$lib/types';
+ // The header's alert: racks at or under their low weight, lightest first, each asking to be filled or removed.
+ let {records,company,writable,remove}:{records:ERPRecord[];company:Company;writable:boolean;remove:(r:ERPRecord)=>Promise<void>}=$props();
+ let settings=$derived(settingsOf(company));
+ let low=$derived(records.filter(r=>isLowRack(r,settings)).sort((a,b)=>a.weightMg-b.weightMg));
+ let open=$state(false);let removing=$state('');let busy=$state(false);
+ const held=(r:ERPRecord)=>`${r.weightMg?grams(r.weightMg):'Empty'}, low at ${grams(rackLimit(r,settings))}`;
+ // Each rack is announced once each time it goes low, per browser, like the low-stock emails.
+ let known:string[]=[];
+ function announce(fresh:ERPRecord[]){const one=fresh.length===1?fresh[0]:undefined;
+  toast.warning(one?`Rack ${one.name} is low`:`${fresh.length} racks are low`,{id:'low-racks',description:one?`${held(one)}. Fill it or remove it.`:'Fill them or remove them.',duration:Number.POSITIVE_INFINITY,action:{label:'Fill or remove',onClick:()=>open=true}})}
+ // No records yet means the workspace is still loading, not that every rack was filled.
+ $effect(()=>{if(!records.length)return;const key=`annexprime-low-racks-${company.id}`;
+  try{known=JSON.parse(localStorage.getItem(key)||'[]')}catch{/* no storage: this visit's list */}
+  const fresh=low.filter(r=>!known.includes(r.id));known=low.map(r=>r.id);
+  try{localStorage.setItem(key,JSON.stringify(known))}catch{/* no storage */}
+  untrack(()=>{if(!low.length)toast.dismiss('low-racks');else if(fresh.length&&writable)announce(fresh)})});
+ function fill(r:ERPRecord){open=false;go(`/racks/${r.id}?fill=1`)}
+ async function drop(r:ERPRecord){busy=true;try{await remove(r);removing=''}catch{/* the toast shows why */}finally{busy=false}}
+</script>
+{#if low.length}<Button variant="outline" aria-label={`${low.length} rack${low.length===1?'':'s'} low on weight`} title="Racks low on weight" onclick={()=>open=true}><Bell data-icon="inline-start"/><span class="hidden max-w-44 truncate lg:inline">{low[0].name} · {grams(low[0].weightMg)}</span><span class="bg-destructive rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{low.length}</span></Button>{/if}
+<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Racks low on weight</Dialog.Title><Dialog.Description>{writable?'What to do with each one: fill it with stock, or remove the rack.':'These racks need filling or removing. Your role cannot change racks.'}</Dialog.Description></Dialog.Header>
+ <ul class="grid gap-2">{#each low as r (r.id)}<li class="grid gap-2 rounded-md border p-3">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+   <a class="min-w-0" href={`/racks/${r.id}`} onclick={()=>open=false}><span class="block truncate font-medium hover:underline">{r.name}</span><span class="label">{held(r)}{r.group?` · ${r.group}`:''}</span></a>
+   {#if writable}<div class="flex shrink-0 gap-2"><Button size="sm" onclick={()=>fill(r)}><PackagePlus data-icon="inline-start"/>Fill</Button><Button size="sm" variant="outline" onclick={()=>removing=r.id}><Trash2 data-icon="inline-start"/>Remove</Button></div>{/if}
+  </div>
+  {#if removing===r.id}<div class="flex flex-wrap items-center gap-2 border-t pt-2"><p class="w-full">Delete rack {r.name}? It disappears from lists but stays saved in the activity log.{r.weightMg?` The ${grams(r.weightMg)} on it stays in product stock, on no rack.`:''}</p><Button size="sm" variant="destructive" disabled={busy} onclick={()=>drop(r)}>{busy?'Deleting…':'Delete'}</Button><Button size="sm" variant="ghost" onclick={()=>removing=''}>Keep</Button></div>{/if}
+ </li>{:else}<li class="label">No racks are low.</li>{/each}</ul>
+</Dialog.Content></Dialog.Root>

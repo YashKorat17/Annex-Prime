@@ -1,0 +1,561 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// AES, the Annex Ecosystem: an invoice billed to a customer who is also on AnnexPrime reaches that
+// company. The customer names it by username or GSTIN. The invoice stays one document in the seller's
+// records, stamped with the company it reached, so a later payment, edit or delete shows there at once;
+// listAES shows that company only what a printed bill shows.
+//
+// A company's GSTIN is typed at registration and not verified, so holding one proves nothing: anyone
+// could register with another business's GSTIN to collect what is billed to it. A seller's customer
+// therefore reaches a company by GSTIN only once the seller has confirmed that company (AESOk, on the
+// AES page or with Find). A username is the seller's own choice of company, so it needs no check.
+
+// aesCompany finds the company behind a username, or failing that a GSTIN; named says the username found it.
+func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, bool, error) {
+	var company Company
+	err := mongo.ErrNoDocuments
+	if username != "" {
+		var u User
+		if err = a.db.Collection("users").FindOne(ctx, bson.M{"uname": username, "active": true}).Decode(&u); err == nil {
+			return company, true, a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Decode(&company)
+		}
+		if !errors.Is(err, mongo.ErrNoDocuments) {
+			return company, false, err
+		}
+	}
+	if gstin != "" {
+		err = a.db.Collection("companies").FindOne(ctx, bson.M{"gstin": gstin}).Decode(&company)
+	}
+	return company, false, err
+}
+
+// aesTarget is the company an invoice to this party would reach; a blank company means none, because
+// the party is not on AnnexPrime, is the seller itself, or one of the two has turned this off. sure says
+// it may go now; otherwise a GSTIN found it and the seller has not confirmed that company.
+func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company, bool, error) {
+	var from Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&from); err != nil {
+		return Company{}, false, err
+	}
+	if settingsOf(from).AESSendOff {
+		return Company{}, false, nil
+	}
+	to, named, err := a.aesCompany(ctx, party.Username, party.GSTIN)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Company{}, false, nil
+	}
+	if err != nil || to.ID == tid || settingsOf(to).AESReceiveOff {
+		return Company{}, false, err
+	}
+	return to, named || party.AESOk == to.ID, nil
+}
+
+// shareInvoice stamps an invoice being saved with the company it reaches, or clears the stamp. It runs
+// on every save, so a changed customer or a setting turned off takes effect with the save.
+func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
+	var to Company
+	if r.Status != "draft" {
+		party, e := a.getRecord(ctx, tid, "customers", r.CustomerID)
+		if e != nil {
+			return businessError("Select a customer from this company")
+		}
+		found, sure, e := a.aesTarget(ctx, tid, party)
+		if e != nil {
+			return e
+		}
+		if sure {
+			to = found
+		}
+	}
+	if to.ID != r.AESTo {
+		r.AESAt = time.Time{}
+		if to.ID != "" {
+			r.AESAt = time.Now().UTC().Truncate(time.Millisecond)
+		}
+	}
+	r.AESTo, r.AESName = to.ID, to.Name
+	return nil
+}
+
+// shareNotice tells the company a saved invoice reached, and any company it left, what happened to it.
+func (a *App) shareNotice(was string, r Record) {
+	if r.Kind != "invoices" || (was == "" && r.AESTo == "") {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var from Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": r.TenantID}).Decode(&from); err != nil {
+		log.Printf("AES: reading seller %s failed: %v", r.TenantID, err)
+		return
+	}
+	if was != "" && (was != r.AESTo || r.IsDelete) {
+		a.notice(ctx, was, from.Name+" withdrew invoice "+r.Code, "/aes", false)
+	}
+	switch {
+	case r.AESTo == "" || r.IsDelete:
+	case was == r.AESTo:
+		a.notice(ctx, r.AESTo, from.Name+" changed invoice "+r.Code, "/aes/"+r.ID, false)
+	default:
+		a.notice(ctx, r.AESTo, from.Name+" sent you invoice "+r.Code, "/aes/"+r.ID, true)
+	}
+}
+
+// notice adds to a company's notifications; email also sends it to the company's addresses.
+// A missed notice costs less than a refused save, so a failure is only logged.
+func (a *App) notice(ctx context.Context, tid, text, link string, email bool) {
+	n := Notice{ID: uuid.NewString(), TenantID: tid, Text: text, Link: link, At: time.Now().UTC().Truncate(time.Millisecond)}
+	if _, err := a.db.Collection("notices").InsertOne(ctx, n); err != nil {
+		log.Printf("notice for %s failed: %v", tid, err)
+	}
+	if email {
+		a.spawn("notice email", func() {
+			a.mailCompany(tid, "Annex Ecosystem update on AnnexPrime", text+".\r\n\r\nSee it in AnnexPrime under AES invoices. Turn this off in Settings, Annex Ecosystem.\r\n")
+		})
+	}
+}
+
+// mailCompany emails Settings.MailTo, or the business email. subject must be free of line breaks.
+func (a *App) mailCompany(tid, subject, body string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var company Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+		return
+	}
+	to := settingsOf(company).MailTo
+	if len(to) == 0 {
+		to = []string{company.Email}
+	}
+	for _, addr := range to {
+		if err := a.mail(addr, subject, body); err != nil {
+			log.Printf("email to %s failed: %v", addr, err)
+		}
+	}
+}
+
+// deliver stamps a seller's saved invoices to these customers, and says how many newly reached the company.
+func (a *App) deliver(ctx context.Context, tid string, customers []string, to Company) (int64, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": "invoices", "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}, bson.M{"$set": bson.M{"aes_to": to.ID, "aes_n": to.Name, "aes_at": now}})
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
+}
+
+// shareCustomer delivers a customer's saved invoices after what says who they are changed, or takes
+// them back, and says how many went and came back.
+func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to Company, sent, taken int64, err error) {
+	found, sure, err := a.aesTarget(ctx, tid, party)
+	if err != nil {
+		return Company{}, 0, 0, err
+	}
+	if sure {
+		sent, err = a.deliver(ctx, tid, []string{party.ID}, found)
+		return found, sent, 0, err
+	}
+	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": "invoices", "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_n": "", "aes_at": ""}})
+	if err != nil {
+		return Company{}, 0, 0, err
+	}
+	return Company{}, 0, res.ModifiedCount, nil
+}
+
+// askCustomer tells a seller that a customer it just saved has a GSTIN a company on AnnexPrime holds,
+// so nothing goes to that company until the seller confirms it.
+func (a *App) askCustomer(party Record) {
+	if party.Kind != "customers" || party.GSTIN == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	to, sure, err := a.aesTarget(ctx, party.TenantID, party)
+	if err != nil {
+		log.Printf("AES: checking customer %s failed: %v", party.ID, err)
+		return
+	}
+	if to.ID != "" && !sure && party.AESNo != to.ID {
+		a.askNotice(ctx, party, to, false)
+	}
+}
+
+// askNotice asks a seller to confirm the company holding a customer's GSTIN.
+func (a *App) askNotice(ctx context.Context, party Record, to Company, email bool) {
+	a.notice(ctx, party.TenantID, to.Name+" on AnnexPrime holds the GSTIN of your customer "+party.Name+". Check it is them before invoices go there", "/aes?tab=matches", email)
+}
+
+// claimInvoices gives a company what Annex users have already billed to it: invoices of customers that
+// hold a username in it or, once the seller has confirmed it, its GSTIN. Customers still to be confirmed
+// come back in waiting. It runs when a company joins, and when its GSTIN, a username or its choice to
+// receive changes.
+func (a *App) claimInvoices(ctx context.Context, company Company) (int64, []Record, error) {
+	if settingsOf(company).AESReceiveOff {
+		return 0, nil, nil
+	}
+	cur, err := a.db.Collection("users").Find(ctx, bson.M{"tid": company.ID, "active": true, "uname": bson.M{"$gt": ""}})
+	if err != nil {
+		return 0, nil, err
+	}
+	var members []User
+	if err = cur.All(ctx, &members); err != nil {
+		return 0, nil, err
+	}
+	match := bson.A{}
+	if company.GSTIN != "" {
+		match = append(match, bson.M{"gstin": company.GSTIN})
+	}
+	for _, u := range members {
+		match = append(match, bson.M{"uname": u.Username})
+	}
+	if len(match) == 0 {
+		return 0, nil, nil
+	}
+	cur, err = a.db.Collection("records").Find(ctx, bson.M{"kind": "customers", "tid": bson.M{"$ne": company.ID}, "is_delete": bson.M{"$ne": true}, "$or": match})
+	if err != nil {
+		return 0, nil, err
+	}
+	var parties []Record
+	if err = cur.All(ctx, &parties); err != nil {
+		return 0, nil, err
+	}
+	bySeller, waiting := map[string][]string{}, []Record{}
+	for _, p := range parties {
+		// The same search as a save, so a customer with this GSTIN but another company's username stays theirs.
+		to, sure, e := a.aesTarget(ctx, p.TenantID, p)
+		if e != nil {
+			return 0, nil, e
+		}
+		switch {
+		case to.ID != company.ID:
+		case sure:
+			bySeller[p.TenantID] = append(bySeller[p.TenantID], p.ID)
+		case p.AESNo != company.ID:
+			waiting = append(waiting, p)
+		}
+	}
+	var claimed int64
+	for seller, ids := range bySeller {
+		n, e := a.deliver(ctx, seller, ids, company)
+		if e != nil {
+			return claimed, waiting, e
+		}
+		claimed += n
+	}
+	return claimed, waiting, nil
+}
+
+// claimed runs claimInvoices, tells the company in one notice, and asks each seller who has to confirm
+// it. A company holding a customer's GSTIN is news to the seller, so that goes by email too. What
+// started it is already saved, so a failure is only logged.
+func (a *App) claimed(ctx context.Context, company Company) {
+	n, waiting, err := a.claimInvoices(ctx, company)
+	if err != nil {
+		log.Printf("AES: finding invoices for %s failed: %v", company.ID, err)
+		return
+	}
+	a.sentNotice(ctx, company.ID, n)
+	for _, p := range waiting {
+		a.askNotice(ctx, p, company, true)
+	}
+}
+
+// sentNotice tells a company that invoices reached it together.
+func (a *App) sentNotice(ctx context.Context, tid string, n int64) {
+	if n > 0 {
+		a.notice(ctx, tid, fmt.Sprintf("Annex users have sent you %d invoice%s", n, map[bool]string{true: "", false: "s"}[n == 1]), "/aes", true)
+	}
+}
+
+// aesInvoice is an invoice another company billed to this one, with what printing it needs.
+type aesInvoice struct {
+	Record
+	From  Company `json:"from"`  // the seller, as its bills show it
+	Party Record  `json:"party"` // this company, as the seller's customer
+}
+
+// sharedCopy keeps what a printed bill shows. Which product and rack a line came from, the stock it moved
+// at and the seller's comments stay with the seller.
+func sharedCopy(r Record) Record {
+	lines := slices.Clone(r.Lines)
+	for i := range lines {
+		lines[i].ProductID, lines[i].RackID, lines[i].RackName, lines[i].StockTouchBps = "", "", "", 0
+	}
+	return Record{ID: r.ID, Kind: r.Kind, Code: r.Code, Metal: r.Metal, Type: r.Type, Status: r.Status, Date: r.Date, DueDate: r.DueDate, Notes: r.Notes, NoTax: r.NoTax, IGST: r.IGST,
+		DiscountPaise: r.DiscountPaise, AmountPaise: r.AmountPaise, PaidPaise: r.PaidPaise, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Lines: lines, Balance: r.Balance, AESAt: r.AESAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+}
+
+// sharedCompany is the seller as its bills show it. Its signature image is readable only inside its
+// company, so a received copy prints the line to sign on instead.
+func sharedCompany(c Company) Company {
+	out := Company{ID: c.ID, Name: c.Name, BusinessType: c.BusinessType, Email: c.Email, Phone: c.Phone, Address: c.Address, City: c.City, State: c.State, Pincode: c.Pincode, GSTIN: c.GSTIN, PAN: c.PAN}
+	if c.Print != nil {
+		p := *c.Print
+		p.SignImage = ""
+		out.Print = &p
+	}
+	return out
+}
+
+// listAES lists the invoices Annex users have sent this company, newest first.
+// ponytail: the newest 500 in one reply; page it if a company receives more.
+func (a *App) listAES(c *gin.Context) {
+	ctx := c.Request.Context()
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{"aes_to": tenant(c), "kind": "invoices", "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	bills := []Record{}
+	if err = cur.All(ctx, &bills); err != nil {
+		dbError(c, err)
+		return
+	}
+	// Sellers and their customers in one query each, not one per bill.
+	sellerIDs, partyIDs := make([]string, 0, len(bills)), make([]string, 0, len(bills))
+	for _, b := range bills {
+		sellerIDs, partyIDs = append(sellerIDs, b.TenantID), append(partyIDs, b.CustomerID)
+	}
+	var sellerRows []Company
+	cur, err = a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": sellerIDs}})
+	if err == nil {
+		err = cur.All(ctx, &sellerRows)
+	}
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	var partyRows []Record
+	cur, err = a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": partyIDs}, "kind": "customers", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	if err == nil {
+		err = cur.All(ctx, &partyRows)
+	}
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	sellers, parties := map[string]Company{}, map[string]Record{}
+	for _, s := range sellerRows {
+		sellers[s.ID] = sharedCompany(s)
+	}
+	for _, p := range partyRows {
+		parties[p.ID] = Record{ID: p.ID, Kind: p.Kind, Name: p.Name, BusinessName: p.BusinessName, Email: p.Email, Phones: p.Phones, Address: p.Address, City: p.City, State: p.State, GSTIN: p.GSTIN}
+	}
+	rows := make([]aesInvoice, 0, len(bills))
+	for _, b := range bills {
+		rows = append(rows, aesInvoice{sharedCopy(b), sellers[b.TenantID], parties[b.CustomerID]})
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows})
+}
+
+// findAES finds a business to add as a customer, by the exact username or GSTIN. A company that has
+// turned receiving off cannot be found.
+func (a *App) findAES(c *gin.Context) {
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" || len(q) > 30 {
+		fail(c, 400, "Enter a username or GSTIN")
+		return
+	}
+	company, named, err := a.aesCompany(c.Request.Context(), strings.ToLower(q), strings.ToUpper(q))
+	switch {
+	case errors.Is(err, mongo.ErrNoDocuments) || (err == nil && settingsOf(company).AESReceiveOff):
+		fail(c, 404, "No business on AnnexPrime has this username or GSTIN")
+	case err != nil:
+		dbError(c, err)
+	case company.ID == tenant(c):
+		fail(c, 422, "This is your own business")
+	default:
+		// The seller sees these details before saving the customer, which confirms the company.
+		found := Record{Name: company.Name, GSTIN: company.GSTIN, Email: company.Email, Phones: []string{company.Phone}, Address: company.Address, City: company.City, State: company.State, AESOk: company.ID}
+		if named {
+			found.Username = strings.ToLower(q)
+		}
+		ok(c, 200, "Found "+company.Name, found)
+	}
+}
+
+// aesMatch is a customer whose GSTIN a company on AnnexPrime holds, and what the seller said about it:
+// ask (nothing yet), yes or no.
+type aesMatch struct {
+	Customer Record  `json:"customer"`
+	Company  Company `json:"company"`
+	State    string  `json:"state"`
+	Invoices int64   `json:"invoices"`
+}
+
+// listMatches lists this company's customers found only by GSTIN, with what the seller needs to tell
+// whether that company really is them. A company with receiving off cannot be found, so it is left out.
+func (a *App) listMatches(c *gin.Context) {
+	if !requireWrite(c, "invoices") {
+		return
+	}
+	ctx := c.Request.Context()
+	records := a.db.Collection("records")
+	cur, err := records.Find(ctx, bson.M{"tid": tenant(c), "kind": "customers", "is_delete": bson.M{"$ne": true}, "gstin": bson.M{"$gt": ""}})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	var parties []Record
+	if err = cur.All(ctx, &parties); err != nil {
+		dbError(c, err)
+		return
+	}
+	gstins := make([]string, len(parties))
+	for i, p := range parties {
+		gstins[i] = p.GSTIN
+	}
+	cur, err = a.db.Collection("companies").Find(ctx, bson.M{"gstin": bson.M{"$in": gstins}, "_id": bson.M{"$ne": tenant(c)}})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	var holders []Company
+	if err = cur.All(ctx, &holders); err != nil {
+		dbError(c, err)
+		return
+	}
+	rows := []aesMatch{}
+	for _, p := range parties {
+		i := slices.IndexFunc(holders, func(h Company) bool { return h.GSTIN == p.GSTIN })
+		if i < 0 || settingsOf(holders[i]).AESReceiveOff {
+			continue
+		}
+		if _, named, e := a.aesCompany(ctx, p.Username, ""); e == nil && named {
+			continue // their username says who they are
+		}
+		to := holders[i]
+		state := "ask"
+		if p.AESOk == to.ID {
+			state = "yes"
+		} else if p.AESNo == to.ID {
+			state = "no"
+		}
+		n, e := records.CountDocuments(ctx, bson.M{"tid": tenant(c), "kind": "invoices", "cus_id": p.ID, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}})
+		if e != nil {
+			dbError(c, e)
+			return
+		}
+		rows = append(rows, aesMatch{Record{ID: p.ID, Kind: p.Kind, Code: p.Code, Name: p.Name, GSTIN: p.GSTIN}, Company{ID: to.ID, Name: to.Name, Email: to.Email, Phone: to.Phone, City: to.City, State: to.State, GSTIN: to.GSTIN, CreatedAt: to.CreatedAt}, state, n})
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d GSTIN matches", len(rows)), "data": rows})
+}
+
+// decideMatch records the seller's answer about a company holding a customer's GSTIN: yes sends the
+// customer's saved invoices there, and no takes back any that went. The answer holds for that company
+// only; another company taking the GSTIN later is asked about again.
+func (a *App) decideMatch(c *gin.Context) {
+	if !requireWrite(c, "invoices") {
+		return
+	}
+	var in struct {
+		CustomerID string `json:"customerId"`
+		CompanyID  string `json:"companyId"`
+		Send       bool   `json:"send"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.CustomerID == "" || in.CompanyID == "" {
+		fail(c, 400, "Choose a customer and a business")
+		return
+	}
+	var to Company
+	var sent, taken int64
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		party, e := a.getRecord(ctx, tenant(c), "customers", in.CustomerID)
+		if e != nil {
+			return businessError("This customer is unavailable")
+		}
+		before := party
+		holder, _, e := a.aesCompany(ctx, "", party.GSTIN)
+		if errors.Is(e, mongo.ErrNoDocuments) || (e == nil && holder.ID != in.CompanyID) {
+			return businessError("This match has changed; reload and try again")
+		}
+		if e != nil {
+			return e
+		}
+		party.AESOk, party.AESNo = "", holder.ID
+		if in.Send {
+			party.AESOk, party.AESNo = holder.ID, ""
+		}
+		party.UpdatedAt = time.Now().UTC()
+		if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, party); e != nil {
+			return e
+		}
+		if to, sent, taken, e = a.shareCustomer(ctx, tenant(c), party); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated customers", "customers", party.ID, party.Code+" · "+map[bool]string{true: "confirmed", false: "turned down"}[in.Send]+" "+holder.Name, before, party)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.spawn("invoice notice", func() { a.sentNotice(context.Background(), to.ID, sent) })
+	if taken > 0 {
+		tid := tenant(c)
+		a.spawn("invoice notice", func() { a.takenNotice(tid, in.CompanyID, taken) })
+	}
+	ok(c, 200, map[bool]string{true: "Their invoices go to them now", false: "Nothing goes to this business"}[in.Send], nil)
+}
+
+// takenNotice tells a company that a seller took its invoices back.
+func (a *App) takenNotice(from, to string, n int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var seller Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": from}).Decode(&seller); err != nil {
+		log.Printf("AES: reading seller %s failed: %v", from, err)
+		return
+	}
+	a.notice(ctx, to, fmt.Sprintf("%s withdrew %d invoice%s", seller.Name, n, map[bool]string{true: "", false: "s"}[n == 1]), "/aes", false)
+}
+
+// listNotices is the company's latest notifications.
+func (a *App) listNotices(c *gin.Context) {
+	cur, err := a.db.Collection("notices").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(50))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	rows := []Notice{}
+	if err = cur.All(c.Request.Context(), &rows); err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d notifications", len(rows)), "data": rows})
+}
+
+// readNotices marks one notification read, or all of them when no id is sent.
+func (a *App) readNotices(c *gin.Context) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		fail(c, 400, "Invalid notification")
+		return
+	}
+	filter := bson.M{"tid": tenant(c), "read": false}
+	if in.ID != "" {
+		filter["_id"] = in.ID
+	}
+	if _, err := a.db.Collection("notices").UpdateMany(c.Request.Context(), filter, bson.M{"$set": bson.M{"read": true}}); err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Marked as read", nil)
+}

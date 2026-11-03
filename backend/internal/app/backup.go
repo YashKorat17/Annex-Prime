@@ -12,6 +12,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,10 +29,29 @@ const (
 	maxBackupUpload = 1 << 30
 	backupVersion   = 2
 	keepAutoBackups = 7
+	// What a backup may unpack to. An uploaded zip is untrusted: a few MB of zip can claim terabytes, and
+	// its documents are read into memory, so one company could otherwise stop the server for all of them.
+	maxBackupDocs  = 1 << 30
+	maxBackupBytes = 8 << 30
 )
 
-// backupCollections are the company's documents, by the field that holds its ID.
-var backupCollections = []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}, {"records", "tid"}, {"images", "tid"}, {"files", "tid"}, {"audit", "tid"}}
+// backupCollections are the company's documents, by the field that holds its ID. Links, web orders and
+// care tickets are copied for safekeeping; a restore leaves them as they are, as it does the team.
+var backupCollections = []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}, {"records", "tid"}, {"images", "tid"}, {"files", "tid"}, {"audit", "tid"}, {"links", "tid"}, {"web_orders", "tid"}, {"tickets", "tid"}}
+
+// backupDoc is what a backup keeps of one document: everything but password hashes. An administrator can
+// download a backup, and a hash in it could be cracked offline to take over the owner's account. A
+// restore keeps accounts as they are, so nothing needs them.
+func backupDoc(raw bson.Raw) (any, error) {
+	if _, err := raw.LookupErr("pwd_h"); err != nil {
+		return raw, nil
+	}
+	var d bson.D
+	if err := bson.Unmarshal(raw, &d); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(d, func(e bson.E) bool { return e.Key == "pwd_h" }), nil
+}
 
 type backupManifest struct {
 	Version   int              `json:"version"`
@@ -86,7 +106,12 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 		// Uploads go in after the collection's file: a new zip entry closes the one being written.
 		uploads := []string{}
 		for cur.Next(ctx) {
-			line, err := bson.MarshalExtJSON(cur.Current, true, false)
+			doc, err := backupDoc(cur.Current)
+			if err != nil {
+				cur.Close(ctx)
+				return counts, 0, err
+			}
+			line, err := bson.MarshalExtJSON(doc, true, false)
 			if err != nil {
 				cur.Close(ctx)
 				return counts, 0, err
@@ -193,11 +218,11 @@ func (a *App) createBackup(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	go func() {
+	a.spawn("backup", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 		a.runBackup(ctx, b)
-	}()
+	})
 	ok(c, 202, "Backup started. It appears as ready in a moment.", b)
 }
 
@@ -340,7 +365,7 @@ func (a *App) restoreBackup(c *gin.Context) {
 	if err = a.auditChange(ctx, c, "restored backup", "backups", b.ID, fmt.Sprintf("Restored the backup of %s; safety backup %s", m.CreatedAt.Format(time.DateTime), safety.ID), nil, counts); err != nil {
 		log.Printf("restore audit failed: %v", err)
 	}
-	go a.syncSearchIndex()
+	a.spawn("search resync", a.syncSearchIndex)
 	ok(c, 200, "Backup restored. A safety backup of the earlier data was saved first.", counts)
 }
 
@@ -351,6 +376,14 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 	}
 	defer z.Close()
 	counts := map[string]int{}
+	// The sizes in a zip can be trusted: Go's reader stops with an error at a file longer than it claims.
+	var total uint64
+	for _, f := range z.File {
+		total += f.UncompressedSize64
+		if total > maxBackupBytes || (strings.HasSuffix(f.Name, ".jsonl") && f.UncompressedSize64 > maxBackupDocs) {
+			return counts, errors.New("the backup unpacks to more than this server accepts")
+		}
+	}
 	names := []string{"records", "images", "files"}
 	all := map[string][]any{}
 	for _, name := range names {
@@ -462,7 +495,7 @@ func (a *App) deleteBackup(c *gin.Context) {
 func (a *App) autoBackups() {
 	time.Sleep(time.Minute)
 	for {
-		a.backupDue()
+		safely("automatic backups", a.backupDue)
 		time.Sleep(time.Hour)
 	}
 }

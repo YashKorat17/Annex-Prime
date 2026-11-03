@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Bell, Building2, Gem, LogOut, Printer, Save, Tag, UserRound, Warehouse } from '@lucide/svelte';
+ import { Bell, Building2, Gem, LogOut, Network, Printer, Save, Tag, UserRound, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -11,7 +11,7 @@
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
- const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['racks','Racks',Warehouse],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
+ const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['aes','Annex Ecosystem',Network],['racks','Racks',Warehouse],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
@@ -19,6 +19,9 @@
  // Your own sign-in name; the API refuses one someone else holds.
  let username=$state((()=>store.user?.username||'')());let nameBusy=$state(false);let nameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();nameBusy=true;nameError='';try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){nameError=(err as Error).message}finally{nameBusy=false}}
+ // A new password ends every session of the account, this one too, so anyone using the old one is out.
+ let pass=$state({current:'',next:'',again:''});let passBusy=$state(false);let passError=$state('');
+ async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);store.signedOut();go('/login')}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
@@ -26,6 +29,10 @@
  const saved=(()=>store.settings)();
  let mode=$state<'both'|Metal>(saved.oneMetal?saved.metal:'both');let opensIn=$state<Metal>(saved.metal);let decimals=$state(saved.weightDecimals);
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
+ // Annex Ecosystem: invoices go to and come from other companies on AnnexPrime unless turned off.
+ let aesSend=$state(!saved.aesSendOff);let aesReceive=$state(!saved.aesReceiveOff);
+ // Low rack alert: the default weight; blank is no alert.
+ let rackLow=$state<number|undefined>(saved.rackLowMg?saved.rackLowMg/1000:undefined);
  // Rack auto-remove: the weight, and 1, 2, 6 or 12 months or a number of days.
  let rackClear=$state(saved.rackClear);let rackGrams=$state<number|undefined>(saved.rackClearMg?saved.rackClearMg/1000:undefined);
  let rackTime=$state(saved.rackClearUnit==='days'?'days':String(saved.rackClearAfter));let rackDays=$state<number|undefined>(saved.rackClearUnit==='days'?saved.rackClearAfter:30);
@@ -38,7 +45,8 @@
  async function saveSettings(){setError='';const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
   if(emails.some(x=>!validEmail(x))||emails.length>5){setError='Enter up to 5 valid email addresses, separated by commas.';return}
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){setError='Enter a weight above zero and, for days, 1 to 3650.';return}
-  setBusy=true;try{toast.success((await store.updateSettings({metal:mode==='both'?opensIn:mode,oneMetal:mode!=='both',weightDecimals:decimals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months'})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
+  if((rackLow||0)<0){setError='Enter a low rack weight of zero or more.';return}
+  setBusy=true;try{toast.success((await store.updateSettings({metal:mode==='both'?opensIn:mode,oneMetal:mode!=='both',weightDecimals:decimals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:Math.round((rackLow||0)*1000),aesSendOff:!aesSend,aesReceiveOff:!aesReceive})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
  async function save(e:SubmitEvent){e.preventDefault();error='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
   if(!validPhone(f.phone)){error='Enter a valid business phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
@@ -98,17 +106,34 @@
  </Tabs.Content>
 
  <Tabs.Content value="notifications" class="grid gap-5 rounded-lg border p-5">
-  <div><h2 class="font-semibold">Notifications</h2><p class="label">Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock (the product's own, or one of its stock groups'). Each product is emailed once each time it goes low.</p></div>
+  <div><h2 class="font-semibold">Notifications</h2><p class="label">Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock (the product's own, or one of its stock groups'), or a rack at or under its low weight. Each one is emailed once each time it goes low.</p></div>
   <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
-   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={lowMail}/>Email when stock is low</label>
+   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={lowMail}/>Email when stock or a rack is low</label>
    <label class="grid gap-1.5"><span class="label">Send to (up to 5, separated by commas; blank sends to the business email{c.email?`, ${c.email}`:''})</span><Input type="text" inputmode="email" maxlength={1300} disabled={!lowMail} bind:value={mailTo} placeholder={c.email||'owner@example.com'}/></label>
   </fieldset>
   {#if setError&&tab==='notifications'}<p class="text-destructive" role="alert">{setError}</p>{/if}
   {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('notifications')}{/if}
  </Tabs.Content>
 
+ <Tabs.Content value="aes" class="grid gap-5 rounded-lg border p-5">
+  <div><h2 class="font-semibold">Annex Ecosystem</h2><p class="label">An invoice you save for a customer who is on AnnexPrime reaches them under AES invoices with a notification and an email to the addresses under Notifications. A customer with a username, or added with Find, gets theirs at once. A customer who only has a GSTIN gets theirs after you confirm the business under AES invoices, because a GSTIN is not proved. Invoices others made for you show there too, also those made before you joined, the same way.</p></div>
+  <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
+   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesSend}/>Send my invoices to customers on AnnexPrime</label>
+   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesReceive}/>Receive invoices from businesses on AnnexPrime</label>
+   <span class="label">Turning one off stops new invoices, and those you edit while it is off are taken back; the rest stay. With receiving off, other businesses cannot find you by username or GSTIN.</span>
+   <p class="rounded-md bg-muted px-3 py-2">Others find you by {store.user?.username?`the username ${store.user.username}`:'a username'}{c.gstin?` or the GSTIN ${c.gstin}`:''}.{store.user?.username?'':' Set yours under Your account.'}</p>
+  </fieldset>
+  {#if setError&&tab==='aes'}<p class="text-destructive" role="alert">{setError}</p>{/if}
+  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
+ </Tabs.Content>
+
  <Tabs.Content value="racks" class="grid gap-5 rounded-lg border p-5">
-  <div><h2 class="font-semibold">Rack auto-remove</h2><p class="label">Takes small lines nobody uses off the racks. Only the rack changes: the product keeps its stock, and you can place the weight on a rack again.</p></div>
+  <div><h2 class="font-semibold">Low rack alert</h2><p class="label">When a rack's weight falls to this weight or less, the app asks whether to fill the rack or remove it. Low racks show at the top of every page and first in the rack list, and an email goes to the addresses under Notifications.</p></div>
+  <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
+   <label class="grid max-w-56 gap-1.5"><span class="label">Default low weight (g), blank for no alert</span><Input type="number" min="0" step="0.001" bind:value={rackLow} placeholder="500"/></label>
+   <span class="label">A rack with its own low weight, set on its form, uses that one instead.</span>
+  </fieldset>
+  <div class="border-t pt-5"><h2 class="font-semibold">Rack auto-remove</h2><p class="label">Takes small lines nobody uses off the racks. Only the rack changes: the product keeps its stock, and you can place the weight on a rack again.</p></div>
   <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={rackClear}/>Remove small, unused lines from racks automatically</label>
    <label class="grid max-w-56 gap-1.5"><span class="label">Weight of the rack line: at or under (g)</span><Input type="number" min="0.001" step="0.001" disabled={!rackClear} bind:value={rackGrams} placeholder="300"/></label>
@@ -119,7 +144,7 @@
    <span class="label">Saving applies this at once, then it is checked every hour. Each removal is in the activity log.</span>
   </fieldset>
   {#if setError&&tab==='racks'}<p class="text-destructive" role="alert">{setError}</p>{/if}
-  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('rack auto-remove')}{/if}
+  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('rack settings')}{/if}
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="rounded-lg border p-5"><h2 class="font-semibold">Printing</h2><p class="label mb-4">Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business.</p>
@@ -149,11 +174,20 @@
  </Tabs.Content>
 
  <Tabs.Content value="account" class="rounded-lg border p-5">
-  {#if store.user}<h2 class="mb-4 font-semibold">Your account</h2><dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Password</dt><dd>Change it with “Forgot password” on the sign-in page.</dd></div></dl>
-   <form class="mt-4 grid max-w-sm gap-2" onsubmit={saveUsername}>
-    <label class="grid gap-1.5"><span class="label">Username: sign in with it or your email. Only one account can hold it.</span><Input bind:value={username} pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
+  {#if store.user}<h2 class="mb-4 font-semibold">Your account</h2><dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
+   {#if !store.user.username}<form class="mt-4 grid max-w-sm gap-2" onsubmit={saveUsername}>
+    <label class="grid gap-1.5"><span class="label">Username: sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.</span><Input bind:value={username} required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
     {#if nameError}<p class="text-destructive" role="alert">{nameError}</p>{/if}
     <Button type="submit" class="justify-self-start" disabled={nameBusy}><Save data-icon="inline-start"/>{nameBusy?'Saving…':'Save username'}</Button>
+   </form>{/if}
+   <form class="mt-6 grid max-w-sm gap-2 border-t pt-4" onsubmit={changePassword}>
+    <h3 class="font-medium">Change password</h3>
+    <p class="label">This signs you out everywhere, so anyone using your old password is out too. If someone else chose your first password, change it now.</p>
+    <label class="grid gap-1.5"><span class="label">Current password</span><Input bind:value={pass.current} type="password" required maxlength={72} autocomplete="current-password"/></label>
+    <label class="grid gap-1.5"><span class="label">New password (12–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
+    <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
+    {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
+    <Button type="submit" variant="outline" class="justify-self-start" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
    </form>
    <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>{/if}
  </Tabs.Content>

@@ -1,7 +1,7 @@
 <script lang="ts">
  import { tick } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { Plus, Trash2, ImagePlus, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil } from '@lucide/svelte';
+ import { Plus, Trash2, ImagePlus, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
@@ -13,11 +13,16 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineTotals, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineTotals, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, workTemplates, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
- let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>}=$props();
+ let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
  const start=(()=>({...blankRecord(kind),...$state.snapshot(initial)}) as ERPRecord)();
+ // A customer's details, filled in when a business on AnnexPrime is found by its username or GSTIN.
+ let party=$state({name:start.name,phones:start.phones.join(', '),email:start.email,address:start.address,city:start.city,state:start.state,gstin:start.gstin,username:start.username});
+ // Saving a business found here confirms it, so a GSTIN match goes without a further check.
+ let aesOk=$state(start.aesOk??'');let aesQuery=$state('');let aesNote=$state('');let aesError=$state('');let aesBusy=$state(false);
+ async function findAes(){const q=aesQuery.trim();aesNote='';aesError='';if(!q)return;aesBusy=true;try{const {message,data:b}=await findBusiness(q);party={name:b.name,phones:b.phones.join(', '),email:b.email,address:b.address,city:b.city,state:b.state,gstin:b.gstin,username:b.username};aesOk=b.aesOk??'';aesNote=`${message}. Check these details: saving sends this customer's invoices to this business.`}catch(e){aesError=(e as Error).message}finally{aesBusy=false}}
  // New gold or silver records take the metal the app works in; saved ones keep theirs.
  let recordMetal=$derived((editing&&start.metal?start.metal:metal) as Metal);
  let otherMetal=$derived(recordMetal==='Gold'?'Silver':'Gold');
@@ -38,7 +43,8 @@
  let bookMg=$derived(!isCheck?0:start.id&&metalDate===start.date?start.bookMg:buildMetalStatement(records,recordMetal,{to:metalDate}).closingMg);
  // "Record payment" on an invoice opens this form with that invoice: its party, direction and the amount due.
  const startInvoice=(()=>records.find(x=>x.kind==='invoices'&&x.id===start.invoiceId))();
- let invoiceId=$state(start.invoiceId);let customerId=$state(startInvoice?.customerId||start.customerId);
+ // Add work and Pay money on an employee's page name the employee in the address.
+ let invoiceId=$state(start.invoiceId);let customerId=$state(startInvoice?.customerId||start.customerId||route.query.get('employee')||'');
  const startType=(()=>!start.id&&kind==='invoices'&&route.query.has('retail')?'retail':start.type||'sales')();
  let invType=$state(startType);let noTax=$state(start.noTax);let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
@@ -70,7 +76,9 @@
  let formError=$state('');let uploading=$state(false);let formEl=$state<HTMLFormElement>();let weightEl=$state<HTMLInputElement|null>(null);
  // Scanned products wait here until the line entry is free; a scanned rack alone becomes the rack for the next lines.
  let scanQueue=$state<Scan[]>([]);let nextRack=$state('');let pairing=$state(false);
- let customers=$derived(records.filter(x=>x.kind==='customers'));
+ // Work and work payments take an employee where other documents take a customer.
+ let forEmployee=$derived(kind==='works'||kind==='wages');
+ let customers=$derived(records.filter(x=>x.kind===(forEmployee?'employees':'customers')));
  let products=$derived(records.filter(x=>x.kind==='products'));
  let racks=$derived(records.filter(x=>x.kind==='racks'));
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
@@ -142,6 +150,14 @@
  // Same signs as the API: cash received lowers what they owe; a fine cut turns their fine into an amount.
  let afterPaise=$derived(customer?basePaise-sign*cashPaise+sign*cutPaise:0);
  let afterFine=$derived(customer?baseFine-sign*(fineMg+cutMg):0);
+ // A work entry: inputs show grams and rupees, by field; its template works out the rest, as the API does.
+ let workType=$state(start.type);
+ let template=$derived(workTemplates[workType]);
+ let workIn=$state<Record<string,number|undefined>>({weightMg:start.weightMg?start.weightMg/1000:undefined,returnMg:start.returnMg?start.returnMg/1000:undefined,ratePaise:start.ratePaise?start.ratePaise/100:undefined});
+ let workOut=$derived(template?.price({weightMg:Math.round((workIn.weightMg||0)*1000),returnMg:Math.round((workIn.returnMg||0)*1000),ratePaise:Math.round((workIn.ratePaise||0)*100)}));
+ let wageAmount=$state<number|undefined>(start.amountPaise?start.amountPaise/100:undefined);
+ // Same signs as the API: work adds to what you owe the employee (negative), a payment takes off it.
+ let afterWork=$derived(kind==='wages'?basePaise+Math.round((wageAmount||0)*100):basePaise-(workOut?.amountPaise??0));
  let rackNames=$derived.by(()=>{const from=Math.round(rackFrom||0),to=Math.round(rackTo||0);if(from<0||to<from||to-from>=100)return [];const width=String(to).length;return Array.from({length:to-from+1},(_,i)=>`${rackPrefix.trim()}${String(from+i).padStart(width,'0')}`)});
  let rackTotal=$derived(rackRows.reduce((s,x)=>s+Math.round((x.weight||0)*1000),0));
  // The Group wise tab edits the same rows as Single, under each product's stock groups. Only the open tab's
@@ -209,10 +225,11 @@
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
   const r:ERPRecord={...start};
   if(hasMetal)r.metal=recordMetal;
-  for(const key of ['name','businessName','email','address','city','state','gstin','category','group','purity','hsn','qrCode','method','date','dueDate','notes'] as const)if(f.has(key))r[key]=s(key);
-  for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
-  for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg'] as const)if(f.has(key))r[key]=scaled(key,1000);
+  for(const key of ['name','businessName','email','address','city','state','gstin','username','category','group','purity','hsn','qrCode','method','date','dueDate','notes'] as const)if(f.has(key))r[key]=s(key);
+  for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','ratePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
+  for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg'] as const)if(f.has(key))r[key]=scaled(key,1000);
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
+  if(kind==='customers')r.aesOk=aesOk;
   if(kind==='products'){r.images=[...images];if(stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError='Each stock line needs its own touch (0.01–100%) and a weight.';return}
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
    r.stockGroups=groupRows.filter(g=>g.name.trim()||g.max).map(g=>({id:g.id,name:titleWords(g.name),minTouchBps:Math.round((g.min||0)*100),maxTouchBps:Math.round((g.max||0)*100),minStockMg:Math.round((g.minStock||0)*1000)}));
@@ -229,6 +246,8 @@
   if(r.phones.some(p=>!validPhone(p))){formError='Each phone number needs 7–15 digits, using only digits, spaces, +, - and brackets. Separate numbers with commas.';return}
   if(r.email&&!validEmail(r.email)){formError='Enter a valid email.';return}
   if(['invoices','estimates','payments','orders'].includes(kind)){if(!customerId&&!isRetail){formError=`Choose a ${isVendor?'vendor':'customer'} from the list.`;return}r.customerId=customerId}
+  if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
+  if(kind==='works'){if((workOut?.netMg??0)<0){formError='The return weight cannot be more than the weight.';return}r.type=workType}
   if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='estimates'?'sales':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;if(!isCheck&&r.weightMg<1){formError='Enter a weight above zero.';return}}
   if(r.dueDate&&r.date&&r.dueDate<r.date){formError='The due date cannot be before the date.';return}
@@ -264,6 +283,9 @@
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{percent(s.touchBps)} · {grams(s.weightMg)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{/snippet}
 {#snippet rackField()}{#if kind==='invoices'&&!isRetail}<label class="field"><span class="label">{stockIn?'Store on rack':'Take from rack'}</span><select class="select" bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}><option value="">No rack</option>{#each rackChoices as {r,held} (r.id)}<option value={r.id}>{r.name}{held?` · ${grams(held)} here`:''}</option>{/each}</select></label>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
+{#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId}/></div>
+ {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div></dl>
+ {:else if !customers.length}<p class="label">No employees yet. Add one under Employees.</p>{/if}{/snippet}
 
 <svelte:window onkeydown={keys}/>
 <form class="grid gap-4" onsubmit={save} bind:this={formEl}>
@@ -271,26 +293,32 @@
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?'F2 product · F4 party · F8 phone · Enter adds the line · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
-  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if formError}<p class="text-destructive w-full" role="alert">{formError}</p>{/if}
   {#if limitNote}<p class="border-destructive text-destructive w-full rounded-md border px-3 py-2 font-medium" role="alert">{limitNote}</p>{/if}
  </div>
  {#if kind==='customers'}
   <div class="grid gap-4 md:grid-cols-2">
+   <section class="form-card md:col-span-2">{@render head(Network,'Annex Ecosystem','A customer who is on AnnexPrime gets their invoices in the app. Find them by username or GSTIN and their details fill in.')}
+    <div class="flex gap-2"><Input aria-label="Username or GSTIN" maxlength={30} autocapitalize="none" autocomplete="off" placeholder="Username or GSTIN" bind:value={aesQuery} onkeydown={e=>{if(e.key==='Enter'){e.preventDefault();void findAes()}}}/><Button type="button" variant="outline" disabled={aesBusy||!aesQuery.trim()} onclick={findAes}><Search data-icon="inline-start"/>{aesBusy?'Finding…':'Find'}</Button></div>
+    {#if aesNote}<p class="rounded-md bg-muted px-3 py-2">{aesNote}</p>{/if}
+    {#if aesError}<p class="text-destructive" role="alert">{aesError}</p>{/if}
+    <label class="field max-w-sm"><span class="label">AnnexPrime username</span><Input name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" value={party.username}/></label>
+   </section>
    <section class="form-card md:col-span-2">{@render head(UserRound,'Customer details','Each word of a name starts with a capital letter.')}
     <div class="grid-form">
-     <label class="field"><span class="label">Customer name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} autocomplete="off" placeholder="Ramesh Patel"/></label>
+     <label class="field"><span class="label">Customer name</span><Input name="name" required minlength={2} maxlength={160} value={party.name} oninput={title} autocomplete="off" placeholder="Ramesh Patel"/></label>
      <label class="field"><span class="label">Business name</span><Input name="businessName" maxlength={160} value={start.businessName} oninput={title} placeholder="Patel Jewellers"/></label>
-     <label class="field"><span class="label">Phone numbers (separate with commas)</span><Input name="phones" type="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210, +91 22 2345 6789"/></label>
-     <label class="field"><span class="label">Email</span><Input name="email" type="email" maxlength={254} value={start.email}/></label>
+     <label class="field"><span class="label">Phone numbers (separate with commas)</span><Input name="phones" type="tel" maxlength={300} value={party.phones} placeholder="+91 98765 43210, +91 22 2345 6789"/></label>
+     <label class="field"><span class="label">Email</span><Input name="email" type="email" maxlength={254} value={party.email}/></label>
     </div>
    </section>
    <section class="form-card md:col-span-2">{@render head(MapPin,'Address and GST',`Bills to ${company.state||'your state'} charge CGST and SGST; other states charge IGST. Without a state the customer counts as local.`)}
     <div class="grid gap-4 sm:grid-cols-[2fr_1fr_1fr_1fr]">
-     <label class="field"><span class="label">Address</span><Input name="address" maxlength={500} value={start.address}/></label>
-     <label class="field"><span class="label">City</span><Input name="city" maxlength={80} value={start.city} oninput={title}/></label>
-     <label class="field"><span class="label">State</span><Input name="state" maxlength={80} list="states" value={start.state} oninput={title}/><datalist id="states">{#each indianStates as s}<option value={s}></option>{/each}</datalist></label>
-     <label class="field"><span class="label">GSTIN</span><Input name="gstin" maxlength={15} pattern={patterns.gstin} title="15 characters, like 24ABCDE1234F1Z5" oninput={upper} value={start.gstin} placeholder="24ABCDE1234F1Z5"/></label>
+     <label class="field"><span class="label">Address</span><Input name="address" maxlength={500} value={party.address}/></label>
+     <label class="field"><span class="label">City</span><Input name="city" maxlength={80} value={party.city} oninput={title}/></label>
+     <label class="field"><span class="label">State</span><Input name="state" maxlength={80} list="states" value={party.state} oninput={title}/><datalist id="states">{#each indianStates as s}<option value={s}></option>{/each}</datalist></label>
+     <label class="field"><span class="label">GSTIN</span><Input name="gstin" maxlength={15} pattern={patterns.gstin} title="15 characters, like 24ABCDE1234F1Z5" oninput={upper} value={party.gstin} placeholder="24ABCDE1234F1Z5"/></label>
     </div>
    </section>
    <section class="form-card">{@render head(Scale,`Opening balance · ${recordMetal.toLowerCase()}`,`Use minus when you owe them. Switch to ${otherMetal} in the header for the ${otherMetal.toLowerCase()} opening fine.`)}
@@ -370,6 +398,7 @@
      <label class="field"><span class="label">QR code (blank = rack code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
      <label class="field"><span class="label">Rack group (Shop / Front Counter puts a group inside a group)</span><Input name="group" maxlength={240} list="rack-groups" value={start.group} oninput={title} placeholder="e.g. Front Counter"/></label>
      <datalist id="rack-groups">{#each groupNames as g}<option value={g}></option>{/each}</datalist>
+     <label class="field"><span class="label">Low at (g), blank uses the default in Settings</span><Input name="minStockMg" type="number" min="0" step="0.001" value={start.minStockMg?start.minStockMg/1000:undefined} placeholder={settingsOf(company).rackLowMg?String(settingsOf(company).rackLowMg/1000):'No alert'}/></label>
     </div>
     <fieldset class="grid gap-2"><legend class="label mb-1.5">Products kept on this rack: search by name, code or scan a barcode</legend>
      <Tabs.Root bind:value={rackView} class="grid gap-3">
@@ -568,6 +597,44 @@
     <p class="label">{direction==='paid'?'Cash and fine paid lower what you owe them.':'Cash and fine received lower what they owe.'} A fine cut takes its fine off the fine balance and puts its amount (fine × rate) on the ₹ balance.</p>
    </aside>
   </div>
+ {:else if kind==='employees'}
+  <div class="grid gap-4 md:grid-cols-2">
+   <section class="form-card md:col-span-2">{@render head(HardHat,'Employee details','Each word of a name starts with a capital letter.')}
+    <div class="grid-form">
+     <label class="field"><span class="label">Employee name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} autocomplete="off" placeholder="Mahesh Soni"/></label>
+     <label class="field"><span class="label">Phone numbers (separate with commas)</span><Input name="phones" type="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210"/></label>
+    </div>
+    <label class="field"><span class="label">Address</span><Input name="address" maxlength={500} value={start.address}/></label>
+   </section>
+   <section class="form-card">{@render head(Scale,'Opening balance','Use minus when you owe them.')}
+    <label class="field"><span class="label">Opening amount (₹)</span><Input name="openingPaise" type="number" step="0.01" value={start.openingPaise/100}/></label>
+   </section>
+   <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={3} value={start.notes}/></section>
+  </div>
+ {:else if kind==='works'}
+  <section class="form-card">{@render head(Hammer,'Work','The work goes on the employee’s balance. It does not move product or metal stock.')}
+   {@render employeeField()}
+   <div class="field"><span class="label">Template</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Work template">{#each Object.entries(workTemplates) as [value,t] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={workType}/>{t.label}</label>{/each}</div></div>
+   <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    {#each template?.fields??[] as f (f.key)}
+     {#if f.worked}{@const out=f.key==='netMg'?workOut?.netMg:workOut?.amountPaise}{@render worked(f.unit?`${f.label} (${f.unit})`:f.label,f.type==='grams'?grams(out??0):money(out??0))}
+     {:else if f.type==='date'}<label class="field"><span class="label">{f.label}</span><Input name={f.key} type="date" value={start.date} required/></label>
+     {:else if f.type==='text'}<label class="field col-span-2 sm:col-span-3"><span class="label">{f.label}</span><Input name={f.key} required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Ring Polish"/></label>
+     {:else}<label class="field"><span class="label">{f.label} ({f.unit})</span><Input name={f.key} type="number" min={f.key==='weightMg'?0.001:0} step={f.type==='grams'?0.001:0.01} required={f.key==='weightMg'} bind:value={workIn[f.key]}/></label>{/if}
+    {/each}
+   </div>
+   <label class="field"><span class="label">Notes</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes}/></label>
+  </section>
+ {:else if kind==='wages'}
+  <section class="form-card">{@render head(HandCoins,'Pay money','The payment takes off what you owe the employee. Paying more leaves it as their advance.')}
+   {@render employeeField()}
+   <div class="grid gap-3 sm:grid-cols-3">
+    <label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0.01" max={10000000000} step="0.01" required bind:value={wageAmount}/></label>
+    <label class="field"><span class="label">Method</span><select class="select" name="method" value={start.method}>{#each payMethods as m}<option>{m}</option>{/each}</select></label>
+    <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
+   </div>
+   <label class="field"><span class="label">Notes</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes}/></label>
+  </section>
  {:else}
   <section class="form-card">
    <label class="field"><span class="label">Expense description</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title}/></label>

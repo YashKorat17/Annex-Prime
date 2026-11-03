@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
-import { inMetal, normalize, settingsOf, setWeightDecimals, type BulkEdit, type ERPRecord, type Kind, type Metal, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
+import { canWrite, inMetal, normalize, settingsOf, setWeightDecimals, type AesInvoice, type AesMatch, type BulkEdit, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
@@ -19,20 +19,41 @@ export class WorkspaceStore {
  private setCompany(c: Company) { this.company = c; const s = settingsOf(c); setWeightDecimals(s.weightDecimals); if (s.oneMetal || !savedMetal()) this.metal = s.metal; }
  files = $state<FileMeta[]>([]);
  backups = $state<Backup[]>([]);
+ aes = $state<AesInvoice[]>([]);
+ aesMatches = $state<AesMatch[]>([]);
+ notices = $state<Notice[]>([]);
+ links = $state<Link[]>([]);
+ webOrders = $state<WebOrder[]>([]);
+ tickets = $state<Ticket[]>([]);
  user = $state<User | null>(null);
  company = $state<Company>(noCompany());
  settings = $derived(settingsOf(this.company));
  async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
  async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.setCompany(auth.company); await this.refresh(); }
- // A slower, older reload never overwrites a newer one.
- private loads = 0;
+ // One reload at a time: every save reloads the workspace, so saves in a row share the next reload instead of each fetching every record.
+ private loading: Promise<void> | null = null;
+ private again = false;
  private loadedAt = 0;
  // Another tab, phone or person may have changed records (deleted a customer, issued a bill), so the
  // app reloads when it comes back into view and when a form opens, at most every 5 seconds.
  // ponytail: reloads every record; send only changes (SSE from Redis) once lists grow large.
  sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
- async refresh() { if (!this.user) return; this.loadedAt = Date.now(); const n = ++this.loads; const { company, ...data } = await loadWorkspace(this.user.role); if (n !== this.loads) return; this.data = data; this.setCompany(company); }
- signedOut() { this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.backups = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ refresh(): Promise<void> {
+  if (this.loading) { this.again = true; return this.loading; }
+  this.loading = this.load().finally(() => { this.loading = null; });
+  return this.loading;
+ }
+ private async load() {
+  do {
+   this.again = false;
+   if (!this.user) return;
+   this.loadedAt = Date.now();
+   const { company, ...data } = await loadWorkspace(this.user.role);
+   if (!this.user) return;
+   this.data = data; this.setCompany(company);
+  } while (this.again);
+ }
+ signedOut() { this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -61,15 +82,22 @@ export class WorkspaceStore {
  // A bill's payment changes the bill and the party too, so everything reloads before the page shows it.
  pay(input: ERPRecord) { return this.after(api('/records/payments', 'POST', body(input))); }
  comment(record: ERPRecord, text: string) { return this.after(api(`/records/${record.kind}/${record.id}/comments`, 'POST', { text })); }
+ // Settling closes a party's account, so everything reloads. Settled data loads when its tab opens: settled documents are in no list, only under their settlement.
+ settle(party: ERPRecord) { return this.after(api(`/records/${party.kind}/${party.id}/settle`, 'POST')); }
+ async loadSettlements(type: Settlement['type'], party = '') { return (await api<Reply<Settlement[]>>(`/settlements?type=${type}${party ? `&party=${party}` : ''}`)).data; }
+ async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, party: normalize(data.party), docs: data.docs.map(normalize) }; }
+ undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product) or signature; the API stores it under uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' = 'products') {
+ async addImage(file: File, use: 'products' | 'signatures' | 'banners' = 'products') {
   const form = new FormData(); form.append('use', use); form.append('file', await shrinkImage(file), file.name.replace(/\.[^.]*$/, '') + '.jpg');
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
+ // A new password ends every session of the account, this one too.
+ changePassword(current: string, password: string) { return api<Reply>('/account/password', 'POST', { current, password }); }
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
@@ -82,4 +110,26 @@ export class WorkspaceStore {
  async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups/upload', 'POST', form); await this.loadBackups(); return reply; }
  async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups(), this.loadFiles()]); return reply; }
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
+ // Annex Ecosystem: invoices other companies on AnnexPrime billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
+ async loadAes() { const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]>>('/aes'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesMatches = matches.data; }
+ findAes(q: string) { return api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); }
+ // Yes sends the customer's saved invoices to that company; no takes back any that went.
+ async decideAes(m: AesMatch, send: boolean) { const reply = await this.after(api('/aes/matches', 'POST', { customerId: m.customer.id, companyId: m.company.id, send })); await this.loadAes(); return reply; }
+ async loadNotices() { this.notices = (await api<Reply<Notice[]>>('/notices')).data; }
+ // One notification, or all of them.
+ async readNotices(id = '') { await api('/notices/read', 'POST', { id }); await this.loadNotices(); }
+ // Links shared outside the company, and the orders that came in on them.
+ async loadLinks() { this.links = (await api<Reply<Link[]>>('/links')).data; }
+ async loadWebOrders() { this.webOrders = (await api<Reply<WebOrder[]>>('/web-orders')).data; }
+ async createLink(input: LinkInput) { const reply = await api<Reply<Link>>('/links', 'POST', input); await this.loadLinks(); return reply; }
+ async updateLink(id: string, input: LinkInput) { const reply = await api<Reply<Link>>(`/links/${id}`, 'PATCH', input); await this.loadLinks(); return reply; }
+ async setLink(id: string, change: { active?: boolean; newAddress?: boolean }) { const reply = await api<Reply<Link>>(`/links/${id}/state`, 'POST', change); await this.loadLinks(); return reply; }
+ async deleteLink(id: string) { const reply = await api(`/links/${id}`, 'DELETE'); await this.loadLinks(); return reply; }
+ // Accepting makes an order, and a customer when none was chosen, so the workspace reloads with it.
+ async acceptWebOrder(id: string, customerId: string, touches: number[]) { const reply = await this.after(api<Reply<ERPRecord>>(`/web-orders/${id}/accept`, 'POST', { customerId, touches })); await this.loadWebOrders(); return reply; }
+ async rejectWebOrder(id: string, reason: string) { const reply = await api(`/web-orders/${id}/reject`, 'POST', { reason }); await this.loadWebOrders(); return reply; }
+ async loadTickets() { this.tickets = (await api<Reply<Ticket[]>>('/care')).data; }
+ async replyTicket(id: string, text: string) { const reply = await api(`/care/${id}/reply`, 'POST', { text }); await this.loadTickets(); return reply; }
+ async setTicket(id: string, status: Ticket['status']) { const reply = await api(`/care/${id}`, 'PATCH', { status }); await this.loadTickets(); return reply; }
+ async safetyReport() { return (await api<Reply<SafetyReport>>('/care/safety')).data; }
 }

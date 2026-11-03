@@ -157,7 +157,7 @@ func (a *App) auditAuto(ctx context.Context, tid, action, entity, id, detail str
 func (a *App) autoClearRacks() {
 	time.Sleep(time.Minute)
 	for {
-		a.clearDueRacks()
+		safely("rack auto-remove", a.clearDueRacks)
 		time.Sleep(time.Hour)
 	}
 }
@@ -175,8 +175,12 @@ func (a *App) clearDueRacks() {
 		return
 	}
 	for _, c := range companies {
-		if _, e = a.clearRacks(ctx, c); e != nil {
+		removed, e := a.clearRacks(ctx, c)
+		if e != nil {
 			log.Printf("rack auto-remove for %s: %v", c.ID, e)
+		}
+		if removed > 0 {
+			a.notifyLow(c.ID) // no request behind this change, so watchStock does not see it
 		}
 	}
 }
