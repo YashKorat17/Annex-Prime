@@ -2,7 +2,6 @@ node_modules/
 frontend/dist/
 .env
 .env.*
-!.env.example
 *.log
 backend/annexprime.exe
 backend/coverage.out

@@ -115,7 +115,7 @@ export const careTopics: Record<string,string> = { bill:'Wrong invoice or balanc
 export const safetyTopic = (topic: string) => topic === 'fraud' || topic === 'privacy';
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
 // A product as a visitor gets it: only the fields its link shows are there at all.
-export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string }
+export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; selling?: number; trending?: number }
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
 export interface Visitor { way: 'customer'|'annex'; name: string; match: string; buyer: WebBuyer }
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor }
@@ -169,8 +169,8 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.cutFineMg ? [{ mode:'cut' as const, amountPaise:r.cutPaise, method:'', fineMg:r.cutFineMg, ratePaise:r.ratePaise }] : []),
 ];
 export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved'};
-// What staff cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
-export const canRead = (role: string, kind: string) => role !== 'staff' || !['expenses','employees','works','wages'].includes(kind);
+// What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
+export const canRead = (role: string, kind: string) => (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind);
 export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','estimates','payments','expenses','employees','works','wages','files'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders','files'].includes(kind));
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
 // A product's stock group holds every stock line of that product with a touch in its range, including stock added later.

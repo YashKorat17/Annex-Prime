@@ -76,7 +76,7 @@ func (a *App) listRecords(c *gin.Context) {
 	}
 	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
 	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
-	if page < 1 || page > 1000000 || limit < 1 || limit > 200 {
+	if page < 1 || page > 500 || limit < 1 || limit > 200 {
 		fail(c, 400, "Invalid pagination")
 		return
 	}

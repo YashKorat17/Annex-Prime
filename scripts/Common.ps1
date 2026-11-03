@@ -37,23 +37,43 @@ function Read-EnvFile([string]$path) {
     }
     return $map
 }
-# The project's one .env holds every setting. A missing key is added from backend/.env (older setups) or
-# .env.example, and a random Redis password is made once (never printed). Values already set never change.
+# Every setting and its default; .env itself says what each is for. There is no .env.example.
+$EnvDefaults = [ordered]@{
+    REDIS_PASSWORD = ''; API_ADDR = '127.0.0.1:8080'; APP_ENV = 'development'; APP_ORIGIN = 'http://localhost:5173'
+    MONGODB_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'; MONGODB_DATABASE = 'annexprime'
+    DEV_MONGODB_DATABASE = 'annexprime_dev'; DEV_QDRANT_COLLECTION = 'annexprime_dev_records'; DEV_BACKUP_DIR = 'data/backups-dev'
+    USE_REDIS = 'no'; USE_QDRANT = 'no'; REDIS_ADDR = '127.0.0.1:6379'; QDRANT_URL = 'http://127.0.0.1:6333'; QDRANT_API_KEY = ''
+    QDRANT_COLLECTION = 'annexprime_records'; COOKIE_SECURE = 'false'
+    SMTP_HOST = ''; SMTP_PORT = '587'; SMTP_USER = ''; SMTP_PASSWORD = ''; SMTP_FROM = ''; CARE_EMAIL = ''
+    UPLOAD_DIR = '../uploads'; BACKUP_DIR = 'data/backups'; FILES_DIR = 'data/files'
+    STATIC_DIR = ''; TLS_CERT = ''; TLS_KEY = ''; TRUSTED_PROXIES = ''
+    WSL_DISTRO = 'Ubuntu'; FRONTEND_PORT = '5173'; PROD_PORT = '443'; HOST_IP = ''
+    MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
+    MONGODB_DOCKER_URI = 'mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true'
+    DOMAIN = ''; MONGO_PASSWORD = ''; MONGO_KEY = ''
+}
+# Secrets made once when missing, as random bytes in base64 or hex (hex where the value goes into an address);
+# MONGO_KEY is a replica set key file, 1008 base64 characters.
+$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64') }
+function New-Secret([int]$size, [string]$format) {
+    $bytes = New-Object byte[] $size
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    if ($format -eq 'hex') { return -join ($bytes | ForEach-Object { $_.ToString('x2') }) }
+    return [Convert]::ToBase64String($bytes)
+}
+# The project's one .env holds every setting. A missing key is added from backend/.env (older setups) or its
+# default above, and missing secrets are made once (never printed). Values already set never change.
 function Sync-Env {
     $path = Join-Path $root '.env'
     $settings = Read-EnvFile $path
     $legacy = Read-EnvFile (Join-Path $root 'backend\.env')
     $added = @()
-    foreach ($entry in (Read-EnvFile (Join-Path $root '.env.example')).GetEnumerator()) {
+    foreach ($entry in $EnvDefaults.GetEnumerator()) {
         if ($settings.Contains($entry.Key)) { continue }
         $value = $entry.Value
         if ($legacy.Contains($entry.Key)) { $value = $legacy[$entry.Key] }
-        if ($entry.Key -eq 'REDIS_PASSWORD' -and -not $value) {
-            $bytes = New-Object byte[] 32
-            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-            try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-            $value = [Convert]::ToBase64String($bytes)
-        }
+        if ($EnvSecrets.Contains($entry.Key) -and -not $value) { $size, $format = $EnvSecrets[$entry.Key]; $value = New-Secret $size $format }
         $settings[$entry.Key] = $value
         $added += "$($entry.Key)=$value"
     }

@@ -7,6 +7,5 @@ backend/*.exe
 .local
 .env
 .env.*
-!.env.example
 **/*.log
 uploads

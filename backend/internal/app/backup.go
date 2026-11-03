@@ -433,11 +433,29 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 		return counts, err
 	}
 	// Metal stock balances belong to the restored metal entries.
-	companies, err := readDocs(z, "companies.jsonl", "")
-	if err == nil && len(companies) == 1 {
-		saved := companies[0].(bson.D)
-		_, err = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"fg": docField(saved, "fg"), "fs": docField(saved, "fs")}})
+	cur, aggErr := a.db.Collection("records").Aggregate(ctx, bson.A{
+		bson.M{"$match": bson.M{"tid": tid, "kind": "commodities", "is_delete": bson.M{"$ne": true}}},
+		bson.M{"$group": bson.M{"_id": "$metal", "wt": bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{"$dir", "out"}}, bson.M{"$multiply": bson.A{"$wt", -1}}, "$wt"}}}}},
+	})
+	if aggErr != nil {
+		return counts, aggErr
 	}
+	var sums []struct {
+		Metal string `bson:"_id"`
+		Wt    int64  `bson:"wt"`
+	}
+	if err = cur.All(ctx, &sums); err != nil {
+		return counts, err
+	}
+	var goldMg, silverMg int64
+	for _, s := range sums {
+		if s.Metal == "Gold" {
+			goldMg = s.Wt
+		} else if s.Metal == "Silver" {
+			silverMg = s.Wt
+		}
+	}
+	_, err = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"fg": goldMg, "fs": silverMg}})
 	return counts, err
 }
 

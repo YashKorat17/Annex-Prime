@@ -78,10 +78,10 @@ func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.Handl
 	}
 }
 
-// failKey counts wrong passwords for one login, whether or not an account holds it, so a lock tells no one
-// who has an account. Rate limits go by address; this stops many addresses guessing one account.
-func failKey(login string) string {
-	sum := sha256.Sum256([]byte(login))
+// failKey counts wrong passwords for one login from a client address, so an attacker guessing passwords
+// locks only themselves out without denying access to the legitimate user.
+func failKey(ip, login string) string {
+	sum := sha256.Sum256([]byte(ip + "\x00" + login))
 	return "annexprime:login-fails:" + hex.EncodeToString(sum[:])
 }
 func (a *App) lockedOut(ctx context.Context, key string) bool {
@@ -304,7 +304,7 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 400, "Enter your email or username, and your password")
 		return
 	}
-	fails := failKey(strings.ToLower(strings.TrimSpace(in.Login)))
+	fails := failKey(c.ClientIP(), strings.ToLower(strings.TrimSpace(in.Login)))
 	if a.lockedOut(c.Request.Context(), fails) {
 		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
 		return
@@ -372,7 +372,7 @@ func (a *App) resetPassword(c *gin.Context) {
 	if err = a.endSessions(c.Request.Context(), u.ID); err != nil {
 		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
 	}
-	_ = a.redis.Del(c.Request.Context(), failKey(u.Email), failKey(u.Username)).Err()
+	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username)).Err()
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
 }
 
@@ -473,6 +473,9 @@ func (a *App) updateCompany(c *gin.Context) {
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
 			return e
 		}
+		if in.Email != before.Email && actor(c).Role != "owner" {
+			return businessError("Only the company owner can change the business email")
+		}
 		after, oldGSTIN = before, before.GSTIN
 		after.Name, after.BusinessType, after.Email, after.Phone, after.Address, after.City, after.State, after.Pincode, after.GSTIN, after.PAN = in.Name, in.BusinessType, in.Email, in.Phone, in.Address, in.City, in.State, in.Pincode, in.GSTIN, in.PAN
 		if _, e := a.db.Collection("companies").ReplaceOne(ctx, bson.M{"_id": tenant(c)}, after); e != nil {
@@ -481,7 +484,7 @@ func (a *App) updateCompany(c *gin.Context) {
 		return a.auditChange(ctx, c, "updated company", "companies", after.ID, after.Name, before, after)
 	})
 	if err != nil {
-		dbError(c, err)
+		operationError(c, err)
 		return
 	}
 	if after.GSTIN != oldGSTIN {
@@ -666,7 +669,9 @@ func requireWrite(c *gin.Context, kind string) bool {
 // module stays readable, because orders and estimates need products, customers and past documents.
 var staffHidden = []string{"expenses", "employees", "works", "wages"}
 
-func canRead(role, kind string) bool { return role != "staff" || !slices.Contains(staffHidden, kind) }
+func canRead(role, kind string) bool {
+	return (role != "staff" && role != "viewer") || !slices.Contains(staffHidden, kind)
+}
 
 func requireRead(c *gin.Context, kind string) bool {
 	if !canRead(actor(c).Role, kind) {

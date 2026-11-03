@@ -2,7 +2,8 @@
 # Redis, Qdrant, and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
 # 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN),
 #    and open ports 80 and 443 (nothing else is published).
-# 2. Copy the project to the server, copy .env.example to .env and fill in the "Real server" settings and SMTP_*.
+# 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
+#    and set DOMAIN in .env to the server's domain.
 # 3. docker compose -f compose.production.yaml up -d --build
 # Moving data from this PC: mongodump the annexprime database and mongorestore it into this MongoDB, or upload a
 # backup .zip in the app's Backups page and restore it.
@@ -46,7 +47,7 @@ services:
     # A replica set with a password needs a shared key file; it is written from MONGO_KEY on each start.
     entrypoint: [bash, -c, 'printf %s "$$MONGO_KEY" > /tmp/mongo.key && chmod 400 /tmp/mongo.key && chown 999:999 /tmp/mongo.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/mongo.key --bind_ip_all']
     healthcheck:
-      test: [CMD-SHELL, "mongosh --quiet -u annexprime -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }\""]
+      test: [CMD-SHELL, "mongosh --quiet --eval 'db.getSiblingDB(\"admin\").auth(\"annexprime\", process.env.MONGO_INITDB_ROOT_PASSWORD); try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"mongo:27017\"}]}).ok }'"]
       interval: 5s
       timeout: 10s
       retries: 30

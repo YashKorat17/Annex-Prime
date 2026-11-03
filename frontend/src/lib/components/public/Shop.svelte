@@ -42,34 +42,41 @@
  let totalMg=$derived(cart.reduce((s,l)=>s+l.weightMg,0));
 
  // Search and filters. They live here, not in the address, so they stay while a visitor opens a product and comes back.
- let query=$state('');let groups=$state<string[]>([]);let categories=$state<string[]>([]);let purities=$state<string[]>([]);let touches=$state<string[]>([]);
+ let query=$state('');let groups=$state<string[]>([]);let categories=$state<string[]>([]);let purities=$state<string[]>([]);
+ let trending=$state(false);let topSelling=$state(false);
  let inStock=$state(false);let minRate=$state<number|undefined>();let maxRate=$state<number|undefined>();let sort=$state('featured');let filtersOpen=$state(false);
  // The values a filter offers, A to Z, with how many products have each.
  const facet=(values:(string|undefined)[])=>{const m=new Map<string,number>();for(const v of values)if(v)m.set(v,(m.get(v)??0)+1);return [...m].sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true}))};
  let groupFacet=$derived(facet(products.map(p=>p.group)));
  let categoryFacet=$derived(facet(products.map(p=>p.category)));
  let purityFacet=$derived(facet(products.map(p=>p.purity)));
- let touchFacet=$derived(facet(products.flatMap(p=>[...new Set(p.touches?.map(t=>String(t.touchBps)))])).sort((a,b)=>Number(b[0])-Number(a[0])));
+ // Top trending and Top selling: the products the server placed from the business's sales (Trending the last 30 days).
+ let trendingCount=$derived(products.filter(p=>p.trending).length);let sellingCount=$derived(products.filter(p=>p.selling).length);
  const flip=(list:string[],v:string,on:boolean)=>on?[...list,v]:list.filter(x=>x!==v);
  const words=(p:ShopProduct)=>[p.name,p.code,p.category,p.group,p.purity,p.notes].filter(Boolean).join(' ').toLowerCase();
+ const rank=(n?:number)=>n||Number.MAX_SAFE_INTEGER;
  const sorts:Record<string,[string,(a:ShopProduct,b:ShopProduct)=>number]>={
+  trending:['Top trending',(a,b)=>rank(a.trending)-rank(b.trending)],selling:['Top selling',(a,b)=>rank(a.selling)-rank(b.selling)],
   name:['Name, A to Z',(a,b)=>a.name.localeCompare(b.name)],nameDesc:['Name, Z to A',(a,b)=>b.name.localeCompare(a.name)],
   rate:['Rate, low to high',(a,b)=>(a.saleRatePaise??0)-(b.saleRatePaise??0)],rateDesc:['Rate, high to low',(a,b)=>(b.saleRatePaise??0)-(a.saleRatePaise??0)],
   weight:['Most in stock',(a,b)=>(b.weightMg??0)-(a.weightMg??0)],
  };
- // Sorting by rate or stock needs the link to show it.
- const sortNeeds:Record<string,string>={rate:'rate',rateDesc:'rate',weight:'weight'};
- let sortOptions=$derived(Object.entries(sorts).filter(([k])=>!sortNeeds[k]||shows(sortNeeds[k])));
+ // A sort shows only when the link has what it sorts by.
+ let sortOptions=$derived.by(()=>{const has:Record<string,boolean>={trending:trendingCount>0,selling:sellingCount>0,rate:shows('rate'),rateDesc:shows('rate'),weight:shows('weight')};
+  return Object.entries(sorts).filter(([k])=>has[k]??true)});
  let shown=$derived.by(()=>{const q=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const rows=products.filter(p=>q.every(w=>words(p).includes(w))&&(!groups.length||groups.includes(p.group??''))&&(!categories.length||categories.includes(p.category??''))&&(!purities.length||purities.includes(p.purity??''))
-   &&(!touches.length||!!p.touches?.some(t=>touches.includes(String(t.touchBps))))&&(!inStock||!!p.available)&&(minRate==null||(p.saleRatePaise??0)>=minRate*100)&&(maxRate==null||(p.saleRatePaise??0)<=maxRate*100));
-  return sorts[sort]?[...rows].sort(sorts[sort][1]):rows});
+   &&(!trending||!!p.trending)&&(!topSelling||!!p.selling)&&(!inStock||!!p.available)&&(minRate==null||(p.saleRatePaise??0)>=minRate*100)&&(maxRate==null||(p.saleRatePaise??0)<=maxRate*100));
+  // Featured with Top trending or Top selling on shows them in their place.
+  const by=sorts[sort]?.[1]??(trending?sorts.trending[1]:topSelling?sorts.selling[1]:undefined);
+  return by?[...rows].sort(by):rows});
  let chips=$derived([
   ...groups.map(v=>({label:v,drop:()=>groups=groups.filter(x=>x!==v)})),...categories.map(v=>({label:v,drop:()=>categories=categories.filter(x=>x!==v)})),
-  ...purities.map(v=>({label:v,drop:()=>purities=purities.filter(x=>x!==v)})),...touches.map(v=>({label:`Touch ${percent(Number(v))}`,drop:()=>touches=touches.filter(x=>x!==v)})),
+  ...(trending?[{label:'Top trending',drop:()=>trending=false}]:[]),...(topSelling?[{label:'Top selling',drop:()=>topSelling=false}]:[]),
+  ...purities.map(v=>({label:v,drop:()=>purities=purities.filter(x=>x!==v)})),
   ...(inStock?[{label:'In stock',drop:()=>inStock=false}]:[]),...(minRate!=null||maxRate!=null?[{label:`₹${minRate??0} to ${maxRate!=null?`₹${maxRate}`:'any'} / g`,drop:()=>{minRate=undefined;maxRate=undefined}}]:[]),
  ]);
- function clearAll(){groups=[];categories=[];purities=[];touches=[];inStock=false;minRate=undefined;maxRate=undefined;query=''}
+ function clearAll(){groups=[];categories=[];purities=[];trending=false;topSelling=false;inStock=false;minRate=undefined;maxRate=undefined;query=''}
  // From the About page: a collection opens the products filtered to it.
  function browse(group:string){clearAll();groups=[group];go(home)}
 
@@ -134,10 +141,13 @@
     {#if shows('available')}<label class="flex items-center gap-2 border-t pt-4 text-sm"><input type="checkbox" bind:checked={inStock}/>In stock only</label>{/if}
     {@render checks('Collection',groupFacet,groups,v=>groups=v)}
     {@render checks('Category',categoryFacet,categories,v=>categories=v)}
+    {#if trendingCount||sellingCount}<div class="grid gap-1.5 border-t pt-4"><div class="text-sm font-semibold">Popular</div>
+     {#if trendingCount}<label class="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-muted"><input type="checkbox" bind:checked={trending}/><span class="min-w-0 flex-1 truncate">Top trending</span><span class="label tabular-nums">{trendingCount}</span></label>{/if}
+     {#if sellingCount}<label class="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-muted"><input type="checkbox" bind:checked={topSelling}/><span class="min-w-0 flex-1 truncate">Top selling</span><span class="label tabular-nums">{sellingCount}</span></label>{/if}
+    </div>{/if}
     {@render checks('Purity',purityFacet,purities,v=>purities=v)}
-    {@render checks('Touch',touchFacet,touches,v=>touches=v,v=>percent(Number(v)))}
     {#if shows('rate')}<div class="grid gap-1.5 border-t pt-4"><div class="text-sm font-semibold">Rate (₹ a gram)</div><div class="flex items-center gap-2"><Input type="number" min="0" inputmode="decimal" aria-label="Lowest rate" placeholder="Min" bind:value={minRate}/><span class="label">to</span><Input type="number" min="0" inputmode="decimal" aria-label="Highest rate" placeholder="Max" bind:value={maxRate}/></div></div>{/if}
-    {#if !groupFacet.length&&!categoryFacet.length&&!purityFacet.length&&!touchFacet.length&&!shows('rate')&&!shows('available')}<p class="label border-t pt-4">Search by name above.</p>{/if}
+    {#if !groupFacet.length&&!categoryFacet.length&&!purityFacet.length&&!trendingCount&&!sellingCount&&!shows('rate')&&!shows('available')}<p class="label border-t pt-4">Search by name above.</p>{/if}
    </aside>
    <div class="grid min-w-0 content-start gap-4">
     <div class="flex flex-wrap items-end justify-between gap-3">

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -30,6 +30,28 @@ const (
 
 // errMailLogin means the mail server refused this server's own account, so the person's address is not at fault.
 var errMailLogin = errors.New("the mail server refused the login")
+
+var checkOTPScript = redis.NewScript(`
+local h = redis.call('HGET', KEYS[1], 'hash')
+if not h or h == '' then
+    return -1
+end
+local tries = redis.call('HINCRBY', KEYS[1], 'tries', 1)
+local maxTries = tonumber(ARGV[2])
+if tries > maxTries then
+    redis.call('DEL', KEYS[1])
+    return -2
+end
+if ARGV[1] ~= '' and h == ARGV[1] then
+    redis.call('DEL', KEYS[1])
+    return 0
+end
+if tries >= maxTries then
+    redis.call('DEL', KEYS[1])
+    return -2
+end
+return 1
+`)
 
 func otpKey(purpose, email string) string {
 	sum := sha256.Sum256([]byte(email))
@@ -135,22 +157,26 @@ func (a *App) sendOTP(c *gin.Context) {
 
 // checkOTP accepts a code once; five wrong tries cancel it.
 func (a *App) checkOTP(ctx context.Context, purpose, email, code string) error {
+	trimmed := strings.TrimSpace(code)
+	expectedHash := ""
+	if len(trimmed) == 6 {
+		expectedHash = otpHash(purpose, email, trimmed)
+	}
 	key := otpKey(purpose, email)
-	saved, err := a.redis.HGetAll(ctx, key).Result()
+	res, err := checkOTPScript.Run(ctx, a.redis, []string{key}, expectedHash, otpAttempts).Int64()
 	if err != nil {
 		return err
 	}
-	if saved["hash"] == "" {
+	switch res {
+	case 0:
+		return nil
+	case -1:
 		return businessError("The code has expired; ask for a new one")
-	}
-	if len(code) != 6 || subtle.ConstantTimeCompare([]byte(otpHash(purpose, email, strings.TrimSpace(code))), []byte(saved["hash"])) != 1 {
-		if tries, e := a.redis.HIncrBy(ctx, key, "tries", 1).Result(); e == nil && tries >= otpAttempts {
-			_ = a.redis.Del(ctx, key).Err()
-			return businessError("Too many wrong codes; ask for a new one")
-		}
+	case -2:
+		return businessError("Too many wrong codes; ask for a new one")
+	default:
 		return businessError("The code is incorrect")
 	}
-	return a.redis.Del(ctx, key).Err()
 }
 
 // sendMail sends plain text over SMTP: STARTTLS on 587, TLS on 465. Without SMTP_HOST

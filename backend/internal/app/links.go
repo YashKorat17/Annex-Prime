@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,6 +40,9 @@ const (
 	maxWebLines     = 50
 	maxWebOrders    = 300 // a day on one link, so a script cannot bury the real orders
 	maxAccountDocs  = 1000
+	sellingDays     = 365 // Top selling counts the bills of the last year, Trending those of the last 30 days
+	trendingDays    = 30
+	topPlaces       = 12 // how many products each names
 )
 
 // linkFields are what a shopping link can show of a product. A product's purchase rate, racks, minimums and
@@ -417,6 +421,8 @@ type shopProduct struct {
 	HSN           string      `json:"hsn,omitempty"`
 	TaxBps        int64       `json:"taxBps,omitempty"`
 	Notes         string      `json:"notes,omitempty"`
+	Selling       int         `json:"selling,omitempty"`  // place among the link's top sellers, 1 the best (see placeSales)
+	Trending      int         `json:"trending,omitempty"` // the same over the last 30 days
 }
 
 // shownProduct copies only the fields this link shows, so a hidden field is not sent at all.
@@ -474,6 +480,57 @@ func shownProduct(p Record, show []string) shopProduct {
 		out.Notes = p.Notes
 	}
 	return out
+}
+
+// placeSales names a shopping link's top sellers from its company's issued sales and retail bills, less sales
+// returns: Selling over the last year, Trending over the last 30 days. A bill counts once for a product however
+// many of its lines sold it, so a ring sold often beats one heavy chain. Settled bills count, as they were sold.
+// A visitor gets only the places, never a count.
+func (a *App) placeSales(ctx context.Context, tid string, products []shopProduct) error {
+	if len(products) == 0 {
+		return nil
+	}
+	ids, at := make([]string, len(products)), map[string]int{}
+	for i, p := range products {
+		ids[i], at[p.ID] = p.ID, i
+	}
+	now := time.Now()
+	since := istDate(now.AddDate(0, 0, -trendingDays))
+	cur, err := a.db.Collection("records").Aggregate(ctx, bson.A{
+		bson.M{"$match": bson.M{"tid": tid, "kind": "invoices", "type": bson.M{"$nin": bson.A{"purchase", "purchase_return"}}, "status": bson.M{"$ne": "draft"},
+			"is_delete": bson.M{"$ne": true}, "date": bson.M{"$gte": istDate(now.AddDate(0, 0, -sellingDays))}, "lines.pro_id": bson.M{"$in": ids}}},
+		bson.M{"$unwind": "$lines"},
+		bson.M{"$match": bson.M{"lines.pro_id": bson.M{"$in": ids}}},
+		bson.M{"$group": bson.M{"_id": bson.M{"bill": "$_id", "pro": "$lines.pro_id"}, "type": bson.M{"$first": "$type"}, "date": bson.M{"$first": "$date"}}},
+		bson.M{"$set": bson.M{"n": bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{"$type", "sales_return"}}, -1, 1}}}},
+		bson.M{"$group": bson.M{"_id": "$_id.pro", "all": bson.M{"$sum": "$n"}, "recent": bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$gte": bson.A{"$date", since}}, "$n", 0}}}}},
+	})
+	if err != nil {
+		return err
+	}
+	type sold struct {
+		ID     string `bson:"_id"`
+		All    int64  `bson:"all"`
+		Recent int64  `bson:"recent"`
+	}
+	var sums []sold
+	if err = cur.All(ctx, &sums); err != nil {
+		return err
+	}
+	// The first topPlaces with a sale get a place, most first; a tie goes to the other count, then to the link's own order.
+	rank := func(count, other func(s sold) int64, set func(p *shopProduct, place int)) {
+		ranked := slices.DeleteFunc(slices.Clone(sums), func(s sold) bool { return count(s) <= 0 })
+		slices.SortFunc(ranked, func(x, y sold) int {
+			return cmp.Or(cmp.Compare(count(y), count(x)), cmp.Compare(other(y), other(x)), cmp.Compare(at[x.ID], at[y.ID]))
+		})
+		for i, s := range ranked[:min(len(ranked), topPlaces)] {
+			set(&products[at[s.ID]], i+1)
+		}
+	}
+	all, recent := func(s sold) int64 { return s.All }, func(s sold) int64 { return s.Recent }
+	rank(all, recent, func(p *shopProduct, place int) { p.Selling = place })
+	rank(recent, all, func(p *shopProduct, place int) { p.Trending = place })
+	return nil
 }
 
 // publicLink loads the link in the address, by its token or a shop's own web address, and refuses one that is
@@ -552,6 +609,9 @@ func (a *App) linkPage(c *gin.Context) {
 		products := make([]shopProduct, len(rows))
 		for i, p := range rows {
 			products[i] = shownProduct(p, link.Show)
+		}
+		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
+			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
 		}
 		page["metal"], page["show"], page["products"] = link.Metal, link.Show, products
 	} else if visit != nil && (visit.Way != "customer" || visit.CustomerID != link.CustomerID) {
@@ -653,7 +713,7 @@ func customerBuyer(p Record) WebBuyer {
 // on a shopping link any customer of the business may use theirs. Wrong tries count per user ID, from any address.
 func (a *App) customerSignIn(c *gin.Context, link Link, login, password string) *linkVisitor {
 	ctx := c.Request.Context()
-	fails := failKey(link.TenantID + ":" + login)
+	fails := failKey(c.ClientIP(), link.TenantID+":"+login)
 	if a.lockedOut(ctx, fails) {
 		fail(c, 429, "Too many wrong tries. Try again in 15 minutes, or ask the business to reset your password.")
 		return nil
@@ -724,7 +784,7 @@ func (a *App) annexCustomer(ctx context.Context, tid string, co Company) (Record
 // passwords, so this door gives no extra guesses, and it opens nothing in the app.
 func (a *App) annexSignIn(c *gin.Context, link Link, login, password string) *linkVisitor {
 	ctx := c.Request.Context()
-	fails := failKey(login)
+	fails := failKey(c.ClientIP(), login)
 	if a.lockedOut(ctx, fails) {
 		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
 		return nil

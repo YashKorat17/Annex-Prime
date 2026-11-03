@@ -197,7 +197,11 @@ func (a *App) Router() *gin.Engine {
 	r.MaxMultipartMemory = 8 << 20
 	r.Use(gin.CustomRecovery(func(c *gin.Context, _ any) { fail(c, 500, "Something went wrong on the server. Please try again.") }))
 	// Behind a reverse proxy (TRUSTED_PROXIES), sign-in rate limits use the browser's address it forwards.
-	_ = r.SetTrustedProxies(a.cfg.TrustedProxies)
+	if len(a.cfg.TrustedProxies) > 0 {
+		_ = r.SetTrustedProxies(a.cfg.TrustedProxies)
+	} else {
+		_ = r.SetTrustedProxies([]string{})
+	}
 	r.Use(func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")

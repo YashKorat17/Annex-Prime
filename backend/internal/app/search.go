@@ -318,7 +318,7 @@ func (a *App) searchRecords(c *gin.Context) {
 	base := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
 	if kind != "" {
 		base["kind"] = kind
-	} else if actor(c).Role == "staff" {
+	} else if actor(c).Role == "staff" || actor(c).Role == "viewer" {
 		base["kind"] = bson.M{"$nin": staffHidden}
 	}
 	// The vector search runs beside the MongoDB ones, and has only a moment: it adds matches, it is not needed for them.

@@ -35,7 +35,7 @@ The app needs MongoDB as a replica set, because it uses transactions. The first 
 
 Redis and Qdrant are used only in production with `USE_REDIS=yes` / `USE_QDRANT=yes` in `.env` (default `no`). Otherwise the API runs a Redis inside its own process for sessions, sign-up codes, rate limits and phone scans (everyone signs in again after the API restarts), and search reads MongoDB only; nothing needs WSL.
 
-Every setting lives in one ignored file, `.env` next to `compose.yaml` (`.env.example` lists them all with their defaults). The script adds any setting missing from it, taking the value from an older `backend/.env` when there is one, and makes a random Redis password once, shared by Compose and the API and never printed; it never changes a value you set. The API reads `.env` (and `backend/.env` only for settings `.env` lacks); environment variables supplied by the host take precedence, and the script sets `MONGODB_URI` and `APP_ORIGIN` for the choices made. `FRONTEND_PORT`, `WSL_DISTRO` and `HOST_IP` in `.env` are the script's defaults.
+Every setting lives in one ignored file, `.env` next to `compose.yaml`, with a comment on each; there is no `.env.example`. The script adds any setting missing from it with its default (listed in `scripts/Common.ps1`), taking the value from an older `backend/.env` when there is one, and makes the secrets once (Redis password, Qdrant API key, MongoDB password and key), never printed; it never changes a value you set. The API reads `.env` (and `backend/.env` only for settings `.env` lacks); environment variables supplied by the host take precedence, and the script sets `MONGODB_URI` and `APP_ORIGIN` for the choices made. `FRONTEND_PORT`, `WSL_DISTRO` and `HOST_IP` in `.env` are the script's defaults.
 
 ## Run in production on this PC
 
@@ -50,7 +50,7 @@ Both first ask whether to build: Enter builds the frontend (`frontend/dist`) and
 
 ## Run on a real server with Docker
 
-`Dockerfile` builds one small image with the API and the built app; `compose.production.yaml` runs it with MongoDB (a replica set with a password), Redis, Qdrant and Caddy, which gets and renews a free HTTPS certificate for your domain. On a Linux server with Docker: point the domain's DNS at the server, open ports 80 and 443, copy the project, copy `.env.example` to `.env`, fill in `DOMAIN`, `MONGO_PASSWORD`, `MONGO_KEY`, `REDIS_PASSWORD`, `QDRANT_API_KEY` and `SMTP_*`, then run `docker compose -f compose.production.yaml up -d --build`. Only Caddy is published; uploaded files and backups live in the `app_data` volume. Bring data across by restoring a backup .zip from the app's **Backups** page, or with `mongodump`/`mongorestore`.
+`Dockerfile` builds one small image with the API and the built app; `compose.production.yaml` runs it with MongoDB (a replica set with a password), Redis, Qdrant and Caddy, which gets and renews a free HTTPS certificate for your domain. On a Linux server with Docker: point the domain's DNS at the server, open ports 80 and 443, copy the project with its `.env` (which already holds `MONGO_PASSWORD`, `MONGO_KEY`, `REDIS_PASSWORD`, `QDRANT_API_KEY` and `SMTP_*`), set `DOMAIN` in it to your domain, then run `docker compose -f compose.production.yaml up -d --build`. Only Caddy is published; uploaded files and backups live in the `app_data` volume. Bring data across by restoring a backup .zip from the app's **Backups** page, or with `mongodump`/`mongorestore`.
 
 ### Shops on their own web address
 
@@ -140,7 +140,7 @@ Application record deletion is a soft delete: the MongoDB document stays present
 
 ## Configuration
 
-See `.env.example` for every variable. In particular:
+Every variable is in `.env`, with a comment on each. In particular:
 
 | Variable | Purpose |
 | --- | --- |
