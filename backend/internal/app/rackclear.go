@@ -180,7 +180,8 @@ func (a *App) clearDueRacks() {
 			log.Printf("rack auto-remove for %s: %v", c.ID, e)
 		}
 		if removed > 0 {
-			a.notifyLow(c.ID) // no request behind this change, so watchStock does not see it
+			a.notifyLow(c.ID) // no request behind this change, so watchStock and announce do not see it
+			a.changed(c.ID, "records", "")
 		}
 	}
 }

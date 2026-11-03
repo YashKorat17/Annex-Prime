@@ -37,6 +37,7 @@ type App struct {
 	mail    func(to, subject, body string) error // sends one plain-text email
 	jobs    sync.WaitGroup                       // work running after its request ended
 	lowWait sync.Map                             // companies with a low stock check waiting to run
+	streams sync.Map                             // user ID → *atomic.Int32, their open live and scan streams
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -119,6 +120,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, once("email"), once("gstin")},
 		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname")},
 		"files":     {{Keys: key("c_at", -1)}},
+		"folders":   {{Keys: key("name", 1)}},
 		"images":    {{Keys: key("use", 1, "c_at", -1)}},
 		"backups":   {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
 		// Lists and search read one company's kind newest first; the index holds the list's whole sort,
@@ -185,7 +187,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/")
+	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -224,8 +226,8 @@ func (a *App) Router() *gin.Engine {
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-		} else if strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events") {
-			// A scan stream stays open while its page does (the browser reconnects if it drops).
+		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" {
+			// Scan and live streams stay open while their page does (the browser reconnects if one drops).
 			timeout = 12 * time.Hour
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Time{})
@@ -274,11 +276,16 @@ func (a *App) Router() *gin.Engine {
 	open.GET("/care/:track", a.showTicket)
 	open.POST("/care/:track", a.rateLimit("care-reply", 10, time.Minute), a.answerTicket)
 	api := r.Group("/api")
-	api.Use(a.authenticate, a.rateLimit("api", 240, time.Minute), a.watchStock)
+	api.Use(a.authenticate, a.rateLimit("api", 240, time.Minute), a.watchStock, a.announce)
 	api.GET("/auth/me", a.me)
 	api.POST("/auth/logout", a.logout)
+	api.GET("/live", a.liveEvents)
 	api.PATCH("/account", a.updateAccount)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
+	api.GET("/devices", a.listDevices)
+	api.DELETE("/devices/:id", a.removeDevice)
+	api.POST("/devices/main/code", a.mainDeviceCode)
+	api.POST("/devices/main", a.rateLimit("main-device", 10, time.Minute), a.setMainDevice)
 	api.PATCH("/company", a.updateCompany)
 	api.PATCH("/company/print", a.updatePrint)
 	api.PATCH("/company/settings", a.updateSettings)
@@ -305,7 +312,11 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/files", a.listFiles)
 	api.POST("/files", a.uploadFile)
 	api.GET("/files/:id", a.getFile)
+	api.PATCH("/files/:id", a.moveFile)
 	api.DELETE("/files/:id", a.deleteFile)
+	api.POST("/folders", a.saveFolder)
+	api.PATCH("/folders/:id", a.saveFolder)
+	api.DELETE("/folders/:id", a.deleteFolder)
 	api.GET("/backups", a.listBackups)
 	api.POST("/backups", a.createBackup)
 	api.POST("/backups/upload", a.uploadBackup)
@@ -419,7 +430,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}

@@ -41,8 +41,8 @@ func (a *App) createUser(c *gin.Context) {
 		Password string `json:"password"`
 		Role     string `json:"role"`
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid user")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid user", err)
 		return
 	}
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
@@ -110,7 +110,7 @@ func (a *App) updateUser(c *gin.Context) {
 		return
 	}
 	if !in.Active {
-		_ = a.endSessions(c.Request.Context(), c.Param("id"))
+		_ = a.endSessions(c.Request.Context(), c.Param("id"), "")
 	}
 	ok(c, 200, "Team access updated", nil)
 }

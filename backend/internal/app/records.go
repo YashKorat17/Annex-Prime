@@ -77,7 +77,7 @@ func (a *App) listRecords(c *gin.Context) {
 	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
 	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
 	if page < 1 || page > 500 || limit < 1 || limit > 200 {
-		fail(c, 400, "Invalid pagination")
+		fail(c, 400, "Page must be 1–500 and limit 1–200")
 		return
 	}
 	cur, err := a.db.Collection("records").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
@@ -504,8 +504,8 @@ func (a *App) createRecord(c *gin.Context) {
 		return
 	}
 	var r Record
-	if c.ShouldBindJSON(&r) != nil {
-		fail(c, 400, "Invalid record")
+	if err := c.ShouldBindJSON(&r); err != nil {
+		badBody(c, "Invalid record", err)
 		return
 	}
 	var extra []Record
@@ -713,8 +713,8 @@ func (a *App) updateRecord(c *gin.Context) {
 		return
 	}
 	var in Record
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid update")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid update", err)
 		return
 	}
 	var saved Record
@@ -982,8 +982,8 @@ func (a *App) bulkUpdate(c *gin.Context) {
 		return
 	}
 	var in bulkEdit
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid update")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid update", err)
 		return
 	}
 	if kind == "racks" { // a rack takes only its group

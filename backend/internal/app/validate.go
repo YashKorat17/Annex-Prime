@@ -1,10 +1,57 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/gin-gonic/gin"
 )
+
+// badBody answers a request body the API cannot read with what is wrong in a few words:
+// "Invalid record: lines.weight must be a whole number".
+func badBody(c *gin.Context, what string, err error) {
+	var typeErr *json.UnmarshalTypeError
+	var syntaxErr *json.SyntaxError
+	var tooBig *http.MaxBytesError
+	reason := "it could not be read"
+	switch {
+	case errors.As(err, &typeErr) && typeErr.Field != "":
+		want := "a valid value"
+		switch typeErr.Type.Kind() {
+		case reflect.String:
+			want = "text"
+		case reflect.Bool:
+			want = "true or false"
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			want = "a whole number"
+		case reflect.Float32, reflect.Float64:
+			want = "a number"
+		case reflect.Slice, reflect.Array:
+			want = "a list"
+		case reflect.Map, reflect.Struct:
+			want = "an object"
+		}
+		// A path can hold a map key the sender chose, so a long one is cut short.
+		field := typeErr.Field
+		if len(field) > 60 {
+			field = "a field"
+		}
+		reason = field + " must be " + want
+	case errors.As(err, &tooBig):
+		reason = "it is too large"
+	case errors.Is(err, io.EOF):
+		reason = "nothing was sent"
+	case errors.As(err, &syntaxErr), errors.Is(err, io.ErrUnexpectedEOF):
+		reason = "it is not valid JSON"
+	}
+	fail(c, 400, what+": "+reason)
+}
 
 var (
 	phonePattern   = regexp.MustCompile(`^\+?[0-9(][0-9 ()-]{5,18}[0-9]$`)

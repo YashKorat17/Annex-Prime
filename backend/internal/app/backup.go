@@ -37,7 +37,7 @@ const (
 
 // backupCollections are the company's documents, by the field that holds its ID. Links, web orders and
 // care tickets are copied for safekeeping; a restore leaves them as they are, as it does the team.
-var backupCollections = []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}, {"records", "tid"}, {"images", "tid"}, {"files", "tid"}, {"audit", "tid"}, {"links", "tid"}, {"web_orders", "tid"}, {"tickets", "tid"}}
+var backupCollections = []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}, {"records", "tid"}, {"images", "tid"}, {"files", "tid"}, {"folders", "tid"}, {"audit", "tid"}, {"links", "tid"}, {"web_orders", "tid"}, {"tickets", "tid"}}
 
 // backupDoc is what a backup keeps of one document: everything but password hashes. An administrator can
 // download a backup, and a hash in it could be cracked offline to take over the owner's account. A
@@ -79,6 +79,7 @@ func (a *App) runBackup(ctx context.Context, b Backup) Backup {
 	if _, e := a.db.Collection("backups").ReplaceOne(context.Background(), bson.M{"_id": b.ID}, b); e != nil {
 		log.Printf("backup %s: saving its status failed: %v", b.ID, e)
 	}
+	a.changed(b.TenantID, "backups", "")
 	return b
 }
 
@@ -384,10 +385,13 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 			return counts, errors.New("the backup unpacks to more than this server accepts")
 		}
 	}
-	names := []string{"records", "images", "files"}
+	names := []string{"records", "images", "files", "folders"}
 	all := map[string][]any{}
 	for _, name := range names {
-		if all[name], err = readDocs(z, name+".jsonl", tid); err != nil {
+		if all[name], err = readDocs(z, name+".jsonl", tid); name == "folders" && errors.Is(err, os.ErrNotExist) {
+			all[name], err = []any{}, nil // backups from before folders: every file goes to the top
+		}
+		if err != nil {
 			return counts, err
 		}
 		// An uploaded zip is untrusted: every upload path must stay inside this company's folder.

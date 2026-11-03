@@ -138,7 +138,12 @@ export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, co
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
-export interface FileMeta { id: string; name: string; type: string; size: number; createdAt: string; createdBy: string; createdByName: string }
+export interface FileMeta { id: string; name: string; type: string; size: number; createdAt: string; createdBy: string; createdByName: string; folder: string }
+// A folder on the Files page; parent is blank at the top.
+export interface Folder { id: string; name: string; parent: string; createdAt: string }
+// A browser signed in to your account (a session); only the main device signs out the others.
+export interface Device { id: string; name: string; ip: string; signedInAt: string; lastSeen: string; current: boolean; main: boolean }
+export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string }
 export interface Backup { id: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; requestId?: string; ip?: string; userAgent?: string; before?: Record<string,unknown>; after?: Record<string,unknown>; changes?: { field: string; before: unknown; after: unknown }[] }
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }

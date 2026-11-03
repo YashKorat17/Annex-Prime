@@ -109,7 +109,7 @@ func (a *App) listAudit(c *gin.Context) {
 	}
 	page, err := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
 	if err != nil || page < 1 || page > 500 {
-		fail(c, 400, "Invalid audit page")
+		fail(c, 400, "Audit page must be 1–500")
 		return
 	}
 	limit, err := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)

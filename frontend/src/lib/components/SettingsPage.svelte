@@ -10,6 +10,7 @@
  import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, metals, type LabelSize, type Metal } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
+ import Devices from './Devices.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
  const tabs=settingsTabs;
@@ -20,9 +21,9 @@
  // Your own sign-in name; the API refuses one someone else holds.
  let username=$state((()=>store.user?.username||'')());let nameBusy=$state(false);let nameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();nameBusy=true;nameError='';try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){nameError=(err as Error).message}finally{nameBusy=false}}
- // A new password ends every session of the account, this one too, so anyone using the old one is out.
+ // A new password signs out your other devices, so anyone using the old one is out; this device stays signed in.
  let pass=$state({current:'',next:'',again:''});let passBusy=$state(false);let passError=$state('');
- async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);store.signedOut();go('/login')}catch(err){passError=(err as Error).message}finally{passBusy=false}}
+ async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);pass={current:'',next:'',again:''}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
@@ -184,7 +185,7 @@
    </form>{/if}
    <form class="mt-6 grid max-w-sm gap-2 border-t pt-4" onsubmit={changePassword}>
     <h3 class="font-medium">Change password</h3>
-    <p class="label">This signs you out everywhere, so anyone using your old password is out too. If someone else chose your first password, change it now.</p>
+    <p class="label">This signs out your other devices, so anyone using your old password is out too; this one stays signed in. If someone else chose your first password, change it now. Once you have a main device (see Devices), change it there.</p>
     <label class="grid gap-1.5"><span class="label">Current password</span><Input bind:value={pass.current} type="password" required maxlength={72} autocomplete="current-password"/></label>
     <label class="grid gap-1.5"><span class="label">New password (12–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
     <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
@@ -193,4 +194,6 @@
    </form>
    <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>{/if}
  </Tabs.Content>
+
+ <Tabs.Content value="devices" class="rounded-lg border p-5"><Devices {store} {logout}/></Tabs.Content>
 </Tabs.Root>

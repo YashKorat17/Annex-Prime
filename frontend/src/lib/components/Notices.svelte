@@ -1,5 +1,5 @@
 <script lang="ts">
- import { onMount } from 'svelte';
+ import { onMount, untrack } from 'svelte';
  import { Inbox } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -14,10 +14,11 @@
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
  // Undefined until the first check, so opening the app does not announce what already waited.
  let seen:string[]|undefined;
- // ponytail: asks every minute; push from Redis (as phone scans do) if a minute is too slow.
+ // A live update brings a notification at once (and read marks from other devices); the minute's check covers a stream that was down.
  async function check(){try{await store.loadNotices();const fresh=seen?store.notices.filter(n=>!n.read&&!seen!.includes(n.id)):[];seen=store.notices.map(n=>n.id);
   if(fresh.length){toast.info(fresh.length===1?fresh[0].text:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});await store.loadAes()}}catch{/* the next check catches up */}}
- onMount(()=>{void check();const timer=setInterval(check,60000);return()=>clearInterval(timer)});
+ $effect(()=>{void store.changes.notices;void store.changes.all;untrack(()=>void check())});
+ onMount(()=>{const timer=setInterval(check,60000);return()=>clearInterval(timer)});
  async function follow(n:Notice){open=false;go(n.link);if(!n.read)await store.readNotices(n.id).catch(e=>toast.error((e as Error).message))}
 </script>
 <Button variant="outline" size="icon" class="relative" aria-label={unread?`${unread} unread notifications`:'Notifications'} title="Notifications" onclick={()=>open=true}><Inbox/>{#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}</Button>

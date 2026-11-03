@@ -1,0 +1,180 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+// Devices are the browsers signed in to an account: each sign-in is a session in Redis, and each browser
+// keeps a random device cookie for 400 days, so it is the same device after signing out and in. People see
+// their own devices and sign them out. Once they choose a main device, with a code sent to their email, only
+// that device signs out the others (and changes the password), so someone who learned the password cannot
+// throw the owner out. Email stays the way back in: a code makes another device main.
+
+const deviceCookie = "annexprime_device"
+
+// deviceID is the hash of this browser's device cookie, as sessions and the account store it. A browser
+// without one gets one now.
+func (a *App) deviceID(c *gin.Context) string {
+	token, err := c.Cookie(deviceCookie)
+	if err != nil || len(token) != 64 {
+		token = randomToken()
+		c.SetSameSite(http.SameSiteStrictMode)
+		c.SetCookie(deviceCookie, token, 400*24*60*60, "/api", "", a.cfg.SecureCookies, true)
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// deviceName reads a user agent as "Chrome on Windows": enough to tell your own devices apart.
+func deviceName(agent string) string {
+	browser, system := "Browser", "an unknown system"
+	for _, b := range [][2]string{{"Edg/", "Edge"}, {"OPR/", "Opera"}, {"SamsungBrowser/", "Samsung Internet"}, {"Firefox/", "Firefox"}, {"FxiOS/", "Firefox"}, {"CriOS/", "Chrome"}, {"Chrome/", "Chrome"}, {"Safari/", "Safari"}} {
+		if strings.Contains(agent, b[0]) {
+			browser = b[1]
+			break
+		}
+	}
+	// Android names Linux, and iPhones and iPads name Mac OS X, so they come first.
+	for _, s := range [][2]string{{"Android", "Android"}, {"iPhone", "iPhone"}, {"iPad", "iPad"}, {"Windows", "Windows"}, {"CrOS", "ChromeOS"}, {"Mac OS X", "Mac"}, {"Linux", "Linux"}} {
+		if strings.Contains(agent, s[0]) {
+			system = s[1]
+			break
+		}
+	}
+	return browser + " on " + system
+}
+
+type Device struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	IP      string    `json:"ip"`
+	At      time.Time `json:"signedInAt"`
+	Seen    time.Time `json:"lastSeen"`
+	Current bool      `json:"current"`
+	Main    bool      `json:"main"`
+}
+
+// sessionsOf reads a person's live sessions by their Redis key; ended ones leave the person's list.
+func (a *App) sessionsOf(ctx context.Context, userID string) (map[string]Session, error) {
+	keys, err := a.redis.SMembers(ctx, userSessionsKey(userID)).Result()
+	if err != nil || len(keys) == 0 {
+		return map[string]Session{}, err
+	}
+	values, err := a.redis.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	live, ended := map[string]Session{}, []string{}
+	for i, v := range values {
+		var s Session
+		if raw, isText := v.(string); isText && json.Unmarshal([]byte(raw), &s) == nil {
+			live[keys[i]] = s
+		} else {
+			ended = append(ended, keys[i])
+		}
+	}
+	if len(ended) > 0 {
+		_ = a.redis.SRem(ctx, userSessionsKey(userID), ended).Err()
+	}
+	return live, nil
+}
+
+// listDevices lists the signed-in person's devices, latest used first, and whether this one is main.
+func (a *App) listDevices(c *gin.Context) {
+	u, mine := actor(c), c.GetString("sessionKey")
+	sessions, err := a.sessionsOf(c.Request.Context(), u.ID)
+	if err != nil {
+		fail(c, 503, "Devices are unavailable; try again")
+		return
+	}
+	devices := []Device{}
+	for key, s := range sessions {
+		devices = append(devices, Device{ID: strings.TrimPrefix(key, "annexprime:session:"), Name: deviceName(s.Agent), IP: s.IP, At: s.At, Seen: s.Seen, Current: key == mine, Main: u.MainDevice != "" && s.Device == u.MainDevice})
+	}
+	slices.SortFunc(devices, func(x, y Device) int { return y.Seen.Compare(x.Seen) })
+	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && c.MustGet("session").(Session).Device == u.MainDevice, "email": u.Email})
+}
+
+// removeDevice signs one device out. Any device signs itself out; others only from the main device, once
+// there is one.
+func (a *App) removeDevice(c *gin.Context) {
+	u, s, mine := actor(c), c.MustGet("session").(Session), c.GetString("sessionKey")
+	key := "annexprime:session:" + c.Param("id")
+	sessions, err := a.sessionsOf(c.Request.Context(), u.ID)
+	if err != nil {
+		fail(c, 503, "Devices are unavailable; try again")
+		return
+	}
+	target, found := sessions[key]
+	switch {
+	case !found:
+		fail(c, 404, "This device is already signed out")
+		return
+	case key != mine && u.MainDevice != "" && s.Device != u.MainDevice:
+		fail(c, 403, "Only your main device can sign out your other devices")
+		return
+	}
+	if err = a.redis.Del(c.Request.Context(), key).Err(); err != nil {
+		fail(c, 503, "The device could not be signed out; try again")
+		return
+	}
+	_ = a.redis.SRem(c.Request.Context(), userSessionsKey(u.ID), key).Err()
+	name := deviceName(target.Agent)
+	if err = a.auditChange(c.Request.Context(), c, "signed out device", "users", u.ID, u.Name+" signed out "+name, map[string]any{"device": name, "signedIn": true}, map[string]any{"device": name, "signedIn": false}); err != nil {
+		dbError(c, err)
+		return
+	}
+	if key == mine {
+		c.SetSameSite(http.SameSiteStrictMode)
+		c.SetCookie("annexprime_session", "", -1, "/api", "", a.cfg.SecureCookies, true)
+	}
+	ok(c, 200, name+" signed out", nil)
+}
+
+// mainDeviceCode emails the signed-in person the code that makes this device their main one.
+func (a *App) mainDeviceCode(c *gin.Context) {
+	a.mailCode(c, "main", actor(c).Email)
+}
+
+// setMainDevice makes this device the account's main one once the emailed code checks out; any earlier
+// main device stops being main.
+func (a *App) setMainDevice(c *gin.Context) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid code", err)
+		return
+	}
+	u, s := actor(c), c.MustGet("session").(Session)
+	if s.Device == "" {
+		fail(c, 409, "Sign out and in again on this device first")
+		return
+	}
+	if err := a.checkOTP(c.Request.Context(), "main", u.Email, in.Code); err != nil {
+		operationError(c, err)
+		return
+	}
+	name := deviceName(s.Agent)
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": u.TenantID}, bson.M{"$set": bson.M{"main_dev": s.Device}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "set main device", "users", u.ID, u.Name+" made "+name+" their main device", map[string]any{"mainDevice": u.MainDevice != ""}, map[string]any{"mainDevice": name})
+	})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, name+" is now your main device", nil)
+}

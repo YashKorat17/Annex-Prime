@@ -102,11 +102,19 @@ func (a *App) authenticate(c *gin.Context) {
 		fail(c, 401, "Please sign in")
 		return
 	}
-	data, err := a.redis.Get(c.Request.Context(), sessionKey(token)).Bytes()
+	key := sessionKey(token)
+	data, err := a.redis.Get(c.Request.Context(), key).Bytes()
 	var s Session
 	if err != nil || json.Unmarshal(data, &s) != nil {
 		fail(c, 401, "Session expired. Please sign in.")
 		return
+	}
+	// Last seen, for the devices list: once a minute is close enough and spares Redis a write per request.
+	if time.Since(s.Seen) > time.Minute {
+		s.Seen, s.IP = time.Now().UTC(), c.ClientIP()
+		if data, err = json.Marshal(s); err == nil {
+			_ = a.redis.SetArgs(c.Request.Context(), key, data, redis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
+		}
 	}
 	var u User
 	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "tid": s.TenantID, "active": true}).Decode(&u); err != nil {
@@ -118,12 +126,17 @@ func (a *App) authenticate(c *gin.Context) {
 		return
 	}
 	c.Set("session", s)
+	c.Set("sessionKey", key)
 	c.Set("user", u)
 	c.Next()
 }
 func (a *App) newSession(c *gin.Context, u User, company Company) {
 	token := randomToken()
-	s := Session{UserID: u.ID, TenantID: u.TenantID, CSRF: randomToken()}
+	now := time.Now().UTC()
+	s := Session{UserID: u.ID, TenantID: u.TenantID, CSRF: randomToken(), Device: a.deviceID(c), Agent: c.Request.UserAgent(), IP: c.ClientIP(), At: now, Seen: now}
+	if len(s.Agent) > 300 {
+		s.Agent = s.Agent[:300]
+	}
 	data, _ := json.Marshal(s)
 	pipe := a.redis.TxPipeline()
 	pipe.Set(c.Request.Context(), sessionKey(token), data, sessionTTL)
@@ -135,7 +148,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company) {
 	}
 	c.Set("session", s)
 	c.Set("user", u)
-	if err := a.auditChange(c.Request.Context(), c, "signed in", "users", u.ID, u.Name+" signed in", nil, map[string]any{"userId": u.ID, "email": u.Email, "role": u.Role, "companyId": u.TenantID}); err != nil {
+	if err := a.auditChange(c.Request.Context(), c, "signed in", "users", u.ID, u.Name+" signed in on "+deviceName(s.Agent), nil, map[string]any{"userId": u.ID, "email": u.Email, "role": u.Role, "companyId": u.TenantID}); err != nil {
 		_ = a.redis.Del(c.Request.Context(), sessionKey(token)).Err()
 		dbError(c, err)
 		return
@@ -146,13 +159,24 @@ func (a *App) newSession(c *gin.Context, u User, company Company) {
 }
 func userSessionsKey(userID string) string { return "annexprime:user-sessions:" + userID }
 
-// endSessions signs a user out everywhere, after a password reset.
-func (a *App) endSessions(ctx context.Context, userID string) error {
+// endSessions signs a user out everywhere but the session keep (blank: everywhere), after a password change.
+func (a *App) endSessions(ctx context.Context, userID, keep string) error {
 	keys, err := a.redis.SMembers(ctx, userSessionsKey(userID)).Result()
 	if err != nil {
 		return err
 	}
-	return a.redis.Del(ctx, append(keys, userSessionsKey(userID))...).Err()
+	keys = slices.DeleteFunc(keys, func(k string) bool { return k == keep })
+	if keep == "" {
+		keys = append(keys, userSessionsKey(userID))
+	} else if len(keys) > 0 {
+		if err = a.redis.SRem(ctx, userSessionsKey(userID), keys).Err(); err != nil {
+			return err
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return a.redis.Del(ctx, keys...).Err()
 }
 func (a *App) register(c *gin.Context) {
 	var in struct {
@@ -172,8 +196,8 @@ func (a *App) register(c *gin.Context) {
 		Password     string `json:"password"`
 		OTP          string `json:"otp"`
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid registration")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid registration", err)
 		return
 	}
 	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
@@ -369,15 +393,18 @@ func (a *App) resetPassword(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	if err = a.endSessions(c.Request.Context(), u.ID); err != nil {
+	if err = a.endSessions(c.Request.Context(), u.ID, ""); err != nil {
 		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
 	}
+	a.changed(u.TenantID, "devices", "")
 	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username)).Err()
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
 }
 
-// changePassword lets a signed-in person replace their password and ends every session of the account,
-// so anyone using the old one is out. A team member's first password is one someone else chose.
+// changePassword lets a signed-in person replace their password and signs out their other devices, so
+// anyone using the old one is out. A team member's first password is one someone else chose. Once there is
+// a main device, only it changes the password: someone who learned the password elsewhere cannot use it
+// to throw the owner out. The emailed reset still works from anywhere.
 func (a *App) changePassword(c *gin.Context) {
 	var in struct {
 		Current  string `json:"current"`
@@ -388,6 +415,10 @@ func (a *App) changePassword(c *gin.Context) {
 		return
 	}
 	u := actor(c)
+	if u.MainDevice != "" && c.MustGet("session").(Session).Device != u.MainDevice {
+		fail(c, 403, "Change your password on your main device, or reset it by email from the sign-in page")
+		return
+	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Current)) != nil {
 		fail(c, 422, "Your current password is not right")
 		return
@@ -407,10 +438,11 @@ func (a *App) changePassword(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	if err = a.endSessions(c.Request.Context(), u.ID); err != nil {
+	if err = a.endSessions(c.Request.Context(), u.ID, c.GetString("sessionKey")); err != nil {
 		log.Printf("password change: could not end the old sessions of %s: %v", u.ID, err)
 	}
-	ok(c, 200, "Password changed. Sign in with your new password.", nil)
+	a.changed(u.TenantID, "devices", "")
+	ok(c, 200, "Password changed. Your other devices are signed out.", nil)
 }
 
 // updateAccount sets the signed-in person's own username, for accounts made without one. Once set it
@@ -419,8 +451,8 @@ func (a *App) updateAccount(c *gin.Context) {
 	var in struct {
 		Username string `json:"username"`
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid account details")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid account details", err)
 		return
 	}
 	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
@@ -457,8 +489,8 @@ func (a *App) updateCompany(c *gin.Context) {
 		return
 	}
 	var in Company
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid business details")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid business details", err)
 		return
 	}
 	in, msg := cleanCompany(in)
@@ -505,8 +537,8 @@ func (a *App) updatePrint(c *gin.Context) {
 		return
 	}
 	var in PrintSettings
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid print settings")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid print settings", err)
 		return
 	}
 	in.SignLabel = strings.TrimSpace(in.SignLabel)
@@ -560,8 +592,8 @@ func (a *App) updateSettings(c *gin.Context) {
 		return
 	}
 	var in Settings
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid settings")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid settings", err)
 		return
 	}
 	mailTo := []string{}

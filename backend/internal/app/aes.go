@@ -124,6 +124,9 @@ func (a *App) notice(ctx context.Context, tid, text, link string, email bool) {
 	if _, err := a.db.Collection("notices").InsertOne(ctx, n); err != nil {
 		log.Printf("notice for %s failed: %v", tid, err)
 	}
+	// ponytail: a notice may be written inside a transaction, so its pages hear of it a second later, once
+	// it has committed; pass the announcement out of the transaction if a slow commit ever beats that.
+	time.AfterFunc(time.Second, func() { a.changed(tid, "notices", "") })
 	if email {
 		a.spawn("notice email", func() {
 			a.mailCompany(tid, "Annex Ecosystem update on AnnexPrime", text+".\r\n\r\nSee it in AnnexPrime under AES invoices. Turn this off in Settings, Annex Ecosystem.\r\n")
@@ -545,8 +548,8 @@ func (a *App) readNotices(c *gin.Context) {
 	var in struct {
 		ID string `json:"id"`
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid notification")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid notification", err)
 		return
 	}
 	filter := bson.M{"tid": tenant(c), "read": false}

@@ -1,6 +1,6 @@
 # AnnexPrime for a real server: one small image with the API and the built app it serves.
 # compose.production.yaml builds and runs it with MongoDB, Redis, Qdrant and Caddy (HTTPS).
-FROM node:22-alpine AS web
+FROM node:26-alpine AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -9,14 +9,14 @@ COPY frontend/ ./
 ARG DOMAIN=
 RUN npm run build
 
-FROM golang:1.26-alpine AS api
+FROM golang:1.27-alpine AS api
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=api /out/annexprime /app/annexprime
 # Uploaded files and backups live in the /data volume, owned by the image's non-root user.
 COPY --from=api --chown=65532:65532 /out/data /data

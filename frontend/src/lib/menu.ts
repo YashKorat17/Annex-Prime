@@ -1,4 +1,4 @@
-import { LayoutDashboard, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, FolderOpen, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, UserRound } from '@lucide/svelte';
+import { LayoutDashboard, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, FolderOpen, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, UserRound, MonitorSmartphone } from '@lucide/svelte';
 import { canRead, canWrite, type User } from './types';
 // The app's pages as the sidebar lists them; global search finds them by the same names.
 export type MenuItem = { href: string; label: string; icon: typeof Users };
@@ -18,4 +18,4 @@ export const menu = (user: User): { title: string; items: MenuItem[] }[] => {
  ].map(s => ({ ...s, items: s.items.filter(i => !hidden[i.href] || canRead(user.role, hidden[i.href])) })).filter(s => s.items.length);
 };
 // Settings tabs: /settings?tab=<value>.
-export const settingsTabs = [['business', 'Business', Building2], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound]] as const;
+export const settingsTabs = [['business', 'Business', Building2], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices', MonitorSmartphone]] as const;

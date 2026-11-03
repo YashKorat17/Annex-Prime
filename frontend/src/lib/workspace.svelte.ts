@@ -1,5 +1,6 @@
-import { api, sendFile, setAuth, loadWorkspace, searchRecords, shrinkImage, type AuthResponse, type Reply } from './api';
-import { canWrite, inMetal, normalize, settingsOf, setWeightDecimals, type AesInvoice, type AesMatch, type BulkEdit, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
+import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
+import { canWrite, inMetal, normalize, settingsOf, setWeightDecimals, type AesInvoice, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
+const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
@@ -18,6 +19,8 @@ export class WorkspaceStore {
  // Every company the API returns passes here, so its weight decimals and metal apply at once.
  private setCompany(c: Company) { this.company = c; const s = settingsOf(c); setWeightDecimals(s.weightDecimals); if (s.oneMetal || !savedMetal()) this.metal = s.metal; }
  files = $state<FileMeta[]>([]);
+ folders = $state<Folder[]>([]);
+ devices = $state<Devices | null>(null);
  backups = $state<Backup[]>([]);
  aes = $state<AesInvoice[]>([]);
  aesMatches = $state<AesMatch[]>([]);
@@ -29,14 +32,47 @@ export class WorkspaceStore {
  company = $state<Company>(noCompany());
  settings = $derived(settingsOf(this.company));
  async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.setCompany(auth.company); await this.refresh(); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.setCompany(auth.company); this.listen(); await this.refresh(); }
+ // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
+ // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
+ // components that load their own (notifications). Lists a page loads itself reload only once it opened them.
+ changes = $state<Record<string, number>>({});
+ private opened = new Set<string>();
+ private events: EventSource | null = null;
+ private listen() {
+  this.events?.close();
+  const events = this.events = new EventSource('/api/live');
+  let dropped = false;
+  events.onerror = () => {
+   dropped = true;
+   // The browser retries a dropped stream by itself, but not a refused one (session ended, server restarted).
+   if (events.readyState === EventSource.CLOSED) setTimeout(() => { if (this.user && this.events === events) { this.listen(); this.sync(); } }, 5000);
+  };
+  // Whatever changed while the stream was down comes with one reload.
+  events.onopen = () => { if (dropped) { dropped = false; this.reload('all'); } };
+  events.onmessage = e => { try { const { area, tab } = JSON.parse(e.data); if (tab !== tabId) this.reload(area); } catch { /* not an update */ } };
+ }
+ private reload(area: string) {
+  if (area === 'signed-out') return sessionEnded();
+  this.changes[area] = (this.changes[area] ?? 0) + 1;
+  const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
+  const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
+  if (is('records', 'settlements', 'company', 'team', 'web-orders', 'aes')) quiet(this.refresh());
+  if (is('files', 'folders')) opened('files', () => this.loadFiles());
+  if (is('backups')) opened('backups', () => this.loadBackups());
+  if (is('links')) opened('links', () => this.loadLinks());
+  if (is('web-orders', 'notices')) opened('webOrders', () => this.loadWebOrders());
+  if (is('care', 'notices')) opened('tickets', () => this.loadTickets());
+  if (is('aes', 'notices')) opened('aes', () => this.loadAes());
+  if (is('devices')) opened('devices', () => this.loadDevices());
+ }
  // One reload at a time: every save reloads the workspace, so saves in a row share the next reload instead of each fetching every record.
  private loading: Promise<void> | null = null;
  private again = false;
  private loadedAt = 0;
- // Another tab, phone or person may have changed records (deleted a customer, issued a bill), so the
- // app reloads when it comes back into view and when a form opens, at most every 5 seconds.
- // ponytail: reloads every record; send only changes (SSE from Redis) once lists grow large.
+ // Live updates bring other tabs' and devices' changes; as a fallback (a stream that was down) the app
+ // also reloads when it comes back into view and when a form opens, at most every 5 seconds.
+ // ponytail: every change reloads every record; send the changed records in the update once lists grow large.
  sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
  refresh(): Promise<void> {
   if (this.loading) { this.again = true; return this.loading; }
@@ -53,7 +89,7 @@ export class WorkspaceStore {
    this.data = data; this.setCompany(company);
   } while (this.again);
  }
- signedOut() { this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -96,22 +132,32 @@ export class WorkspaceStore {
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
- // A new password ends every session of the account, this one too.
- changePassword(current: string, password: string) { return api<Reply>('/account/password', 'POST', { current, password }); }
+ // A new password signs out the account's other devices; this one stays.
+ changePassword(current: string, password: string) { return this.withDevices(api<Reply>('/account/password', 'POST', { current, password })); }
+ // Your signed-in devices; once one is main (by an emailed code), only it signs out the others.
+ async loadDevices() { this.opened.add('devices'); this.devices = (await api<Reply<Devices>>('/devices')).data; }
+ private async withDevices(call: Promise<Reply>) { const reply = await call; if (this.user) quiet(this.loadDevices()); return reply; }
+ removeDevice(id: string) { return this.withDevices(api(`/devices/${id}`, 'DELETE')); }
+ mainDeviceCode() { return api<Reply>('/devices/main/code', 'POST'); }
+ setMainDevice(code: string) { return this.withDevices(api('/devices/main', 'POST', { code })); }
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company/settings', 'PATCH', input); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
- async loadFiles() { this.files = (await api<Reply<FileMeta[]>>('/files')).data; }
- async uploadFile(file: File, progress: (percent: number) => void) { const form = new FormData(); form.append('file', file); const reply = await sendFile('/files', form, progress); await this.loadFiles(); return reply; }
+ async loadFiles() { this.opened.add('files'); const reply = await api<Reply<FileMeta[]> & { folders: Folder[] }>('/files'); this.files = reply.data; this.folders = reply.folders; }
+ async uploadFile(file: File, folder: string, progress: (percent: number) => void) { const form = new FormData(); form.append('folder', folder); form.append('file', file); const reply = await sendFile('/files', form, progress); await this.loadFiles(); return reply; }
  async deleteFile(f: FileMeta) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }
- async loadBackups() { this.backups = (await api<Reply<Backup[]>>('/backups')).data; }
+ // Folders: blank parent or folder is the top of Files. Deleting a folder moves what it held up a level.
+ async moveFile(f: FileMeta, folder: string) { const reply = await api(`/files/${f.id}`, 'PATCH', { folder }); await this.loadFiles(); return reply; }
+ async saveFolder(input: { name: string; parent: string }, id = '') { const reply = await api<Reply<Folder>>(`/folders${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input); await this.loadFiles(); return reply; }
+ async deleteFolder(f: Folder) { const reply = await api(`/folders/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }
+ async loadBackups() { this.opened.add('backups'); this.backups = (await api<Reply<Backup[]>>('/backups')).data; }
  async backupNow() { const reply = await api('/backups', 'POST'); await this.loadBackups(); return reply; }
  async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups/upload', 'POST', form); await this.loadBackups(); return reply; }
  async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups(), this.loadFiles()]); return reply; }
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
  // Annex Ecosystem: invoices other companies on AnnexPrime billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
- async loadAes() { const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]>>('/aes'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesMatches = matches.data; }
+ async loadAes() { this.opened.add('aes'); const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]>>('/aes'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesMatches = matches.data; }
  findAes(q: string) { return api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); }
  // Yes sends the customer's saved invoices to that company; no takes back any that went.
  async decideAes(m: AesMatch, send: boolean) { const reply = await this.after(api('/aes/matches', 'POST', { customerId: m.customer.id, companyId: m.company.id, send })); await this.loadAes(); return reply; }
@@ -119,8 +165,8 @@ export class WorkspaceStore {
  // One notification, or all of them.
  async readNotices(id = '') { await api('/notices/read', 'POST', { id }); await this.loadNotices(); }
  // Links shared outside the company, and the orders that came in on them.
- async loadLinks() { this.links = (await api<Reply<Link[]>>('/links')).data; }
- async loadWebOrders() { this.webOrders = (await api<Reply<WebOrder[]>>('/web-orders')).data; }
+ async loadLinks() { this.opened.add('links'); this.links = (await api<Reply<Link[]>>('/links')).data; }
+ async loadWebOrders() { this.opened.add('webOrders'); this.webOrders = (await api<Reply<WebOrder[]>>('/web-orders')).data; }
  async createLink(input: LinkInput) { const reply = await api<Reply<Link>>('/links', 'POST', input); await this.loadLinks(); return reply; }
  async updateLink(id: string, input: LinkInput) { const reply = await api<Reply<Link>>(`/links/${id}`, 'PATCH', input); await this.loadLinks(); return reply; }
  async setLink(id: string, change: { active?: boolean; newAddress?: boolean }) { const reply = await api<Reply<Link>>(`/links/${id}/state`, 'POST', change); await this.loadLinks(); return reply; }
@@ -128,7 +174,7 @@ export class WorkspaceStore {
  // Accepting makes an order, and a customer when none was chosen, so the workspace reloads with it.
  async acceptWebOrder(id: string, customerId: string, touches: number[]) { const reply = await this.after(api<Reply<ERPRecord>>(`/web-orders/${id}/accept`, 'POST', { customerId, touches })); await this.loadWebOrders(); return reply; }
  async rejectWebOrder(id: string, reason: string) { const reply = await api(`/web-orders/${id}/reject`, 'POST', { reason }); await this.loadWebOrders(); return reply; }
- async loadTickets() { this.tickets = (await api<Reply<Ticket[]>>('/care')).data; }
+ async loadTickets() { this.opened.add('tickets'); this.tickets = (await api<Reply<Ticket[]>>('/care')).data; }
  async replyTicket(id: string, text: string) { const reply = await api(`/care/${id}/reply`, 'POST', { text }); await this.loadTickets(); return reply; }
  async setTicket(id: string, status: Ticket['status']) { const reply = await api(`/care/${id}`, 'PATCH', { status }); await this.loadTickets(); return reply; }
  async safetyReport() { return (await api<Reply<SafetyReport>>('/care/safety')).data; }

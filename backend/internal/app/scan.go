@@ -2,9 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -40,35 +37,7 @@ func (a *App) scanEvents(c *gin.Context) {
 	if !valid {
 		return
 	}
-	sub := a.redis.Subscribe(c.Request.Context(), key)
-	defer sub.Close()
-	if _, err := sub.Receive(c.Request.Context()); err != nil {
-		fail(c, 503, "Scanning is unavailable; check that Redis is running")
-		return
-	}
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("X-Accel-Buffering", "no")
-	c.Status(http.StatusOK)
-	_, _ = c.Writer.WriteString(": connected\n\n")
-	c.Writer.Flush()
-	// Comments keep proxies and the browser from closing an idle stream.
-	ping := time.NewTicker(25 * time.Second)
-	defer ping.Stop()
-	messages := sub.Channel()
-	for {
-		select {
-		case <-c.Request.Context().Done():
-			return
-		case m, open := <-messages:
-			if !open {
-				return
-			}
-			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", m.Payload)
-		case <-ping.C:
-			_, _ = c.Writer.WriteString(": ping\n\n")
-		}
-		c.Writer.Flush()
-	}
+	a.stream(c, key, "Scanning is unavailable; check that Redis is running", nil)
 }
 
 // sendScan passes one scan to the page listening on the channel.

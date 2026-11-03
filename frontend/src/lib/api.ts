@@ -7,13 +7,20 @@ export interface AuthResponse { user: User; company: Company; csrfToken: string;
 export interface Reply<T = unknown> { message: string; data: T; total?: number }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.
 export const onSignedOut = (fn: () => void) => { signedOut = fn; };
+export const sessionEnded = () => signedOut();
+// This tab's changes come back to it as live updates too (/api/live); the API names the tab so it can skip them.
+export const tabId = Math.random().toString(36).slice(2);
+// What went wrong in a few words, when the API's own reply says nothing (a proxy page, a dropped connection).
+const statusWords: Record<number, string> = { 400: 'The request was not valid', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 429: 'Too many requests; wait a minute' };
+const failure = (status: number, error?: string) => new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`));
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> {
  const form = body instanceof FormData;
- const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined });
+ const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
+  .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
  const data = await response.json().catch(() => ({}));
  if (!response.ok) {
   if (response.status === 401 && !path.startsWith('/auth/')) signedOut();
-  throw new Error(data.error || (response.status >= 500 || response.status === 0 ? 'The server is unavailable. Start the API and database services, then try again.' : 'Request failed'));
+  throw failure(response.status, data.error);
  }
  return data as T;
 }
@@ -31,12 +38,13 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
   request.open('POST', `/api${path}`);
   request.responseType = 'json';
   request.setRequestHeader('X-CSRF-Token', csrf);
+  request.setRequestHeader('X-Tab', tabId);
   request.upload.onprogress = e => progress(Math.round(e.loaded * 100 / e.total));
   request.onerror = () => failed(new Error('The connection dropped during the upload; try again.'));
   request.onload = () => {
    if (request.status >= 200 && request.status < 300) return done(request.response);
    if (request.status === 401) signedOut();
-   failed(new Error(request.response?.error || 'The server is unavailable. Start the API and database services, then try again.'));
+   failed(failure(request.status, request.response?.error));
   };
   request.send(form);
  });

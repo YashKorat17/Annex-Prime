@@ -90,7 +90,13 @@ func (a *App) sendOTP(c *gin.Context) {
 			return
 		}
 	}
-	key := otpKey(in.Purpose, email)
+	a.mailCode(c, in.Purpose, email)
+}
+
+// mailCode emails a 6-digit code for purpose ("register", "reset", or "main" for a main device) and says so.
+func (a *App) mailCode(c *gin.Context, purpose, email string) {
+	ctx := c.Request.Context()
+	key := otpKey(purpose, email)
 	// Limits come before the account check, so asking twice answers alike for every address and tells no one who has an account.
 	if fresh, err := a.redis.SetNX(ctx, key+":wait", 1, otpWait).Result(); err != nil {
 		fail(c, 503, "Verification service unavailable; try again")
@@ -109,7 +115,7 @@ func (a *App) sendOTP(c *gin.Context) {
 		return
 	}
 	sent := "We sent a 6-digit code to " + email + ". It expires in 10 minutes."
-	if in.Purpose == "reset" {
+	if purpose == "reset" {
 		sent = "If an account uses " + email + ", we sent it a 6-digit code. It expires in 10 minutes."
 		if n, err := a.db.Collection("users").CountDocuments(ctx, bson.M{"email": email, "active": true}); err != nil || n == 0 {
 			ok(c, 200, sent, nil)
@@ -124,16 +130,16 @@ func (a *App) sendOTP(c *gin.Context) {
 	code := fmt.Sprintf("%06d", n.Int64())
 	pipe := a.redis.TxPipeline()
 	pipe.Del(ctx, key)
-	pipe.HSet(ctx, key, "hash", otpHash(in.Purpose, email, code), "tries", 0)
+	pipe.HSet(ctx, key, "hash", otpHash(purpose, email, code), "tries", 0)
 	pipe.Expire(ctx, key, otpTTL)
 	if _, err = pipe.Exec(ctx); err != nil {
 		fail(c, 503, "Verification service unavailable; try again")
 		return
 	}
-	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password"}[in.Purpose]
+	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password", "main": "make a device your main AnnexPrime device, the one that signs out your others"}[purpose]
 	subject, text := "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
 	// A reset answers at once: a reply that waited for the mail server would show the address has an account.
-	if in.Purpose == "reset" {
+	if purpose == "reset" {
 		a.spawn("reset email", func() {
 			if err := a.mail(email, subject, text); err != nil {
 				log.Printf("verification email to %s failed: %v", email, err)

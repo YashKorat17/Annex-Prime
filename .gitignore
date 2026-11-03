@@ -11,3 +11,5 @@ backend/tmp/
 backend/build-errors.log
 backend/bin/
 uploads/
+backend/cmd/server/tmp/
+*.stackdump

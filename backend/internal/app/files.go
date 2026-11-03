@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
@@ -76,6 +78,7 @@ func cleanFileName(name string) string {
 	return strings.TrimSpace(name)
 }
 
+// listFiles sends every file and folder; the page shows one folder at a time and searches them all.
 func (a *App) listFiles(c *gin.Context) {
 	cur, err := a.db.Collection("files").Find(c.Request.Context(), bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(1000))
 	if err != nil {
@@ -87,7 +90,175 @@ func (a *App) listFiles(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": fmt.Sprintf("%d files", len(rows)), "data": rows})
+	folders, err := a.folders(c.Request.Context(), tenant(c))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d files", len(rows)), "data": rows, "folders": folders})
+}
+
+// folders are all of a company's folders, by name.
+func (a *App) folders(ctx context.Context, tid string) ([]Folder, error) {
+	cur, err := a.db.Collection("folders").Find(ctx, bson.M{"tid": tid}, options.Find().SetSort(bson.D{{Key: "name", Value: 1}}).SetLimit(5000))
+	if err != nil {
+		return nil, err
+	}
+	rows := []Folder{}
+	err = cur.All(ctx, &rows)
+	return rows, err
+}
+
+// findFolder checks that a folder exists, and fills f when given; blank is the top of Files.
+func (a *App) findFolder(ctx context.Context, tid, id string, f *Folder) error {
+	if id == "" {
+		return nil
+	}
+	var found Folder
+	if err := a.db.Collection("folders").FindOne(ctx, bson.M{"_id": id, "tid": tid}).Decode(&found); err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return businessError("This folder no longer exists")
+		}
+		return err
+	}
+	if f != nil {
+		*f = found
+	}
+	return nil
+}
+
+// saveFolder creates a folder (no id) or renames and moves one. Names are unique inside their folder,
+// and a folder cannot go inside itself or a folder within it.
+func (a *App) saveFolder(c *gin.Context) {
+	if !requireWrite(c, "files") {
+		return
+	}
+	var in struct {
+		Name   string `json:"name"`
+		Parent string `json:"parent"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid folder", err)
+		return
+	}
+	// Refused rather than cleaned like an uploaded file's name, which would turn "2026/27" into "27".
+	if in.Name = strings.TrimSpace(in.Name); in.Name == "" || in.Name == "." || in.Name == ".." || len(in.Name) > 100 || in.Name != cleanFileName(in.Name) {
+		fail(c, 400, `Folder name: 1–100 characters, without / \ : * ? " < > |`)
+		return
+	}
+	id := c.Param("id")
+	var saved Folder
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		all, e := a.folders(ctx, tenant(c))
+		if e != nil {
+			return e
+		}
+		parents := map[string]string{}
+		for _, f := range all {
+			parents[f.ID] = f.Parent
+			if f.ID == id {
+				saved = f
+			}
+		}
+		if _, known := parents[in.Parent]; in.Parent != "" && !known {
+			return businessError("The folder to put it in no longer exists")
+		}
+		if id != "" && saved.ID == "" {
+			return businessError("This folder no longer exists")
+		}
+		// Counted, so two moves at once that looped a pair of folders cannot keep this walking.
+		for p, n := in.Parent, 0; id != "" && p != "" && n <= len(all); p, n = parents[p], n+1 {
+			if p == id {
+				return businessError("A folder cannot go inside itself")
+			}
+		}
+		for _, f := range all {
+			if f.ID != id && f.Parent == in.Parent && strings.EqualFold(f.Name, in.Name) {
+				return businessError("A folder named " + f.Name + " is already there")
+			}
+		}
+		if id == "" {
+			saved = Folder{ID: uuid.NewString(), TenantID: tenant(c), Name: in.Name, Parent: in.Parent, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID}
+			if _, e = a.db.Collection("folders").InsertOne(ctx, saved); e != nil {
+				return e
+			}
+			return a.auditChange(ctx, c, "created folder", "folders", saved.ID, saved.Name, nil, saved)
+		}
+		before := saved
+		saved.Name, saved.Parent = in.Name, in.Parent
+		if _, e = a.db.Collection("folders").UpdateOne(ctx, bson.M{"_id": id, "tid": tenant(c)}, bson.M{"$set": bson.M{"name": saved.Name, "par": saved.Parent}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated folder", "folders", saved.ID, saved.Name, before, saved)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, "Folder "+saved.Name+" saved", saved)
+}
+
+// deleteFolder removes a folder and hands what it held, files and folders, to the folder around it,
+// so nothing is lost or hidden.
+func (a *App) deleteFolder(c *gin.Context) {
+	if !requireWrite(c, "files") {
+		return
+	}
+	var f Folder
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if e := a.findFolder(ctx, tenant(c), c.Param("id"), &f); e != nil {
+			return e
+		}
+		if _, e := a.db.Collection("files").UpdateMany(ctx, bson.M{"tid": tenant(c), "fld": f.ID}, bson.M{"$set": bson.M{"fld": f.Parent}}); e != nil {
+			return e
+		}
+		if _, e := a.db.Collection("folders").UpdateMany(ctx, bson.M{"tid": tenant(c), "par": f.ID}, bson.M{"$set": bson.M{"par": f.Parent}}); e != nil {
+			return e
+		}
+		if _, e := a.db.Collection("folders").DeleteOne(ctx, bson.M{"_id": f.ID, "tid": tenant(c)}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "deleted folder", "folders", f.ID, f.Name+" · what it held moved up a level", f, nil)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, "Folder "+f.Name+" deleted; what it held moved up a level", nil)
+}
+
+// moveFile puts a file in another folder, or at the top (blank).
+func (a *App) moveFile(c *gin.Context) {
+	if !requireWrite(c, "files") {
+		return
+	}
+	var in struct {
+		Folder string `json:"folder"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid move", err)
+		return
+	}
+	var f File
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if e := a.db.Collection("files").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c), "is_delete": bson.M{"$ne": true}}).Decode(&f); e != nil {
+			return e
+		}
+		if e := a.findFolder(ctx, tenant(c), in.Folder, nil); e != nil {
+			return e
+		}
+		before := f
+		f.Folder = in.Folder
+		if _, e := a.db.Collection("files").UpdateOne(ctx, bson.M{"_id": f.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"fld": f.Folder}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "moved file", "files", f.ID, f.Name, before, f)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, f.Name+" moved", f)
 }
 
 func (a *App) uploadFile(c *gin.Context) {
@@ -138,7 +309,11 @@ func (a *App) uploadFile(c *gin.Context) {
 		fail(c, 400, "The file could not be read")
 		return
 	}
-	f := File{ID: uuid.NewString(), TenantID: tenant(c), Name: name, Type: kind, Size: header.Size, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name}
+	f := File{ID: uuid.NewString(), TenantID: tenant(c), Name: name, Type: kind, Size: header.Size, Folder: c.PostForm("folder"), CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name}
+	if err = a.findFolder(c.Request.Context(), f.TenantID, f.Folder, nil); err != nil {
+		operationError(c, err)
+		return
+	}
 	f.Path = uploadRel(f.TenantID, "files", f.ID, strings.ToLower(filepath.Ext(name)), f.CreatedAt)
 	stored := a.uploadPath(f.Path)
 	if err = writeFile(stored, src); err != nil {

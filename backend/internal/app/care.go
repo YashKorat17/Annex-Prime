@@ -48,8 +48,8 @@ func (a *App) openTicket(c *gin.Context) {
 		Email   string `json:"email"`
 		Text    string `json:"text"`
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid report")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid report", err)
 		return
 	}
 	in.Name, in.Phone, in.Email, in.Text = titleWords(in.Name), strings.TrimSpace(in.Phone), strings.ToLower(strings.TrimSpace(in.Email)), strings.TrimSpace(in.Text)

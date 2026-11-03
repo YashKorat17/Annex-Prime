@@ -73,11 +73,20 @@ type User struct {
 	Role         string    `bson:"role" json:"role"`
 	Active       bool      `bson:"active" json:"active"`
 	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
+	MainDevice   string    `bson:"main_dev,omitempty" json:"-"` // hash of the device cookie of the browser that signs out the others
 }
+
+// Session is one sign-in, kept in Redis. Device is the hash of the browser's device cookie; Agent, IP,
+// At and Seen let the person tell their devices apart. Sessions from before devices have none of them.
 type Session struct {
-	UserID   string `json:"userId"`
-	TenantID string `json:"tenantId"`
-	CSRF     string `json:"csrf"`
+	UserID   string    `json:"userId"`
+	TenantID string    `json:"tenantId"`
+	CSRF     string    `json:"csrf"`
+	Device   string    `json:"device,omitempty"`
+	Agent    string    `json:"agent,omitempty"`
+	IP       string    `json:"ip,omitempty"`
+	At       time.Time `json:"at"`
+	Seen     time.Time `json:"seen"`
 }
 
 // Metal is "Gold" or "Silver" in the API and is stored short, as c: "G" or "S".
@@ -482,8 +491,19 @@ type File struct {
 	CreatedAt time.Time  `bson:"c_at" json:"createdAt"`
 	CreatedBy string     `bson:"c_by" json:"createdBy"`
 	ByName    string     `bson:"by_n" json:"createdByName"`
+	Folder    string     `bson:"fld" json:"folder"` // the folder it is in; blank at the top of Files
 	IsDelete  bool       `bson:"is_delete" json:"is_delete"`
 	DeletedAt *time.Time `bson:"d_at,omitempty" json:"deletedAt,omitempty"`
+}
+
+// Folder holds files and other folders on the Files page; Parent is blank at the top.
+type Folder struct {
+	ID        string    `bson:"_id" json:"id"`
+	TenantID  string    `bson:"tid" json:"-"`
+	Name      string    `bson:"name" json:"name"`
+	Parent    string    `bson:"par" json:"parent"`
+	CreatedAt time.Time `bson:"c_at" json:"createdAt"`
+	CreatedBy string    `bson:"c_by" json:"createdBy"`
 }
 
 // Backup is a zip of one company's data and files under BACKUP_DIR/<company>/<id>.zip.

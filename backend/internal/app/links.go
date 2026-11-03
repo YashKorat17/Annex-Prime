@@ -240,8 +240,8 @@ func (a *App) createLink(c *gin.Context) {
 		return
 	}
 	var in linkInput
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid link")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid link", err)
 		return
 	}
 	if in.Type != "shop" && in.Type != "customer" {
@@ -279,8 +279,8 @@ func (a *App) updateLink(c *gin.Context) {
 		return
 	}
 	var in linkInput
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid link")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid link", err)
 		return
 	}
 	hash := ""
@@ -992,8 +992,8 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		Note  string    `json:"note"`
 		Lines []WebLine `json:"lines"`
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid order")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid order", err)
 		return
 	}
 	buyer, message := cleanBuyer(in.Buyer)
@@ -1180,8 +1180,8 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 		CustomerID string  `json:"customerId"` // blank: a new customer
 		Touches    []int64 `json:"touches"`    // by line; 0 keeps what the line holds
 	}
-	if c.ShouldBindJSON(&in) != nil {
-		fail(c, 400, "Invalid answer")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid answer", err)
 		return
 	}
 	if in.CustomerID == "" && !requireWrite(c, "customers") {
