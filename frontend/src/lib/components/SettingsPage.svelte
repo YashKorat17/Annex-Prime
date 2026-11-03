@@ -1,17 +1,18 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Bell, Building2, Gem, LogOut, Network, Printer, Save, Tag, UserRound, Warehouse } from '@lucide/svelte';
+ import { LogOut, Printer, Save } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
+ import { settingsTabs } from '$lib/menu';
  import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, metals, type LabelSize, type Metal } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
- const tabs=[['business','Business',Building2],['working','Metal and weights',Gem],['notifications','Notifications',Bell],['aes','Annex Ecosystem',Network],['racks','Racks',Warehouse],['printing','Printing',Printer],['labels','Labels',Tag],['account','Your account',UserRound]] as const;
+ const tabs=settingsTabs;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
@@ -61,9 +62,10 @@
  <label class="grid gap-1.5"><span class="label">Margin (mm)</span><Input type="number" min="0" max="20" step="0.5" value={s.m} onchange={e=>{const m=Number(e.currentTarget.value);if(m>=0&&m<=20)setSize(use,{...s,m})}}/></label>
  <div class="grid content-end"><Button variant="outline" onclick={()=>testLabel(use)}><Printer data-icon="inline-start"/>Print test label</Button></div>
 </section>{/snippet}
-<Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-4xl gap-4">
- <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Settings">
-  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+<!-- Tabs are a menu on the left on wide screens, and a row that slides sideways (no scrollbar) on phones. -->
+<Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-5xl items-start gap-4 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-6">
+ <Tabs.List class="no-print no-scrollbar flex gap-1 overflow-x-auto border-b pb-2 md:sticky md:top-20 md:flex-col md:overflow-visible md:border-b-0 md:pb-0" aria-label="Settings">
+  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black data-[state=active]:bg-black data-[state=active]:text-white"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
  </Tabs.List>
 
  <Tabs.Content value="business" class="rounded-lg border p-5">

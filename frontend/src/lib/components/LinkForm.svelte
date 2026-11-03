@@ -6,7 +6,8 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import Combobox from './Combobox.svelte';
  import { imageSrc, linkFields, metals, type Link, type LinkInput, type Metal } from '$lib/types';
- import { patterns, title } from '$lib/validate';
+ import { lower, patterns, title } from '$lib/validate';
+ import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Makes or edits a shopping link or a customer link. done gets the saved link and, for the one message that can show it, the password typed here.
  let {store,type,link,done}:{store:WorkspaceStore;type:'shop'|'customer';link?:Link;done:(saved:Link,password:string)=>void}=$props();
@@ -15,6 +16,7 @@
  const ends=[['none','No end'],['1','1 day'],['7','7 days'],['30','30 days'],['custom','Choose a date and time']];
  let name=$state(start?.name||'');let ending=$state(start?.expiresAt?'custom':'none');let endsAt=$state(start?.expiresAt?localTime(start.expiresAt):'');
  let bannerImage=$state(start?.bannerImage||'');let bannerTitle=$state(start?.bannerTitle||'');let bannerText=$state(start?.bannerText||'');
+ let about=$state(start?.about||'');let showAddress=$state(!!start?.showAddress);let slug=$state(start?.slug||'');
  let metal=$state<Metal>((start?.metal as Metal)||untrack(()=>store.metal));
  let reach=$state(start?.productIds?.length?'picked':start?.group?'group':'all');let group=$state(start?.group||'');let picked=$state<string[]>(start?.productIds??[]);let find=$state('');
  let show=$state<string[]>(start?.show??['photos','category','group','purity','available','touches']);
@@ -38,7 +40,7 @@
   if(type==='shop'&&reach==='group'&&!group){error='Choose a product group.';return}
   if(type==='shop'&&reach==='picked'&&!picked.length){error='Tick at least one product.';return}
   if(type==='customer'&&!customerId){error='Choose the customer.';return}
-  const input:LinkInput={type,name,expiresAt:expiresAt(),bannerImage,bannerTitle,bannerText,metal:type==='shop'?metal:'',group:reach==='group'?group:'',productIds:reach==='picked'?picked:[],show,customerId,login,password};
+  const input:LinkInput={type,name,expiresAt:expiresAt(),bannerImage,bannerTitle,bannerText,about,showAddress,slug:type==='shop'?slug.trim():'',metal:type==='shop'?metal:'',group:reach==='group'?group:'',productIds:reach==='picked'?picked:[],show,customerId,login,password};
   busy=true;try{const reply=start?await store.updateLink(start.id,input):await store.createLink(input);done(reply.data,password)}catch(err){error=(err as Error).message}finally{busy=false}}
 </script>
 
@@ -78,6 +80,14 @@
   <label class="field"><span class="label">Banner title</span><Input bind:value={bannerTitle} maxlength={120} placeholder="New arrivals for Diwali"/></label>
   <label class="field"><span class="label">Banner text</span><Textarea bind:value={bannerText} rows={2} maxlength={300}/></label>
  </div>
+ {#if type==='shop'}<div class="grid gap-3 rounded-md border p-3">
+  <span class="label">The shop's own pages: About us, and Contact us with your phone, email and a message form</span>
+  <label class="field"><span class="label">About us (optional; blank shows the banner text)</span><Textarea bind:value={about} rows={4} maxlength={3000} placeholder="Since 1998 we make hallmarked gold jewellery in Rajkot…"/></label>
+  <label class="flex items-center gap-2"><input type="checkbox" bind:checked={showAddress}/>Show the business address on Contact us</label>
+  {#if domain}<label class="field"><span class="label">Own web address (optional; the usual link keeps working)</span>
+   <span class="flex items-center gap-2"><span class="label shrink-0">https://</span><Input bind:value={slug} minlength={3} maxlength={40} pattern={patterns.slug} oninput={lower} autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="shreeram" title="3–40 lowercase letters, numbers or single hyphens"/><span class="label shrink-0">.{domain}</span></span>
+  </label>{/if}
+ </div>{/if}
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
  <Button type="submit" disabled={busy||uploading}>{busy?'Saving…':start?'Save link':'Create link'}</Button>
 </form>

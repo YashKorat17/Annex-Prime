@@ -1,6 +1,7 @@
 # AnnexPrime on a real server (a Linux machine with Docker): the app, MongoDB (a replica set with a password),
 # Redis, Qdrant, and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
-# 1. Point DOMAIN's DNS at the server and open ports 80 and 443 (nothing else is published).
+# 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN),
+#    and open ports 80 and 443 (nothing else is published).
 # 2. Copy the project to the server, copy .env.example to .env and fill in the "Real server" settings and SMTP_*.
 # 3. docker compose -f compose.production.yaml up -d --build
 # Moving data from this PC: mongodump the annexprime database and mongorestore it into this MongoDB, or upload a
@@ -8,10 +9,12 @@
 name: annexprime-production
 services:
   app:
-    build: .
+    # The frontend reads DOMAIN when it is built, to open a shop on its own web address.
+    build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}" } }
     restart: unless-stopped
     environment:
       APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
+      DOMAIN: ${DOMAIN}
       MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
       MONGODB_DATABASE: annexprime
       REDIS_ADDR: redis:6379

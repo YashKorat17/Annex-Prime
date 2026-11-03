@@ -28,5 +28,7 @@ function setValue(el: HTMLInputElement, value: string) {
 }
 // Upper-cases codes such as GSTIN and PAN as they are typed, so what people see is what is saved.
 export function upper(e: Event) { const el = e.currentTarget as HTMLInputElement; setValue(el, el.value.toUpperCase()); }
+// Lower-cases web addresses as they are typed.
+export function lower(e: Event) { const el = e.currentTarget as HTMLInputElement; setValue(el, el.value.toLowerCase()); }
 // Gives each word of a name a capital first letter as it is typed.
 export function title(e: Event) { const el = e.currentTarget as HTMLInputElement; setValue(el, el.value.replace(/\S+/g, titleWord)); }

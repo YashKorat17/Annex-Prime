@@ -1,0 +1,70 @@
+<script lang="ts">
+ import { CornerDownLeft, Plus, ScanLine, Search } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import QrScanner from './QrScanner.svelte';
+ import { go } from '$lib/router.svelte';
+ import { menu, settingsTabs, type MenuItem } from '$lib/menu';
+ import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, type ERPRecord, type User } from '$lib/types';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ // Search everything: pages, settings tabs, "New …" shortcuts, and every record of both metals. Records the app holds match at
+ // once; the API's spelling-tolerant vector search adds what that misses. Arrow keys move, Enter opens, a scanned QR opens its record.
+ let {store,user,open=$bindable(false)}:{store:WorkspaceStore;user:User;open?:boolean}=$props();
+ type Hit={key:string;group:string;title:string;sub:string;href:string;icon:MenuItem['icon'];metal?:string};
+ let q=$state('');let found=$state<ERPRecord[]>([]);let scanning=$state(false);let active=$state(0);
+ let sections=$derived(menu(user));
+ let icons=$derived(Object.fromEntries(sections.flatMap(s=>s.items).map(i=>[i.href,i.icon])) as Record<string,MenuItem['icon']>);
+ // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out.
+ let pages=$derived<Hit[]>([
+  ...sections.flatMap(s=>s.items.map(i=>({key:i.href,group:s.title||'Go to',title:i.label,sub:s.title,href:i.href,icon:i.icon}))),
+  ...settingsTabs.map(([v,label,icon])=>({key:`tab-${v}`,group:'Settings',title:label,sub:'Settings',href:`/settings?tab=${v}`,icon})),
+  ...kinds.filter(k=>canWrite(user.role,k)&&icons[`/${kindPath(k)}`]).map(k=>({key:`new-${k}`,group:'New',title:`New ${kindLabels[k].one.toLowerCase()}`,sub:kindLabels[k].many,href:`/${kindPath(k)}/new`,icon:Plus})),
+ ]);
+ const documents=['invoices','estimates','orders','payments','expenses','commodities','works','wages'];
+ const words=(r:ERPRecord)=>[r.name,r.code,r.qrCode,r.businessName,r.customerName,r.gstin,r.email,r.username,r.city,r.group,r.category,r.purity,...r.phones].join(' ').toLowerCase();
+ // Labels printed before QR codes were editable hold "annexprime:v1:<company>:<record id>".
+ const oldLabel=(text:string)=>/^annexprime:v1:[^:]+:(.+)$/.exec(text)?.[1];
+ // Best first: an exact code, QR or old label, then names starting with what was typed, then anything holding every word.
+ let local=$derived.by(()=>{const text=q.trim(),t=text.toLowerCase();if(!t)return [];const old=oldLabel(text),parts=t.split(/\s+/);
+  const rank=(r:ERPRecord)=>r.id===old||r.code.toLowerCase()===t||r.qrCode.toLowerCase()===t?0:!parts.every(p=>words(r).includes(p))?-1:(r.name||r.customerName).toLowerCase().startsWith(t)?1:2;
+  return store.records.map(r=>({r,n:rank(r)})).filter(x=>x.n>=0).sort((a,b)=>a.n-b.n).map(x=>x.r)});
+ const hitOf=(r:ERPRecord):Hit=>{const doc=documents.includes(r.kind);
+  return {key:r.id,group:kindLabels[r.kind].many,title:doc?r.code:r.name||r.code,href:`/${kindPath(r.kind)}/${r.id}`,icon:icons[`/${kindPath(r.kind)}`]??Search,metal:metalKinds.includes(r.kind)?r.metal:undefined,
+   sub:(doc?[r.customerName,dateLabel(r.date),r.amountPaise?money(r.amountPaise):'']:[r.code,r.qrCode&&r.qrCode!==r.code?`QR ${r.qrCode}`:'',r.businessName,r.phones[0]]).filter(Boolean).join(' · ')}};
+ let hits=$derived.by<Hit[]>(()=>{const t=q.trim().toLowerCase();if(!t)return pages.filter(p=>!p.key.startsWith('tab-')&&!p.key.startsWith('new-'));
+  const parts=t.split(/\s+/),pageHits=pages.filter(p=>parts.every(w=>`${p.title} ${p.sub}`.toLowerCase().includes(w))).slice(0,6).map(p=>({...p,group:'Pages'}));
+  // At most 6 of each kind, kinds in the order of their best match.
+  const seen=new Set<string>(),byKind=new Map<string,Hit[]>();
+  for(const r of [...local,...found]){if(seen.has(r.id))continue;seen.add(r.id);const list=byKind.get(r.kind)??[];if(list.length<6)list.push(hitOf(r));byKind.set(r.kind,list)}
+  return [...pageHits,...[...byKind.values()].flat()]});
+ $effect(()=>{const t=q.trim();if(!t){found=[];return}const timer=setTimeout(()=>store.search(t).then(r=>{if(q.trim()===t)found=r.slice(0,12)}).catch(()=>found=[]),250);return()=>clearTimeout(timer)});
+ $effect(()=>{if(!open)scanning=false});
+ function choose(h:Hit){open=false;q='';found=[];go(h.href)}
+ function key(e:KeyboardEvent){
+  if((e.key==='ArrowDown'||e.key==='ArrowUp')&&hits.length){e.preventDefault();active=(active+(e.key==='ArrowDown'?1:-1)+hits.length)%hits.length;document.getElementById(`hit-${active}`)?.scrollIntoView({block:'nearest'})}
+  else if(e.key==='Enter'){e.preventDefault();if(hits[active])choose(hits[active]);else void lookup(q.trim())}
+ }
+ // Scanners and the camera hand over the QR value: an exact product or rack match opens straight away.
+ async function lookup(text:string){if(!text)return;const old=oldLabel(text),same=(r:ERPRecord)=>r.id===old||r.qrCode===text||r.code===text;
+  const exact=local.find(same)??(await store.search(text).catch(e=>{toast.error((e as Error).message);return [] as ERPRecord[]})).find(same);if(exact)choose(hitOf(exact))}
+ function scanned(text:string){scanning=false;q=text;active=0;void lookup(text)}
+</script>
+
+<Dialog.Root bind:open><Dialog.Content class="gap-3 sm:max-w-2xl"><Dialog.Header><Dialog.Title>Search</Dialog.Title><Dialog.Description>Pages, settings, customers, products, racks, invoices and every other record, in both metals. Scan a QR label to open it.</Dialog.Description></Dialog.Header>
+ <div class="flex gap-2"><div class="relative flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search everything" placeholder="Page, name, code, QR code, phone, GSTIN…" bind:value={q} oninput={()=>active=0} onkeydown={key}/></div><Button variant="outline" onclick={()=>scanning=!scanning}><ScanLine data-icon="inline-start"/>{scanning?'Stop':'Scan'}</Button></div>
+ {#if scanning}<QrScanner onscan={scanned}/>{/if}
+ <ul class="-mx-2 grid max-h-[55vh] content-start gap-0.5 overflow-y-auto px-2" aria-label="Results">
+  {#each hits as h,i (h.key)}
+   {#if i===0||hits[i-1].group!==h.group}<li class="label px-2 pt-2 pb-1 font-medium tracking-wide uppercase">{h.group}</li>{/if}
+   <li id={`hit-${i}`}><button type="button" class={['flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left',i===active?'bg-muted':'hover:bg-muted']} aria-current={i===active?'true':undefined} onmousemove={()=>active=i} onclick={()=>choose(h)}>
+    <span class="grid size-8 shrink-0 place-items-center rounded-md border bg-white"><h.icon class="size-4"/></span>
+    <span class="min-w-0 flex-1"><span class="block truncate font-medium">{h.title}</span>{#if h.sub}<span class="label block truncate">{h.sub}</span>{/if}</span>
+    {#if h.metal}<span class="label flex shrink-0 items-center gap-1.5"><span class={['metal-dot',h.metal.toLowerCase()]}></span>{h.metal}</span>{/if}
+    <CornerDownLeft class="text-muted-foreground size-4 shrink-0 {i===active?'':'invisible'}"/>
+   </button></li>
+  {:else}{#if q.trim()}<li class="label px-2 py-8 text-center">Nothing matches “{q.trim()}”.</li>{/if}{/each}
+ </ul>
+ <p class="label hidden gap-4 border-t pt-3 sm:flex"><span>↑ ↓ move</span><span>Enter open</span><span>Esc close</span></p>
+</Dialog.Content></Dialog.Root>

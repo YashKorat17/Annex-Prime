@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -49,6 +50,35 @@ var tokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func newToken() string { return randomToken()[:32] }
 
+// reservedSlugs are names a shop cannot take as its own web address: the site's own and common service names.
+var reservedSlugs = []string{"www", "api", "app", "admin", "mail", "smtp", "ftp", "help", "care", "support", "status", "static", "assets", "cdn", "dev", "test", "staging"}
+
+// validSlug: a shop's own web address is one DNS label of 3–40 lowercase letters, numbers and single hyphens.
+func validSlug(s string) bool { return len(s) >= 3 && len(s) <= 40 && slugPattern.MatchString(s) }
+
+// linkFilter finds a link by its token, or a shopping link by its own web address; nil for anything else.
+func linkFilter(key string) bson.M {
+	switch {
+	case tokenPattern.MatchString(key):
+		return bson.M{"tok": key}
+	case validSlug(key):
+		return bson.M{"site": key}
+	}
+	return nil
+}
+
+// hostSlug is the shopping link a host such as shreeram.<DOMAIN> names, or "" for any other host.
+func (a *App) hostSlug(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	slug, found := strings.CutSuffix(strings.ToLower(host), "."+a.cfg.Domain)
+	if a.cfg.Domain == "" || !found || !validSlug(slug) {
+		return ""
+	}
+	return slug
+}
+
 func istDate(t time.Time) string { return t.In(time.FixedZone("IST", 19800)).Format("2006-01-02") }
 
 // state says whether a link opens now: active, paused or expired.
@@ -81,6 +111,9 @@ type linkInput struct {
 	BannerImage string     `json:"bannerImage"`
 	BannerTitle string     `json:"bannerTitle"`
 	BannerText  string     `json:"bannerText"`
+	About       string     `json:"about"`
+	ShowAddress bool       `json:"showAddress"`
+	Slug        string     `json:"slug"`
 	Metal       Metal      `json:"metal"`
 	Group       string     `json:"group"`
 	ProductIDs  []string   `json:"productIds"`
@@ -98,6 +131,18 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 	}
 	if len(l.BannerTitle) > 120 || len(l.BannerText) > 300 {
 		return businessError("Keep the banner title to 120 characters and its text to 300")
+	}
+	l.About, l.ShowAddress = strings.TrimSpace(in.About), in.ShowAddress
+	if len(l.About) > 3000 {
+		return businessError("Keep the About us text to 3,000 characters")
+	}
+	// Only a shopping link gets its own web address; a customer link stays behind its token.
+	l.Slug = ""
+	if l.Type == "shop" {
+		l.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
+	}
+	if l.Slug != "" && (!validSlug(l.Slug) || tokenPattern.MatchString(l.Slug) || slices.Contains(reservedSlugs, l.Slug)) {
+		return businessError("A web address is 3–40 lowercase letters, numbers or single hyphens, and not www, api, app or another reserved name")
 	}
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(time.Now()) {
 		return businessError("Choose an end time in the future")
@@ -340,10 +385,13 @@ type linkSeller struct {
 	City         string `json:"city"`
 	State        string `json:"state"`
 	GSTIN        string `json:"gstin"`
+	// Only on a link set to show it (Link.ShowAddress), for its Contact us page.
+	Address string `json:"address,omitempty"`
+	Pincode string `json:"pincode,omitempty"`
 }
 
 func sellerOf(co Company) linkSeller {
-	return linkSeller{co.Name, co.BusinessType, co.Phone, co.Email, co.City, co.State, co.GSTIN}
+	return linkSeller{Name: co.Name, BusinessType: co.BusinessType, Phone: co.Phone, Email: co.Email, City: co.City, State: co.State, GSTIN: co.GSTIN}
 }
 
 // shopTouch is one purity on offer; its weight shows only when the link shows weight.
@@ -428,14 +476,15 @@ func shownProduct(p Record, show []string) shopProduct {
 	return out
 }
 
-// publicLink loads the link in the address and refuses one that is paused or over. Every public link route
-// passes here, so an end time holds for an open page too. It runs after the address's rate limit.
+// publicLink loads the link in the address, by its token or a shop's own web address, and refuses one that is
+// paused or over. Every public link route passes here, so an end time holds for an open page too. It runs after
+// the address's rate limit.
 func (a *App) publicLink(c *gin.Context) {
 	ctx := c.Request.Context()
 	var link Link
 	err := mongo.ErrNoDocuments
-	if tokenPattern.MatchString(c.Param("token")) {
-		err = a.db.Collection("links").FindOne(ctx, bson.M{"tok": c.Param("token")}).Decode(&link)
+	if filter := linkFilter(c.Param("token")); filter != nil {
+		err = a.db.Collection("links").FindOne(ctx, filter).Decode(&link)
 	}
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		fail(c, 404, "This link does not exist. Ask the business that sent it for a new one.")
@@ -463,6 +512,17 @@ func (a *App) publicLink(c *gin.Context) {
 	c.Next()
 }
 
+// shopHost answers Caddy's on-demand TLS check (Caddyfile, ?domain=<host>): a certificate is made only for the
+// web address of a shopping link that exists, so made-up names cannot make the server ask for certificates.
+func (a *App) shopHost(c *gin.Context) {
+	slug := a.hostSlug(c.Query("domain"))
+	if slug == "" || a.db.Collection("links").FindOne(c.Request.Context(), bson.M{"site": slug}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err() != nil {
+		fail(c, 404, "No shop has this address")
+		return
+	}
+	ok(c, 200, "Shop found", nil)
+}
+
 // linkPage is what a visitor sees first: the banner and the business, and on a shopping link its products.
 func (a *App) linkPage(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -472,7 +532,11 @@ func (a *App) linkPage(c *gin.Context) {
 			log.Printf("counting a view of link %s failed: %v", link.ID, err)
 		}
 	}
-	page := gin.H{"type": link.Type, "name": link.Name, "bannerImage": link.BannerImage, "bannerTitle": link.BannerTitle, "bannerText": link.BannerText, "seller": sellerOf(company), "expiresAt": link.ExpiresAt}
+	seller := sellerOf(company)
+	if link.ShowAddress {
+		seller.Address, seller.Pincode = company.Address, company.Pincode
+	}
+	page := gin.H{"type": link.Type, "name": link.Name, "bannerImage": link.BannerImage, "bannerTitle": link.BannerTitle, "bannerText": link.BannerText, "about": link.About, "seller": seller, "expiresAt": link.ExpiresAt}
 	visit := a.linkVisit(c, link)
 	if link.Type == "shop" {
 		cur, err := a.db.Collection("records").Find(ctx, shopFilter(link), options.Find().SetSort(bson.D{{Key: "grp", Value: 1}, {Key: "name", Value: 1}}).SetLimit(maxLinkProducts))

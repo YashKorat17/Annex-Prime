@@ -28,8 +28,8 @@ var careTopics = []string{"bill", "order", "payment", "account", "fraud", "priva
 // safetyTopics are the reports CARE_EMAIL gets a copy of.
 var safetyTopics = []string{"fraud", "privacy"}
 
-// linkInText finds a link's token in what someone pasted.
-var linkInText = regexp.MustCompile(`/[sc]/([0-9a-f]{32})`)
+// linkInText finds a link's token, or a shop's own web address name, in what someone pasted; linkFilter checks it.
+var linkInText = regexp.MustCompile(`/[sc]/([0-9a-z-]+)`)
 
 const maxTicketMessages = 100
 
@@ -80,9 +80,9 @@ func (a *App) openTicket(c *gin.Context) {
 	t.Messages = []TicketMessage{{ID: uuid.NewString(), From: "customer", By: in.Name, Text: in.Text, At: now}}
 	var company Company
 	err := mongo.ErrNoDocuments
-	if tokenPattern.MatchString(in.Link) {
+	if filter := linkFilter(in.Link); filter != nil {
 		var link Link
-		if err = a.db.Collection("links").FindOne(ctx, bson.M{"tok": in.Link}).Decode(&link); err == nil {
+		if err = a.db.Collection("links").FindOne(ctx, filter).Decode(&link); err == nil {
 			t.LinkName = link.Name
 			err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": link.TenantID}).Decode(&company)
 		}
@@ -205,18 +205,28 @@ func (a *App) checkLink(c *gin.Context) {
 	}
 	pasted := strings.TrimSpace(in.Link)
 	// A real token on a look-alike site is the trap this is here to catch.
-	if u, err := url.Parse(pasted); err == nil && u.Host != "" && !a.ownHost(c, u.Host) {
-		ok(c, 200, "Not our address", gin.H{"state": "other-site", "host": u.Host})
-		return
+	host := ""
+	if u, err := url.Parse(pasted); err == nil && u.Host != "" {
+		if !a.ownHost(c, u.Host) {
+			ok(c, 200, "Not our address", gin.H{"state": "other-site", "host": u.Host})
+			return
+		}
+		host = u.Host
 	}
-	match := linkInText.FindStringSubmatch(pasted)
-	if match == nil {
+	// /s/<token> opens on any of our addresses; a shop's own web address opens at its root.
+	var filter bson.M
+	if match := linkInText.FindStringSubmatch(pasted); match != nil {
+		filter = linkFilter(match[1])
+	} else if slug := a.hostSlug(host); slug != "" {
+		filter = bson.M{"site": slug}
+	}
+	if filter == nil {
 		ok(c, 200, "Unknown link", gin.H{"state": "unknown"})
 		return
 	}
 	ctx := c.Request.Context()
 	var link Link
-	err := a.db.Collection("links").FindOne(ctx, bson.M{"tok": match[1]}).Decode(&link)
+	err := a.db.Collection("links").FindOne(ctx, filter).Decode(&link)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		ok(c, 200, "Unknown link", gin.H{"state": "unknown"})
 		return
@@ -238,9 +248,9 @@ func (a *App) checkLink(c *gin.Context) {
 	ok(c, 200, "Link checked", gin.H{"state": link.state(time.Now()), "type": link.Type, "expiresAt": link.ExpiresAt, "seller": gin.H{"name": company.Name, "city": company.City, "state": company.State, "gstin": gstin}})
 }
 
-// ownHost: an address this app answers on.
+// ownHost: an address this app answers on, a shop's own web address among them.
 func (a *App) ownHost(c *gin.Context, host string) bool {
-	if strings.EqualFold(host, c.Request.Host) {
+	if strings.EqualFold(host, c.Request.Host) || a.hostSlug(host) != "" {
 		return true
 	}
 	return slices.ContainsFunc(a.cfg.Origins, func(origin string) bool {

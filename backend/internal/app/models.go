@@ -342,6 +342,11 @@ type Link struct {
 	BannerImage string     `bson:"b_img" json:"bannerImage"`
 	BannerTitle string     `bson:"b_t" json:"bannerTitle"`
 	BannerText  string     `bson:"b_s" json:"bannerText"`
+	// The link's About us page, and whether its Contact us page shows the business address.
+	About       string `bson:"abt,omitempty" json:"about"`
+	ShowAddress bool   `bson:"s_addr,omitempty" json:"showAddress"`
+	// A shopping link's own web address, <Slug>.<DOMAIN>, unique across companies; blank: only /s/<token>.
+	Slug string `bson:"site,omitempty" json:"slug"`
 	// Shopping links: one metal, and its chosen products, else a product group, else all of them. Show is
 	// what visitors see of each product (linkFields).
 	Metal      Metal    `bson:"c" json:"metal"`

@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount, tick, untrack } from 'svelte';
- import { ArrowLeft, Search, Plus, Menu, LogOut, ScanLine, PanelLeft, ChevronRight, Keyboard, Settings as SettingsIcon } from '@lucide/svelte';
+ import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, Settings as SettingsIcon } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Toaster } from '$lib/components/ui/sonner';
@@ -24,7 +24,8 @@
  import Files from '$lib/components/Files.svelte';
  import Backups from '$lib/components/Backups.svelte';
  import SettingsPage from '$lib/components/SettingsPage.svelte';
- import QrScanner from '$lib/components/QrScanner.svelte';
+ import GlobalSearch from '$lib/components/GlobalSearch.svelte';
+ import Statistics from '$lib/components/Statistics.svelte';
  import RackAlerts from '$lib/components/RackAlerts.svelte';
  import Notices from '$lib/components/Notices.svelte';
  import Aes from '$lib/components/Aes.svelte';
@@ -35,9 +36,9 @@
  let ready=$state(false);let busy=$state(false);let loadError=$state('');
  let menu=$state(false);let collapsed=$state(false);
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
- let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let globalSearch=$state('');let hits=$state<ERPRecord[]>([]);let scanning=$state(false);let keysOpen=$state(false);
- const pages=['scanner','files','backups','team','activity','settings','links','care'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care'};
+ let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
+ const pages=['scanner','statistics','files','backups','team','activity','settings','links','care'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care'};
  type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string};
  // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
  let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};const kind=pathKind(a);
@@ -59,8 +60,6 @@
   return [{label:pageTitles[view.page]}]});
  let title=$derived(crumbs.at(-1)!.label);
  $effect(()=>{document.title=`${!user&&authMode?{login:'Sign in',register:'Register',forgot:'Reset password'}[authMode]:title} · AnnexPrime`});
- $effect(()=>{const q=globalSearch.trim();if(!q){hits=[];return}const t=setTimeout(()=>store.search(q).then(r=>hits=r.slice(0,12)).catch(()=>hits=[]),200);return()=>clearTimeout(t)});
- $effect(()=>{if(!searchOpen)scanning=false});
  // ?print=1 (the Print action in lists) prints the record once its page has drawn; documents print as their PDF.
  $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
  onMount(()=>{
@@ -88,7 +87,6 @@
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});
  function toggleSidebar(){collapsed=!collapsed;try{localStorage.setItem('annexprime-sidebar',collapsed?'collapsed':'open')}catch{/* no storage */}}
- const href=(r:ERPRecord)=>`/${kindPath(r.kind)}/${r.id}`;
  // Runs an API call, shows its message, and returns whether it worked.
  async function run(call:()=>Promise<Reply|unknown>,fallback='Saved'){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback);return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
  async function save(r:ERPRecord|ERPRecord[]){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
@@ -100,12 +98,6 @@
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
  async function logout(){try{await store.logout();toast.success('Signed out')}catch(e){toast.error((e as Error).message)}go('/login')}
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
- function open(r:ERPRecord){searchOpen=false;globalSearch='';go(href(r))}
- // Scanners and the camera hand over the QR value: an exact product or rack match opens straight away.
- // Labels printed before QR codes were editable hold "annexprime:v1:<company>:<product id>".
- async function lookup(q:string){if(!q)return;const old=/^annexprime:v1:[^:]+:(.+)$/.exec(q)?.[1];const byId=old&&store.records.find(r=>r.id===old);if(byId){open(byId);return}
-  try{const found=await store.search(q);const exact=found.find(p=>p.qrCode===q||p.code===q);if(exact)open(exact);else hits=found.slice(0,12)}catch(err){toast.error((err as Error).message)}}
- function scanned(text:string){scanning=false;globalSearch=text;void lookup(text)}
  const shortcuts:[string,[string,string][]][]=[
   ['Anywhere',[['Ctrl+K','Search'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
@@ -115,7 +107,7 @@
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
 </script>
 
-<Toaster position="bottom-right" richColors closeButton/>
+<Toaster position="bottom-right" closeButton/>
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexPrime…</span></div></div>
 {:else if !user}
  {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
@@ -165,6 +157,7 @@
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
   {:else if view.page==='care'}{#if canWrite(user.role,'customers')}<CareDesk {store}/>{:else}<p>Your role does not allow this.</p>{/if}
+  {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='files'}<Files {store} writable={canWrite(user.role,'files')}/>
   {:else if view.page==='backups'}{#if isAdmin}<Backups {store} owner={user.role==='owner'}/>{:else}<p>Only the owner and administrators can manage backups.</p>{/if}
@@ -186,6 +179,5 @@
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
-<Dialog.Root bind:open={searchOpen}><Dialog.Content class="sm:max-w-xl"><Dialog.Header><Dialog.Title>Search</Dialog.Title><Dialog.Description>Everything: products, customers, invoices, racks, orders and more, with spelling-tolerant vector search. Scan a QR label to open it.</Dialog.Description></Dialog.Header><div class="flex gap-2"><Input aria-label="Search everything" placeholder="Name, code, QR code, phone…" bind:value={globalSearch} onkeydown={e=>{if(e.key==='Enter')void lookup(globalSearch.trim())}}/><Button variant="outline" onclick={()=>scanning=!scanning}><ScanLine data-icon="inline-start"/>{scanning?'Stop':'Scan'}</Button></div>{#if scanning}<QrScanner onscan={scanned}/>{/if}
- <div class="grid max-h-80 gap-1 overflow-y-auto">{#each hits as r (r.id)}<button class="flex items-center justify-between gap-3 rounded-md px-2 py-2 text-left hover:bg-muted" onclick={()=>open(r)}><span class="min-w-0"><span class="block truncate font-medium">{r.name||r.customerName||r.code}</span><span class="label">{r.code}{r.qrCode&&r.qrCode!==r.code?` · QR ${r.qrCode}`:''}{r.customerName&&r.name?` · ${r.customerName}`:''}</span></span><span class="label flex shrink-0 items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{/if}{kindLabels[r.kind].one}</span></button>{:else}{#if globalSearch.trim()}<p class="label px-2 py-3">No matches.</p>{/if}{/each}</div></Dialog.Content></Dialog.Root>
+<GlobalSearch {store} {user} bind:open={searchOpen}/>
 {/if}

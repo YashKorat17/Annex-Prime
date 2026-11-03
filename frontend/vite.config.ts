@@ -12,6 +12,9 @@ const { ANNEX_TLS_CERT: cert, ANNEX_TLS_KEY: key, ANNEX_API: apiTarget = 'http:/
 export default defineConfig({
   plugins: [tailwindcss(), svelte()],
   resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
+  // The project's one .env is in the root; only DOMAIN (shops' own web addresses, <slug>.DOMAIN) reaches the browser.
+  envDir: fileURLToPath(new URL('..', import.meta.url)),
+  envPrefix: ['VITE_', 'DOMAIN'],
   // strictPort: another port would be a different browser origin, which the API rejects.
   // changeOrigin false keeps the browser's Host, so the API sees a phone on this PC's Wi-Fi IP as the page's own address.
   // Libraries change less often than the app: their own chunk stays cached across app updates.

@@ -13,6 +13,7 @@
  import LinkForm from './LinkForm.svelte';
  import { route, go } from '$lib/router.svelte';
  import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, percent, verifiedMatch, whenLabel, type Link, type WebOrder } from '$lib/types';
+ import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Links: pages shared with people outside the company, and the orders that came in on them. The open tab is in the address, as in Settings.
  let {store,role}:{store:WorkspaceStore;role:string}=$props();
@@ -29,7 +30,8 @@
  let customers=$derived(store.records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:c.phones[0]||c.code,text:[c.name,c.businessName,c.code,...c.phones].join(' ')})));
  // On this machine or its own network, a link opens only for people on the same network.
  const localOnly=/^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
- const url=(l:Link)=>location.origin+linkPath(l);
+ // A shop with its own web address is shared at <slug>.<DOMAIN>, served like this app (same scheme and port); /s/<token> keeps working too.
+ const url=(l:Link)=>l.slug&&domain?`${location.protocol}//${l.slug}.${domain}${location.port&&`:${location.port}`}`:location.origin+linkPath(l);
  async function copy(text:string,words='Link copied'){try{await navigator.clipboard.writeText(text);toast.success(words)}catch{toast.error('Copying is blocked in this browser. Select the text and copy it.')}}
  async function showCode(l:Link){code={link:l,src:await QRCode.toDataURL(url(l),{width:320,margin:2})}}
  async function act(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message)}catch(e){toast.error((e as Error).message)}finally{busy=false}}
@@ -51,7 +53,7 @@
    <td class="num">{l.views}</td>{#if !customer}<td class="num">{l.orders}</td>{/if}
    <td><div class="flex justify-end gap-1">
     <Button variant="ghost" size="icon" title="Copy link" aria-label={`Copy ${l.name}`} onclick={()=>copy(url(l))}><Copy/></Button>
-    <Button variant="ghost" size="icon" title="Open" aria-label={`Open ${l.name}`} href={linkPath(l)} target="_blank" rel="noopener"><ExternalLink/></Button>
+    <Button variant="ghost" size="icon" title="Open" aria-label={`Open ${l.name}`} href={url(l)} target="_blank" rel="noopener"><ExternalLink/></Button>
     <Button variant="ghost" size="icon" title="QR code" aria-label={`QR code of ${l.name}`} onclick={()=>showCode(l)}><QrCode/></Button>
     <Button variant="ghost" size="icon" title="Edit" aria-label={`Edit ${l.name}`} onclick={()=>form={type:l.type,link:l}}><Pencil/></Button>
     <Button variant="ghost" size="icon" title={l.active?'Pause':'Turn on'} aria-label={`${l.active?'Pause':'Turn on'} ${l.name}`} disabled={busy} onclick={()=>act(()=>store.setLink(l.id,{active:!l.active}))}>{#if l.active}<Pause/>{:else}<Play/>{/if}</Button>

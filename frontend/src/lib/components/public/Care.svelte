@@ -66,7 +66,7 @@
    <a href="/help" class="label justify-self-start hover:text-black">Back to customer care</a>
   {:else}
    <Tabs.Root bind:value={tab} class="grid gap-3">
-    <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Customer care">
+    <Tabs.List class="no-scrollbar flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Customer care">
      {#each sections as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
     </Tabs.List>
     <Tabs.Content value="report"><form class="grid gap-3 rounded-lg border bg-white p-4 md:p-6" onsubmit={report}>

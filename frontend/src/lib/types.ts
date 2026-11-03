@@ -95,8 +95,9 @@ export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>
 export interface Notice { id: string; text: string; link: string; read: boolean; at: string }
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
-export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; metal: string; group: string; productIds: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string; createdBy: string }
-export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; show: string[]; password: string };
+// about: the shop's About us page; showAddress puts the business address on its Contact us page.
+export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string; createdBy: string }
+export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; show: string[]; password: string };
 // What a shopping link can show of a product, as the API's linkFields. Purchase rates, racks and minimums are not on the list and cannot be shown.
 export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['category','Category'],['group','Product group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
 export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
@@ -115,9 +116,9 @@ export const safetyTopic = (topic: string) => topic === 'fraud' || topic === 'pr
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
 // A product as a visitor gets it: only the fields its link shows are there at all.
 export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string }
-export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string }
+export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
 export interface Visitor { way: 'customer'|'annex'; name: string; match: string; buyer: WebBuyer }
-export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor }
+export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor }
 export interface LinkAccount { company: Company; customer: ERPRecord; invoices: ERPRecord[]; payments: ERPRecord[]; orders: ERPRecord[] }
 export interface TrackedOrder { code: string; status: string; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller }
 export interface PublicTicket { code: string; topic: string; status: string; name: string; messages: TicketMessage[]; seller: string; createdAt: string }

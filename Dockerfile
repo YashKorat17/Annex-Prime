@@ -5,6 +5,8 @@ WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+# A shop with its own web address opens at <slug>.DOMAIN; .env is not copied in, so compose passes DOMAIN here.
+ARG DOMAIN=
 RUN npm run build
 
 FROM golang:1.26-alpine AS api

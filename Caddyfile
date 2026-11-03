@@ -1,5 +1,22 @@
 # HTTPS for compose.production.yaml: Caddy gets and renews a certificate for DOMAIN and passes requests to the app.
+# A shopping link with its own web address opens at <slug>.DOMAIN (a wildcard DNS record points them all here).
+# Each gets its own certificate on its first visit, and only after the app's ask endpoint confirms the slug exists,
+# so a made-up name cannot make Caddy request certificates.
+{
+	on_demand_tls {
+		ask http://app:8080/api/public/shop-host
+	}
+}
+
 {$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:8080
+}
+
+*.{$DOMAIN} {
+	tls {
+		on_demand
+	}
 	encode zstd gzip
 	reverse_proxy app:8080
 }

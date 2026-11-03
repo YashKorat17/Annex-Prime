@@ -50,6 +50,16 @@ Both first ask whether to build: Enter builds the frontend (`frontend/dist`) and
 
 `Dockerfile` builds one small image with the API and the built app; `compose.production.yaml` runs it with MongoDB (a replica set with a password), Redis, Qdrant and Caddy, which gets and renews a free HTTPS certificate for your domain. On a Linux server with Docker: point the domain's DNS at the server, open ports 80 and 443, copy the project, copy `.env.example` to `.env`, fill in `DOMAIN`, `MONGO_PASSWORD`, `MONGO_KEY`, `REDIS_PASSWORD`, `QDRANT_API_KEY` and `SMTP_*`, then run `docker compose -f compose.production.yaml up -d --build`. Only Caddy is published; uploaded files and backups live in the `app_data` volume. Bring data across by restoring a backup .zip from the app's **Backups** page, or with `mongodump`/`mongorestore`.
 
+### Shops on their own web address
+
+A shopping link can open at its own subdomain, such as `https://shreeram.<DOMAIN>`, as well as at `/s/<token>`. Set it under **Own web address** in the link's form (3–40 lowercase letters, numbers or single hyphens; `www`, `api`, `app` and a few other names are reserved; each name belongs to one shop across all companies). The field shows only when the frontend was built with `DOMAIN` set.
+
+1. At your domain's DNS provider add two **A records** to the server's public IP: `@` (the domain itself) and `*` (every subdomain). Add the matching **AAAA records** only if the server has IPv6. If a `CAA` record exists, it must allow `letsencrypt.org`.
+2. Set `DOMAIN` in `.env` to the bare domain (no `https://`, no `www`), then run `docker compose -f compose.production.yaml up -d --build`; the frontend reads `DOMAIN` when it is built, so rebuild after changing it.
+3. Caddy gets a certificate for each shop on its first visit (a few seconds, once), only after the app's `/api/public/shop-host` confirms the name belongs to a shop, so made-up subdomains get no certificate. Let's Encrypt allows about 50 new certificates a week per domain; past a few hundred shops, switch to one wildcard certificate (a Caddy build with your DNS provider's plugin and a DNS API token).
+
+Every subdomain reaches the same server through the same IP address; a separate IP per shop is not possible this way (and would need an IP bought for each), and nothing is gained from it. Shops only open from outside once the server is public; production on this PC (`:443` on your own network) reaches only devices on that network.
+
 Open **https://localhost:5173** (or **http://localhost:5173** when the frontend runs on this PC only). Pages have their own addresses (`/customers`, `/customers/<id>`, `/customers/<id>/edit`, `/metal-stock`, `/scanner`, `/files`, `/backups`); signing out or an ended session leads to `/login`. The API listens on **127.0.0.1:8080**. Vite proxies `/api` to Gin so browser requests use one origin. No database port is exposed to the LAN. The Compose file is for local development; do not use `docker compose down -v` unless you intentionally want to remove all local database volumes.
 
 ## Use it from phones and tablets on your Wi-Fi
@@ -143,6 +153,7 @@ See `.env.example` for every variable. In particular:
 | `APP_ENV` | Set to `production` to enable deployment configuration checks |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email for verification codes (587 STARTTLS or 465 TLS; Gmail needs an app password). Required in production, which refuses to start with `SMTP_USER` but no password |
 | `CARE_EMAIL` | Gets a copy of Customer Care reports of fraud or misused data, since the business may be what they are about |
+| `DOMAIN` | The site's domain on a real server; shops with their own web address open at `<slug>.DOMAIN`. Read by the API and by the frontend build. |
 | `UPLOAD_DIR`, `BACKUP_DIR` | Uploads (images and files) and backups; default `uploads` at the project root and `data/backups` under `backend` (not committed) |
 | `FILES_DIR` | Where earlier versions kept files (default `data/files` under `backend`); read once to move them into `UPLOAD_DIR` |
 | `STATIC_DIR`, `TLS_CERT`, `TLS_KEY` | Production: the built frontend the API serves, and its HTTPS certificate and key (the production scripts set them) |

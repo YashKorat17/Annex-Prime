@@ -117,8 +117,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		},
 		"audit":   {{Keys: key("at", -1, "_id", -1)}, {Keys: key("rec_id", 1, "at", -1)}, {Keys: key("entity", 1, "at", -1)}},
 		"notices": {{Keys: key("at", -1, "_id", 1)}},
-		// A link opens by its token alone. A customer's user ID is unique within the company that gave it.
-		"links":      {{Keys: bson.D{{Key: "tok", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}, {Keys: key("login", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})}},
+		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
+		"links":      {{Keys: bson.D{{Key: "tok", Value: 1}}, Options: options.Index().SetUnique(true)}, once("site"), {Keys: key("c_at", -1)}, {Keys: key("login", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})}},
 		"web_orders": {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
 		"tickets":    {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
 	}
@@ -235,6 +235,7 @@ func (a *App) Router() *gin.Engine {
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
 	open.GET("/orders/:track", a.trackWebOrder)
+	open.GET("/shop-host", a.shopHost)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
 	open.POST("/care/check", a.rateLimit("care-check", 30, time.Minute), a.checkLink)
 	open.GET("/care/:track", a.showTicket)
@@ -332,17 +333,21 @@ func (a *App) static(c *gin.Context) {
 	http.ServeFile(c.Writer, c.Request, file)
 }
 
-// allowedOrigin admits changes from an APP_ORIGIN origin and, outside production, from the page's own
-// address: a phone opening the Vite frontend on this PC's Wi-Fi IP, whichever IP that is today.
-// Vite's proxy passes the browser's Host through, so a same-origin page has Origin host == Host;
-// another site's page does not. Sessions and CSRF tokens are still required on top.
+// allowedOrigin admits changes from an APP_ORIGIN origin and from the page's own address: outside production
+// any (a phone opening the Vite frontend on this PC's Wi-Fi IP, whichever IP that is today), in production a
+// shop's own web address, <slug>.<DOMAIN>, which this app serves too. Vite's proxy and Caddy pass the browser's
+// Host through, so a same-origin page has Origin host == Host; another site's page does not. Sessions and CSRF
+// tokens are still required on top.
 func (a *App) allowedOrigin(c *gin.Context) bool {
 	origin := c.GetHeader("Origin")
 	if slices.Contains(a.cfg.Origins, origin) {
 		return true
 	}
 	u, err := url.Parse(origin)
-	return err == nil && !a.cfg.Production && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.Host == c.Request.Host
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Host != c.Request.Host {
+		return false
+	}
+	return !a.cfg.Production || (u.Scheme == "https" && a.hostSlug(u.Host) != "")
 }
 
 // ok is every successful response: a message for the person, plus the data when there is some.
@@ -412,7 +417,7 @@ func dbError(c *gin.Context, err error) {
 }
 
 // takenWords says what is already taken, by its stored field.
-var takenWords = map[string]string{"uname": "This username is taken; choose another", "gstin": "This GSTIN already belongs to another company", "slug": "This company ID is taken; choose another", "email": "This email already belongs to another account", "login": "Another customer already has this user ID; choose another"}
+var takenWords = map[string]string{"uname": "This username is taken; choose another", "gstin": "This GSTIN already belongs to another company", "slug": "This company ID is taken; choose another", "email": "This email already belongs to another account", "login": "Another customer already has this user ID; choose another", "site": "Another shop already has this web address; choose another"}
 
 // takenMessage names what is already taken, from the index a save collided with.
 func takenMessage(err error) string {
