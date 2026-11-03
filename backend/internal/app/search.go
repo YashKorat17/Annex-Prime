@@ -30,17 +30,18 @@ type searchIndex struct {
 	base, url, key string
 	client         *http.Client
 	down           atomic.Int64 // Unix time until which Qdrant is left alone, after a failure
+	off            bool         // Qdrant is not used (cfg.Qdrant); search reads MongoDB only
 }
 
 // errSearchDown: Qdrant failed moments ago. With it down, every search and save would otherwise wait for
 // the same timeout; a pause means MongoDB search answers at once until it may be back.
 var errSearchDown = errors.New("qdrant is resting after a failure")
 
-func (q *searchIndex) resting() bool { return time.Now().Unix() < q.down.Load() }
+func (q *searchIndex) resting() bool { return q.off || time.Now().Unix() < q.down.Load() }
 func (q *searchIndex) failed()       { q.down.Store(time.Now().Add(30 * time.Second).Unix()) }
 
 func newSearchIndex(cfg Config) *searchIndex {
-	return &searchIndex{base: cfg.QdrantURL + "/collections/", url: cfg.QdrantURL + "/collections/" + cfg.QdrantCollection, key: cfg.QdrantKey, client: &http.Client{Timeout: 5 * time.Second}}
+	return &searchIndex{base: cfg.QdrantURL + "/collections/", url: cfg.QdrantURL + "/collections/" + cfg.QdrantCollection, key: cfg.QdrantKey, client: &http.Client{Timeout: 5 * time.Second}, off: !cfg.Qdrant}
 }
 func (q *searchIndex) call(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
@@ -234,6 +235,10 @@ func embed(text string) *sparseVector {
 func (a *App) syncSearchIndex() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	if a.index.off {
+		log.Printf("search: Qdrant is off (USE_QDRANT), using MongoDB search")
+		return
+	}
 	if err := a.index.ensure(ctx); err != nil {
 		log.Printf("search: Qdrant is unavailable, using MongoDB search: %v", err)
 		return
@@ -270,6 +275,9 @@ func (a *App) syncSearchIndex() {
 // indexRecords queues saved records for the search copy, so a save never waits for Qdrant. MongoDB is the
 // source of truth: a full queue costs only search freshness, and the next API start resyncs.
 func (a *App) indexRecords(rows ...Record) {
+	if a.index.off {
+		return
+	}
 	select {
 	case a.indexQ <- rows:
 	default:

@@ -23,7 +23,7 @@ Start everything from one PowerShell terminal in `F:\Annex Prime`:
 
 It asks, and Enter takes the default:
 
-1. **Start the databases?** If yes, which: MongoDB, Redis, Qdrant (Enter starts all three).
+1. **Start MongoDB?** Development never uses Redis or Qdrant (see below).
 2. **What should run?** Frontend and backend, frontend only, backend only, or nothing else.
 3. **Which MongoDB?** The Windows MongoDB service on 127.0.0.1:27017 (default) or the Docker container `annexprime-mongo-1` in WSL on 127.0.0.1:27018. The script only starts what already exists; it never creates a MongoDB container.
 4. **Where should the frontend listen?** This PC's network address over HTTPS (default; phones and tablets on the Wi-Fi, camera scanning) or this PC only (`http://localhost:5173`).
@@ -31,7 +31,9 @@ It asks, and Enter takes the default:
 
 `.\scripts\Start.ps1 -Defaults` takes every default without asking. `-HostIp 192.168.x.x` picks the network address when it chooses the wrong adapter, and `-Port` changes the frontend port. Ctrl+C stops everything the script started.
 
-The app needs MongoDB as a replica set, because it uses transactions. The first time you choose the Windows MongoDB service, the script explains this and, in an administrator PowerShell and only after you agree, adds `replication: replSetName: rs0` to the service's `mongod.cfg` (keeping a `.bak` copy), restarts the service and initiates the replica set; the other databases on it keep working. If the Windows MongoDB has no `annexprime` database yet, it offers to copy the data from the Docker container. Redis and Qdrant run as the existing Docker containers `annexprime-redis-1` and `qdrant` in WSL; create the project containers once from WSL with `docker compose up -d` if they do not exist. While Docker databases are in use the script keeps WSL awake.
+The app needs MongoDB as a replica set, because it uses transactions. The first time you choose the Windows MongoDB service, the script explains this and, in an administrator PowerShell and only after you agree, adds `replication: replSetName: rs0` to the service's `mongod.cfg` (keeping a `.bak` copy), restarts the service and initiates the replica set; the other databases on it keep working. If the Windows MongoDB has no `annexprime` database yet, it offers to copy the data from the Docker container. While the Docker MongoDB is in use the script keeps WSL awake.
+
+Redis and Qdrant are used only in production with `USE_REDIS=yes` / `USE_QDRANT=yes` in `.env` (default `no`). Otherwise the API runs a Redis inside its own process for sessions, sign-up codes, rate limits and phone scans (everyone signs in again after the API restarts), and search reads MongoDB only; nothing needs WSL.
 
 Every setting lives in one ignored file, `.env` next to `compose.yaml` (`.env.example` lists them all with their defaults). The script adds any setting missing from it, taking the value from an older `backend/.env` when there is one, and makes a random Redis password once, shared by Compose and the API and never printed; it never changes a value you set. The API reads `.env` (and `backend/.env` only for settings `.env` lacks); environment variables supplied by the host take precedence, and the script sets `MONGODB_URI` and `APP_ORIGIN` for the choices made. `FRONTEND_PORT`, `WSL_DISTRO` and `HOST_IP` in `.env` are the script's defaults.
 
@@ -44,7 +46,7 @@ Two scripts run the finished app: built once, served by the API itself over HTTP
 .\scripts\Production-WSLMongo.ps1       # MongoDB as the Docker container annexprime-mongo-1 in WSL (127.0.0.1:27018)
 ```
 
-Both first ask whether to build: Enter builds the frontend (`frontend/dist`) and the API (`backend/bin/annexprime.exe`), the other choice runs the last build, and `-NoBuild` runs it without asking. They then keep WSL awake, start MongoDB, Redis and Qdrant, build if chosen, wait until the databases answer on their ports, start the API and print the addresses. Production emails sign-up and password-reset codes, so fill `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` in `.env` first (for Gmail, an app password); the scripts stop and say so otherwise. MongoDB without a password is accepted only on 127.0.0.1. The HTTPS certificate is the same self-signed one as development, so each browser warns once. Allow `annexprime.exe` through Windows Firewall on Private networks, or run the `New-NetFirewallRule` command the script prints.
+Both first ask whether to build: Enter builds the frontend (`frontend/dist`) and the API (`backend/bin/annexprime.exe`), the other choice runs the last build, and `-NoBuild` runs it without asking. They then start MongoDB, and Redis and Qdrant when `USE_REDIS` / `USE_QDRANT` are `yes` (keeping WSL awake only when a WSL container is used), build if chosen, wait until the databases answer on their ports, start the API and print the addresses. Production emails sign-up and password-reset codes, so fill `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` in `.env` first (for Gmail, an app password); the scripts stop and say so otherwise. MongoDB without a password is accepted only on 127.0.0.1. The HTTPS certificate is the same self-signed one as development, so each browser warns once. Allow `annexprime.exe` through Windows Firewall on Private networks, or run the `New-NetFirewallRule` command the script prints.
 
 ## Run on a real server with Docker
 
@@ -76,7 +78,7 @@ Make the invoice (or order or estimate) on the laptop and open the same app on t
 
 ## Product search with Qdrant
 
-Search uses the Qdrant server already running in WSL (`QDRANT_URL`, default `http://127.0.0.1:6333`). The API keeps its own collection (`QDRANT_COLLECTION`, default `annexprime_records`) with one point per record of every module, filtered by company and module through payload indexes; it replaces the earlier `annexprime_record_search` and `annexprime_product_search`. MongoDB stays the source of truth: the API re-syncs every record into Qdrant each time it starts, updates the point when a record is created, edited or deleted, and searches MongoDB alone whenever Qdrant is unavailable.
+In production with `USE_QDRANT=yes`, search uses the Qdrant server (`QDRANT_URL`, default `http://127.0.0.1:6333`); otherwise it reads MongoDB only. The API keeps its own collection (`QDRANT_COLLECTION`, default `annexprime_records`) with one point per record of every module, filtered by company and module through payload indexes; it replaces the earlier `annexprime_record_search` and `annexprime_product_search`. MongoDB stays the source of truth: the API re-syncs every record into Qdrant each time it starts, updates the point when a record is created, edited or deleted, and searches MongoDB alone whenever Qdrant is unavailable.
 
 A search is hybrid. It returns an exact QR code or code match first, then records that contain the typed text (name, code, customer, phone, business, email, GSTIN, address, HSN, category, purity, line products, rack products), with records named by it first, then Qdrant's spelling-tolerant matches. Records are indexed as sparse vectors (with IDF weighting) of words and character trigrams of every name, code, phone (also as bare digits), address, note, status and date, so spelling mistakes still match (`silvr paayal` finds "Silver Payal", `9876543210` finds "+91 98765 43210"). This is spelling-level matching, not meaning-level; a sentence-embedding model would be needed for "band" to find "ring".
 
@@ -144,11 +146,12 @@ See `.env.example` for every variable. In particular:
 | --- | --- |
 | `API_ADDR` | Go listener; local default `127.0.0.1:8080` |
 | `APP_ORIGIN` | Comma-separated browser origins allowed to change data; local default `http://localhost:5173`. A `localhost` origin also admits the same address on `127.0.0.1`. |
+| `USE_REDIS`, `USE_QDRANT` | `yes` uses Redis / Qdrant, in production only; default `no` (sessions in the API's memory, MongoDB search) |
 | `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` | Qdrant for search; default `http://127.0.0.1:6333`, no key, collection `annexprime_records` |
 | `MONGODB_URI` | Replica-set connection; local default uses `127.0.0.1:27018` and `directConnection=true` |
 | `MONGODB_DATABASE` | The business database (production); default `annexprime` |
 | `DEV_MONGODB_DATABASE`, `DEV_QDRANT_COLLECTION`, `DEV_BACKUP_DIR` | What development uses instead of the database, search collection and backups; default `annexprime_dev`, `annexprime_dev_records`, `data/backups-dev` |
-| `REDIS_ADDR`, `REDIS_PASSWORD` | Authenticated session/rate-limit store |
+| `REDIS_ADDR`, `REDIS_PASSWORD` | Authenticated session/rate-limit store, with `USE_REDIS=yes` |
 | `COOKIE_SECURE` | Set to `true` behind production HTTPS |
 | `APP_ENV` | Set to `production` to enable deployment configuration checks |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email for verification codes (587 STARTTLS or 465 TLS; Gmail needs an app password). Required in production, which refuses to start with `SMTP_USER` but no password |

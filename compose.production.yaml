@@ -17,6 +17,9 @@ services:
       DOMAIN: ${DOMAIN}
       MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
       MONGODB_DATABASE: annexprime
+      # This deployment runs its own Redis and Qdrant below.
+      USE_REDIS: "yes"
+      USE_QDRANT: "yes"
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       QDRANT_URL: http://qdrant:6333

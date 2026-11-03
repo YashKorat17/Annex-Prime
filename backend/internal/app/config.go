@@ -18,6 +18,9 @@ type Config struct {
 	StaticDir, TLSCert, TLSKey string
 	Origins, TrustedProxies    []string
 	SecureCookies, Production  bool
+	// Redis and Qdrant run only in production with USE_REDIS / USE_QDRANT=yes; otherwise the API keeps
+	// sessions in its own memory and searches MongoDB.
+	Redis, Qdrant bool
 	// CareEmail gets a copy of reports of fraud or misused data, since the business may be what they are about.
 	CareEmail string
 	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
@@ -29,6 +32,12 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envYes reads a yes/no setting; anything but yes (or true) is no.
+func envYes(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "yes" || v == "true"
 }
 func LoadConfig() (Config, error) {
 	// The project's one .env (next to compose.yaml) holds every variable; backend/.env, from before,
@@ -50,6 +59,8 @@ func LoadConfig() (Config, error) {
 	}
 	production := os.Getenv("APP_ENV") == "production"
 	c.Production = production
+	c.Redis = production && envYes("USE_REDIS")
+	c.Qdrant = production && envYes("USE_QDRANT")
 	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
 	// once), with its own search collection and backups, so trying things never touches the business's records.
 	if !production {
@@ -71,11 +82,11 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	// MongoDB reachable only on this machine (a Windows service other apps share) may run without a password.
-	if production && (!c.SecureCookies || (!strings.Contains(c.MongoURI, "@") && !loopbackURI(c.MongoURI)) || c.RedisPassword == "") {
+	if production && (!c.SecureCookies || (!strings.Contains(c.MongoURI, "@") && !loopbackURI(c.MongoURI)) || (c.Redis && c.RedisPassword == "")) {
 		return c, fmt.Errorf("production requires HTTPS, secure cookies, authenticated MongoDB (or one on 127.0.0.1) and a Redis password")
 	}
 	// Qdrant holds record names and codes, so one reachable from elsewhere must ask for a key.
-	if production && c.QdrantKey == "" && !loopbackURI(c.QdrantURL) {
+	if c.Qdrant && c.QdrantKey == "" && !loopbackURI(c.QdrantURL) {
 		return c, fmt.Errorf("production requires QDRANT_API_KEY for a Qdrant that is not on 127.0.0.1")
 	}
 	// Without SMTP, development prints sign-up and reset codes in the API terminal; production must email them.

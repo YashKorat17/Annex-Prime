@@ -23,19 +23,6 @@ function YesNo([string]$question, [bool]$default = $true) {
     if ($default) { $d = 0 }
     return (Ask $question @('Yes', 'No') $d) -eq 0
 }
-# Several choices at once, such as "1,3"; Enter takes them all.
-function AskMany([string]$question, [string[]]$choices) {
-    if ($Defaults) { return 0..($choices.Count - 1) }
-    Write-Host ''
-    Write-Host $question -ForegroundColor Cyan
-    for ($i = 0; $i -lt $choices.Count; $i++) { Write-Host ('  {0}. {1}' -f ($i + 1), $choices[$i]) }
-    while ($true) {
-        $answer = (Read-Host 'Numbers separated by commas, or Enter for all').Trim()
-        if (-not $answer) { return 0..($choices.Count - 1) }
-        $picked = @($answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { [int]$_ - 1 })
-        if (-not ($picked | Where-Object { $_ -lt 0 -or $_ -ge $choices.Count })) { return $picked }
-    }
-}
 
 # Reads KEY=value lines; blank lines and # comments are skipped.
 function Read-EnvFile([string]$path) {
@@ -222,7 +209,8 @@ function Get-Certificate([string]$hostIp) {
 
 # Production on this PC: the API serves the built app and its data over HTTPS on PROD_PORT, to this PC and to
 # phones and PCs on the Wi-Fi. MongoDB is the Windows service or the WSL container ($Mongo 'Windows' or 'Docker');
-# Redis and Qdrant are the existing WSL containers. Data, uploaded files and backups are the same as in development.
+# Redis and Qdrant are the existing WSL containers, started only with USE_REDIS / USE_QDRANT=yes in .env (otherwise
+# the API keeps sessions in memory and searches MongoDB). With the Windows MongoDB and both off, WSL is not used.
 function Start-Production([string]$Mongo, [switch]$NoBuild) {
     $settings = Sync-Env
     if (-not $settings.SMTP_HOST -or -not ($settings.SMTP_FROM -or $settings.SMTP_USER)) {
@@ -241,17 +229,24 @@ function Start-Production([string]$Mongo, [switch]$NoBuild) {
     }
 
     $api = $null
-    # Docker in WSL stops when WSL goes idle, and a build takes longer than that, so a sleeping WSL process
-    # keeps it running from the first step.
-    $keepAlive = Start-Process wsl.exe -ArgumentList '-d', $Distribution, '--', 'sleep', 'infinity' -WindowStyle Hidden -PassThru
+    $keepAlive = $null
+    $redis = $settings.USE_REDIS -in 'yes', 'true'
+    $qdrant = $settings.USE_QDRANT -in 'yes', 'true'
     try {
-        Wait-Docker
+        # Docker in WSL stops when WSL goes idle, and a build takes longer than that, so a sleeping WSL process
+        # keeps it running from the first step.
+        if ($Mongo -ne 'Windows' -or $redis -or $qdrant) {
+            $keepAlive = Start-Process wsl.exe -ArgumentList '-d', $Distribution, '--', 'sleep', 'infinity' -WindowStyle Hidden -PassThru
+            Wait-Docker
+        }
         if ($Mongo -eq 'Windows') { Start-WindowsMongo; $mongoUri = $settings.MONGODB_WINDOWS_URI }
         else { Start-Container 'annexprime-mongo-1'; Wait-Healthy 'annexprime-mongo-1'; $mongoUri = $settings.MONGODB_DOCKER_URI }
-        Start-Container 'annexprime-redis-1'; Wait-Healthy 'annexprime-redis-1'
-        $qdrant = Invoke-Docker 'docker start qdrant >/dev/null 2>&1'
-        if ($qdrant) { Write-Host 'Started qdrant' }
-        else { Write-Host 'Qdrant container not found; search falls back to MongoDB.' -ForegroundColor Yellow }
+        if ($redis) { Start-Container 'annexprime-redis-1'; Wait-Healthy 'annexprime-redis-1' }
+        if ($qdrant) {
+            $qdrant = Invoke-Docker 'docker start qdrant >/dev/null 2>&1'
+            if ($qdrant) { Write-Host 'Started qdrant' }
+            else { Write-Host 'Qdrant container not found; search falls back to MongoDB.' -ForegroundColor Yellow }
+        }
 
         if ($build) {
             Write-Host 'Building the frontend and the API...'
@@ -277,7 +272,9 @@ function Start-Production([string]$Mongo, [switch]$NoBuild) {
         $env:APP_ORIGIN = "https://localhost$suffix,https://$hostIp$suffix"
 
         # The API stops at once without MongoDB and Redis, and it fills the Qdrant search index only when it starts.
-        foreach ($address in @(([Uri]$mongoUri).Authority, $settings.REDIS_ADDR)) {
+        $addresses = @(([Uri]$mongoUri).Authority)
+        if ($redis) { $addresses += $settings.REDIS_ADDR }
+        foreach ($address in $addresses) {
             if (-not (Wait-Port $address)) { throw "The database on $address did not answer within a minute." }
         }
         if ($qdrant -and -not (Wait-Port ([Uri]$settings.QDRANT_URL).Authority)) { Write-Host 'Qdrant did not answer within a minute; search falls back to MongoDB.' -ForegroundColor Yellow }

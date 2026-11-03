@@ -17,8 +17,9 @@ if (-not $Distribution) { $Distribution = $settings.WSL_DISTRO }
 if (-not $Distribution) { $Distribution = 'Ubuntu' }
 
 # What to start.
+# Development never uses Redis or Qdrant: the API keeps sessions in memory and searches MongoDB.
 $databases = @()
-if (YesNo 'Start the databases?') { $databases = @(AskMany 'Which databases?' @('MongoDB', 'Redis (Docker container annexprime-redis-1)', 'Qdrant search (Docker container qdrant)')) }
+if (YesNo 'Start MongoDB?') { $databases = @(0) }
 $run = Ask 'What should run?' @('Frontend and backend', 'Frontend only', 'Backend only', 'Nothing else') 0
 $frontend = $run -eq 0 -or $run -eq 1
 $backend = $run -eq 0 -or $run -eq 2
@@ -42,11 +43,6 @@ if ($mongo -eq 0 -and ($databases -contains 0 -or $backend)) {
     }
 }
 if ($mongo -eq 1 -and $databases -contains 0) { Start-Container 'annexprime-mongo-1'; Wait-Healthy 'annexprime-mongo-1'; $docker = $true }
-if ($databases -contains 1) { Start-Container 'annexprime-redis-1'; Wait-Healthy 'annexprime-redis-1'; $docker = $true }
-if ($databases -contains 2) {
-    if (Invoke-Docker 'docker start qdrant >/dev/null 2>&1') { Write-Host 'Started qdrant'; $docker = $true }
-    else { Write-Host 'Qdrant container not found; search falls back to MongoDB.' -ForegroundColor Yellow }
-}
 
 $HostIp = Get-HostIp ($HostIp, $settings.HOST_IP | Where-Object { $_ } | Select-Object -First 1)
 if ($frontend -and $network -and -not $HostIp) { throw 'Could not find this PC''s network address. Run again with -HostIp 192.168.x.x, or set HOST_IP in .env' }

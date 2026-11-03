@@ -3,7 +3,9 @@ package app
 import (
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"errors"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -29,6 +31,7 @@ type App struct {
 	mongo   *mongo.Client
 	db      *mongo.Database
 	redis   *redis.Client
+	memory  *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
 	index   *searchIndex
 	indexQ  chan []Record                        // records waiting to reach the search copy
 	mail    func(to, subject, body string) error // sends one plain-text email
@@ -65,13 +68,36 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		_ = m.Disconnect(context.Background())
 		return nil, err
 	}
-	r := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DialTimeout: 5 * time.Second})
+	opts := &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DialTimeout: 5 * time.Second}
+	var memory *miniredis.Miniredis
+	if !cfg.Redis {
+		// ponytail: Redis inside this process, on 127.0.0.1 behind a random password; sessions, codes and rate
+		// limits end with each API start. USE_REDIS=yes in production keeps them in a real Redis.
+		memory = miniredis.NewMiniRedis()
+		opts.Password = rand.Text()
+		memory.RequireAuth(opts.Password)
+		if err = memory.StartAddr("127.0.0.1:0"); err != nil {
+			_ = m.Disconnect(context.Background())
+			return nil, err
+		}
+		opts.Addr = memory.Addr()
+		// It expires keys only when told that time passed.
+		go func() {
+			for range time.Tick(time.Second) {
+				memory.FastForward(time.Second)
+			}
+		}()
+	}
+	r := redis.NewClient(opts)
 	if err = r.Ping(ctx).Err(); err != nil {
 		_ = m.Disconnect(context.Background())
 		_ = r.Close()
+		if memory != nil {
+			memory.Close()
+		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, index: newSearchIndex(cfg), indexQ: make(chan []Record, 256)}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, index: newSearchIndex(cfg), indexQ: make(chan []Record, 256)}
 	a.mail = a.sendMail
 	if err = a.migrate(ctx); err != nil {
 		a.Close()
@@ -148,6 +174,9 @@ func (a *App) Close() {
 	defer cancel()
 	_ = a.mongo.Disconnect(ctx)
 	_ = a.redis.Close()
+	if a.memory != nil {
+		a.memory.Close()
+	}
 }
 
 // logSlow leaves a line for requests that failed or took long, by their route so a link's token stays out of
