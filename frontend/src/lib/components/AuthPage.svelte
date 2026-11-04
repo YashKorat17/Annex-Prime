@@ -82,8 +82,8 @@
       <label class="grid gap-1.5"><span class="label">Your full name</span><Input bind:value={biz.name} oninput={title} required minlength={2} maxlength={100} autocomplete="name" autofocus/></label>
       <label class="grid gap-1.5"><span class="label">Username: sign in with it, and other businesses find you by it. It cannot change later.</span><Input bind:value={biz.username} required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
       <label class="grid gap-1.5"><span class="label">Email (we send a code to verify it)</span><Input bind:value={biz.email} type="email" required maxlength={254} autocomplete="email"/></label>
-      <label class="grid gap-1.5"><span class="label">Password (12–72 characters)</span><Input bind:value={biz.password} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
-      <label class="grid gap-1.5"><span class="label">Confirm password</span><Input bind:value={biz.confirm} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
+      <label class="grid gap-1.5"><span class="label">Password (8–72 characters)</span><Input bind:value={biz.password} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+      <label class="grid gap-1.5"><span class="label">Confirm password</span><Input bind:value={biz.confirm} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
      {:else}
       <div class="flex gap-3 rounded-md border p-3"><MailCheck class="size-5 shrink-0"/><p>{notice||`Enter the 6-digit code we emailed to ${biz.email}.`}</p></div>
       <label class="grid gap-1.5"><span class="label">Verification code</span><Input bind:value={biz.otp} required pattern={patterns.otp} inputmode="numeric" maxlength={6} autocomplete="one-time-code" autofocus class="text-center text-lg tracking-[0.5em]"/></label>
@@ -100,8 +100,8 @@
      {#if codeSent}
       {#if notice}<div class="flex gap-3 rounded-md border p-3"><MailCheck class="size-5 shrink-0"/><p>{notice}</p></div>{/if}
       <label class="grid gap-1.5"><span class="label">Verification code</span><Input bind:value={reset.otp} required pattern={patterns.otp} inputmode="numeric" maxlength={6} autocomplete="one-time-code" class="text-center text-lg tracking-[0.5em]"/></label>
-      <label class="grid gap-1.5"><span class="label">New password (12–72 characters)</span><Input bind:value={reset.password} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
-      <label class="grid gap-1.5"><span class="label">Confirm new password</span><Input bind:value={reset.confirm} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
+      <label class="grid gap-1.5"><span class="label">New password (8–72 characters)</span><Input bind:value={reset.password} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+      <label class="grid gap-1.5"><span class="label">Confirm new password</span><Input bind:value={reset.confirm} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
      {/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" size="lg" disabled={busy}>{busy?'Please wait…':codeSent?'Change password':'Email me a code'}</Button>

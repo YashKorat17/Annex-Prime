@@ -138,26 +138,17 @@ func (a *App) mailCode(c *gin.Context, purpose, email string) {
 	}
 	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password", "main": "make a device your main AnnexPrime device, the one that signs out your others"}[purpose]
 	subject, text := "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
-	// A reset answers at once: a reply that waited for the mail server would show the address has an account.
-	if purpose == "reset" {
-		a.spawn("reset email", func() {
-			if err := a.mail(email, subject, text); err != nil {
-				log.Printf("verification email to %s failed: %v", email, err)
-			}
-		})
-		ok(c, 200, sent, nil)
-		return
-	}
-	if err = a.mail(email, subject, text); err != nil {
-		log.Printf("verification email to %s failed: %v", email, err)
-		_ = a.redis.Del(ctx, key, key+":wait").Err()
-		if errors.Is(err, errMailLogin) {
-			fail(c, 502, "This server could not sign in to its email account. Ask the administrator to check the email settings.")
-			return
+	// Every code answers at once and is mailed in the background, so the page never waits for the mail server
+	// (which would also show a reset's address has an account). A failed email frees the minute's wait, so asking
+	// again works at once; the person sees only that no code came.
+	a.spawn("code email", func() {
+		if err := a.mail(email, subject, text); err != nil {
+			log.Printf("verification email to %s failed: %v", email, err)
+			delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = a.redis.Del(delCtx, key, key+":wait").Err()
 		}
-		fail(c, 502, "The code email could not be sent; check the email address or try later")
-		return
-	}
+	})
 	ok(c, 200, sent, nil)
 }
 

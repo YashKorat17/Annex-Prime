@@ -55,7 +55,7 @@ func validEmail(email string) bool {
 	a, err := mail.ParseAddress(email)
 	return err == nil && a.Address == email && len(email) <= 254
 }
-func validPassword(p string) bool { return len(p) >= 12 && len(p) <= 72 }
+func validPassword(p string) bool { return len(p) >= 8 && len(p) <= 72 }
 func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		identity := c.ClientIP()
@@ -214,7 +214,7 @@ func (a *App) register(c *gin.Context) {
 	case !usernamePattern.MatchString(in.Username):
 		fail(c, 400, usernameRule)
 	case !validPassword(in.Password):
-		fail(c, 400, "Password must be 12–72 characters")
+		fail(c, 400, "Password must be 8–72 characters")
 	default:
 		// Refused before the emailed code is spent, so going back to change it keeps the code.
 		if words, err := a.taken(c.Request.Context(), in.Username, company.Slug, company.GSTIN); err != nil {
@@ -364,7 +364,7 @@ func (a *App) resetPassword(c *gin.Context) {
 		email = strings.ToLower(strings.TrimSpace(in.Email))
 	}
 	if !validEmail(email) || !validPassword(in.Password) {
-		fail(c, 400, "Enter your email, the code and a new 12–72 character password")
+		fail(c, 400, "Enter your email, the code and a new 8–72 character password")
 		return
 	}
 	if err := a.checkOTP(c.Request.Context(), "reset", email, in.OTP); err != nil {
@@ -411,7 +411,7 @@ func (a *App) changePassword(c *gin.Context) {
 		Password string `json:"password"`
 	}
 	if c.ShouldBindJSON(&in) != nil || len(in.Current) > 72 || !validPassword(in.Password) {
-		fail(c, 400, "Enter your current password and a new 12–72 character password")
+		fail(c, 400, "Enter your current password and a new 8–72 character password")
 		return
 	}
 	u := actor(c)

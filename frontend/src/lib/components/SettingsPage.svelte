@@ -213,8 +213,8 @@
     <h3 class="font-medium">Change password</h3>
     <p class="label">This signs out your other devices, so anyone using your old password is out too; this one stays signed in. If someone else chose your first password, change it now. Once you have a main device (see Devices), change it there.</p>
     <label class="grid gap-1.5"><span class="label">Current password</span><Input bind:value={pass.current} type="password" required maxlength={72} autocomplete="current-password"/></label>
-    <label class="grid gap-1.5"><span class="label">New password (12–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
-    <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={12} maxlength={72} autocomplete="new-password"/></label>
+    <label class="grid gap-1.5"><span class="label">New password (8–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+    <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
     {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
     <Button type="submit" variant="outline" class="justify-self-start" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
    </form>

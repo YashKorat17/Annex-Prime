@@ -48,7 +48,7 @@ func (a *App) createUser(c *gin.Context) {
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	in.Name = titleWords(in.Name)
 	if len(in.Name) < 2 || len(in.Name) > 100 || !validEmail(in.Email) || !validPassword(in.Password) || !validRole(in.Role) {
-		fail(c, 400, "Provide name, email, role, and a 12–72 character initial password")
+		fail(c, 400, "Provide name, email, role, and a 8–72 character initial password")
 		return
 	}
 	if actor(c).Role == "admin" && in.Role == "admin" {
