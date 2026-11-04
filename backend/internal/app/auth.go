@@ -579,12 +579,16 @@ func (a *App) updatePrint(c *gin.Context) {
 
 // settingsOf is the company's settings, or the defaults before they are first saved:
 // Gold with the Gold | Silver switch, weights to 3 decimals, low-stock emails to the business email.
+// A saved metal that is no longer in the list falls back to the first one.
 func settingsOf(c Company) Settings {
 	s := Settings{Metal: "Gold", WeightDecimals: 3, LowStockMail: true, MailTo: []string{}}
 	if c.Settings != nil {
 		s = *c.Settings
 	}
 	s.Metals = metalsOf(s)
+	if !knownMetal(s, s.Metal) {
+		s.Metal = Metal(s.Metals[0].Name)
+	}
 	return s
 }
 
@@ -635,17 +639,22 @@ func (a *App) updateSettings(c *gin.Context) {
 			return e
 		}
 		after, wasOff = before, settingsOf(before).AESReceiveOff
-		// A metal that is renamed or taken out of the list must not leave records, balances or stock behind in it.
+		// A metal that is renamed or taken out of the list must not leave records, balances or stock behind
+		// in it, and one in use keeps its type: precious stock is by touch, imitation stock by weight and pieces.
 		for _, m := range metalsOf(settingsOf(before)) {
-			if knownMetal(in, Metal(m.Name)) {
+			kept := knownMetal(in, Metal(m.Name))
+			if kept && isImitation(in, Metal(m.Name)) == (m.Type == "imitation") {
 				continue
 			}
 			n, e := a.metalUses(ctx, tenant(c), Metal(m.Name))
 			if e != nil {
 				return e
 			}
-			if n > 0 || before.MetalsMg[m.Name] != 0 {
-				return businessError(m.Name + " is used by products, documents, balances or metal stock, so it cannot be renamed or removed")
+			if n > 0 || companyStock(before, Metal(m.Name)) != 0 {
+				if kept {
+					return businessError(m.Name + " holds products, documents, balances or metal stock, so it stays " + m.Type)
+				}
+				return businessError(m.Name + " holds products, racks, documents, balances or metal stock, deleted ones too, so it cannot be renamed or removed")
 			}
 		}
 		after.Settings = &in
@@ -710,6 +719,16 @@ func canWrite(role, kind string) bool {
 	}
 	return false
 }
+// requireOwner lets only the company's main account through: the owner who registered the company,
+// whose email is the company's. Backups are theirs alone, because a backup holds every record and file.
+func requireOwner(c *gin.Context) bool {
+	if actor(c).Role != "owner" {
+		fail(c, 403, "Only the company's main account can use backups")
+		return false
+	}
+	return true
+}
+
 func requireWrite(c *gin.Context, kind string) bool {
 	if !canWrite(actor(c).Role, kind) {
 		fail(c, 403, "Your role does not allow this action")

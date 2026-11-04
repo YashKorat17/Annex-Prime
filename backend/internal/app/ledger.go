@@ -23,7 +23,8 @@ func (a *App) postBalance(ctx context.Context, c *gin.Context, customerID, detai
 }
 
 // postParty moves a party's closing amount and fine in the document's metal (positive = they owe us),
-// audits the change and returns the balance before and after it.
+// audits the change and returns the balance before and after it. A customer's amount is kept per metal
+// too (ClosingAmounts), and the balance it returns is that metal's; an employee's has no metal.
 func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, detail string, metal Metal, paise, fineMg int64) (*PartyBalance, error) {
 	before, e := a.getRecord(ctx, tenant(c), kind, customerID)
 	if e != nil {
@@ -32,41 +33,72 @@ func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, d
 	after := before
 	after.ClosingPaise += paise
 	inc := bson.M{"cl_amt": paise}
+	perMetal := kind == "customers" && metal != ""
+	amount := func(r Record) int64 {
+		if perMetal {
+			return r.closingAmount(metal)
+		}
+		return r.ClosingPaise
+	}
+	if perMetal && paise != 0 {
+		after.addClosingAmount(metal, paise)
+		inc["cl_ax."+string(metal)] = paise
+	}
 	if metal != "" && fineMg != 0 {
 		after.addClosingFine(metal, fineMg)
 		inc[fineField("cl_", metal)] = fineMg
 	}
-	if abs(after.ClosingPaise) > maxMoney || abs(after.closingFine(metal)) > maxWeight {
+	if abs(after.ClosingPaise) > maxMoney || abs(amount(after)) > maxMoney || abs(after.closingFine(metal)) > maxWeight {
 		return nil, businessError("The customer balance would be outside the supported range")
 	}
 	after.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
 	if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": inc, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
 		return nil, e
 	}
-	return &PartyBalance{before.ClosingPaise, before.closingFine(metal), after.ClosingPaise, after.closingFine(metal)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
+	return &PartyBalance{amount(before), before.closingFine(metal), amount(after), after.closingFine(metal)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
 }
 
-// moveStock adds (delta > 0) or removes weight at one touch of a product; false means not enough stock.
-func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, delta int64) (bool, error) {
+// moveStock adds or removes weight and pieces at one touch of a product (pieces only on an imitation
+// metal, whose stock sits at touch 0); false means not enough stock.
+func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, delta, pcs int64) (bool, error) {
 	col := a.db.Collection("records")
 	base := bson.M{"_id": productID, "tid": tid, "kind": "products", "is_delete": bson.M{"$ne": true}}
 	changedAt := time.Now().UTC().Truncate(time.Millisecond)
-	if delta < 0 {
-		filter := bson.M{"stk": bson.M{"$elemMatch": bson.M{"touch": touchBps, "wt": bson.M{"$gte": -delta}}}}
+	inc := bson.M{"stk.$.wt": delta}
+	if pcs != 0 {
+		inc["stk.$.pcs"] = pcs
+	}
+	if delta < 0 || pcs < 0 {
+		// Something comes off: the line must hold it.
+		match := bson.M{"touch": touchBps}
+		if delta < 0 {
+			match["wt"] = bson.M{"$gte": -delta}
+		}
+		if pcs < 0 {
+			match["pcs"] = bson.M{"$gte": -pcs}
+		}
+		filter := bson.M{"stk": bson.M{"$elemMatch": match}}
 		for k, v := range base {
 			filter[k] = v
 		}
-		res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": bson.M{"stk.$.wt": delta}, "$set": bson.M{"u_at": changedAt}})
+		set := bson.M{"u_at": changedAt}
+		if delta > 0 || pcs > 0 {
+			set["stk.$.at"] = changedAt
+		}
+		res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": inc, "$set": set})
 		if e != nil || res.ModifiedCount != 1 {
 			return false, e
 		}
 		return true, a.dropEmptyStock(ctx, tid, productID)
 	}
+	if delta == 0 && pcs == 0 {
+		return true, nil
+	}
 	filter := bson.M{"stk.touch": touchBps}
 	for k, v := range base {
 		filter[k] = v
 	}
-	res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": bson.M{"stk.$.wt": delta}, "$set": bson.M{"u_at": changedAt, "stk.$.at": changedAt}})
+	res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": inc, "$set": bson.M{"u_at": changedAt, "stk.$.at": changedAt}})
 	if e != nil || res.ModifiedCount == 1 {
 		return e == nil, e
 	}
@@ -74,80 +106,92 @@ func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, de
 	for k, v := range base {
 		filter[k] = v
 	}
-	res, e = col.UpdateOne(ctx, filter, bson.M{"$push": bson.M{"stk": bson.M{"$each": bson.A{Stock{TouchBps: touchBps, WeightMg: delta, AddedAt: changedAt}}, "$sort": bson.M{"touch": 1}}}, "$set": bson.M{"u_at": changedAt}})
+	res, e = col.UpdateOne(ctx, filter, bson.M{"$push": bson.M{"stk": bson.M{"$each": bson.A{Stock{TouchBps: touchBps, WeightMg: delta, Pieces: pcs, AddedAt: changedAt}}, "$sort": bson.M{"touch": 1}}}, "$set": bson.M{"u_at": changedAt}})
 	return e == nil && res.ModifiedCount == 1, e
 }
 
 // changeStock moves a product's stock at one touch by hand (Adjust stock, the product form) and keeps
 // the reason. Racks follow when stock falls below what they hold.
-func (a *App) changeStock(ctx context.Context, c *gin.Context, r Record, touchBps, delta int64, reason string) (Record, error) {
+func (a *App) changeStock(ctx context.Context, c *gin.Context, r Record, touchBps, delta, pcs int64, reason string) (Record, error) {
 	i := slices.IndexFunc(r.Stocks, func(s Stock) bool { return s.TouchBps == touchBps })
-	current := int64(0)
+	current := Stock{}
 	if i >= 0 {
-		current = r.Stocks[i].WeightMg
+		current = r.Stocks[i]
 	} else if len(r.Stocks) >= 100 {
 		return r, businessError("A product can hold up to 100 touches")
 	}
-	if current+delta < 0 || current+delta > maxWeight {
+	if current.WeightMg+delta < 0 || current.WeightMg+delta > maxWeight || current.Pieces+pcs < 0 || current.Pieces+pcs > 1000000 {
 		return r, businessError("Adjustment would put stock below zero or outside the supported range")
 	}
-	if ok, e := a.moveStock(ctx, tenant(c), r.ID, touchBps, delta); e != nil || !ok {
+	if ok, e := a.moveStock(ctx, tenant(c), r.ID, touchBps, delta, pcs); e != nil || !ok {
 		return r, cmp.Or(e, error(businessError("Stock changed while saving; retry")))
 	}
 	after, e := a.getRecord(ctx, tenant(c), "products", r.ID)
 	if e != nil {
 		return r, e
 	}
-	detail := fmt.Sprintf("%s: %+.3f g at %s touch · %s", r.Code, float64(delta)/1000, touchLabel(touchBps), reason)
+	detail := fmt.Sprintf("%s: %s%s · %s", r.Code, signedQty(delta, pcs), touchAt(touchBps), reason)
 	if e = a.trimRacks(ctx, c, after, touchBps, detail); e != nil {
 		return r, e
 	}
 	return after, a.auditChange(ctx, c, "adjusted stock", "products", r.ID, detail, r, after)
 }
 
-// rackLine is one rack's weight of a product at one touch.
+// signedQty is a change of weight, and of pieces when there are any: "+1.500 g", "-0.200 g · -3 pcs".
+func signedQty(mg, pcs int64) string {
+	s := fmt.Sprintf("%+.3f g", float64(mg)/1000)
+	if pcs != 0 {
+		s += fmt.Sprintf(" · %+d pcs", pcs)
+	}
+	return s
+}
+
+// rackLine is one rack's weight and pieces of a product at one touch.
 type rackLine struct {
 	rackID   string
 	weightMg int64
+	pieces   int64
 }
 
-// rackLines lists the racks holding a product at one touch, heaviest first, with their total.
-func (a *App) rackLines(ctx context.Context, tid, productID string, touchBps int64) ([]rackLine, int64, error) {
+// rackLines lists the racks holding a product at one touch, heaviest first, with their totals.
+func (a *App) rackLines(ctx context.Context, tid, productID string, touchBps int64) ([]rackLine, Stock, error) {
+	total := Stock{TouchBps: touchBps}
 	cur, e := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "racks", "is_delete": bson.M{"$ne": true}, "r_items": bson.M{"$elemMatch": bson.M{"pro_id": productID, "touch": touchBps}}})
 	if e != nil {
-		return nil, 0, e
+		return nil, total, e
 	}
 	var racks []Record
 	if e = cur.All(ctx, &racks); e != nil {
-		return nil, 0, e
+		return nil, total, e
 	}
-	lines, total := []rackLine{}, int64(0)
+	lines := []rackLine{}
 	for _, r := range racks {
 		for _, i := range r.RackItems {
 			if i.ProductID == productID && i.TouchBps == touchBps {
-				lines = append(lines, rackLine{r.ID, i.WeightMg})
-				total += i.WeightMg
+				lines = append(lines, rackLine{r.ID, i.WeightMg, i.Pieces})
+				total.WeightMg += i.WeightMg
+				total.Pieces += i.Pieces
 			}
 		}
 	}
-	slices.SortFunc(lines, func(x, y rackLine) int { return cmp.Compare(y.weightMg, x.weightMg) })
+	slices.SortFunc(lines, func(x, y rackLine) int { return cmp.Or(cmp.Compare(y.weightMg, x.weightMg), cmp.Compare(y.pieces, x.pieces)) })
 	return lines, total, nil
 }
 
 // heldOn is what a rack holds of a product at one touch.
-func heldOn(rack Record, productID string, touchBps int64) int64 {
+func heldOn(rack Record, productID string, touchBps int64) RackItem {
 	if i := slices.IndexFunc(rack.RackItems, func(x RackItem) bool { return x.ProductID == productID && x.TouchBps == touchBps }); i >= 0 {
-		return rack.RackItems[i].WeightMg
+		return rack.RackItems[i]
 	}
-	return 0
+	return RackItem{}
 }
 
 // stockAt is what a product holds at one touch.
-func stockAt(p Record, touchBps int64) int64 {
+func stockAt(p Record, touchBps int64) Stock {
 	if i := slices.IndexFunc(p.Stocks, func(s Stock) bool { return s.TouchBps == touchBps }); i >= 0 {
-		return p.Stocks[i].WeightMg
+		return p.Stocks[i]
 	}
-	return 0
+	return Stock{TouchBps: touchBps}
 }
 
 // trimRacks keeps racks from holding more of a product than its stock at that touch: when stock has
@@ -157,49 +201,62 @@ func (a *App) trimRacks(ctx context.Context, c *gin.Context, p Record, touchBps 
 	if e != nil {
 		return e
 	}
-	over := held - stockAt(p, touchBps)
+	stock := stockAt(p, touchBps)
+	over, overPcs := held.WeightMg-stock.WeightMg, held.Pieces-stock.Pieces
 	for _, l := range lines {
-		if over <= 0 {
+		if over <= 0 && overPcs <= 0 {
 			break
 		}
-		take := min(over, l.weightMg)
-		if _, e = a.moveRack(ctx, c, l.rackID, p.ID, touchBps, -take, detail); e != nil {
+		take, takePcs := min(max(over, 0), l.weightMg), min(max(overPcs, 0), l.pieces)
+		if take == 0 && takePcs == 0 {
+			continue
+		}
+		if _, e = a.moveRack(ctx, c, l.rackID, p.ID, touchBps, -take, -takePcs, detail); e != nil {
 			return e
 		}
-		over -= take
+		over, overPcs = over-take, overPcs-takePcs
 	}
 	return nil
 }
 
-// checkPlaced refuses to place weight on a rack, without adding it to stock, beyond what racks leave free.
-func (a *App) checkPlaced(ctx context.Context, tid string, p Record, touchBps, delta int64) error {
+// checkPlaced refuses to place weight or pieces on a rack, without adding them to stock, beyond what racks leave free.
+func (a *App) checkPlaced(ctx context.Context, tid string, p Record, touchBps, delta, pcs int64) error {
 	_, held, e := a.rackLines(ctx, tid, p.ID, touchBps)
 	if e != nil {
 		return e
 	}
-	if free := stockAt(p, touchBps) - held; delta > 0 && delta > free {
-		return businessError(fmt.Sprintf("Only %.3f g of %s at %s touch is off the racks; add the rest as new stock", float64(max(free, 0))/1000, p.Name, touchLabel(touchBps)))
+	stock := stockAt(p, touchBps)
+	free, freePcs := stock.WeightMg-held.WeightMg, stock.Pieces-held.Pieces
+	if (delta > 0 && delta > free) || (pcs > 0 && pcs > freePcs) {
+		return businessError(fmt.Sprintf("Only %s of %s%s is off the racks; add the rest as new stock", qtyLabel(max(free, 0), max(freePcs, 0)), p.Name, touchAt(touchBps)))
 	}
 	return nil
 }
 
-// postRack moves product stock by what a rack's new lines changed: weight added comes into stock and
-// weight removed leaves it, also when a line changes product or touch. keepStock only records what
-// sits on the rack, which is how stock already in hand gets placed.
+// postRack moves product stock by what a rack's new lines changed: weight and pieces added come into
+// stock and those removed leave it, also when a line changes product or touch. keepStock only records
+// what sits on the rack, which is how stock already in hand gets placed.
 func (a *App) postRack(ctx context.Context, c *gin.Context, before []RackItem, r Record, keepStock bool) error {
 	type line struct {
 		productID string
 		touchBps  int64
 	}
-	deltas := map[line]int64{}
+	deltas := map[line]Stock{}
+	add := func(i RackItem, sign int64) {
+		d := deltas[line{i.ProductID, i.TouchBps}]
+		d.WeightMg += sign * i.WeightMg
+		d.Pieces += sign * i.Pieces
+		deltas[line{i.ProductID, i.TouchBps}] = d
+	}
 	for _, i := range before {
-		deltas[line{i.ProductID, i.TouchBps}] -= i.WeightMg
+		add(i, -1)
 	}
 	for _, i := range r.RackItems {
-		deltas[line{i.ProductID, i.TouchBps}] += i.WeightMg
+		add(i, 1)
 	}
-	for l, delta := range deltas {
-		if delta == 0 {
+	for l, d := range deltas {
+		delta, pcs := d.WeightMg, d.Pieces
+		if delta == 0 && pcs == 0 {
 			continue
 		}
 		p, e := a.getRecord(ctx, tenant(c), "products", l.productID)
@@ -207,23 +264,24 @@ func (a *App) postRack(ctx context.Context, c *gin.Context, before []RackItem, r
 			return businessError("A product on this rack is unavailable")
 		}
 		if keepStock {
-			if e = a.checkPlaced(ctx, tenant(c), p, l.touchBps, delta); e != nil {
+			if e = a.checkPlaced(ctx, tenant(c), p, l.touchBps, delta, pcs); e != nil {
 				return e
 			}
 			continue
 		}
-		ok, e := a.moveStock(ctx, tenant(c), p.ID, l.touchBps, delta)
+		ok, e := a.moveStock(ctx, tenant(c), p.ID, l.touchBps, delta, pcs)
 		if e != nil {
 			return e
 		}
 		if !ok {
-			return businessError(fmt.Sprintf("%s holds %.3f g at %s touch, less than the %.3f g coming off this rack; correct the product's stock first", p.Name, float64(stockAt(p, l.touchBps))/1000, touchLabel(l.touchBps), float64(-delta)/1000))
+			held := stockAt(p, l.touchBps)
+			return businessError(fmt.Sprintf("%s holds %s%s, less than what comes off this rack (%s); correct the product's stock first", p.Name, qtyLabel(held.WeightMg, held.Pieces), touchAt(l.touchBps), qtyLabel(-min(delta, 0), -min(pcs, 0))))
 		}
 		after, e := a.getRecord(ctx, tenant(c), "products", p.ID)
 		if e != nil {
 			return e
 		}
-		detail := fmt.Sprintf("%s: %+.3f g at %s touch · rack %s edited", p.Code, float64(delta)/1000, touchLabel(l.touchBps), r.Name)
+		detail := fmt.Sprintf("%s: %s%s · rack %s edited", p.Code, signedQty(delta, pcs), touchAt(l.touchBps), r.Name)
 		if e = a.auditChange(ctx, c, "adjusted stock", "products", p.ID, detail, p, after); e != nil {
 			return e
 		}
@@ -356,6 +414,13 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 		return nil, businessError("Choose received or paid")
 	}
 	if e := sumPayment(r); e != nil {
+		return nil, e
+	}
+	s, e := a.settingsFor(ctx, tenant(c))
+	if e != nil {
+		return nil, e
+	}
+	if e = purityRules(s, r); e != nil {
 		return nil, e
 	}
 	if r.InvoiceID != "" {
@@ -497,23 +562,33 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 	if dir < 0 {
 		label = " reversed · "
 	}
+	s, e := a.settingsFor(ctx, tenant(c))
+	if e != nil {
+		return nil, e
+	}
+	// An imitation metal's stock counts pieces too; a precious metal's pieces only price a line.
+	imitation := isImitation(s, r.Metal)
 	var fine int64
 	for _, line := range r.Lines {
 		net := line.NetWeightMg
-		if net == 0 {
+		if net == 0 && !imitation {
 			net = line.WeightMg // drafts saved before bags existed
+		}
+		pcs := int64(0)
+		if imitation {
+			pcs = line.Pieces
 		}
 		product, e := a.getRecord(ctx, tenant(c), "products", line.ProductID)
 		if e != nil {
 			return nil, businessError("A product on this invoice is unavailable: " + line.Description)
 		}
 		touch := line.stockTouch()
-		ok, e := a.moveStock(ctx, tenant(c), product.ID, touch, -sign*net)
+		ok, e := a.moveStock(ctx, tenant(c), product.ID, touch, -sign*net, -sign*pcs)
 		if e != nil {
 			return nil, e
 		}
 		if !ok {
-			return nil, businessError(fmt.Sprintf("Insufficient stock for %s at %s touch", line.Description, touchLabel(touch)))
+			return nil, businessError(fmt.Sprintf("Insufficient stock for %s%s", line.Description, touchAt(touch)))
 		}
 		after, e := a.getRecord(ctx, tenant(c), "products", product.ID)
 		if e != nil {
@@ -525,13 +600,19 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 		if line.RackID != "" {
 			// A rack deleted since the invoice was issued has nothing to put back.
 			if rack, missing := a.getRecord(ctx, tenant(c), "racks", line.RackID); dir > 0 || missing == nil {
-				move := -sign * net
+				move, movePcs := -sign*net, -sign*pcs
 				// Reversing weight that has since left the rack (auto-removed, shifted): take what is still there.
-				if dir < 0 && move < 0 {
-					move = -min(net, heldOn(rack, product.ID, touch))
+				if dir < 0 && (move < 0 || movePcs < 0) {
+					held := heldOn(rack, product.ID, touch)
+					if move < 0 {
+						move = -min(net, held.WeightMg)
+					}
+					if movePcs < 0 {
+						movePcs = -min(pcs, held.Pieces)
+					}
 				}
-				if move != 0 {
-					if _, e = a.moveRack(ctx, c, line.RackID, product.ID, touch, move, r.Code+label+product.Code); e != nil {
+				if move != 0 || movePcs != 0 {
+					if _, e = a.moveRack(ctx, c, line.RackID, product.ID, touch, move, movePcs, r.Code+label+product.Code); e != nil {
 						return nil, e
 					}
 				}

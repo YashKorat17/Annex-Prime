@@ -25,6 +25,7 @@
  let metal=$derived<Metal>(account&&account.invoices.length&&account.invoices.every(r=>r.metal===account!.invoices[0].metal)?account.invoices[0].metal:'Gold');
  let showGold=$derived(!!account&&(account.customer.openingFineGoldMg!==0||account.customer.closingFineGoldMg!==0));
  let showSilver=$derived(!!account&&(account.customer.openingFineSilverMg!==0||account.customer.closingFineSilverMg!==0));
+ let amountMetals=$derived(account?Object.keys({...account.customer.openingAmounts,...account.customer.closingAmounts}).filter(m=>account!.customer.openingAmounts?.[m]||account!.customer.closingAmounts?.[m]):[]);
  let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
  async function statement(){if(!account)return;pdfBusy=true;error='';try{const pdf=await import('$lib/pdf');await pdf.exportCustomerStatementPDF(account.customer,account.company,[...account.invoices,...account.payments],{},metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
@@ -50,8 +51,8 @@
    <div class="flex flex-wrap items-center justify-between gap-3"><div class="min-w-0"><h2 class="text-lg font-semibold break-words">{account.customer.businessName||account.customer.name}</h2><p class="label">Your account with {page.seller.name}{page.expiresAt?` · this link ends ${whenLabel(page.expiresAt)}`:''}</p></div>
     <div class="flex gap-2"><Button variant="outline" disabled={pdfBusy} onclick={statement}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'Statement'}</Button><Button variant="ghost" onclick={signOut}><LogOut data-icon="inline-start"/>Sign out</Button></div></div>
    <section class="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Balances">
-    {@render card('Opening balance',yours(account.customer.openingPaise,money))}
-    {@render card('Last balance',yours(account.customer.closingPaise,money),true)}
+    <!-- Each metal's amount stands apart, as the business keeps it. -->
+    {#each amountMetals as m (m)}{@render card(`${m} opening balance`,yours(account.customer.openingAmounts?.[m]??0,money))}{@render card(`${m} last balance`,yours(account.customer.closingAmounts?.[m]??0,money),true)}{:else}{@render card('Balance','Nil',true)}{/each}
     {#if showGold}{@render card('Gold fine, opening',yours(account.customer.openingFineGoldMg,grams))}{@render card('Gold fine, last',yours(account.customer.closingFineGoldMg,grams),true)}{/if}
     {#if showSilver}{@render card('Silver fine, opening',yours(account.customer.openingFineSilverMg,grams))}{@render card('Silver fine, last',yours(account.customer.closingFineSilverMg,grams),true)}{/if}
     {#each Object.keys({...account.customer.openingFine,...account.customer.closingFine}) as m (m)}{@render card(`${m} fine, opening`,yours(account.customer.openingFine?.[m]??0,grams))}{@render card(`${m} fine, last`,yours(account.customer.closingFine?.[m]??0,grams),true)}{/each}

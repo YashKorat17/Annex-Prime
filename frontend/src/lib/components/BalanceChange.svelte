@@ -1,10 +1,10 @@
 <script lang="ts">
  import { money, grams, owed } from '$lib/types';
  // A party's ₹ balance and fine (in the document's metal) before a bill or payment, what it changes, and after.
- // Positive balances are receivable (they owe you); a + change adds to what they owe.
- let {beforePaise, afterPaise, beforeFineMg, afterFineMg, metal, entry, wide=false}:{beforePaise:number;afterPaise:number;beforeFineMg:number;afterFineMg:number;metal:string;entry:string;wide?:boolean}=$props();
+ // Positive balances are receivable (they owe you); a + change adds to what they owe. fine false: an imitation metal, which has none.
+ let {beforePaise, afterPaise, beforeFineMg, afterFineMg, metal, entry, wide=false, fine=true}:{beforePaise:number;afterPaise:number;beforeFineMg:number;afterFineMg:number;metal:string;entry:string;wide?:boolean;fine?:boolean}=$props();
  const signed=(v:number,format:(n:number)=>string)=>v>0?`+ ${format(v)}`:v<0?`− ${format(-v)}`:'No change';
- let groups=$derived([{title:'Balance (₹)',before:owed(beforePaise,money),change:signed(afterPaise-beforePaise,money),after:owed(afterPaise,money)},{title:`Fine ${metal.toLowerCase()}`,before:owed(beforeFineMg,grams),change:signed(afterFineMg-beforeFineMg,grams),after:owed(afterFineMg,grams)}]);
+ let groups=$derived([{title:`Balance (₹) · ${metal.toLowerCase()}`,before:owed(beforePaise,money),change:signed(afterPaise-beforePaise,money),after:owed(afterPaise,money)},...(fine?[{title:`Fine ${metal.toLowerCase()}`,before:owed(beforeFineMg,grams),change:signed(afterFineMg-beforeFineMg,grams),after:owed(afterFineMg,grams)}]:[])]);
 </script>
 <div class={['grid gap-3',wide&&'sm:grid-cols-2']}>
  {#each groups as g (g.title)}<dl class="grid gap-1 rounded-md bg-muted px-3 py-2.5 text-sm tabular-nums">

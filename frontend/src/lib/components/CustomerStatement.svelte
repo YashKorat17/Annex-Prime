@@ -6,9 +6,9 @@
   import * as Table from '$lib/components/ui/table';
   import * as Alert from '$lib/components/ui/alert';
   import { buildCustomerStatement, statementParts, statementMoney } from '$lib/statement';
-  import { dateLabel, today, grams, owed, type Company, type ERPRecord, type Metal } from '$lib/types';
+  import { dateLabel, today, grams, owed, isImitation, settingsOf, type Company, type ERPRecord, type Metal } from '$lib/types';
 
-  // Amounts cover every bill and payment; fine is shown for the metal the app works in.
+  // Amounts and fine are those of the metal the app works in; another metal's bills never show here. An imitation metal has no fine.
   let { customer, company, records, metal, demo = false }: { customer: ERPRecord; company: Company; records: ERPRecord[]; metal: Metal; demo?: boolean } = $props();
   let from = $state('');
   let to = $state(today());
@@ -18,6 +18,7 @@
     try { return { statement: buildCustomerStatement(customer.id, records, { from, to }, metal), error: '' }; }
     catch (error) { return { statement: null, error: (error as Error).message }; }
   });
+  let fineShown = $derived(!isImitation(settingsOf(company), metal));
   const fine = (mg: number) => owed(mg, grams);
   const signed = (v: number) => v ? `${v > 0 ? '+' : '−'}${grams(Math.abs(v))}` : '—';
   async function download() {
@@ -37,15 +38,15 @@
   {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
   {#if result.statement}
     {@const statement = result.statement}
-    <div class="statement-summary"><div><span>Opening balance</span><strong>{statementMoney(statement.openingPaise)}</strong></div><div><span>Invoices</span><strong>{statementMoney(statement.debitPaise)}</strong></div><div><span>Payments</span><strong>{statementMoney(statement.creditPaise)}</strong></div><div><span>Closing balance</span><strong>{statementMoney(statement.closingPaise)}</strong></div><div><span>Opening fine {metal.toLowerCase()}</span><strong>{fine(statement.openingFine)}</strong></div><div><span>Closing fine {metal.toLowerCase()}</span><strong>{fine(statement.closingFine)}</strong></div></div>
+    <div class="statement-summary"><div><span>Opening balance</span><strong>{statementMoney(statement.openingPaise)}</strong></div><div><span>Invoices</span><strong>{statementMoney(statement.debitPaise)}</strong></div><div><span>Payments</span><strong>{statementMoney(statement.creditPaise)}</strong></div><div><span>Closing balance</span><strong>{statementMoney(statement.closingPaise)}</strong></div>{#if fineShown}<div><span>Opening fine {metal.toLowerCase()}</span><strong>{fine(statement.openingFine)}</strong></div><div><span>Closing fine {metal.toLowerCase()}</span><strong>{fine(statement.closingFine)}</strong></div>{/if}</div>
     <!-- Two parts: invoices, then payments, each with its own totals. -->
     {@const parts = statementParts(statement)}
     {#each [['Part 1 · Invoices', parts.invoices, 'No issued invoices in this period.'], ['Part 2 · Payments', parts.payments, 'No payments in this period.']] as const as [heading, part, empty]}
      <section class="grid gap-2"><h4 class="font-medium">{heading}</h4>
-     <div class="statement-table"><Table.Root><Table.Header><Table.Row><Table.Head>Date / reference</Table.Head><Table.Head>Fine {metal.toLowerCase()}</Table.Head><Table.Head>Debit</Table.Head><Table.Head>Credit</Table.Head><Table.Head>Balance</Table.Head></Table.Row></Table.Header><Table.Body>
-      {#each part.entries as entry}<Table.Row><Table.Cell><strong>{entry.reference}</strong><span class="statement-entry-date">{dateLabel(entry.date)}</span><span class="statement-entry-description">{entry.description}</span></Table.Cell><Table.Cell>{signed(entry.fineMg)}</Table.Cell><Table.Cell>{entry.debitPaise ? statementMoney(entry.debitPaise) : '—'}</Table.Cell><Table.Cell>{entry.creditPaise ? statementMoney(entry.creditPaise) : '—'}</Table.Cell><Table.Cell>{statementMoney(entry.balancePaise)}<span class="statement-entry-description">{fine(entry.fineBalanceMg)}</span></Table.Cell></Table.Row>
-      {:else}<Table.Row><Table.Cell colspan={5}><div class="statement-empty"><ReceiptText size={22}/><p>{empty}</p></div></Table.Cell></Table.Row>{/each}
-      {#if part.entries.length}<Table.Row class="font-semibold"><Table.Cell>Total</Table.Cell><Table.Cell>{signed(part.fineMg)}</Table.Cell><Table.Cell>{statementMoney(part.debitPaise)}</Table.Cell><Table.Cell>{statementMoney(part.creditPaise)}</Table.Cell><Table.Cell></Table.Cell></Table.Row>{/if}
+     <div class="statement-table"><Table.Root><Table.Header><Table.Row><Table.Head>Date / reference</Table.Head>{#if fineShown}<Table.Head>Fine {metal.toLowerCase()}</Table.Head>{/if}<Table.Head>Debit</Table.Head><Table.Head>Credit</Table.Head><Table.Head>Balance</Table.Head></Table.Row></Table.Header><Table.Body>
+      {#each part.entries as entry}<Table.Row><Table.Cell><strong>{entry.reference}</strong><span class="statement-entry-date">{dateLabel(entry.date)}</span><span class="statement-entry-description">{entry.description}</span></Table.Cell>{#if fineShown}<Table.Cell>{signed(entry.fineMg)}</Table.Cell>{/if}<Table.Cell>{entry.debitPaise ? statementMoney(entry.debitPaise) : '—'}</Table.Cell><Table.Cell>{entry.creditPaise ? statementMoney(entry.creditPaise) : '—'}</Table.Cell><Table.Cell>{statementMoney(entry.balancePaise)}{#if fineShown}<span class="statement-entry-description">{fine(entry.fineBalanceMg)}</span>{/if}</Table.Cell></Table.Row>
+      {:else}<Table.Row><Table.Cell colspan={fineShown?5:4}><div class="statement-empty"><ReceiptText size={22}/><p>{empty}</p></div></Table.Cell></Table.Row>{/each}
+      {#if part.entries.length}<Table.Row class="font-semibold"><Table.Cell>Total</Table.Cell>{#if fineShown}<Table.Cell>{signed(part.fineMg)}</Table.Cell>{/if}<Table.Cell>{statementMoney(part.debitPaise)}</Table.Cell><Table.Cell>{statementMoney(part.creditPaise)}</Table.Cell><Table.Cell></Table.Cell></Table.Row>{/if}
      </Table.Body></Table.Root></div></section>
     {/each}
     <p class="statement-caption">Issued invoices and completed payments only. The opening balance includes the customer's opening amount and any activity before the start date. Positive balances are payable by the customer. Balance is the running account balance after each entry, with the running fine below it.</p>

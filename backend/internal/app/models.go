@@ -45,9 +45,11 @@ type WorkTemplate struct {
 	Type string `bson:"type" json:"type"` // one of workTypes
 }
 
-// MetalSetting is one metal the company works in and how its weights show: Gold and Silver are always
-// there; precious or imitation metals (Brass) can be added. Unit g or kg and Decimals 0–3 are display only:
-// weights are always stored in milligrams and typed in grams.
+// MetalSetting is one metal the company works in and how its weights show: Gold and Silver until the
+// company removes them (a metal can go only while nothing holds it); precious or imitation metals (Brass)
+// can be added. An imitation metal has no touch: no fine, no stock per touch, no stock groups, and its stock
+// and racks hold weight and pieces. Unit g or kg and Decimals 0–3 are display only: weights are always
+// stored in milligrams and typed in grams.
 type MetalSetting struct {
 	Name     string `bson:"name" json:"name"`
 	Type     string `bson:"type" json:"type"` // precious or imitation
@@ -73,7 +75,7 @@ type Settings struct {
 	RackLowMg      int64    `bson:"rl_wt" json:"rackLowMg"`
 	AESSendOff     bool     `bson:"aes_s_off" json:"aesSendOff"`
 	AESReceiveOff  bool     `bson:"aes_r_off" json:"aesReceiveOff"`
-	// Metals: every metal and its weight settings, Gold and Silver first (see metalsOf).
+	// Metals: every metal and its weight settings, in the company's order; none saved yet is Gold and Silver (see metalsOf).
 	Metals []MetalSetting `bson:"metals,omitempty" json:"metals"`
 }
 
@@ -115,8 +117,9 @@ type Session struct {
 
 // Metal is "Gold", "Silver" or a metal the company added (Settings.Metals) in the API. Gold and Silver are
 // stored short, as c: "G" or "S"; an added metal by its name, which is at least 2 characters.
-// Products, invoices, estimates, orders, payments and metal stock belong to one metal (the commodity
-// chosen in the app's header); customers, racks and expenses to none.
+// Products, racks, invoices, estimates, orders, payments and metal stock belong to one metal (the
+// commodity chosen in the app's header); customers, expenses, employees and their work to none, though a
+// customer's amount and fine are kept per metal.
 type Metal string
 
 func (m Metal) MarshalBSONValue() (byte, []byte, error) {
@@ -170,6 +173,39 @@ func (r Record) closingFine(m Metal) int64 {
 		return r.ClosingFineSilverMg
 	}
 	return r.ClosingFine[string(m)]
+}
+
+// closingAmount is a customer's amount in one metal; addClosingAmount moves it.
+func (r Record) closingAmount(m Metal) int64 { return r.ClosingAmounts[string(m)] }
+func (r *Record) addClosingAmount(m Metal, paise int64) {
+	r.ClosingAmounts = maps.Clone(r.ClosingAmounts)
+	if r.ClosingAmounts == nil {
+		r.ClosingAmounts = map[string]int64{}
+	}
+	r.ClosingAmounts[string(m)] += paise
+}
+
+// nonZero drops a map's zero entries, so a metal nothing is owed in holds no key.
+func nonZero(by map[string]int64) map[string]int64 {
+	out := map[string]int64{}
+	for k, v := range by {
+		if v != 0 {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// sumAmounts is every metal's amount together: a customer's OpeningPaise and ClosingPaise.
+func sumAmounts(by map[string]int64) int64 {
+	var sum int64
+	for _, v := range by {
+		sum += v
+	}
+	return sum
 }
 func (r Record) openingFine(m Metal) int64 {
 	switch m {
@@ -275,10 +311,12 @@ type Comment struct {
 }
 
 // Stock is the weight a product holds at one touch (purity), in hundredths of a percent.
-// AddedAt is when weight last came in; bills suggest the latest touch first.
+// AddedAt is when weight last came in; bills suggest the latest touch first. An imitation metal's
+// product has one line, at touch 0, holding weight and Pieces; precious metals hold no pieces.
 type Stock struct {
 	TouchBps int64     `bson:"touch" json:"touchBps"`
 	WeightMg int64     `bson:"wt" json:"weightMg"`
+	Pieces   int64     `bson:"pcs,omitempty" json:"pieces,omitempty"`
 	AddedAt  time.Time `bson:"at,omitempty" json:"addedAt,omitzero"`
 }
 
@@ -291,12 +329,14 @@ type StockGroup struct {
 	MinStockMg  int64  `bson:"min_wt" json:"minStockMg"`
 }
 
-// RackItem is product weight at one touch kept on a rack.
+// RackItem is product weight at one touch kept on a rack; on an imitation metal's rack, weight and
+// pieces at touch 0.
 type RackItem struct {
 	ProductID   string `bson:"pro_id" json:"productId"`
 	ProductName string `bson:"pro_n" json:"productName"`
 	TouchBps    int64  `bson:"touch" json:"touchBps"`
 	WeightMg    int64  `bson:"wt" json:"weightMg"`
+	Pieces      int64  `bson:"pcs,omitempty" json:"pieces,omitempty"`
 	// AddedAt is when weight last came onto the rack; UsedAt when its weight last changed either way.
 	AddedAt time.Time `bson:"at,omitempty" json:"addedAt,omitzero"`
 	UsedAt  time.Time `bson:"u_at,omitempty" json:"usedAt,omitzero"`
@@ -359,6 +399,10 @@ type Record struct {
 	// Silver have their own fields above.
 	OpeningFine map[string]int64 `bson:"op_fx,omitempty" json:"openingFine,omitempty"`
 	ClosingFine map[string]int64 `bson:"cl_fx,omitempty" json:"closingFine,omitempty"`
+	// Customers: the amount in each metal, by name, since one metal's bills and payments never show in
+	// another; OpeningPaise and ClosingPaise hold their sum. Employees keep only OpeningPaise and ClosingPaise.
+	OpeningAmounts map[string]int64 `bson:"op_ax,omitempty" json:"openingAmounts,omitempty"`
+	ClosingAmounts map[string]int64 `bson:"cl_ax,omitempty" json:"closingAmounts,omitempty"`
 	// Products: cost estimates (see marginer.go), saved only through PUT /records/products/:id/marginers.
 	Marginers []Marginer `bson:"mgn,omitempty" json:"marginers,omitempty"`
 	RatePaise           int64        `bson:"rate" json:"ratePaise"`

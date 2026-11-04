@@ -33,7 +33,7 @@ var shortNames = map[string]bson.M{
 		"dueDate": "due", "createdAt": "c_at", "updatedAt": "u_at", "deletedAt": "d_at", "deletedBy": "d_by"},
 }
 
-const schemaVersion = 9
+const schemaVersion = 10
 
 // migrate upgrades stored documents once per database, one schema step at a time.
 func (a *App) migrate(ctx context.Context) error {
@@ -50,7 +50,7 @@ func (a *App) migrate(ctx context.Context) error {
 	for _, step := range []struct {
 		v  int
 		up func(context.Context) error
-	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}, {8, a.migrateAES}, {9, a.migrateListIndexes}} {
+	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}, {8, a.migrateAES}, {9, a.migrateListIndexes}, {10, a.migrateMetalData}} {
 		if m.V < step.v {
 			if err := step.up(ctx); err != nil {
 				return err
@@ -344,6 +344,108 @@ func (a *App) titleNames(ctx context.Context, collection string, filter bson.M, 
 	return cur.Err()
 }
 
+// migrateMetalData is schema 10: upgradeMetals on every company.
+func (a *App) migrateMetalData(ctx context.Context) error {
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{})
+	if err != nil {
+		return err
+	}
+	var companies []Company
+	if err = cur.All(ctx, &companies); err != nil {
+		return err
+	}
+	for _, c := range companies {
+		if err = a.upgradeMetals(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// upgradeMetals keeps one metal's data out of another's. Racks, which belonged to no metal, take their
+// products' metal, or the company's when empty. A customer's amount, one sum for every metal, is split per
+// metal: each other metal's bills and payments go to it, and the rest, the opening amount with it, to the
+// company's metal. It runs once on the whole database, and after each restore (old backups hold old
+// documents); racks with a metal and customers already split are left alone, so it is safe to repeat.
+func (a *App) upgradeMetals(ctx context.Context, company Company) error {
+	records := a.db.Collection("records")
+	home := settingsOf(company).Metal
+	cur, err := records.Find(ctx, bson.M{"tid": company.ID, "kind": "racks", "c": bson.M{"$in": bson.A{nil, ""}}})
+	if err != nil {
+		return err
+	}
+	var racks []Record
+	if err = cur.All(ctx, &racks); err != nil {
+		return err
+	}
+	for _, r := range racks {
+		ids := []string{}
+		for _, i := range r.RackItems {
+			ids = append(ids, i.ProductID)
+		}
+		count := map[Metal]int{}
+		if len(ids) > 0 {
+			pc, e := records.Find(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": company.ID})
+			if e != nil {
+				return e
+			}
+			var products []Record
+			if e = pc.All(ctx, &products); e != nil {
+				return e
+			}
+			for _, p := range products {
+				if p.Metal != "" {
+					count[p.Metal]++
+				}
+			}
+		}
+		metal := home
+		for m, n := range count {
+			if n > count[metal] || (n == count[metal] && m < metal) {
+				metal = m
+			}
+		}
+		if _, err = records.UpdateOne(ctx, bson.M{"_id": r.ID}, bson.M{"$set": bson.M{"c": metalBSON(metal)}}); err != nil {
+			return err
+		}
+	}
+	cur, err = records.Find(ctx, bson.M{"tid": company.ID, "kind": "customers", "op_ax": bson.M{"$exists": false}, "cl_ax": bson.M{"$exists": false}, "$or": bson.A{bson.M{"op_amt": bson.M{"$nin": bson.A{0, nil}}}, bson.M{"cl_amt": bson.M{"$nin": bson.A{0, nil}}}}})
+	if err != nil {
+		return err
+	}
+	var parties []Record
+	if err = cur.All(ctx, &parties); err != nil {
+		return err
+	}
+	for _, p := range parties {
+		dc, e := records.Find(ctx, bson.M{"tid": company.ID, "cus_id": p.ID, "kind": bson.M{"$in": bson.A{"invoices", "payments"}}, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}, "status": bson.M{"$ne": "draft"}})
+		if e != nil {
+			return e
+		}
+		var docs []Record
+		if e = dc.All(ctx, &docs); e != nil {
+			return e
+		}
+		closing := map[string]int64{}
+		for _, d := range docs {
+			if d.Metal == "" || d.Metal == home {
+				continue
+			}
+			if d.Kind == "invoices" {
+				closing[string(d.Metal)] += invoiceSign[typeOf(d.Type)] * d.AmountPaise
+			} else {
+				sign := map[string]int64{"received": 1, "paid": -1}[d.Direction]
+				closing[string(d.Metal)] += -sign*d.AmountPaise + sign*d.CutPaise
+			}
+		}
+		closing[string(home)] += p.ClosingPaise - sumAmounts(closing)
+		if _, e = records.UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$set": bson.M{"op_ax": nonZero(map[string]int64{string(home): p.OpeningPaise}), "cl_ax": nonZero(closing)}}); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
 // upgradeRecords brings records to schema 5: names with capital first letters; metal stored as c: "G" or "S"
 // (on lines too); invoices, estimates and orders tagged with their lines' metal; and payments
 // holding cash, fine and rate cut side by side instead of one mode. It runs on the whole database
@@ -376,7 +478,7 @@ func (a *App) upgradeRecords(ctx context.Context, tid string) error {
 		{where(bson.M{"metal": bson.M{"$exists": true}}), bson.A{bson.M{"$set": bson.M{"c": code("$metal")}}, bson.M{"$unset": "metal"}}},
 		{where(bson.M{"lines.metal": bson.M{"$exists": true}}), bson.A{bson.M{"$set": bson.M{"lines": each("lines", bson.M{"$mergeObjects": bson.A{bson.M{"$unsetField": bson.M{"field": "metal", "input": "$$x"}}, bson.M{"c": code("$$x.metal")}}})}}}},
 		{where(bson.M{"kind": bson.M{"$in": bson.A{"invoices", "estimates", "orders"}}}), bson.A{bson.M{"$set": bson.M{"c": firstLine}}}},
-		{where(bson.M{"kind": bson.M{"$in": bson.A{"customers", "racks", "expenses"}}, "c": bson.M{"$ne": ""}}), bson.M{"$set": bson.M{"c": ""}}},
+		{where(bson.M{"kind": bson.M{"$in": bson.A{"customers", "expenses"}}, "c": bson.M{"$ne": ""}}), bson.M{"$set": bson.M{"c": ""}}},
 		// A rate-cut payment held its cut fine and amount in fine and amt.
 		{where(bson.M{"kind": "payments", "mode": "rate_cut"}), bson.A{bson.M{"$set": bson.M{"cut_fine": "$fine", "cut_amt": "$amt", "fine": 0, "amt": 0}}}},
 		{where(bson.M{"mode": bson.M{"$exists": true}}), bson.M{"$unset": bson.M{"mode": ""}}},

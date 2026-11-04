@@ -29,7 +29,8 @@
  // Best first: an exact code, QR or old label, then names starting with what was typed, then anything holding every word.
  let local=$derived.by(()=>{const text=q.trim(),t=text.toLowerCase();if(!t)return [];const old=oldLabel(text),parts=t.split(/\s+/);
   const rank=(r:ERPRecord)=>r.id===old||r.code.toLowerCase()===t||r.qrCode.toLowerCase()===t?0:!parts.every(p=>words(r).includes(p))?-1:(r.name||r.customerName).toLowerCase().startsWith(t)?1:2;
-  return store.records.map(r=>({r,n:rank(r)})).filter(x=>x.n>=0).sort((a,b)=>a.n-b.n).map(x=>x.r)});
+  // Only the metal the app works in: one metal's records never show in another.
+  return store.view.map(r=>({r,n:rank(r)})).filter(x=>x.n>=0).sort((a,b)=>a.n-b.n).map(x=>x.r)});
  const hitOf=(r:ERPRecord):Hit=>{const doc=documents.includes(r.kind);
   return {key:r.id,group:kindLabels[r.kind].many,title:doc?r.code:r.name||r.code,href:`/${kindPath(r.kind)}/${r.id}`,icon:icons[`/${kindPath(r.kind)}`]??Search,metal:metalKinds.includes(r.kind)?r.metal:undefined,
    sub:(doc?[r.customerName,dateLabel(r.date),r.amountPaise?money(r.amountPaise):'']:[r.code,r.qrCode&&r.qrCode!==r.code?`QR ${r.qrCode}`:'',r.businessName,r.phones[0]]).filter(Boolean).join(' · ')}};

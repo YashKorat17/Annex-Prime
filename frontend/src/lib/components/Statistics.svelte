@@ -2,7 +2,7 @@
  import { Clock, FileDown, PackageX, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, today, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, type ERPRecord, type Company, type Metal } from '$lib/types';
  // Sales statistics for the metal the app works in, from the bills the app holds. Settled bills are in no list, so they do not count.
  let {records, company, metal}:{records:ERPRecord[];company:Company;metal:Metal}=$props();
  type Measure='amount'|'weight';
@@ -27,7 +27,9 @@
  let tiles=$derived([
   {label:`${metal} sales`,value:money(inPeriod.reduce((t,x)=>t+valueOf(x,'amount'),0)),sub:`${sold.length} bill${sold.length===1?'':'s'}, less returns`},
   {label:'Weight sold',value:grams(inPeriod.reduce((t,x)=>t+valueOf(x,'weight'),0)),sub:'Net weight, after bags'},
-  {label:`Fine ${metal.toLowerCase()} sold`,value:grams(inPeriod.reduce((t,x)=>t+s(x)*docFine(x),0)),sub:'With touch and wastage'},
+  // An imitation metal has no fine; its pieces sold show instead.
+  isImitation(settingsOf(company),metal)?{label:'Pieces sold',value:inPeriod.reduce((t,x)=>t+s(x)*x.lines.reduce((p,l)=>p+l.pieces,0),0).toLocaleString('en-IN'),sub:'Less returns'}
+  :{label:`Fine ${metal.toLowerCase()} sold`,value:grams(inPeriod.reduce((t,x)=>t+s(x)*docFine(x),0)),sub:'With touch and wastage'},
   {label:'Average bill',value:money(sold.length?Math.round(sold.reduce((t,x)=>t+x.amountPaise,0)/sold.length):0),sub:`${new Set(sold.map(x=>x.customerId)).size} customers bought`},
  ]);
 

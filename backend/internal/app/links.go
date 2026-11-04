@@ -461,6 +461,9 @@ func shownProduct(p Record, show []string) shopProduct {
 	}
 	if has("touches") {
 		for _, s := range p.Stocks {
+			if s.TouchBps == 0 {
+				continue // an imitation metal's stock has no touch to show
+			}
 			touch := shopTouch{TouchBps: s.TouchBps}
 			if has("weight") {
 				touch.WeightMg = s.WeightMg
@@ -922,8 +925,8 @@ func (a *App) linkAccount(c *gin.Context) {
 	}
 	customer := Record{ID: party.ID, Kind: party.Kind, Code: party.Code, Name: party.Name, BusinessName: party.BusinessName, Email: party.Email, Phones: party.Phones, Address: party.Address, City: party.City, State: party.State, GSTIN: party.GSTIN,
 		OpeningPaise: party.OpeningPaise, OpeningFineGoldMg: party.OpeningFineGoldMg, OpeningFineSilverMg: party.OpeningFineSilverMg, ClosingPaise: party.ClosingPaise, ClosingFineGoldMg: party.ClosingFineGoldMg, ClosingFineSilverMg: party.ClosingFineSilverMg,
-		OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine}
-	ok(c, 200, party.Name, gin.H{"company": sharedCompany(company), "customer": customer, "invoices": lists["invoices"], "payments": lists["payments"], "orders": lists["orders"]})
+		OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine, OpeningAmounts: party.OpeningAmounts, ClosingAmounts: party.ClosingAmounts}
+	ok(c, 200, party.Name, gin.H{"company": sharedCompany(company), "customer": customer, "metals": settingsOf(company).Metals, "invoices": lists["invoices"], "payments": lists["payments"], "orders": lists["orders"]})
 }
 
 // cleanBuyer tidies and checks what a buyer typed; the message says what to fix.
@@ -1231,6 +1234,11 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 			made = append(made, party)
 		}
 		order = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "orders", Metal: w.Metal, Status: "open", CustomerID: party.ID, CustomerName: party.Name, Notes: strings.TrimSpace("From " + w.Code + ". " + w.Note), Date: istDate(now), CreatedAt: now, UpdatedAt: now}
+		s, e := a.settingsFor(ctx, tenant(c))
+		if e != nil {
+			return e
+		}
+		imitation := isImitation(s, w.Metal)
 		order.Code = kinds["orders"] + "-" + strings.ToUpper(order.ID[:8])
 		for i, l := range w.Lines {
 			p, e := a.getRecord(ctx, tenant(c), "products", l.ProductID)
@@ -1241,10 +1249,12 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 			if i < len(in.Touches) && in.Touches[i] > 0 {
 				touch = in.Touches[i]
 			}
-			if touch == 0 {
+			if imitation {
+				touch = 0 // an imitation metal has no touch
+			} else if touch == 0 {
 				touch = heaviestTouch(p)
 			}
-			if touch == 0 {
+			if touch == 0 && !imitation {
 				return businessError(l.Name + " holds no stock to take a touch from. Enter its touch.")
 			}
 			order.Lines = append(order.Lines, Line{ProductID: p.ID, TouchBps: touch, WeightMg: l.WeightMg, WastageBps: p.SaleWastageBps, RateType: "weight", Pieces: l.Pieces})

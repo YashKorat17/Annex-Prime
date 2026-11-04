@@ -11,8 +11,9 @@ export interface Bag { count: number; bagWeightMg: number }
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
 export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; discountPaise?: number }
 export interface Comment { id: string; text: string; by: string; at: string }
-// addedAt: when weight last came in; bills suggest the latest touch first.
-export interface Stock { touchBps: number; weightMg: number; addedAt?: string }
+// addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
+// holding weight and pieces; precious metals hold no pieces.
+export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
 // A product's own touch range with a minimum weight; every stock line in the range counts.
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
 export interface RackItem extends Stock { productId: string; productName: string; usedAt?: string }
@@ -43,6 +44,8 @@ export interface ERPRecord {
  returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[];
  // Customers and employees: fine in the metals the company added, by name (Gold and Silver have their own fields).
  openingFine?: Record<string,number>; closingFine?: Record<string,number>;
+ // Customers: the amount in each metal, by name (openingPaise and closingPaise are their sum), since one metal's bills never show in another.
+ openingAmounts?: Record<string,number>; closingAmounts?: Record<string,number>;
  // Products: cost estimates (versions), saved only through saveMarginers.
  marginers?: Marginer[];
  // A settled document: the API leaves it out of every list, search and edit. settleId is the settlement that closed it.
@@ -54,7 +57,7 @@ export interface ERPRecord {
  stockMoves?: Stock[]; stockReason?: string; keepStock?: boolean; baseAt?: string;
 }
 // A closed account: the balances it started from and carried forward, as opening, and how many documents it closed. type: the party's kind.
-export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'customerName'|'openingPaise'|'openingFineGoldMg'|'openingFineSilverMg'|'closingPaise'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'|'createdAt'> & { type: 'customers'|'employees'; settledDocs: number };
+export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'customerName'|'openingPaise'|'openingFineGoldMg'|'openingFineSilverMg'|'closingPaise'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'|'openingAmounts'|'closingAmounts'|'createdAt'> & { type: 'customers'|'employees'; settledDocs: number };
 // What settling closes, by the kind of party. Mirrors the API's settleKinds.
 export const settleKinds: Partial<Record<Kind,Kind[]>> = { customers:['invoices','payments'], employees:['works','wages'] };
 export const canSettle = (role: string, kind: Kind) => !!settleKinds[kind] && [kind, ...settleKinds[kind]!].every(k => canWrite(role, k));
@@ -113,18 +116,21 @@ export interface Company { id: string; name: string; slug: string; currency: str
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
 // a rack counts as low at unless it has its own (0: no alert). aesSendOff and aesReceiveOff stop invoices going to
-// and coming from other companies on AnnexPrime. metals: every metal and how its weights show, Gold and Silver first. Mirrors the API's settingsOf.
+// and coming from other companies on AnnexPrime. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
 export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean }
-export const settingsOf = (c: Company): Settings => ({ metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months', metals: metalsOf(c.settings) });
+export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
+// An imitation metal (Brass) has no touch: no fine, no stock per touch or stock groups; its stock and racks hold weight and pieces.
 export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number }
-// Gold and Silver are always there; metals the company added come after them. Mirrors the API's metalsOf.
+// The company's metals in its order; before they are first saved, Gold and Silver. Gold and Silver can be removed while nothing holds them. Mirrors the API's metalsOf.
 export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
  const saved = s?.metals ?? [], decimals = s?.weightDecimals ?? 3;
- const base = (['Gold','Silver'] as const).map(name => ({ name, type:'precious' as const, unit:'g' as const, decimals, ...saved.find(m => m.name === name) }));
- return [...base, ...saved.filter(m => m.name !== 'Gold' && m.name !== 'Silver')];
+ if (!saved.length) return (['Gold','Silver'] as const).map(name => ({ name, type:'precious' as const, unit:'g' as const, decimals }));
+ return saved.map(m => m.name === 'Gold' || m.name === 'Silver' ? { ...m, type: 'precious' as const } : m);
 }
 export const metalSetting = (s: Settings, metal: string): MetalSetting => s.metals.find(m => m.name === metal) ?? { name: metal, type: 'precious', unit: 'g', decimals: s.weightDecimals };
+// An imitation metal has no touch, fine or stock groups. Mirrors the API's isImitation.
+export const isImitation = (s: Settings, metal: string) => metalSetting(s, metal).type === 'imitation';
 // The imitation metals the Settings page adds in one click.
 export const imitationMetals = ['Brass', 'Merable'];
 // A metal the company adds is named in letters, digits, spaces and hyphens. Mirrors the API's metalNamePattern.
@@ -222,6 +228,12 @@ export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part pa
 export const canRead = (role: string, kind: string) => (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind);
 export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','estimates','payments','expenses','employees','works','wages','files'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders','files'].includes(kind));
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
+// Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
+export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);
+// "12.500 g · 4 pcs", or the weight alone when there are no pieces.
+export const qtyLabel = (mg: number, pieces = 0) => pieces ? `${grams(mg)} · ${pieces.toLocaleString('en-IN')} pcs` : grams(mg);
+// A stock or rack line as a chip: "91.6% · 12.500 g", or "12.500 g · 4 pcs" on an imitation metal, whose lines sit at touch 0.
+export const stockChip = (s: Stock) => s.touchBps ? `${percent(s.touchBps)} · ${grams(s.weightMg)}` : qtyLabel(s.weightMg, s.pieces);
 // A product's stock group holds every stock line of that product with a touch in its range, including stock added later.
 export const groupStock = (p: ERPRecord, g: StockGroup) => p.stocks.filter(s => s.touchBps >= g.minTouchBps && s.touchBps <= g.maxTouchBps).reduce((sum, s) => sum + s.weightMg, 0);
 // Rack lines by their product's stock groups, counted as groupStock counts them; lines outside every group come last, as group null.
@@ -287,13 +299,16 @@ export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
  return { methods: [...methods], returned: payments.reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
 }
 export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));
-// The app works in one metal at a time (the header switch); these kinds belong to one, the rest (customers, racks, expenses) to both.
+// The app works in one metal at a time (the header switch); these kinds belong to one, so one metal's data never shows in another.
+// The rest (customers, expenses, employees and their work) belong to none, though a customer's amount and fine are kept per metal.
 // Gold, Silver, or a metal the company added in Settings (Brass…).
 export type Metal = string;
-export const metalKinds: Kind[] = ['products','invoices','estimates','orders','payments','commodities'];
+export const metalKinds: Kind[] = ['products','racks','invoices','estimates','orders','payments','commodities'];
 export const inMetal = (r: ERPRecord, metal: Metal) => !metalKinds.includes(r.kind) || r.metal === metal;
 // A customer's opening or closing fine in one metal.
 export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverMg'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'>, metal: string, opening = false) => metal === 'Silver' ? (opening ? c.openingFineSilverMg : c.closingFineSilverMg) : metal === 'Gold' ? (opening ? c.openingFineGoldMg : c.closingFineGoldMg) : ((opening ? c.openingFine : c.closingFine)?.[metal] ?? 0);
+// A party's opening or closing amount: a customer's in one metal, an employee's (no metal) as it is.
+export const amountOf = (c: Pick<ERPRecord,'kind'|'openingPaise'|'closingPaise'|'openingAmounts'|'closingAmounts'>, metal: string, opening = false) => c.kind === 'customers' ? ((opening ? c.openingAmounts : c.closingAmounts)?.[metal] ?? 0) : opening ? c.openingPaise : c.closingPaise;
 // The company's metal stock of one metal.
 export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
 export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number };
@@ -406,8 +421,9 @@ export function costBook(records: ERPRecord[]) {
 export const creditDays = { green: 30, black: 60 };
 export interface CreditScore { avgDays: number|null; paid: number; open: number; oldestOpenDays: number; lastInvoiceDays: number|null; tone: 'green'|'black'|'red'|'none' }
 const dayCount = (from: string, to: string) => Math.max(0, Math.round((Date.parse(`${to.slice(0,10)}T12:00:00Z`) - Date.parse(`${from.slice(0,10)}T12:00:00Z`)) / 86400000));
-export function creditScore(customerId: string, records: ERPRecord[], on = today()): CreditScore {
- const docs = records.filter(r => r.customerId === customerId && !r.is_delete && !r.is_settle && ((r.kind === 'invoices' && ['issued','partial','paid'].includes(r.status)) || (r.kind === 'payments' && r.status === 'completed')))
+// metal: only that metal's bills and payments count, as its balance is its own.
+export function creditScore(customerId: string, records: ERPRecord[], on = today(), metal = ''): CreditScore {
+ const docs = records.filter(r => r.customerId === customerId && !r.is_delete && !r.is_settle && (!metal || r.metal === metal) && ((r.kind === 'invoices' && ['issued','partial','paid'].includes(r.status)) || (r.kind === 'payments' && r.status === 'completed')))
   .sort((a, b) => a.date.localeCompare(b.date) || Number(a.kind === 'payments') - Number(b.kind === 'payments') || a.createdAt.localeCompare(b.createdAt));
  type Bill = { date: string; paise: number; fine: Record<string, number> };
  const open: Bill[] = [], took: number[] = [], spare = { paise: 0, fine: {} as Record<string, number> };

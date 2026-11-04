@@ -29,8 +29,8 @@
   {#each rows as s (s.id)}<tr>
    <td><div class="font-medium">{s.code}</div><div class="label">{dateLabel(s.date)}</div></td>
    {#if !party}<td><a class="hover:underline" href={`/${type}/${s.customerId}`}>{s.customerName}</a></td>{/if}
-   <td class="num">{owed(s.openingPaise,money)}{#if customers}<div class="label">{owed(fineOf(s,store.metal,true),grams)} fine</div>{/if}</td>
-   <td class="num">{owed(s.closingPaise,money)}{#if customers}<div class="label">{owed(fineOf(s,store.metal),grams)} fine</div>{/if}</td>
+   <td class="num">{owed(customers?s.openingAmounts?.[store.metal]??0:s.openingPaise,money)}{#if customers}<div class="label">{owed(fineOf(s,store.metal,true),grams)} fine</div>{/if}</td>
+   <td class="num">{owed(customers?s.closingAmounts?.[store.metal]??0:s.closingPaise,money)}{#if customers}<div class="label">{owed(fineOf(s,store.metal),grams)} fine</div>{/if}</td>
    <td class="num">{s.settledDocs}</td>
    <td class="no-print"><div class="flex justify-end gap-1"><Button variant="outline" size="sm" disabled={busy} onclick={()=>show(s)}><FolderOpen data-icon="inline-start"/>Open</Button><Button variant="outline" size="sm" disabled={busy} onclick={()=>statement(s)}><FileDown data-icon="inline-start"/>PDF</Button>{#if writable}<Button variant="ghost" size="icon-sm" aria-label={`Undo ${s.code}`} title="Undo this settlement" disabled={busy} onclick={()=>undoing=s}><Undo2/></Button>{/if}</div></td>
   </tr>{/each}

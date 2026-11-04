@@ -5,13 +5,13 @@
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
  import { go } from '$lib/router.svelte';
- import { grams, isLowRack, rackLimit, settingsOf, type Company, type ERPRecord } from '$lib/types';
+ import { grams, isLowRack, piecesOf, qtyLabel, rackLimit, settingsOf, type Company, type ERPRecord } from '$lib/types';
  // The header's alert: racks at or under their low weight, lightest first, each asking to be filled or removed.
  let {records,company,writable,remove}:{records:ERPRecord[];company:Company;writable:boolean;remove:(r:ERPRecord)=>Promise<void>}=$props();
  let settings=$derived(settingsOf(company));
  let low=$derived(records.filter(r=>isLowRack(r,settings)).sort((a,b)=>a.weightMg-b.weightMg));
  let open=$state(false);let removing=$state('');let busy=$state(false);
- const held=(r:ERPRecord)=>`${r.weightMg?grams(r.weightMg):'Empty'}, low at ${grams(rackLimit(r,settings))}`;
+ const held=(r:ERPRecord)=>`${r.weightMg||piecesOf(r.rackItems)?qtyLabel(r.weightMg,piecesOf(r.rackItems)):'Empty'}, low at ${grams(rackLimit(r,settings))}`;
  // Each rack is announced once each time it goes low, per browser, like the low-stock emails.
  let known:string[]=[];
  function announce(fresh:ERPRecord[]){const one=fresh.length===1?fresh[0]:undefined;

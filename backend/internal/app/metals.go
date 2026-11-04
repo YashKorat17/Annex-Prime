@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,20 +17,17 @@ var metalNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 -]{1,29}$`)
 
 func validMetalName(name string) bool { return metalNamePattern.MatchString(name) }
 
-// metalsOf is every metal the company works in: Gold and Silver first, always, with their saved weight
-// settings or the company's decimals, then the metals it added.
+// metalsOf is every metal the company works in, in its order. A company that never saved its metals
+// works in Gold and Silver; once saved, the list is the company's, and Gold or Silver may be gone from it.
+// Gold and Silver are always precious; a list saved before decimals per metal takes the company's.
 func metalsOf(s Settings) []MetalSetting {
-	out := []MetalSetting{}
-	for _, name := range []string{"Gold", "Silver"} {
-		m := MetalSetting{Name: name, Type: "precious", Unit: "g", Decimals: s.WeightDecimals}
-		if i := slices.IndexFunc(s.Metals, func(x MetalSetting) bool { return x.Name == name }); i >= 0 {
-			m.Unit, m.Decimals = s.Metals[i].Unit, s.Metals[i].Decimals
-		}
-		out = append(out, m)
+	if len(s.Metals) == 0 {
+		return []MetalSetting{{Name: "Gold", Type: "precious", Unit: "g", Decimals: s.WeightDecimals}, {Name: "Silver", Type: "precious", Unit: "g", Decimals: s.WeightDecimals}}
 	}
-	for _, m := range s.Metals {
-		if m.Name != "Gold" && m.Name != "Silver" {
-			out = append(out, m)
+	out := slices.Clone(s.Metals)
+	for i := range out {
+		if out[i].Name == "Gold" || out[i].Name == "Silver" {
+			out[i].Type = "precious"
 		}
 	}
 	return out
@@ -39,32 +37,123 @@ func knownMetal(s Settings, m Metal) bool {
 	return slices.ContainsFunc(metalsOf(s), func(x MetalSetting) bool { return x.Name == string(m) })
 }
 
+// isImitation says a metal has no touch (Brass): its bills, stock and balances carry no fine.
+func isImitation(s Settings, m Metal) bool {
+	return slices.ContainsFunc(metalsOf(s), func(x MetalSetting) bool { return x.Name == string(m) && x.Type == "imitation" })
+}
+
 func (a *App) settingsFor(ctx context.Context, tid string) (Settings, error) {
 	var company Company
 	err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company)
 	return settingsOf(company), err
 }
 
-// checkMetal refuses a new record of a metal the company does not work in.
-func (a *App) checkMetal(ctx context.Context, tid string, r Record) error {
-	if !slices.Contains(metalKinds, r.Kind) {
+// checkMetal refuses a record of a metal the company does not work in, and holds it to its metal's
+// rules (purityRules).
+func (a *App) checkMetal(ctx context.Context, tid string, r *Record) error {
+	if !slices.Contains(metalKinds, r.Kind) && r.Kind != "customers" {
 		return nil
 	}
 	s, err := a.settingsFor(ctx, tid)
 	if err != nil {
 		return err
 	}
-	if !knownMetal(s, r.Metal) {
+	if r.Kind != "customers" && !knownMetal(s, r.Metal) {
 		return businessError("Select a metal from Settings → Metal and weights")
+	}
+	return purityRules(s, r)
+}
+
+// validTouch holds a touch to its metal: none (0) on an imitation metal, 0.01–100% on a precious one.
+func validTouch(imitation bool, touch int64) bool {
+	if imitation {
+		return touch == 0
+	}
+	return touch >= 1 && touch <= 10000
+}
+
+// touchAt says where stock sits for messages: " at 91.6% touch", or nothing on an imitation metal.
+func touchAt(touch int64) string {
+	if touch == 0 {
+		return ""
+	}
+	return " at " + touchLabel(touch) + " touch"
+}
+
+// qtyLabel is a weight with its pieces, when it has any: "12.500 g", "12.500 g · 4 pcs".
+func qtyLabel(mg, pcs int64) string {
+	s := fmt.Sprintf("%.3f g", float64(mg)/1000)
+	if pcs != 0 {
+		s += fmt.Sprintf(" · %d pcs", pcs)
+	}
+	return s
+}
+
+// purityRules holds a record to how its metal works. An imitation metal has no touch: a product keeps one
+// stock line (weight and pieces) and no stock groups, wastage or purity; a rack holds weight and pieces; a
+// payment takes cash only; and a customer has no fine in it. A precious metal's stock and racks hold
+// weight at a touch, without pieces.
+func purityRules(s Settings, r *Record) error {
+	if r.Kind == "customers" {
+		for m := range r.OpeningFine {
+			if isImitation(s, Metal(m)) {
+				delete(r.OpeningFine, m)
+			}
+		}
+		return nil
+	}
+	imitation := isImitation(s, r.Metal)
+	switch r.Kind {
+	case "products":
+		if imitation {
+			if len(r.StockGroups) > 0 {
+				return businessError(string(r.Metal) + " has no touch, so its products have no stock groups")
+			}
+			if len(r.Stocks) > 1 {
+				return businessError(string(r.Metal) + " has no touch, so a product holds one stock of weight and pieces")
+			}
+			r.SaleWastageBps, r.PurchaseWastageBps, r.Purity, r.MinTouchBps, r.MaxTouchBps = 0, 0, "", 0, 0
+		}
+		for i, st := range r.Stocks {
+			if !validTouch(imitation, st.TouchBps) {
+				return touchError(r.Metal, imitation)
+			}
+			if !imitation {
+				r.Stocks[i].Pieces = 0
+			}
+		}
+	case "racks":
+		for i, item := range r.RackItems {
+			if !validTouch(imitation, item.TouchBps) {
+				return touchError(r.Metal, imitation)
+			}
+			if !imitation {
+				if item.WeightMg < 1 {
+					return businessError("Each rack line needs a weight")
+				}
+				r.RackItems[i].Pieces = 0
+			}
+		}
+	case "payments":
+		if imitation && slices.ContainsFunc(r.Parts, func(p PayPart) bool { return p.Mode != "cash" }) {
+			return businessError(string(r.Metal) + " has no fine, so its payments take cash rows only")
+		}
 	}
 	return nil
 }
 
-// cleanMetals checks the metals sent with the settings: names unique, settings in range. Gold and
-// Silver are added if missing, so they can never be removed.
+func touchError(m Metal, imitation bool) error {
+	if imitation {
+		return businessError(string(m) + " has no touch; enter weight and pieces only")
+	}
+	return businessError("Each stock and rack line needs a touch of 0.01–100%")
+}
+
+// cleanMetals checks the metals sent with the settings: one to twenty, names unique, settings in range.
+// Gold and Silver keep their names and are always precious.
 func cleanMetals(in []MetalSetting) ([]MetalSetting, error) {
-	if len(in) > 20 {
-		return nil, businessError("Up to 20 metals")
+	if len(in) < 1 || len(in) > 20 {
+		return nil, businessError("Keep 1 to 20 metals")
 	}
 	out := []MetalSetting{}
 	for _, m := range in {
@@ -89,10 +178,11 @@ func cleanMetals(in []MetalSetting) ([]MetalSetting, error) {
 		}
 		out = append(out, m)
 	}
-	return metalsOf(Settings{Metals: out, WeightDecimals: 3}), nil
+	return out, nil
 }
 
-// metalUses counts what holds a metal: records of it, shopping links and web orders on it, and any metal stock.
+// metalUses counts what holds a metal: records of it, deleted ones too (they can be seen in the activity
+// log and may come back with a backup), shopping links and web orders on it, and any party's amount or fine in it.
 func (a *App) metalUses(ctx context.Context, tid string, m Metal) (int64, error) {
 	n, err := a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "c": metalBSON(m)})
 	if err != nil || n > 0 {
@@ -103,7 +193,22 @@ func (a *App) metalUses(ctx context.Context, tid string, m Metal) (int64, error)
 			return n, err
 		}
 	}
-	return a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "$or": bson.A{bson.M{fineField("cl_", m): bson.M{"$nin": bson.A{0, nil}}}, bson.M{fineField("op_", m): bson.M{"$nin": bson.A{0, nil}}}}})
+	held := bson.A{}
+	for _, f := range []string{fineField("cl_", m), fineField("op_", m), "cl_ax." + string(m), "op_ax." + string(m)} {
+		held = append(held, bson.M{f: bson.M{"$nin": bson.A{0, nil}}})
+	}
+	return a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "$or": held})
+}
+
+// companyStock is the company's metal stock of one metal.
+func companyStock(c Company, m Metal) int64 {
+	switch m {
+	case "Gold":
+		return c.GoldMg
+	case "Silver":
+		return c.SilverMg
+	}
+	return c.MetalsMg[string(m)]
 }
 
 // joinKeys is every metal either balance map holds.

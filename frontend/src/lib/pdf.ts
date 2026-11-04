@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineByMetal, fullRackLabel, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
+import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -188,9 +188,11 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } },
     });
 
-    // The party's balance and fine just before and after an issued invoice or a payment posted.
+    // An imitation metal (Brass) has no touch or fine: its lines show pieces, and its balances only the amount.
+    const imitation = isImitation(settingsOf(company), record.metal);
+    // The party's balance (in the document's metal) and fine just before and after an issued invoice or a payment posted.
     const balanceTable = (r: ERPRecord, startY: number) => !r.balance || !show.has('balance') ? startY : table({ startY: startY + gap(5), head: [['PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
-      body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], [`Fine ${r.metal.toLowerCase()} (g)`, owedText(r.balance.beforeFineMg, weight), owedText(r.balance.afterFineMg, weight)]],
+      body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], ...(imitation ? [] : [[`Fine ${r.metal.toLowerCase()} (g)`, owedText(r.balance.beforeFineMg, weight), owedText(r.balance.afterFineMg, weight)]])],
       columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
     if (record.kind === 'invoices' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
@@ -206,7 +208,8 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Description', 36, l => safeText(`${l.description}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}`)],
         ['Weight (g)', 18, l => weight(l.weightMg)],
         ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${weight(l.bagWeightMg)}` : '-'] as Column] : []),
-        ['Net (g)', 18, l => weight(l.netWeightMg || l.weightMg)], ['Touch + wstg', 24, l => `${pct(l.touchBps)} + ${pct(l.wastageBps)}`], ['Fine (g)', 18, l => weight(l.fineMg)],
+        ['Net (g)', 18, l => weight(l.netWeightMg || l.weightMg)],
+        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)} + ${pct(l.wastageBps)}`], ['Fine (g)', 18, l => weight(l.fineMg)]] as Column[]),
         ['Rate', 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : `${amount(l.ratePaise)} / kg`], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
@@ -251,7 +254,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       const details = record.kind === 'products' ? [
         ['Product', safeText(record.name)], ['Category / metal', safeText(`${record.category || '-'} / ${record.metal}`)], ['HSN / QR code', safeText(`${record.hsn || '-'} / ${record.qrCode || '-'}`)], ['Tax slab', pct(record.taxBps)],
         ['Sale rate / g (INR)', amount(record.saleRatePaise)], ['Purchase rate / g (INR)', amount(record.purchaseRatePaise)], ['Sale / purchase wastage', `${pct(record.saleWastageBps)} / ${pct(record.purchaseWastageBps)}`], ['Minimum stock (g)', weight(record.minStockMg)],
-        ...(record.stocks || []).map(stock => [`Stock at ${pct(stock.touchBps)} touch (g)`, weight(stock.weightMg)]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
+        ...(record.stocks || []).flatMap(stock => imitation ? [['Stock (g)', weight(stock.weightMg)], ['Stock (pieces)', String(stock.pieces ?? 0)]] : [[`Stock at ${pct(stock.touchBps)} touch (g)`, weight(stock.weightMg)]]), ['Total stock (g)', weight((record.stocks || []).reduce((sum, stock) => sum + stock.weightMg, 0))],
       ] : record.direction === 'check' ? [
         ['Metal', safeText(record.metal)], ['Physical stock (g)', weight(record.weightMg)], ['Computer stock (g)', weight(record.bookMg)], ['Difference (g)', signedWeight(record.weightMg - record.bookMg)], ['Date', date(record.date)],
       ] : record.kind === 'commodities' ? [
@@ -322,10 +325,12 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
     if (i) doc.addPage(size, orientation);
     const qr = await QRCode.toDataURL(r.qrCode || r.code, { margin: 1, width: 600, errorCorrectionLevel: 'M' });
     if (!fullRackLabel(label)) { smallRackLabel(doc, qr, safeText(r.name), label); continue; }
-    const byProduct = new Map<string, { name: string; touches: string[]; weight: number }>();
+    // An imitation metal's lines have no touch (0): they list their pieces instead.
+    const byProduct = new Map<string, { name: string; touches: string[]; weight: number; pieces: number }>();
     for (const item of r.rackItems) {
-      const row = byProduct.get(item.productId) ?? { name: item.productName, touches: [], weight: 0 };
-      row.touches.push(pct(item.touchBps)); row.weight += item.weightMg; byProduct.set(item.productId, row);
+      const row = byProduct.get(item.productId) ?? { name: item.productName, touches: [], weight: 0, pieces: 0 };
+      if (item.touchBps) row.touches.push(pct(item.touchBps));
+      row.weight += item.weightMg; row.pieces += item.pieces ?? 0; byProduct.set(item.productId, row);
     }
     doc.setFont('Inter', 'bold'); doc.setTextColor(0);
     let fontSize = 30;
@@ -343,7 +348,7 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
     doc.text(`${byProduct.size} product${byProduct.size === 1 ? '' : 's'}`, pad, y + 5);
     doc.text(`Total ${weight(r.weightMg)} g`, size[0] - pad, y + 5, { align: 'right' });
     const metalOf = (id: string) => records.find(p => p.id === id)?.metal || '';
-    const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.join(', ')}`), `${weight(p.weight)} g`]);
+    const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`}`), `${weight(p.weight)} g`]);
     autoTable(doc, {
       startY: y + 8, theme: 'plain', margin: { left: pad, right: pad, top: pad, bottom: pad }, head: [['Product type · touch', 'Weight']],
       body: rows.length ? rows : [[{ content: 'Empty rack', colSpan: 2 }]],
@@ -367,30 +372,35 @@ export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord
 export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
   const statement = buildCustomerStatement(customer.id, records, range, metal);
   const { invoices, payments } = statementParts(statement);
+  // An imitation metal has no fine, so its statement leaves the fine rows and columns out.
+  const fineShown = !isImitation(settingsOf(company), metal);
   const show = new Set(printOf(company).show);
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
   const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
       body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
-        [`Fine ${owedText(statement.openingFine, weight)}`, `Fine ${signedWeight(invoices.fineMg)}`, `Fine ${signedWeight(payments.fineMg)}`, `Fine ${owedText(statement.closingFine, weight)}`]],
+        ...(fineShown ? [[`Fine ${owedText(statement.openingFine, weight)}`, `Fine ${signedWeight(invoices.fineMg)}`, `Fine ${signedWeight(payments.fineMg)}`, `Fine ${owedText(statement.closingFine, weight)}`]] : [])],
       styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 },
       didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 1) { cell.styles.fontSize = f(8.5); cell.styles.fontStyle = 'normal'; } },
       columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid',
     });
     // Part 1 lists the invoices and part 2 the payments, each with its own total row.
     const part = (titleText: string, rows: typeof invoices, empty: string) => {
-      const body = rows.entries.map(e => [date(e.date), `${safeText(e.reference)}\n${safeText(e.description)}`, signedWeight(e.fineMg), e.debitPaise ? amount(e.debitPaise) : '-', e.creditPaise ? amount(e.creditPaise) : '-']);
-      y = table({ startY: y + gap(10), head: [[{ content: titleText, colSpan: 5, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Date', 'Reference / description', `Fine ${metal.toLowerCase()} (g)`, 'Debit (INR)', 'Credit (INR)']],
-        body: body.length ? [...body, ['', 'Total', signedWeight(rows.fineMg), amount(rows.debitPaise), amount(rows.creditPaise)]] : [[{ content: empty, colSpan: 5, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
-        columnStyles: { 0: { cellWidth: w(24) }, 1: { cellWidth: w(62) }, 2: { cellWidth: w(30), halign: 'right' }, 3: { cellWidth: w(30), halign: 'right' }, 4: { cellWidth: w(30), halign: 'right' } },
+      // Without fine, the description takes the fine column's room.
+      const cut = (row: string[]) => fineShown ? row : row.filter((_, i) => i !== 2);
+      const body = rows.entries.map(e => cut([date(e.date), `${safeText(e.reference)}\n${safeText(e.description)}`, signedWeight(e.fineMg), e.debitPaise ? amount(e.debitPaise) : '-', e.creditPaise ? amount(e.creditPaise) : '-']));
+      const cols = fineShown ? 5 : 4;
+      y = table({ startY: y + gap(10), head: [[{ content: titleText, colSpan: cols, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], cut(['Date', 'Reference / description', `Fine ${metal.toLowerCase()} (g)`, 'Debit (INR)', 'Credit (INR)'])],
+        body: body.length ? [...body, cut(['', 'Total', signedWeight(rows.fineMg), amount(rows.debitPaise), amount(rows.creditPaise)])] : [[{ content: empty, colSpan: cols, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
+        columnStyles: fineShown ? { 0: { cellWidth: w(24) }, 1: { cellWidth: w(62) }, 2: { cellWidth: w(30), halign: 'right' }, 3: { cellWidth: w(30), halign: 'right' }, 4: { cellWidth: w(30), halign: 'right' } } : { 0: { cellWidth: w(24) }, 1: { cellWidth: w(92) }, 2: { cellWidth: w(30), halign: 'right' }, 3: { cellWidth: w(30), halign: 'right' } },
         styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
         didParseCell: ({ section, row, cell }) => { if (section === 'body' && body.length && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
       });
     };
     part('PART 1 - INVOICES', invoices, 'No issued invoices in the selected period.');
     part('PART 2 - PAYMENTS', payments, 'No payments in the selected period.');
-    y = table({ startY: y + gap(8), body: [[`Dr: payable by the customer; Cr: owed to the customer. Draft invoices and estimates are excluded. The opening balance includes the opening amount and everything before the start date. Fine is shown for ${metal.toLowerCase()}.`]],
+    y = table({ startY: y + gap(8), body: [[`Dr: payable by the customer; Cr: owed to the customer. Draft invoices and estimates are excluded. The opening balance includes the opening amount and everything before the start date. ${fineShown ? `Amounts and fine are for ${metal.toLowerCase()}.` : `Amounts are for ${metal.toLowerCase()}.`}`]],
       styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
     sign(y);
   });
@@ -443,7 +453,7 @@ export async function buildWorkStatementPDF(employee: ERPRecord, company: Compan
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
 export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
-  const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine };
+  const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine, openingAmounts: s.openingAmounts };
   return party.kind === 'employees' ? buildWorkStatementPDF(opened, company, docs, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
 

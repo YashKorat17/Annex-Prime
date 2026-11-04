@@ -7,7 +7,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabs } from '$lib/menu';
- import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, imitationMetals, metalName, metalStock, type LabelSize, type Metal, type MetalSetting } from '$lib/types';
+ import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
@@ -30,11 +30,15 @@
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
  const saved=(()=>store.settings)();
  let mode=$state<'both'|Metal>(saved.oneMetal?saved.metal:'both');let opensIn=$state<Metal>(saved.metal);
- // Every metal and how its weights show. Gold and Silver stay; added ones (precious or imitation, such as Brass) can be renamed or removed until something uses them.
+ // Every metal and how its weights show. Any metal, Gold and Silver too, can be removed while nothing holds it; at least one stays.
+ // Gold and Silver keep their names and are precious; added ones (precious or imitation, such as Brass) can be renamed until something uses them.
  let metalRows=$state<MetalSetting[]>(saved.metals.map(m=>({...m})));
  let metalNames=$derived(metalRows.map(m=>titleWords(m.name)).filter(Boolean));
- const builtIn=(m:MetalSetting,i:number)=>i<2;
+ const builtIn=(m:MetalSetting)=>m.name==='Gold'||m.name==='Silver';
  function addMetal(name='',type:MetalSetting['type']='precious'){metalRows.push({name,type,unit:'g',decimals:metalRows[0]?.decimals??3})}
+ // What this browser sees holding a saved metal: its records, a party's amount or fine in it, metal stock. The API also counts deleted records.
+ const holds=(r:ERPRecord,name:string)=>r.metal===name||(r.kind==='customers'||r.kind==='employees')&&[fineOf(r,name),fineOf(r,name,true),r.openingAmounts?.[name],r.closingAmounts?.[name]].some(Boolean);
+ const inUse=(name:string)=>saved.metals.some(m=>m.name===name)&&(metalStock(c,name)!==0||store.data.records.some(r=>holds(r,name)));
  function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  // Annex Ecosystem: invoices go to and come from other companies on AnnexPrime unless turned off.
@@ -55,9 +59,11 @@
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){setError='Enter a weight above zero and, for days, 1 to 3650.';return}
   if((rackLow||0)<0){setError='Enter a low rack weight of zero or more.';return}
   const metals=metalRows.map(m=>({...m,name:titleWords(m.name)}));
+  if(!metals.length){setError='Keep at least one metal.';return}
   if(metals.some(m=>!metalName.test(m.name))){setError='A metal is named in 2–30 letters, digits, spaces or hyphens, starting with a letter.';return}
   if(new Set(metals.map(m=>m.name.toLowerCase())).size!==metals.length){setError='Two metals have the same name.';return}
-  const metal=mode==='both'?opensIn:mode;if(!metals.some(m=>m.name===metal)){setError='Choose the metal the app opens in from the list.';return}
+  // A removed metal the app opened in gives way to the first one left.
+  const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){setError='Choose the metal the app opens in from the list.';return}
   setBusy=true;try{toast.success((await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:Math.round((rackLow||0)*1000),aesSendOff:!aesSend,aesReceiveOff:!aesReceive})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
  async function save(e:SubmitEvent){e.preventDefault();error='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
   if(!validPhone(f.phone)){error='Enter a valid business phone number: 7–15 digits.';return}
@@ -102,18 +108,18 @@
  <Tabs.Content value="working" class="grid gap-5 rounded-lg border p-5">
   <div><h2 class="font-semibold">Metal and weights</h2><p class="label">For everyone in the business.</p></div>
   <fieldset class="grid gap-5" disabled={!canEdit||setBusy}>
-   <div class="grid gap-2"><div><span class="font-medium">Metals</span><p class="label">Gold and Silver are always here. Add precious metals, or imitation ones such as Brass. Each metal has its own products, bills, payments, fine balances and metal stock. A metal something uses cannot be renamed or removed.</p></div>
+   <div class="grid gap-2"><div><span class="font-medium">Metals</span><p class="label">Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no touch: no fine, no stock per touch and no stock groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.</p></div>
     <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Show weights in</th><th>Metal stock</th><th></th></tr></thead><tbody>
-     {#each metalRows as m,i (i)}<tr>
-      <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m,i)}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
-      <td>{#if builtIn(m,i)}Precious{:else}<select class="select min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</td>
+     {#each metalRows as m,i (i)}{@const used=inUse(m.name)}<tr>
+      <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
+      <td>{#if builtIn(m)}Precious{:else if used}<span class="capitalize">{m.type}</span>{:else}<select class="select min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</td>
       <td><select class="select" aria-label="Decimals" bind:value={m.decimals}>{#each [0,1,2,3] as n}<option value={n}>{n} · {sample(n)}</option>{/each}</select></td>
       <td><select class="select" aria-label="Unit" bind:value={m.unit}><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option></select></td>
-      <td class="num">{grams(metalStock(c,m.name))}</td>
-      <td>{#if !builtIn(m,i)}<Button type="button" size="sm" variant="ghost" onclick={()=>metalRows.splice(i,1)}>Remove</Button>{/if}</td>
+      <td class="num">{m.type==='imitation'?'—':grams(metalStock(c,m.name))}</td>
+      <td>{#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use</span>{:else}<Button type="button" size="sm" variant="ghost" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>metalRows.splice(i,1)}>Remove</Button>{/if}</td>
      </tr>{/each}
     </tbody></table></div>
-    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button><Button type="button" variant="outline" onclick={addImitation} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
+    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>addMetal(n)}>Add {n}</Button>{/each}<Button type="button" variant="outline" onclick={addImitation} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
     <span class="label">Decimals and unit change only how weights show on screen; entries, stock and PDFs stay in grams and keep every milligram.</span>
    </div>
    <div class="grid gap-1.5"><span class="label">The business works in</span>

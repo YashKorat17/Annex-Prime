@@ -64,7 +64,7 @@ func (a *App) settleParty(c *gin.Context) {
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		s = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "settlements", Type: kind, CustomerID: party.ID, CustomerName: party.Name, Status: "completed", Date: now.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), IsSettle: true, SettledDocs: int64(len(closed)), CreatedAt: now, UpdatedAt: now,
 			OpeningPaise: party.OpeningPaise, OpeningFineGoldMg: party.OpeningFineGoldMg, OpeningFineSilverMg: party.OpeningFineSilverMg, ClosingPaise: party.ClosingPaise, ClosingFineGoldMg: party.ClosingFineGoldMg, ClosingFineSilverMg: party.ClosingFineSilverMg,
-			OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine}
+			OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine, OpeningAmounts: party.OpeningAmounts, ClosingAmounts: party.ClosingAmounts}
 		s.Code = "STL-" + strings.ToUpper(s.ID[:8])
 		if _, e = records.InsertOne(ctx, s); e != nil {
 			return e
@@ -73,8 +73,8 @@ func (a *App) settleParty(c *gin.Context) {
 			return e
 		}
 		after := party
-		after.OpeningPaise, after.OpeningFineGoldMg, after.OpeningFineSilverMg, after.OpeningFine, after.UpdatedAt = party.ClosingPaise, party.ClosingFineGoldMg, party.ClosingFineSilverMg, maps.Clone(party.ClosingFine), now
-		if _, e = records.UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": after.OpeningFine, "u_at": now}}); e != nil {
+		after.OpeningPaise, after.OpeningFineGoldMg, after.OpeningFineSilverMg, after.OpeningFine, after.OpeningAmounts, after.UpdatedAt = party.ClosingPaise, party.ClosingFineGoldMg, party.ClosingFineSilverMg, maps.Clone(party.ClosingFine), nonZero(party.ClosingAmounts), now
+		if _, e = records.UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": after.OpeningFine, "op_ax": after.OpeningAmounts, "u_at": now}}); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "settled "+kind, kind, party.ID, fmt.Sprintf("%s · %d closed", s.Code, len(closed)), party, after)
@@ -201,8 +201,16 @@ func (a *App) undoSettlement(c *gin.Context) {
 			}
 			after.OpeningFine[m] -= s.ClosingFine[m] - s.OpeningFine[m]
 		}
+		amounts := maps.Clone(party.OpeningAmounts)
+		for m := range joinKeys(s.OpeningAmounts, s.ClosingAmounts) {
+			if amounts == nil {
+				amounts = map[string]int64{}
+			}
+			amounts[m] -= s.ClosingAmounts[m] - s.OpeningAmounts[m]
+		}
+		after.OpeningAmounts = nonZero(amounts)
 		after.UpdatedAt = now
-		if _, e = records.UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": after.OpeningFine, "u_at": now}}); e != nil {
+		if _, e = records.UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": after.OpeningFine, "op_ax": after.OpeningAmounts, "u_at": now}}); e != nil {
 			return e
 		}
 		if _, e = records.UpdateOne(ctx, bson.M{"_id": s.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); e != nil {

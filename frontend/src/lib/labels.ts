@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { fullRackLabel, grams, percent, stockTotal, type ERPRecord, type LabelSize } from './types';
+import { fullRackLabel, grams, percent, piecesOf, qtyLabel, stockTotal, type ERPRecord, type LabelSize } from './types';
 // Label size is kept per browser: each computer has its own label printer. Racks and products each have their own size.
 export type LabelUse = 'product' | 'rack';
 export const labelPresets: { name: string; w: number; h: number }[] = [
@@ -16,7 +16,7 @@ export function getLabelSize(use: LabelUse = 'product'): LabelSize {
 export function setLabelSize(use: LabelUse, size: LabelSize) { try { localStorage.setItem(keys[use], JSON.stringify(size)); } catch { /* no storage */ } }
 export interface Label { qr: string; title: string; lines: string[] }
 // The QR value is the record's QR code, so the search box or a scanner opens it.
-export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${grams(stockTotal(p))}`] });
+export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] });
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 // SVG stays sharp at any size, which small labels and thermal printers need for a QR code that scans.
 const qrCode = (text: string) => QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
@@ -53,12 +53,14 @@ export async function printRackSheets(racks: ERPRecord[], products: ERPRecord[] 
  const metalOf = (id: string) => products.find(p => p.id === id)?.metal || '';
  const pages = racks.map((r, i) => {
   // One row per product, with each touch it is kept at on this rack.
-  const byProduct = new Map<string, { name: string; touches: string[]; weight: number }>();
+  // An imitation metal's lines have no touch (0): they list pieces instead.
+  const byProduct = new Map<string, { name: string; touches: string[]; weight: number; pieces: number }>();
   for (const item of r.rackItems) {
-   const row = byProduct.get(item.productId) ?? { name: item.productName, touches: [], weight: 0 };
-   row.touches.push(percent(item.touchBps)); row.weight += item.weightMg; byProduct.set(item.productId, row);
+   const row = byProduct.get(item.productId) ?? { name: item.productName, touches: [], weight: 0, pieces: 0 };
+   if (item.touchBps) row.touches.push(percent(item.touchBps));
+   row.weight += item.weightMg; row.pieces += item.pieces ?? 0; byProduct.set(item.productId, row);
   }
-  const rows = [...byProduct.entries()].map(([id, p]) => `<tr><td><b>${esc(p.name)}</b>${metalOf(id) ? ` <i>${esc(metalOf(id))}</i>` : ''}<br><small>${esc(p.touches.join(', '))}</small></td><td>${esc(grams(p.weight))}</td></tr>`).join('');
+  const rows = [...byProduct.entries()].map(([id, p]) => `<tr><td><b>${esc(p.name)}</b>${metalOf(id) ? ` <i>${esc(metalOf(id))}</i>` : ''}<br><small>${esc(p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`)}</small></td><td>${esc(grams(p.weight))}</td></tr>`).join('');
   const small = byProduct.size > 8 ? ' small' : '';
   return `<section class="s${small}"><h1>${esc(r.name)}</h1>${codes[i]}<p class="code">${esc(r.qrCode || r.code)}</p>
 <div class="sum"><span>${byProduct.size} product${byProduct.size === 1 ? '' : 's'}</span><span>Total ${esc(grams(r.weightMg))}</span></div>

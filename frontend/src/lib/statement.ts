@@ -1,4 +1,4 @@
-import { docFine, fineOf, grams, invoiceSign, invoiceTypes, paymentParts, signedGrams, type ERPRecord } from './types.ts';
+import { amountOf, docFine, fineOf, grams, invoiceSign, invoiceTypes, paymentParts, signedGrams, type ERPRecord } from './types.ts';
 
 export interface StatementRange { from?: string; to?: string }
 export interface StatementEntry {
@@ -37,7 +37,7 @@ function validateDate(value: string, label: string) {
   }
 }
 
-/** Computes a ledger from posted invoices and actual payment records, never invoice paid totals. Fine is of one metal; rupees are shared by every metal. */
+/** Computes a ledger from posted invoices and actual payment records, never invoice paid totals. Amounts and fine are of one metal: another metal's bills and payments never show in it. */
 export function buildCustomerStatement(customerId: string, records: ERPRecord[], range: StatementRange = {}, metal = 'Gold'): CustomerStatement {
   const from = range.from || '';
   const to = range.to || '';
@@ -45,11 +45,11 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
   if (to) validateDate(to, 'End date');
   if (from && to && from > to) throw new Error('Start date must be on or before the end date.');
 
-  const invoices = records.filter(record => record.kind === 'invoices' && record.customerId === customerId && postedInvoiceStates.has(record.status) && !isDeleted(record));
+  const invoices = records.filter(record => record.kind === 'invoices' && record.metal === metal && record.customerId === customerId && postedInvoiceStates.has(record.status) && !isDeleted(record));
   const invoiceIds = new Set(invoices.map(record => record.id));
   const candidates = records.filter(record => !isDeleted(record) && (
     (record.kind === 'invoices' && invoiceIds.has(record.id)) ||
-    (record.kind === 'payments' && record.status === 'completed' && (record.customerId === customerId || invoiceIds.has(record.invoiceId)))
+    (record.kind === 'payments' && record.metal === metal && record.status === 'completed' && (record.customerId === customerId || invoiceIds.has(record.invoiceId)))
   ));
 
   const seen = new Set<string>();
@@ -66,7 +66,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
 
   // The customer's opening amount and fine are the balance before their first invoice or payment.
   const customer = records.find(record => record.kind === 'customers' && record.id === customerId);
-  const customerOpening = customer?.openingPaise || 0;
+  const customerOpening = customer ? amountOf(customer, metal, true) : 0;
   let fine = customer ? fineOf(customer, metal, true) : 0;
   let openingFine = fine;
   if (!Number.isSafeInteger(customerOpening)) throw new Error('Invalid opening balance.');

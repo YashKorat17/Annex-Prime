@@ -182,7 +182,7 @@ func (a *App) zipUpload(z *zip.Writer, rel string) error {
 }
 
 func (a *App) listBackups(c *gin.Context) {
-	if !requireWrite(c, "team") {
+	if !requireOwner(c) {
 		return
 	}
 	cur, err := a.db.Collection("backups").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(200))
@@ -200,7 +200,7 @@ func (a *App) listBackups(c *gin.Context) {
 
 // createBackup starts a backup in the background; the list shows it as running until it is ready.
 func (a *App) createBackup(c *gin.Context) {
-	if !requireWrite(c, "team") {
+	if !requireOwner(c) {
 		return
 	}
 	ctx := c.Request.Context()
@@ -241,7 +241,7 @@ func (a *App) findBackup(c *gin.Context) (Backup, bool) {
 }
 
 func (a *App) downloadBackup(c *gin.Context) {
-	if !requireWrite(c, "team") {
+	if !requireOwner(c) {
 		return
 	}
 	b, found := a.findBackup(c)
@@ -261,7 +261,7 @@ func (a *App) downloadBackup(c *gin.Context) {
 
 // uploadBackup adds a downloaded backup of this company back to the list, for example on a new server.
 func (a *App) uploadBackup(c *gin.Context) {
-	if !requireWrite(c, "team") {
+	if !requireOwner(c) {
 		return
 	}
 	header, err := c.FormFile("file")
@@ -436,6 +436,9 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 	if err = a.upgradeRecords(ctx, tid); err != nil {
 		return counts, err
 	}
+	if err = a.restoredMetals(ctx, tid); err != nil {
+		return counts, err
+	}
 	// Metal stock balances belong to the restored metal entries.
 	cur, aggErr := a.db.Collection("records").Aggregate(ctx, bson.A{
 		bson.M{"$match": bson.M{"tid": tid, "kind": "commodities", "dir": bson.M{"$ne": "check"}, "is_delete": bson.M{"$ne": true}}},
@@ -462,6 +465,34 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 	}
 	_, err = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": set})
 	return counts, err
+}
+
+// restoredMetals keeps the company's metals in step with restored records: a metal removed since the
+// backup was taken comes back to the list (as precious, its type unknown), and old records get their
+// metal split (upgradeMetals).
+func (a *App) restoredMetals(ctx context.Context, tid string) error {
+	var company Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+		return err
+	}
+	var used []Metal
+	if err := a.db.Collection("records").Distinct(ctx, "c", bson.M{"tid": tid, "c": bson.M{"$nin": bson.A{nil, ""}}}).Decode(&used); err != nil {
+		return err
+	}
+	s := settingsOf(company)
+	missing := false
+	for _, m := range used {
+		if !knownMetal(s, m) && validMetalName(string(m)) {
+			s.Metals, missing = append(s.Metals, MetalSetting{Name: string(m), Type: "precious", Unit: "g", Decimals: s.WeightDecimals}), true
+		}
+	}
+	if missing && len(s.Metals) <= 20 {
+		if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"set": s}}); err != nil {
+			return err
+		}
+		company.Settings = &s
+	}
+	return a.upgradeMetals(ctx, company)
 }
 
 // readDocs reads one collection from a backup, keeping only documents of this company.
@@ -496,7 +527,7 @@ func docField(d bson.D, key string) any {
 }
 
 func (a *App) deleteBackup(c *gin.Context) {
-	if !requireWrite(c, "team") {
+	if !requireOwner(c) {
 		return
 	}
 	var b Backup

@@ -3,8 +3,8 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import Status from './Status.svelte';
- import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, metalStock, type ERPRecord, type Company, type Metal } from '$lib/types';
- // records are those of the metal the app works in, plus customers.
+ import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's).
  let {records, company, metal}: {records:ERPRecord[];company:Company;metal:Metal}=$props();
  let invoices=$derived(records.filter(x=>x.kind==='invoices'));
  let sales=$derived(invoices.filter(x=>x.status!=='draft'&&['sales','retail'].includes(x.type||'sales')));
@@ -12,12 +12,17 @@
  let orders=$derived(records.filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
  let low=$derived(lowStock(products));
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
+ // An imitation metal has no fine: its cards show the stock products hold and what customers owe in it instead.
+ let imit=$derived(isImitation(settingsOf(company),metal));
+ let owedHere=$derived(records.filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(amountOf(c,metal),0),0));
  let fineDue=$derived(records.filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
  let stats=$derived([
   {label:`${metal} sales`,value:money(sales.reduce((s,x)=>s+x.amountPaise,0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
   {label:'Outstanding',value:money(sales.reduce((s,x)=>s+x.amountPaise-x.paidPaise,0)),sub:`${sales.filter(x=>x.paidPaise<x.amountPaise).length} invoices awaiting payment`,href:'/invoices'},
-  {label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
-  {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'},
+  ...(imit?[{label:`${metal} stock`,value:qtyLabel(products.reduce((s,p)=>s+stockTotal(p),0),products.reduce((s,p)=>s+piecesOf(p.stocks),0)),sub:`${products.length} products`,href:'/products'},
+   {label:`Customers owe in ${metal.toLowerCase()}`,value:money(owedHere),sub:'Closing amount receivable from customers',href:'/customers'}]
+  :[{label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
+   {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'}]),
  ]);
 </script>
 <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

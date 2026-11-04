@@ -2,6 +2,7 @@ import { LayoutDashboard, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptT
 import { canRead, canWrite, type User } from './types';
 // The app's pages as the sidebar lists them; global search finds them by the same names.
 export type MenuItem = { href: string; label: string; icon: typeof Users };
+// Backups are the main account's (the owner who registered the company) alone.
 // Staff do not see what the company spends and pays its people, so those pages and their empty sections stay off the menu.
 const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'works', '/wages': 'wages', '/expenses': 'expenses' };
 export const menu = (user: User): { title: string; items: MenuItem[] }[] => {
@@ -14,7 +15,7 @@ export const menu = (user: User): { title: string; items: MenuItem[] }[] => {
   { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses', icon: ArrowDownLeft }] },
   { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
   { title: 'Online', items: [...(canWrite(user.role, 'links') || canWrite(user.role, 'orders') ? [{ href: '/links', label: 'Links', icon: Link2 }] : []), ...(canWrite(user.role, 'customers') ? [{ href: '/care', label: 'Customer care', icon: LifeBuoy }] : [])] },
-  { title: 'Workspace', items: [{ href: '/files', label: 'Files', icon: FolderOpen }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck }, { href: '/backups', label: 'Backups', icon: DatabaseBackup }, { href: '/activity', label: 'Activity log', icon: History }] : []), { href: '/settings', label: 'Settings', icon: Settings }] },
+  { title: 'Workspace', items: [{ href: '/files', label: 'Files', icon: FolderOpen }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck }, ...(user.role === 'owner' ? [{ href: '/backups', label: 'Backups', icon: DatabaseBackup }] : []), { href: '/activity', label: 'Activity log', icon: History }] : []), { href: '/settings', label: 'Settings', icon: Settings }] },
  ].map(s => ({ ...s, items: s.items.filter(i => !hidden[i.href] || canRead(user.role, hidden[i.href])) })).filter(s => s.items.length);
 };
 // Settings tabs: /settings?tab=<value>.
