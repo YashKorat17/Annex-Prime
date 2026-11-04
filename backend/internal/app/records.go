@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -189,8 +190,17 @@ func validateRecord(r Record) error {
 	if slices.Contains([]string{"customers", "products", "racks", "expenses", "commodities", "employees", "works"}, r.Kind) && len(r.Name) < 2 {
 		return businessError("A name or description of at least 2 characters is required")
 	}
-	if slices.Contains(metalKinds, r.Kind) && r.Metal != "Gold" && r.Metal != "Silver" {
-		return businessError("Select Gold or Silver")
+	// Which metals exist is the company's (checkMetal); here only that one is chosen.
+	if slices.Contains(metalKinds, r.Kind) && r.Metal == "" {
+		return businessError("Select a metal")
+	}
+	if len(r.OpeningFine) > 30 {
+		return businessError("Too many metals in the opening balance")
+	}
+	for m, mg := range r.OpeningFine {
+		if !validMetalName(m) || abs(mg) > maxWeight {
+			return businessError("Opening balances are outside the supported range")
+		}
 	}
 	if r.Kind == "commodities" && r.Direction != "check" && (r.WeightMg <= 0 || (r.Direction != "in" && r.Direction != "out")) {
 		return businessError("Choose add or remove, and a weight greater than zero")
@@ -522,10 +532,19 @@ func (a *App) createRecord(c *gin.Context) {
 	r.IGST, r.BookMg = false, 0
 	r.AESTo, r.AESName, r.AESAt = "", "", time.Time{}
 	r.IsSettle, r.SettleID, r.SettledDocs = false, "", 0
-	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = 0, 0, 0
+	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg, r.ClosingFine = 0, 0, 0, nil
 	r.Username, r.AESNo = strings.ToLower(strings.TrimSpace(r.Username)), ""
+	r.Marginers = nil // saved only by saveMarginers
 	if kind == "customers" || kind == "employees" {
-		r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningPaise, r.OpeningFineGoldMg, r.OpeningFineSilverMg
+		r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg, r.ClosingFine = r.OpeningPaise, r.OpeningFineGoldMg, r.OpeningFineSilverMg, maps.Clone(r.OpeningFine)
+	} else {
+		r.OpeningFine = nil
+	}
+	if kind != "employees" {
+		r.TemplateIDs = nil
+	}
+	if kind != "works" {
+		r.TemplateID, r.PieceRows, r.WorkItems = "", nil, nil
 	}
 	if kind != "customers" {
 		r.Username, r.AESOk = "", ""
@@ -619,6 +638,15 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.validImages(ctx, tenant(c), r.Images); e != nil {
 			return e
 		}
+		if e := a.checkMetal(ctx, tenant(c), r); e != nil {
+			return e
+		}
+		if kind == "employees" {
+			var e error
+			if r.TemplateIDs, e = a.employeeTemplates(ctx, tenant(c), r.TemplateIDs); e != nil {
+				return e
+			}
+		}
 		if r.CustomerID != "" {
 			customer, e := a.getRecord(ctx, tenant(c), partyOf(kind), r.CustomerID)
 			if e != nil {
@@ -653,7 +681,7 @@ func (a *App) createRecord(c *gin.Context) {
 			}
 		}
 		if kind == "works" {
-			if e := priceWork(&r); e != nil {
+			if e := a.priceWork(ctx, tenant(c), &r); e != nil {
 				return e
 			}
 		}
@@ -683,7 +711,11 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 		} else {
+			fine := r.FineMg // a difference work's weight − return
 			r.Direction, r.Parts, r.Cash, r.ReturnPaise, r.FineMg, r.CutFineMg, r.CutPaise = "", nil, nil, 0, 0, 0, 0
+			if kind == "works" {
+				r.FineMg = fine
+			}
 		}
 		if _, e := a.db.Collection("records").InsertOne(ctx, r); e != nil {
 			return e
@@ -740,7 +772,10 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
 			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
 			r.ClosingFineSilverMg += in.OpeningFineSilverMg - r.OpeningFineSilverMg
-			r.OpeningFineGoldMg, r.OpeningFineSilverMg, r.OpeningPaise, r.CreditLimitPaise, r.DebitLimitPaise = in.OpeningFineGoldMg, in.OpeningFineSilverMg, in.OpeningPaise, in.CreditLimitPaise, in.DebitLimitPaise
+			for m := range joinKeys(r.OpeningFine, in.OpeningFine) {
+				r.addClosingFine(Metal(m), in.OpeningFine[m]-r.OpeningFine[m])
+			}
+			r.OpeningFineGoldMg, r.OpeningFineSilverMg, r.OpeningPaise, r.CreditLimitPaise, r.DebitLimitPaise, r.OpeningFine = in.OpeningFineGoldMg, in.OpeningFineSilverMg, in.OpeningPaise, in.CreditLimitPaise, in.DebitLimitPaise, in.OpeningFine
 			// Find confirms a company; an edit without it leaves the answer given on the AES page.
 			r.Username, r.AESOk = strings.ToLower(strings.TrimSpace(in.Username)), cmp.Or(in.AESOk, r.AESOk)
 			if relinked = r.Username != before.Username || r.GSTIN != before.GSTIN || r.AESOk != before.AESOk; relinked {
@@ -753,6 +788,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			// As with customers, a corrected opening balance shifts the closing balance by the same difference.
 			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
 			r.OpeningPaise = in.OpeningPaise
+			if r.TemplateIDs, e = a.employeeTemplates(ctx, tenant(c), in.TemplateIDs); e != nil {
+				return e
+			}
 		case "works", "wages":
 			// The old entry is reversed and the corrected one posted, in this one transaction.
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
@@ -765,7 +803,8 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.CustomerID, r.CustomerName, r.Date, r.Notes = employee.ID, employee.Name, in.Date, in.Notes
 			if kind == "works" {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.RatePaise
-				if e = priceWork(&r); e != nil {
+				r.TemplateID, r.PieceRows, r.WorkItems = in.TemplateID, in.PieceRows, in.WorkItems
+				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
 					return e
 				}
 			} else {

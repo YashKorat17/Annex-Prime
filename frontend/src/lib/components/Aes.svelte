@@ -8,7 +8,7 @@
  import Status from './Status.svelte';
  import LineTable from './LineTable.svelte';
  import { route, go } from '$lib/router.svelte';
- import { dateLabel, docFine, fineTotals, gstRows, grams, invoiceTypes, lineStyle, money, taxLabel, type AesInvoice, type AesMatch } from '$lib/types';
+ import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, lineStyle, money, taxLabel, type AesInvoice, type AesMatch } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // The Annex Ecosystem: invoices other businesses on AnnexPrime billed to this one, one of them when id is set, those this one sent,
  // and businesses holding a customer's GSTIN, which get nothing until the seller confirms them. The open tab is in the address, as in Settings.
@@ -27,7 +27,7 @@
  const answers:Record<AesMatch['state'],string>={ask:'Waiting for you',yes:'Invoices go to them',no:'Not sent'};
  async function decide(m:AesMatch,send:boolean){deciding=m.customer.id;try{toast.success((await store.decideAes(m,send)).message)}catch(e){toast.error((e as Error).message)}finally{deciding=''}}
  let bill=$derived(id?store.aes.find(r=>r.id===id):undefined);
- let fine=$derived(fineTotals(bill?.lines??[]));
+ let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
  const place=(r:AesInvoice)=>[r.from.city,r.from.state].filter(Boolean).join(', ');
  // A received bill prints as the seller's own, with the seller's print settings and this company as its customer.
@@ -45,7 +45,7 @@
    <dl class="facts"><div><dt>From</dt><dd>{bill.from.name}</dd></div><div><dt>GSTIN</dt><dd>{bill.from.gstin||'—'}</dd></div><div><dt>Phone</dt><dd>{bill.from.phone||'—'}</dd></div><div><dt>Address</dt><dd>{[bill.from.address,place(bill)].filter(Boolean).join(', ')||'—'}</dd></div></dl>
    <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={bill.lines} style={lineStyle(bill)}/></div>
    <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
-    {#if fine.gold||fine.silver}<div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')}</dd></div>{/if}
+    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
     <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
     {#if bill.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(bill.discountPaise)}</dd></div>{/if}
     {#if bill.noTax}<div class="flex justify-between"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(bill.lines,bill.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}

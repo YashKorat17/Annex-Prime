@@ -17,44 +17,33 @@ import (
 // invoiceSign is +1 when the party owes us more and stock leaves us, −1 for the reverse.
 var invoiceSign = map[string]int64{"sales": 1, "retail": 1, "purchase": -1, "sales_return": -1, "purchase_return": 1}
 
-// fineByMetal splits a fine weight into the gold and silver balances.
-func fineByMetal(metal Metal, mg int64) (gold, silver int64) {
-	if metal == "Silver" {
-		return 0, mg
-	}
-	return mg, 0
-}
-
 // postBalance moves a customer's closing amount and fine; see postParty.
-func (a *App) postBalance(ctx context.Context, c *gin.Context, customerID, detail string, metal Metal, paise, goldMg, silverMg int64) (*PartyBalance, error) {
-	return a.postParty(ctx, c, "customers", customerID, detail, metal, paise, goldMg, silverMg)
+func (a *App) postBalance(ctx context.Context, c *gin.Context, customerID, detail string, metal Metal, paise, fineMg int64) (*PartyBalance, error) {
+	return a.postParty(ctx, c, "customers", customerID, detail, metal, paise, fineMg)
 }
 
-// postParty moves a party's closing amount and fine (positive = they owe us), audits the change
-// and returns the balance before and after it, with the fine in the document's metal.
-func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, detail string, metal Metal, paise, goldMg, silverMg int64) (*PartyBalance, error) {
+// postParty moves a party's closing amount and fine in the document's metal (positive = they owe us),
+// audits the change and returns the balance before and after it.
+func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, detail string, metal Metal, paise, fineMg int64) (*PartyBalance, error) {
 	before, e := a.getRecord(ctx, tenant(c), kind, customerID)
 	if e != nil {
 		return nil, businessError("The " + strings.ToLower(singular[kind]) + " for this entry is unavailable")
 	}
 	after := before
 	after.ClosingPaise += paise
-	after.ClosingFineGoldMg += goldMg
-	after.ClosingFineSilverMg += silverMg
-	if abs(after.ClosingPaise) > maxMoney || abs(after.ClosingFineGoldMg) > maxWeight || abs(after.ClosingFineSilverMg) > maxWeight {
+	inc := bson.M{"cl_amt": paise}
+	if metal != "" && fineMg != 0 {
+		after.addClosingFine(metal, fineMg)
+		inc[fineField("cl_", metal)] = fineMg
+	}
+	if abs(after.ClosingPaise) > maxMoney || abs(after.closingFine(metal)) > maxWeight {
 		return nil, businessError("The customer balance would be outside the supported range")
 	}
 	after.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-	if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": bson.M{"cl_amt": paise, "cl_fg": goldMg, "cl_fs": silverMg}, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
+	if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": inc, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
 		return nil, e
 	}
-	fine := func(r Record) int64 {
-		if metal == "Silver" {
-			return r.ClosingFineSilverMg
-		}
-		return r.ClosingFineGoldMg
-	}
-	return &PartyBalance{before.ClosingPaise, fine(before), after.ClosingPaise, fine(after)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
+	return &PartyBalance{before.ClosingPaise, before.closingFine(metal), after.ClosingPaise, after.closingFine(metal)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
 }
 
 // moveStock adds (delta > 0) or removes weight at one touch of a product; false means not enough stock.
@@ -374,8 +363,7 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 			return nil, e
 		}
 	}
-	gold, silver := fineByMetal(r.Metal, -sign*(r.FineMg+r.CutFineMg))
-	balance, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" · "+r.Direction+" "+payParts(*r), r.Metal, -sign*r.AmountPaise+sign*r.CutPaise, gold, silver)
+	balance, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" · "+r.Direction+" "+payParts(*r), r.Metal, -sign*r.AmountPaise+sign*r.CutPaise, -sign*(r.FineMg+r.CutFineMg))
 	if r.Balance = balance; e != nil || r.FineMg == 0 {
 		return nil, e
 	}
@@ -408,7 +396,7 @@ func signedMetal(r Record) int64 {
 // bookMetal is the computer's stock of a metal at the end of a date: the sum of its entries up to
 // then, as the metal stock statement adds them.
 func (a *App) bookMetal(ctx context.Context, tid string, metal Metal, date string) (int64, error) {
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "commodities", "c": metal, "date": bson.M{"$lte": date}, "is_delete": bson.M{"$ne": true}})
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "commodities", "c": metalBSON(metal), "date": bson.M{"$lte": date}, "is_delete": bson.M{"$ne": true}})
 	if err != nil {
 		return 0, err
 	}
@@ -423,12 +411,12 @@ func (a *App) bookMetal(ctx context.Context, tid string, metal Metal, date strin
 	return mg, nil
 }
 
-// moveMetal changes the company's gold or silver stock; it never lets the balance go below zero.
+// moveMetal changes the company's stock of one metal; it never lets the balance go below zero.
 func (a *App) moveMetal(ctx context.Context, tid string, metal Metal, delta int64) error {
-	field := map[Metal]string{"Gold": "fg", "Silver": "fs"}[metal]
-	if field == "" {
-		return businessError("Select Gold or Silver")
+	if metal == "" {
+		return businessError("Select a metal")
 	}
+	field := fineField("", metal)
 	filter := bson.M{"_id": tid}
 	if delta < 0 {
 		filter[field] = bson.M{"$gte": -delta}
@@ -509,7 +497,7 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 	if dir < 0 {
 		label = " reversed · "
 	}
-	var gold, silver int64
+	var fine int64
 	for _, line := range r.Lines {
 		net := line.NetWeightMg
 		if net == 0 {
@@ -555,10 +543,9 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 				return nil, e
 			}
 		}
-		g, s := fineByMetal(line.Metal, line.FineMg)
-		gold, silver = gold+g, silver+s
+		fine += line.FineMg // every line is in the bill's metal (priceLines)
 	}
-	return a.postBalance(ctx, c, r.CustomerID, r.Code+label+strings.ReplaceAll(typeOf(r.Type), "_", " "), r.Metal, sign*r.AmountPaise, sign*gold, sign*silver)
+	return a.postBalance(ctx, c, r.CustomerID, r.Code+label+strings.ReplaceAll(typeOf(r.Type), "_", " "), r.Metal, sign*r.AmountPaise, sign*fine)
 }
 
 // unpostPayment reverses a payment before it is edited or deleted: its cash comes off the invoice,
@@ -587,8 +574,7 @@ func (a *App) unpostPayment(ctx context.Context, c *gin.Context, r Record) (*Rec
 			}
 		}
 	}
-	gold, silver := fineByMetal(r.Metal, sign*(r.FineMg+r.CutFineMg))
-	if _, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" reversed · "+r.Direction+" "+payParts(r), r.Metal, sign*r.AmountPaise-sign*r.CutPaise, gold, silver); e != nil {
+	if _, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" reversed · "+r.Direction+" "+payParts(r), r.Metal, sign*r.AmountPaise-sign*r.CutPaise, sign*(r.FineMg+r.CutFineMg)); e != nil {
 		return nil, e
 	}
 	var entry Record

@@ -10,7 +10,7 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canSettle, canWrite, kindLabels, kindPath, pathKind, metals, metalKinds, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { canSettle, canWrite, kindLabels, kindPath, pathKind, metalKinds, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
  import Sidebar from '$lib/components/Sidebar.svelte';
  import AuthPage from '$lib/components/AuthPage.svelte';
@@ -121,7 +121,9 @@
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
    {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
-   {:else}<div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each metals as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span>{m}</button>{/each}</div>{/if}
+   <!-- Up to three metals fit as buttons; more (imitation metals added in Settings) go in a list. -->
+   {:else if store.settings.metals.length>3}<label class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold sm:text-sm"><span class={['metal-dot',store.metal.toLowerCase()]}></span><span class="sr-only">Commodity</span><select class="bg-transparent outline-none" value={store.metal} onchange={e=>chooseMetal(e.currentTarget.value)}>{#each store.settings.metals as m (m.name)}<option value={m.name}>{m.name}{m.type==='imitation'?' · imitation':''}</option>{/each}</select></label>
+   {:else}<div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span>{m}</button>{/each}</div>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`}><Plus data-icon="inline-start"/><span class="hidden sm:inline">New {kindLabels[newKind].one.toLowerCase()}</span><span class="sm:hidden">New</span></Button>{/if}
    <RackAlerts records={store.records} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>
@@ -138,7 +140,7 @@
   </div>
  </header>
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
- {#key store.settings.weightDecimals}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
+ {#key store.weightFormat}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
   {#if loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description>{loadError}</Alert.Description></Alert.Root>{/if}
   {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}

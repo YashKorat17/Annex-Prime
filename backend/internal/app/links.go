@@ -169,8 +169,12 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 		l.CustomerID, l.CustomerName, l.Login = party.ID, party.Name, login
 		return nil
 	}
-	if in.Metal != "Gold" && in.Metal != "Silver" {
-		return businessError("Select Gold or Silver")
+	set, e := a.settingsFor(ctx, tid)
+	if e != nil {
+		return e
+	}
+	if !knownMetal(set, in.Metal) {
+		return businessError("Select a metal from Settings → Metal and weights")
 	}
 	l.Show = []string{}
 	for _, field := range in.Show {
@@ -917,7 +921,8 @@ func (a *App) linkAccount(c *gin.Context) {
 		}
 	}
 	customer := Record{ID: party.ID, Kind: party.Kind, Code: party.Code, Name: party.Name, BusinessName: party.BusinessName, Email: party.Email, Phones: party.Phones, Address: party.Address, City: party.City, State: party.State, GSTIN: party.GSTIN,
-		OpeningPaise: party.OpeningPaise, OpeningFineGoldMg: party.OpeningFineGoldMg, OpeningFineSilverMg: party.OpeningFineSilverMg, ClosingPaise: party.ClosingPaise, ClosingFineGoldMg: party.ClosingFineGoldMg, ClosingFineSilverMg: party.ClosingFineSilverMg}
+		OpeningPaise: party.OpeningPaise, OpeningFineGoldMg: party.OpeningFineGoldMg, OpeningFineSilverMg: party.OpeningFineSilverMg, ClosingPaise: party.ClosingPaise, ClosingFineGoldMg: party.ClosingFineGoldMg, ClosingFineSilverMg: party.ClosingFineSilverMg,
+		OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine}
 	ok(c, 200, party.Name, gin.H{"company": sharedCompany(company), "customer": customer, "invoices": lists["invoices"], "payments": lists["payments"], "orders": lists["orders"]})
 }
 

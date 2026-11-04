@@ -13,12 +13,15 @@
  import WorkTable from './WorkTable.svelte';
  import SettleDialog from './SettleDialog.svelte';
  import Settlements from './Settlements.svelte';
+ import CreditScore from './CreditScore.svelte';
+ import Marginer from './Marginer.svelte';
+ import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineTotals, fineOf, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTemplates, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, creditScore, marginTotals, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -41,7 +44,7 @@
  let grouped=$derived(r.kind==='racks'?byStockGroup(r.rackItems,i=>i.touchBps,records):[]);
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${grams(x.weightMg)}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
- let fine=$derived(fineTotals(r.lines));
+ let fine=$derived(fineLabel(r.lines));
  let racks=$derived(r.kind==='products'?records.filter(x=>x.kind==='racks').flatMap(rack=>rack.rackItems.filter(i=>i.productId===r.id).map(i=>({rack,...i}))).sort((a,b)=>a.rack.name.localeCompare(b.rack.name)||b.touchBps-a.touchBps):[]);
  let onRacks=$derived(racks.reduce((s,x)=>s+x.weightMg,0));
  let balance=$derived(r.kind==='customers'?r.closingPaise:0);
@@ -54,6 +57,10 @@
  let activity=$derived(r.kind==='customers'?records.filter(x=>(x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.metal===metal&&x.status!=='draft').sort((a,b)=>(b.date||'').localeCompare(a.date||'')||b.createdAt.localeCompare(a.createdAt)).slice(0,8):[]);
  // A party's page: what is open now, or what Settlement closed. An employee's open work and payments, oldest first.
  let partyView=$state('open');let settleOpen=$state(false);
+ // A customer's credit score, over every metal's bills; a product's cost estimates (marginer), its primary version first.
+ let credit=$derived(r.kind==='customers'?creditScore(r.id,records):creditScore('',[]));
+ let marginerOpen=$state(false);
+ let primaryCost=$derived(r.marginers?.find(m=>m.primary)??r.marginers?.[0]);
  const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:records.filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt.localeCompare(b.createdAt));
  let works=$derived(ofEmployee('works'));let wages=$derived(ofEmployee('wages'));
  const sum=(rows:ERPRecord[])=>rows.reduce((s,x)=>s+x.amountPaise,0);
@@ -104,6 +111,7 @@
    {@render stat(`Closing fine ${metal.toLowerCase()}`,owed(fineOf(r,metal),grams),`Opening ${grams(fineOf(r,metal,true))}`,metal)}
    {@render stat('Credit limit',r.creditLimitPaise?money(r.creditLimitPaise):'None',`Debit limit ${r.debitLimitPaise?money(r.debitLimitPaise):'none'}`)}
   </div>
+  <div class="grid gap-3 sm:grid-cols-[auto_1fr] sm:items-center"><CreditScore score={credit}/><p class="label">Credit score: the average days from a sales bill to its last rupee and gram paid, oldest bills paid first, in every metal. Unpaid bills count by their age. Green is 30 days or less, black up to 60, red more.</p></div>
   {#if overLimit}<p class="rounded-md border border-black px-3 py-2">This customer is over their {balance>0?'credit':'debit'} limit.</p>{/if}
   <dl class="facts">
    <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div>
@@ -135,8 +143,8 @@
    {@render settledTab()}
   </Tabs.Root>
  {:else if r.kind==='works'}
-  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workTemplates[r.type]?.label||r.type}</dd></div>
-   {#each workTemplates[r.type]?.fields??[] as f (f.key)}<div><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})}</dd></div>{/each}
+  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
+   {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
  {:else if r.kind==='wages'}
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
@@ -151,6 +159,7 @@
     <div><dt>Sale wastage</dt><dd>{percent(r.saleWastageBps)}</dd></div><div><dt>Purchase wastage</dt><dd>{percent(r.purchaseWastageBps)}</dd></div>
     <div><dt>Minimum stock</dt><dd>{r.minStockMg?grams(r.minStockMg):'No alert'}</dd></div><div><dt>Total stock</dt><dd>{grams(stockTotal(r))}</dd></div>
     <div><dt>Product group</dt><dd>{r.group||'—'}</dd></div>
+    <div class="sm:col-span-2"><dt>Cost estimate (marginer)</dt><dd>{#if primaryCost}{primaryCost.name}: cost {money(marginTotals(primaryCost).costPaise)} · cash {money(marginTotals(primaryCost).cashPrice)} · debit {money(marginTotals(primaryCost).debitPrice)}{#if (r.marginers?.length??0)>1}<span class="label"> · {r.marginers?.length} versions</span>{/if}{:else}None yet{/if} <Button size="sm" variant="outline" class="no-print ml-1" onclick={()=>marginerOpen=true}>Open marginer</Button></dd></div>
    </dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
@@ -211,7 +220,7 @@
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
-   {#if fine.gold||fine.silver}<div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')}</dd></div>{/if}
+   {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
    <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
    {#if r.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(r.discountPaise)}</dd></div>{/if}
    {#if r.noTax}<div class="flex justify-between"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(r.lines,r.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
@@ -231,7 +240,7 @@
   <dl class="facts"><div><dt>Metal and purity</dt><dd>{r.metal} · {r.purity||'—'}</dd></div><div><dt>{r.direction==='out'?'Removed':'Added'}</dt><dd>{grams(r.weightMg)}</dd></div>
    <!-- A settled payment is in no list, so it shows without its link. -->
    <div><dt>Source</dt><dd>{#if payment}Fine payment <a class="hover:underline" href={`/payments/${payment.id}`}>{payment.code}</a> · {r.customerName}{:else if r.paymentId}Fine payment · {r.customerName}{:else}Entered by hand{/if}</dd></div>
-   <div><dt>{r.metal} in metal stock now</dt><dd>{grams((r.metal==='Silver'?company.silverMg:company.goldMg)||0)}</dd></div></dl>
+   <div><dt>{r.metal} in metal stock now</dt><dd>{grams(metalStock(company,r.metal))}</dd></div></dl>
  {:else if r.kind==='payments'}
   <div class="grid gap-3 sm:grid-cols-3">
    {@render stat('Cash',r.amountPaise?money(r.amountPaise):'—',r.amountPaise?r.method:undefined)}
@@ -292,3 +301,6 @@
 </div>
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}
+{#if r.kind==='products'}<Dialog.Root bind:open={marginerOpen}><Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-6xl"><Dialog.Header><Dialog.Title>Marginer · {r.name}</Dialog.Title><Dialog.Description>Cost estimates in versions: cost lines by weight or pieces, material and other costs, and the cash and debit price with their margins and GST. The primary version is the product's answer.</Dialog.Description></Dialog.Header>
+ {#if marginerOpen}<Marginer product={r} {records} {store} {writable}/>{/if}
+</Dialog.Content></Dialog.Root>{/if}

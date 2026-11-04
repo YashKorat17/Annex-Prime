@@ -1,4 +1,4 @@
-import { fineTotals, grams, invoiceSign, invoiceTypes, paymentParts, signedGrams, type ERPRecord } from './types.ts';
+import { docFine, fineOf, grams, invoiceSign, invoiceTypes, paymentParts, signedGrams, type ERPRecord } from './types.ts';
 
 export interface StatementRange { from?: string; to?: string }
 export interface StatementEntry {
@@ -10,21 +10,18 @@ export interface StatementEntry {
   debitPaise: number;
   creditPaise: number;
   balancePaise: number;
-  /** Fine moved by this entry and the running fine balance, in milligrams (positive = they owe us metal). */
-  goldMg: number;
-  silverMg: number;
-  goldBalanceMg: number;
-  silverBalanceMg: number;
+  /** Fine of the statement's metal moved by this entry and the running fine balance, in milligrams (positive = they owe us metal). */
+  fineMg: number;
+  fineBalanceMg: number;
 }
-export interface FineBalance { goldMg: number; silverMg: number }
 export interface CustomerStatement {
   entries: StatementEntry[];
   openingPaise: number;
   debitPaise: number;
   creditPaise: number;
   closingPaise: number;
-  openingFine: FineBalance;
-  closingFine: FineBalance;
+  openingFine: number;
+  closingFine: number;
   from: string;
   to: string;
 }
@@ -40,8 +37,8 @@ function validateDate(value: string, label: string) {
   }
 }
 
-/** Computes a ledger from posted invoices and actual payment records, never invoice paid totals. */
-export function buildCustomerStatement(customerId: string, records: ERPRecord[], range: StatementRange = {}): CustomerStatement {
+/** Computes a ledger from posted invoices and actual payment records, never invoice paid totals. Fine is of one metal; rupees are shared by every metal. */
+export function buildCustomerStatement(customerId: string, records: ERPRecord[], range: StatementRange = {}, metal = 'Gold'): CustomerStatement {
   const from = range.from || '';
   const to = range.to || '';
   if (from) validateDate(from, 'Start date');
@@ -70,9 +67,8 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
   // The customer's opening amount and fine are the balance before their first invoice or payment.
   const customer = records.find(record => record.kind === 'customers' && record.id === customerId);
   const customerOpening = customer?.openingPaise || 0;
-  let gold = customer?.openingFineGoldMg || 0;
-  let silver = customer?.openingFineSilverMg || 0;
-  let openingFine: FineBalance = { goldMg: gold, silverMg: silver };
+  let fine = customer ? fineOf(customer, metal, true) : 0;
+  let openingFine = fine;
   if (!Number.isSafeInteger(customerOpening)) throw new Error('Invalid opening balance.');
   let openingPaise = customerOpening;
   let debitPaise = 0;
@@ -82,24 +78,24 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
   for (const record of ordered) {
     const date = businessDate(record);
     if (to && date > to) continue;
-    const { debit, credit, goldMg, silverMg, description } = movement(record, invoices);
+    const { debit, credit, fineMg: moved, description } = movement(record, invoices);
+    const fineMg = record.metal === metal ? moved : 0;
     balancePaise += debit - credit;
-    gold += goldMg;
-    silver += silverMg;
+    fine += fineMg;
     if (!Number.isSafeInteger(balancePaise)) throw new Error('Statement balance exceeds the supported range.');
     if (from && date < from) {
       openingPaise = balancePaise;
-      openingFine = { goldMg: gold, silverMg: silver };
+      openingFine = fine;
       continue;
     }
     debitPaise += debit;
     creditPaise += credit;
     entries.push({ id: record.id, date, reference: record.code, description,
       type: record.kind === 'invoices' ? 'invoice' : 'payment', debitPaise: debit, creditPaise: credit, balancePaise,
-      goldMg, silverMg, goldBalanceMg: gold, silverBalanceMg: silver,
+      fineMg, fineBalanceMg: fine,
     });
   }
-  return { entries, openingPaise, debitPaise, creditPaise, closingPaise: balancePaise, openingFine, closingFine: { goldMg: gold, silverMg: silver }, from, to };
+  return { entries, openingPaise, debitPaise, creditPaise, closingPaise: balancePaise, openingFine, closingFine: fine, from, to };
 }
 
 /** Same signs as the API: invoices by type; payments received reduce, paid increase; a fine cut turns fine into an amount.
@@ -107,8 +103,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
 function movement(record: ERPRecord, invoices: ERPRecord[]) {
   if (record.kind === 'invoices') {
     const sign = invoiceSign[record.type || 'sales'] ?? 1;
-    const fine = fineTotals(record.lines || []);
-    return { debit: sign > 0 ? record.amountPaise : 0, credit: sign < 0 ? record.amountPaise : 0, goldMg: sign * fine.gold, silverMg: sign * fine.silver,
+    return { debit: sign > 0 ? record.amountPaise : 0, credit: sign < 0 ? record.amountPaise : 0, fineMg: sign * docFine(record),
       description: `${invoiceTypes[record.type || 'sales'] || 'Sales'} invoice${record.noTax ? ' · without tax' : ''}` };
   }
   const sign = record.direction === 'paid' ? -1 : 1;
@@ -116,17 +111,17 @@ function movement(record: ERPRecord, invoices: ERPRecord[]) {
   const fine = -sign * ((record.fineMg || 0) + (record.cutFineMg || 0));
   const invoice = invoices.find(row => row.id === record.invoiceId);
   const detail = paymentParts(record).map(p => p.label === 'Fine' ? `Fine ${record.metal}` : p.label).join(' + ') || 'Payment';
-  return { debit: sign > 0 ? cut : cash, credit: sign > 0 ? cash : cut, goldMg: record.metal === 'Silver' ? 0 : fine, silverMg: record.metal === 'Silver' ? fine : 0,
+  return { debit: sign > 0 ? cut : cash, credit: sign > 0 ? cash : cut, fineMg: fine,
     description: `${sign > 0 ? 'Received' : 'Paid'} · ${detail}${invoice ? ` / ${invoice.code}` : ''}` };
 }
 
-export interface StatementPart { entries: StatementEntry[]; debitPaise: number; creditPaise: number; goldMg: number; silverMg: number }
+export interface StatementPart { entries: StatementEntry[]; debitPaise: number; creditPaise: number; fineMg: number }
 /** A statement in its two parts, invoices and payments, each with its own totals. */
 export function statementParts(s: CustomerStatement): { invoices: StatementPart; payments: StatementPart } {
   const part = (type: StatementEntry['type']) => {
     const entries = s.entries.filter(e => e.type === type);
-    const sum = (key: 'debitPaise' | 'creditPaise' | 'goldMg' | 'silverMg') => entries.reduce((t, e) => t + e[key], 0);
-    return { entries, debitPaise: sum('debitPaise'), creditPaise: sum('creditPaise'), goldMg: sum('goldMg'), silverMg: sum('silverMg') };
+    const sum = (key: 'debitPaise' | 'creditPaise' | 'fineMg') => entries.reduce((t, e) => t + e[key], 0);
+    return { entries, debitPaise: sum('debitPaise'), creditPaise: sum('creditPaise'), fineMg: sum('fineMg') };
   };
   return { invoices: part('invoice'), payments: part('payment') };
 }

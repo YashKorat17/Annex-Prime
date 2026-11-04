@@ -3,7 +3,7 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import Status from './Status.svelte';
- import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, metalStock, type ERPRecord, type Company, type Metal } from '$lib/types';
  // records are those of the metal the app works in, plus customers.
  let {records, company, metal}: {records:ERPRecord[];company:Company;metal:Metal}=$props();
  let invoices=$derived(records.filter(x=>x.kind==='invoices'));
@@ -16,7 +16,7 @@
  let stats=$derived([
   {label:`${metal} sales`,value:money(sales.reduce((s,x)=>s+x.amountPaise,0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
   {label:'Outstanding',value:money(sales.reduce((s,x)=>s+x.amountPaise-x.paidPaise,0)),sub:`${sales.filter(x=>x.paidPaise<x.amountPaise).length} invoices awaiting payment`,href:'/invoices'},
-  {label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams((metal==='Silver'?company.silverMg:company.goldMg)||0),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
+  {label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
   {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'},
  ]);
 </script>

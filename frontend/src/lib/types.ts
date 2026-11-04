@@ -37,8 +37,14 @@ export interface ERPRecord {
  // discountPaise: a retail invoice's discount, off before tax. cash and returnPaise: a payment's cash counter, the notes taken and the change given back.
  type: string; noTax: boolean; igst: boolean; discountPaise: number; direction: string; parts: PayPart[]; cash?: NoteCount[]; returnPaise?: number; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
  date: string; dueDate: string; notes: string; lines: Line[]; createdAt: string; updatedAt: string; is_delete?: boolean;
- // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's template is in type.
- returnMg?: number; netMg?: number;
+ // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
+ // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems; a difference work keeps weight − return in fineMg.
+ // Employees: templateIds, the templates they work on (none: all of them).
+ returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[];
+ // Customers and employees: fine in the metals the company added, by name (Gold and Silver have their own fields).
+ openingFine?: Record<string,number>; closingFine?: Record<string,number>;
+ // Products: cost estimates (versions), saved only through saveMarginers.
+ marginers?: Marginer[];
  // A settled document: the API leaves it out of every list, search and edit. settleId is the settlement that closed it.
  is_settle?: boolean; settleId?: string;
  // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting.
@@ -48,22 +54,45 @@ export interface ERPRecord {
  stockMoves?: Stock[]; stockReason?: string; keepStock?: boolean; baseAt?: string;
 }
 // A closed account: the balances it started from and carried forward, as opening, and how many documents it closed. type: the party's kind.
-export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'customerName'|'openingPaise'|'openingFineGoldMg'|'openingFineSilverMg'|'closingPaise'|'closingFineGoldMg'|'closingFineSilverMg'|'createdAt'> & { type: 'customers'|'employees'; settledDocs: number };
+export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'customerName'|'openingPaise'|'openingFineGoldMg'|'openingFineSilverMg'|'closingPaise'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'|'createdAt'> & { type: 'customers'|'employees'; settledDocs: number };
 // What settling closes, by the kind of party. Mirrors the API's settleKinds.
 export const settleKinds: Partial<Record<Kind,Kind[]>> = { customers:['invoices','payments'], employees:['works','wages'] };
 export const canSettle = (role: string, kind: Kind) => !!settleKinds[kind] && [kind, ...settleKinds[kind]!].every(k => canWrite(role, k));
-// A work template: one type of work. fields are what its form asks for and its tables show, in order; worked ones come from price. Mirrors the API's workTemplates.
-// A new template is one more entry here and there; a field it needs that no template has goes on ERPRecord and the API's Record too.
-export interface WorkField { key:'date'|'name'|'weightMg'|'returnMg'|'netMg'|'ratePaise'|'amountPaise'; label:string; type:'date'|'text'|'grams'|'rupees'; unit?:string; worked?:boolean }
-export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'ratePaise'>;
-export const workTemplates: Record<string,{ label:string; fields:WorkField[]; price:(w:WorkInput)=>{netMg:number;amountPaise:number} }> = {
- weight: { label:'Weight work', fields:[{key:'date',label:'Date',type:'date'},{key:'name',label:'Name',type:'text'},{key:'weightMg',label:'Weight',type:'grams',unit:'g'},{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},{key:'netMg',label:'Net weight',type:'grams',unit:'g',worked:true},{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'},{key:'amountPaise',label:'Amount',type:'rupees',worked:true}],
-  price:w=>{const netMg=w.weightMg-(w.returnMg??0);return {netMg,amountPaise:Math.round(netMg*w.ratePaise/1000)}} },
+// A work type: how a work is worked out. fields are what its form asks for and its tables show, in order; worked ones come from price.
+// Mirrors the API's workTypes. A company names its own templates (Company.workTemplates), each on one type; employees link to theirs.
+export type WorkType = 'weight'|'piece'|'diff'|'multi';
+export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
+export interface WorkItem { name: string; weightMg: number; touchBps: number }
+export interface WorkTemplate { id: string; name: string; type: WorkType }
+export interface WorkField { key:'date'|'name'|'weightMg'|'returnMg'|'netMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes'; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean }
+export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
+export type WorkOut = { weightMg: number; netMg: number; fineMg: number; amountPaise: number };
+const wf = { date:{key:'date',label:'Date',type:'date'}, name:{key:'name',label:'Name',type:'text'}, weight:{key:'weightMg',label:'Weight',type:'grams',unit:'g'}, ret:{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},
+ net:{key:'netMg',label:'Net weight',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
+const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1000);
+export const workTypes: Record<WorkType,{ label:string; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }> = {
+ weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.rate,wf.amount,wf.comment],
+  price:w=>{const netMg=w.weightMg-(w.returnMg??0);return {weightMg:w.weightMg,netMg,fineMg:0,amountPaise:perGram(netMg,w.ratePaise)}} },
+ piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
+  price:w=>({weightMg:w.weightMg,netMg:w.weightMg-(w.returnMg??0),fineMg:0,amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
+ diff: { label:'Difference + rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
+  price:w=>({weightMg:w.weightMg,netMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
+ multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,wf.net,wf.rate,wf.amount,wf.comment],
+  price:w=>{const weightMg=w.workItems.reduce((s,p)=>s+p.weightMg,0),netMg=weightMg-(w.returnMg??0);return {weightMg,netMg,fineMg:0,amountPaise:perGram(netMg,w.ratePaise)}} },
 };
+export const workTypeOf = (r: Pick<ERPRecord,'type'>) => workTypes[r.type as WorkType];
+// A work's template name for lists, while that template exists; else its type.
+export const workLabel = (r: ERPRecord, c: Company) => c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
 // One field of a work entry as text, in the screen's or the PDF's formats.
-export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }) => f.type==='text' ? String(r[f.key]??'') : f.type==='date' ? show.date(String(r[f.key]??'')) : show[f.type](Number(r[f.key]??0));
-// A work entry's figures in one line, for lists holding several templates.
-export const workDetail = (r: ERPRecord) => (workTemplates[r.type]?.fields??[]).filter(f=>!['date','name','amountPaise'].includes(f.key)).map(f=>`${f.label} ${workCell(r,f,{date:dateLabel,grams,rupees:money})}`).join(' · ');
+export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }) =>
+ f.type==='text'||f.type==='comment' ? String(r[f.key]??'') : f.type==='date' ? show.date(String(r[f.key]??''))
+ : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
+ : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
+ : show[f.type](Number(r[f.key]??0));
+// A work entry's figures in one line, for lists holding several types.
+export const workDetail = (r: ERPRecord) => (workTypeOf(r)?.fields??[]).filter(f=>!['date','name','amountPaise','notes'].includes(f.key)).map(f=>[f.label,workCell(r,f,{date:dateLabel,grams,rupees:money})]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
+// The templates offered on an employee's work: the ones linked to them, else all.
+export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const all = c.workTemplates ?? [], own = all.filter(t => employee?.templateIds?.includes(t.id)); return own.length ? own : all; };
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
 export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
@@ -79,14 +108,27 @@ export function changeNotes(paise: number) {
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; createdAt: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; print?: PrintSettings; settings?: Settings }
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; settings?: Settings; workTemplates?: WorkTemplate[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
 // a rack counts as low at unless it has its own (0: no alert). aesSendOff and aesReceiveOff stop invoices going to
-// and coming from other companies on AnnexPrime. Mirrors the API's settingsOf.
-export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean }
-export const settingsOf = (c: Company): Settings => ({ metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' });
+// and coming from other companies on AnnexPrime. metals: every metal and how its weights show, Gold and Silver first. Mirrors the API's settingsOf.
+export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean }
+export const settingsOf = (c: Company): Settings => ({ metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months', metals: metalsOf(c.settings) });
+// A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
+export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number }
+// Gold and Silver are always there; metals the company added come after them. Mirrors the API's metalsOf.
+export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
+ const saved = s?.metals ?? [], decimals = s?.weightDecimals ?? 3;
+ const base = (['Gold','Silver'] as const).map(name => ({ name, type:'precious' as const, unit:'g' as const, decimals, ...saved.find(m => m.name === name) }));
+ return [...base, ...saved.filter(m => m.name !== 'Gold' && m.name !== 'Silver')];
+}
+export const metalSetting = (s: Settings, metal: string): MetalSetting => s.metals.find(m => m.name === metal) ?? { name: metal, type: 'precious', unit: 'g', decimals: s.weightDecimals };
+// The imitation metals the Settings page adds in one click.
+export const imitationMetals = ['Brass', 'Merable'];
+// A metal the company adds is named in letters, digits, spaces and hyphens. Mirrors the API's metalNamePattern.
+export const metalName = /^[A-Za-z][A-Za-z0-9 -]{1,29}$/;
 // An invoice another company on AnnexPrime billed to this one: what its printed bill shows, the seller, and this company as the seller's customer.
 export type AesInvoice = ERPRecord & { from: Company; party: ERPRecord };
 // A customer whose GSTIN a company on AnnexPrime holds. Nothing goes there until the seller confirms it: state ask, yes or no.
@@ -151,11 +193,13 @@ export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','
 export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
 export const kinds: Kind[] = ['customers','products','racks','invoices','estimates','payments','orders','expenses','commodities','employees','works','wages'];
 export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
-// Weights show the company's decimals (Settings.weightDecimals), set by setWeightDecimals when the company loads.
-let weightDecimals = 3;
-export const setWeightDecimals = (n: number) => { weightDecimals = n; };
-export const weightNumber = (mg: number) => (mg / 1000).toLocaleString('en-IN', { minimumFractionDigits: weightDecimals, maximumFractionDigits: weightDecimals });
-export const grams = (mg: number) => `${weightNumber(mg)} g`;
+// Weights show the decimals and unit of the metal the app works in (Settings.metals), set by setWeightFormat when the company or metal changes.
+// weightNumber is always grams (inputs and PDFs); grams() shows the metal's unit, g or kg.
+let weightDecimals = 3, weightUnit: 'g'|'kg' = 'g';
+export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { weightDecimals = m.decimals; weightUnit = m.unit; };
+const fixed = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: weightDecimals, maximumFractionDigits: weightDecimals });
+export const weightNumber = (mg: number) => fixed(mg / 1000);
+export const grams = (mg: number) => weightUnit === 'kg' ? `${fixed(mg / 1000000)} kg` : `${weightNumber(mg)} g`;
 // A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
 export const signedGrams = (mg: number) => `${mg > 0 ? '+' : mg < 0 ? '-' : ''}${grams(Math.abs(mg))}`;
 export const percent = (bps: number) => `${(bps / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`;
@@ -244,12 +288,14 @@ export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
 }
 export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));
 // The app works in one metal at a time (the header switch); these kinds belong to one, the rest (customers, racks, expenses) to both.
-export type Metal = 'Gold' | 'Silver';
-export const metals: Metal[] = ['Gold', 'Silver'];
+// Gold, Silver, or a metal the company added in Settings (Brass…).
+export type Metal = string;
 export const metalKinds: Kind[] = ['products','invoices','estimates','orders','payments','commodities'];
 export const inMetal = (r: ERPRecord, metal: Metal) => !metalKinds.includes(r.kind) || r.metal === metal;
 // A customer's opening or closing fine in one metal.
-export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverMg'|'closingFineGoldMg'|'closingFineSilverMg'>, metal: string, opening = false) => metal === 'Silver' ? (opening ? c.openingFineSilverMg : c.closingFineSilverMg) : (opening ? c.openingFineGoldMg : c.closingFineGoldMg);
+export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverMg'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'>, metal: string, opening = false) => metal === 'Silver' ? (opening ? c.openingFineSilverMg : c.closingFineSilverMg) : metal === 'Gold' ? (opening ? c.openingFineGoldMg : c.closingFineGoldMg) : ((opening ? c.openingFine : c.closingFine)?.[metal] ?? 0);
+// The company's metal stock of one metal.
+export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
 export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number };
 // Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRate.
 export const retailRate = (l: Pick<Line,'fineRatePaise'|'touchBps'|'wastageBps'>) => Math.round((l.fineRatePaise ?? 0) * (l.touchBps + l.wastageBps) / 10000);
@@ -292,9 +338,11 @@ export const bagRowsLabel = (l: Line) => l.bags.map(b => `${b.count} × ${grams(
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
 export const owed = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} receivable` : v < 0 ? `${format(-v)} payable` : 'Nil';
 // Fine totals per metal, for invoice totals and balances.
-export const fineTotals = (lines: Line[]) => lines.reduce((t, l) => (l.metal === 'Silver' ? t.silver += l.fineMg : t.gold += l.fineMg, t), { gold: 0, silver: 0 });
+export const fineByMetal = (lines: Line[]) => lines.reduce<Record<string,number>>((t, l) => (t[l.metal] = (t[l.metal] ?? 0) + l.fineMg, t), {});
+// "Gold 1.000 g · Silver 2.000 g", leaving out metals with no fine.
+export const fineLabel = (lines: Line[]) => Object.entries(fineByMetal(lines)).filter(([, mg]) => mg).map(([m, mg]) => `${m} ${grams(mg)}`).join(' · ');
 // A bill's fine in its own metal.
-export const docFine = (r: ERPRecord) => { const f = fineTotals(r.lines); return r.metal === 'Silver' ? f.silver : f.gold; };
+export const docFine = (r: ERPRecord) => fineByMetal(r.lines)[r.metal] ?? 0;
 // Every record can be edited and deleted; the API reverses what a posted one (an issued invoice, a payment)
 // changed and posts the corrected one. These say why not, or '' when it can.
 export const editLock = (r: ERPRecord) => r.kind === 'invoices' && r.paidPaise > 0 ? 'Payments are set against this invoice: edit or delete those payments first' : '';
@@ -313,3 +361,90 @@ export interface LabelSize { w: number; h: number; m: number }
 // A rack label this big also lists what is on the rack; smaller ones hold only the QR code and the name.
 export const fullRackLabel = (s: LabelSize) => s.w >= 90 && s.h >= 130;
 export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/1024).toFixed(1)} KB` : n < 1073741824 ? `${(n/1048576).toFixed(1)} MB` : `${(n/1073741824).toFixed(2)} GB`;
+// Product marginer (cost estimate). A product holds versions; the primary one is its answer. Lines sit in groups (Melting, Wax, Other…).
+// A weight line bills qty × rate; a piece line bills pieces × qty (one piece's weight) × rate, or pieces × rate with no weight.
+// qty is thousandths of its unit; rates are paise per unit, creditPaise the rate when bought on credit (0: the same). Mirrors the API's Marginer.
+export type MarginUnit = 'grams'|'kgs'|'pieces'|'unit';
+export const marginUnits: Record<MarginUnit,string> = { grams:'g', kgs:'kg', pieces:'pcs', unit:'unit' };
+export interface MarginLine { id: string; kind: 'weight'|'piece'; name: string; pieces: number; qty: number; unit: MarginUnit; ratePaise: number; creditPaise: number; days: number }
+export interface MarginGroup { id: string; name: string; lines: MarginLine[] }
+export interface Marginer { id: string; name: string; primary: boolean; groups: MarginGroup[]; materialPaise: number; otherPaise: number; cashMarginBps: number; debitMarginBps: number; gstBps: number; piecesPerKg: number; notes: string; updatedAt: string }
+export const blankMarginLine = (kind: MarginLine['kind'] = 'weight'): MarginLine => ({ id: uid(), kind, name: '', pieces: kind === 'piece' ? 1000 : 0, qty: 0, unit: kind === 'piece' ? 'pieces' : 'grams', ratePaise: 0, creditPaise: 0, days: 0 });
+// A new estimate: the three usual groups and margins of 10% cash and 18% debit, as in Annex Enterprise.
+export const blankMarginer = (name: string): Marginer => ({ id: uid(), name, primary: false, groups: ['Melting','Wax','Other'].map(n => ({ id: uid(), name: n, lines: [] })), materialPaise: 0, otherPaise: 0, cashMarginBps: 1000, debitMarginBps: 1800, gstBps: 0, piecesPerKg: 0, notes: '', updatedAt: '' });
+// A copy (from this product or another) with new IDs, so the two never share a line.
+export const copyMarginer = (m: Marginer, name: string): Marginer => { const c: Marginer = JSON.parse(JSON.stringify(m)); return { ...c, id: uid(), name, primary: false, updatedAt: '', groups: c.groups.map(g => ({ ...g, id: uid(), lines: g.lines.map(l => ({ ...l, id: uid() })) })) }; };
+// What a line bills its rate on: pieces count in thousandths, like qty.
+export const marginQty = (l: MarginLine) => l.kind === 'piece' ? (l.qty ? l.pieces * l.qty / 1e6 : l.pieces / 1000) : l.qty / 1000;
+export const marginLineCost = (l: MarginLine, credit = false) => Math.round(marginQty(l) * (credit && l.creditPaise ? l.creditPaise : l.ratePaise));
+// Metal a line accounts for, in milligrams; pieces and units weigh nothing.
+export const marginLineMg = (l: MarginLine) => { const per = l.unit === 'grams' ? 1 : l.unit === 'kgs' ? 1000 : 0; return Math.round(per * (l.kind === 'piece' ? l.pieces * l.qty / 1000 : l.qty)); };
+// The quote, worked out and never stored: cost = lines + material + other; price before GST = cost × (1 + margin); GST on top.
+// The debit quote starts from the credit rates. Profit leaves GST out: it is collected for the government.
+export function marginTotals(m: Marginer) {
+ const groups = m.groups.map(g => ({ id: g.id, name: g.name, lines: g.lines.length, paise: g.lines.reduce((s, l) => s + marginLineCost(l), 0), creditPaise: g.lines.reduce((s, l) => s + marginLineCost(l, true), 0), mg: g.lines.reduce((s, l) => s + marginLineMg(l), 0), days: g.lines.reduce((s, l) => s + l.days, 0) }));
+ const sum = (k: 'paise'|'creditPaise'|'mg'|'days') => groups.reduce((s, g) => s + g[k], 0);
+ const fixed = m.materialPaise + m.otherPaise, costPaise = sum('paise') + fixed, creditCostPaise = sum('creditPaise') + fixed;
+ const cashBeforeGst = Math.round(costPaise * (1 + m.cashMarginBps / 10000)), debitBeforeGst = Math.round(creditCostPaise * (1 + m.debitMarginBps / 10000));
+ const cashGst = Math.round(cashBeforeGst * m.gstBps / 10000), debitGst = Math.round(debitBeforeGst * m.gstBps / 10000);
+ const cashPrice = cashBeforeGst + cashGst, debitPrice = debitBeforeGst + debitGst, per = (paise: number) => m.piecesPerKg > 0 ? Math.round(paise / m.piecesPerKg) : 0;
+ return { groups, linesPaise: sum('paise'), mg: sum('mg'), days: sum('days'), costPaise, creditCostPaise, cashBeforeGst, cashGst, cashPrice, cashProfit: cashBeforeGst - costPaise, debitBeforeGst, debitGst, debitPrice, debitProfit: debitBeforeGst - creditCostPaise, debitUplift: debitPrice - cashPrice, pieceCost: per(costPaise), pieceCash: per(cashPrice), pieceDebit: per(debitPrice) };
+}
+// Every cost line priced before, by name, the latest first: typing a name fills its rate (the cost book).
+export function costBook(records: ERPRecord[]) {
+ const book = new Map<string, { line: MarginLine; at: string }>();
+ for (const p of records) if (p.kind === 'products') for (const m of p.marginers ?? []) for (const g of m.groups) for (const l of g.lines) {
+  const key = l.name.trim().toLowerCase(), was = book.get(key);
+  if (key && l.ratePaise && (!was || m.updatedAt > was.at)) book.set(key, { line: l, at: m.updatedAt });
+ }
+ return book;
+}
+
+// Customer credit score: how many days a sales bill takes to be paid off. Payments pay the oldest bills first (₹ and fine of
+// each metal apart); fine cuts turn a bill's fine into rupees; purchases and returns from the customer pay like money.
+// Unpaid bills count by their age so far. Green: 30 days or less, black: up to 60, red: more.
+export const creditDays = { green: 30, black: 60 };
+export interface CreditScore { avgDays: number|null; paid: number; open: number; oldestOpenDays: number; lastInvoiceDays: number|null; tone: 'green'|'black'|'red'|'none' }
+const dayCount = (from: string, to: string) => Math.max(0, Math.round((Date.parse(`${to.slice(0,10)}T12:00:00Z`) - Date.parse(`${from.slice(0,10)}T12:00:00Z`)) / 86400000));
+export function creditScore(customerId: string, records: ERPRecord[], on = today()): CreditScore {
+ const docs = records.filter(r => r.customerId === customerId && !r.is_delete && !r.is_settle && ((r.kind === 'invoices' && ['issued','partial','paid'].includes(r.status)) || (r.kind === 'payments' && r.status === 'completed')))
+  .sort((a, b) => a.date.localeCompare(b.date) || Number(a.kind === 'payments') - Number(b.kind === 'payments') || a.createdAt.localeCompare(b.createdAt));
+ type Bill = { date: string; paise: number; fine: Record<string, number> };
+ const open: Bill[] = [], took: number[] = [], spare = { paise: 0, fine: {} as Record<string, number> };
+ // Takes up to `left` off the oldest bills' balance (key: 'paise' or a metal); returns what is left, and calls back with each part taken.
+ const pay = (left: number, get: (b: Bill) => number, set: (b: Bill, v: number) => void, took?: (b: Bill, part: number) => void) => {
+  for (const b of open) { if (left <= 0) break; const part = Math.min(get(b), left); if (part > 0) { set(b, get(b) - part); left -= part; took?.(b, part); } }
+  return left;
+ };
+ const settle = (date: string) => { for (let i = open.length - 1; i >= 0; i--) if (open[i].paise <= 0 && Object.values(open[i].fine).every(v => v <= 0)) { took.push(dayCount(open[i].date, date)); open.splice(i, 1); } };
+ const credit = (date: string, paise: number, metal: string, fineMg: number) => {
+  spare.paise += pay(paise, b => b.paise, (b, v) => b.paise = v);
+  if (fineMg) spare.fine[metal] = (spare.fine[metal] ?? 0) + pay(fineMg, b => b.fine[metal] ?? 0, (b, v) => b.fine[metal] = v);
+  settle(date);
+ };
+ let lastSale = '';
+ for (const r of docs) {
+  if (r.kind === 'invoices') {
+   const sign = invoiceSign[r.type] ?? 1, fine = docFine(r);
+   if (sign < 0) { credit(r.date, r.amountPaise, r.metal, fine); continue; }
+   lastSale = r.date;
+   // Money or fine paid ahead of the bill pays it at once.
+   const usePaise = Math.min(spare.paise, r.amountPaise), useFine = Math.min(spare.fine[r.metal] ?? 0, Math.max(fine, 0));
+   spare.paise -= usePaise; spare.fine[r.metal] = (spare.fine[r.metal] ?? 0) - useFine;
+   open.push({ date: r.date, paise: r.amountPaise - usePaise, fine: { [r.metal]: fine - useFine } });
+   settle(r.date);
+  } else if (r.direction !== 'paid') {
+   // A fine cut takes fine off the bills it pays and puts its rupees on those same bills.
+   const rate = r.cutFineMg ? r.cutPaise / r.cutFineMg : 0;
+   const leftCut = pay(r.cutFineMg, b => b.fine[r.metal] ?? 0, (b, v) => b.fine[r.metal] = v, (b, part) => b.paise += Math.round(part * rate));
+   // A fine cut beyond the bills: fine paid ahead, and its rupees owed ahead.
+   if (leftCut > 0) { spare.fine[r.metal] = (spare.fine[r.metal] ?? 0) + leftCut; spare.paise -= Math.round(leftCut * rate); }
+   credit(r.date, r.amountPaise, r.metal, r.fineMg);
+  }
+ }
+ const oldestOpenDays = open.length ? dayCount(open[0].date, on) : 0;
+ const avgDays = took.length ? Math.round(took.reduce((s, d) => s + d, 0) / took.length) : null;
+ const worst = Math.max(avgDays ?? 0, oldestOpenDays);
+ const tone = avgDays === null && !open.length ? 'none' : worst <= creditDays.green ? 'green' : worst <= creditDays.black ? 'black' : 'red';
+ return { avgDays, paid: took.length, open: open.length, oldestOpenDays, lastInvoiceDays: lastSale ? dayCount(lastSale, on) : null, tone };
+}

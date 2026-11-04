@@ -6,7 +6,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import { pub } from '$lib/api';
- import { dateLabel, docFine, fineTotals, grams, gstRows, invoiceTypes, lineStyle, money, normalize, paymentParts, statusLabels, taxLabel, whenLabel, type ERPRecord, type LinkAccount, type LinkPage, type Metal } from '$lib/types';
+ import { dateLabel, docFine, fineLabel, grams, gstRows, invoiceTypes, lineStyle, money, normalize, paymentParts, statusLabels, taxLabel, whenLabel, type ERPRecord, type LinkAccount, type LinkPage, type Metal } from '$lib/types';
  import Status from '../Status.svelte';
  import LineTable from '../LineTable.svelte';
  import Frame from './Frame.svelte';
@@ -22,10 +22,10 @@
  async function signOut(){try{await pub(`/links/x/sign-out`,'POST',{})}finally{account=null;bill=null}}
  // Balances are stored from the business's side: positive means the customer owes it.
  const yours=(v:number,format:(n:number)=>string)=>v>0?`${format(v)} you owe`:v<0?`${format(-v)} due to you`:'Nil';
- let metal=$derived<Metal>(account&&account.invoices.length&&account.invoices.every(r=>r.metal==='Silver')?'Silver':'Gold');
+ let metal=$derived<Metal>(account&&account.invoices.length&&account.invoices.every(r=>r.metal===account!.invoices[0].metal)?account.invoices[0].metal:'Gold');
  let showGold=$derived(!!account&&(account.customer.openingFineGoldMg!==0||account.customer.closingFineGoldMg!==0));
  let showSilver=$derived(!!account&&(account.customer.openingFineSilverMg!==0||account.customer.closingFineSilverMg!==0));
- let fine=$derived(fineTotals(bill?.lines??[]));
+ let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
  async function statement(){if(!account)return;pdfBusy=true;error='';try{const pdf=await import('$lib/pdf');await pdf.exportCustomerStatementPDF(account.customer,account.company,[...account.invoices,...account.payments],{},metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function billPDF(){if(!account||!bill)return;pdfBusy=true;error='';try{const pdf=await import('$lib/pdf');await pdf.exportRecordPDF(bill,account.company,[account.customer],bill.metal as Metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
@@ -54,6 +54,7 @@
     {@render card('Last balance',yours(account.customer.closingPaise,money),true)}
     {#if showGold}{@render card('Gold fine, opening',yours(account.customer.openingFineGoldMg,grams))}{@render card('Gold fine, last',yours(account.customer.closingFineGoldMg,grams),true)}{/if}
     {#if showSilver}{@render card('Silver fine, opening',yours(account.customer.openingFineSilverMg,grams))}{@render card('Silver fine, last',yours(account.customer.closingFineSilverMg,grams),true)}{/if}
+    {#each Object.keys({...account.customer.openingFine,...account.customer.closingFine}) as m (m)}{@render card(`${m} fine, opening`,yours(account.customer.openingFine?.[m]??0,grams))}{@render card(`${m} fine, last`,yours(account.customer.closingFine?.[m]??0,grams),true)}{/each}
    </section>
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
    <Tabs.Root bind:value={tab} class="grid gap-3">
@@ -78,7 +79,7 @@
  <Dialog.Header><Dialog.Title>{bill.code}</Dialog.Title><Dialog.Description>{invoiceTypes[bill.type]||'Sales'} invoice · {taxLabel(bill)} · {dateLabel(bill.date)}{bill.dueDate?` · due ${dateLabel(bill.dueDate)}`:''}</Dialog.Description></Dialog.Header>
  <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={bill.lines} style={lineStyle(bill)}/></div>
  <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
-  {#if fine.gold||fine.silver}<div class="flex justify-between"><dt>Fine</dt><dd>{[fine.gold?`Gold ${grams(fine.gold)}`:'',fine.silver?`Silver ${grams(fine.silver)}`:''].filter(Boolean).join(' · ')}</dd></div>{/if}
+  {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
   <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
   {#if bill.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(bill.discountPaise)}</dd></div>{/if}
   {#if !bill.noTax}{#each gstRows(bill.lines,bill.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}

@@ -367,7 +367,8 @@ func (a *App) upgradeRecords(ctx context.Context, tid string) error {
 	each := func(field string, in any) bson.M {
 		return bson.M{"$cond": bson.A{bson.M{"$isArray": "$" + field}, bson.M{"$map": bson.M{"input": "$" + field, "as": "x", "in": in}}, "$" + field}}
 	}
-	firstLine := bson.M{"$let": bson.M{"vars": bson.M{"m": bson.M{"$first": "$lines.c"}}, "in": bson.M{"$cond": bson.A{bson.M{"$in": bson.A{"$$m", bson.A{"G", "S"}}}, "$$m", "G"}}}}
+	// A bill takes its lines' metal: G, S or a metal the company added (Brass); lines without one were Gold.
+	firstLine := bson.M{"$let": bson.M{"vars": bson.M{"m": bson.M{"$first": "$lines.c"}}, "in": bson.M{"$cond": bson.A{bson.M{"$gt": bson.A{bson.M{"$strLenCP": bson.M{"$ifNull": bson.A{"$$m", ""}}}, 0}}, "$$m", "G"}}}}
 	for _, step := range []struct {
 		filter bson.M
 		update any
@@ -385,7 +386,7 @@ func (a *App) upgradeRecords(ctx context.Context, tid string) error {
 		}
 	}
 	// Cash payments had no metal: they take their invoice's, or Gold.
-	cur, err := records.Find(ctx, where(bson.M{"kind": "payments", "c": bson.M{"$nin": bson.A{"G", "S"}}}))
+	cur, err := records.Find(ctx, where(bson.M{"kind": "payments", "c": bson.M{"$in": bson.A{nil, ""}}}))
 	if err != nil {
 		return err
 	}

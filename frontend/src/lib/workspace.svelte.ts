@@ -1,12 +1,12 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canWrite, inMetal, normalize, settingsOf, setWeightDecimals, type AesInvoice, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
+import { canWrite, inMetal, metalSetting, normalize, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
 // The header switch's choice lasts for this tab; a new tab opens in the company's metal (Settings).
 const metalKey = 'annexprime-metal';
-const savedMetal = (): Metal | null => { try { const m = sessionStorage.getItem(metalKey); return m === 'Gold' || m === 'Silver' ? m : null; } catch { return null; } };
+const savedMetal = (): Metal | null => { try { return sessionStorage.getItem(metalKey); } catch { return null; } };
 // Everything comes from the API; each change refreshes the workspace and returns the API's message.
 // Saves and deletes show their record at once and reload the rest in the background.
 export class WorkspaceStore {
@@ -15,9 +15,12 @@ export class WorkspaceStore {
  // The metal the app works in: the company's (Settings), or the header switch's choice for this tab; lists show only its records.
  metal = $state<Metal>(savedMetal() ?? 'Gold');
  view = $derived(this.records.filter(r=>inMetal(r, this.metal)));
- setMetal(metal: Metal) { if (this.settings.oneMetal) return; this.metal = metal; try { sessionStorage.setItem(metalKey, metal); } catch { /* no storage */ } }
+ setMetal(metal: Metal) { if (this.settings.oneMetal || !this.settings.metals.some(m => m.name === metal)) return; this.metal = metal; setWeightFormat(metalSetting(this.settings, metal)); try { sessionStorage.setItem(metalKey, metal); } catch { /* no storage */ } }
+ // Weights show the decimals and unit of the metal the app works in; App re-renders the page when this changes.
+ weightFormat = $derived.by(() => { const m = metalSetting(this.settings, this.metal); return `${m.decimals}${m.unit}`; });
  // Every company the API returns passes here, so its weight decimals and metal apply at once.
- private setCompany(c: Company) { this.company = c; const s = settingsOf(c); setWeightDecimals(s.weightDecimals); if (s.oneMetal || !savedMetal()) this.metal = s.metal; }
+ // A saved choice of a metal that was since removed falls back to the company's.
+ private setCompany(c: Company) { this.company = c; const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); }
  files = $state<FileMeta[]>([]);
  folders = $state<Folder[]>([]);
  devices = $state<Devices | null>(null);
@@ -143,6 +146,11 @@ export class WorkspaceStore {
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
+ // Work templates: names for types of work, kept by the company; whoever enters works can change them.
+ async saveWorkTemplates(templates: WorkTemplate[]) { const reply = await api<Reply<Company>>('/company/work-templates', 'PUT', { templates }); this.setCompany(reply.data); return reply; }
+ // A product's cost estimates (marginer versions) are saved apart from the product, all of them at once.
+ // A new version has no saved time yet, and a blank one cannot be read as a time.
+ saveMarginers(product: ERPRecord, marginers: Marginer[]) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/marginers`, 'PUT', { marginers: marginers.map(m => ({ ...m, updatedAt: m.updatedAt || undefined })) }), r => this.put(r)); }
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company/settings', 'PATCH', input); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  async loadFiles() { this.opened.add('files'); const reply = await api<Reply<FileMeta[]> & { folders: Folder[] }>('/files'); this.files = reply.data; this.folders = reply.folders; }
  async uploadFile(file: File, folder: string, progress: (percent: number) => void) { const form = new FormData(); form.append('folder', folder); form.append('file', file); const reply = await sendFile('/files', form, progress); await this.loadFiles(); return reply; }

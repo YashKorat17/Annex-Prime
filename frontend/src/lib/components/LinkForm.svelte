@@ -5,7 +5,7 @@
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import Combobox from './Combobox.svelte';
- import { imageSrc, linkFields, metals, type Link, type LinkInput, type Metal } from '$lib/types';
+ import { imageSrc, linkFields, type Link, type LinkInput, type Metal } from '$lib/types';
  import { lower, patterns, title } from '$lib/validate';
  import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -58,7 +58,7 @@
   </div>
  {:else}
   <div class="grid gap-3 rounded-md border p-3">
-   {#if !store.settings.oneMetal&&!start}<div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Metal">{#each metals as m (m)}<label class="choice"><input type="radio" class="sr-only" name="metal" value={m} bind:group={metal}/>{m}</label>{/each}</div>{/if}
+   {#if !store.settings.oneMetal&&!start}<div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Metal">{#each store.settings.metals.map(x=>x.name) as m (m)}<label class="choice"><input type="radio" class="sr-only" name="metal" value={m} bind:group={metal}/>{m}</label>{/each}</div>{/if}
    <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Products on this link">{#each [['all',`All ${metal.toLowerCase()} products`],['group','A product group'],['picked','Products I choose']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="reach" {value} bind:group={reach}/>{label}</label>{/each}</div>
    {#if reach==='group'}<label class="field"><span class="label">Product group</span><select class="select" bind:value={group}><option value="">Choose…</option>{#each groups as g (g)}<option>{g}</option>{/each}</select></label>
    {:else if reach==='picked'}<div class="grid gap-2"><Input aria-label="Search products" placeholder="Search products…" bind:value={find}/><ul class="grid max-h-56 gap-0.5 overflow-y-auto rounded-md border p-1">{#each listed as p (p.id)}<li><label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-muted"><input type="checkbox" checked={picked.includes(p.id)} onchange={e=>togglePicked(p.id,e.currentTarget.checked)}/><span class="min-w-0 truncate">{p.name}</span><span class="label ml-auto shrink-0">{p.code}</span></label></li>{:else}<li class="label px-2 py-2">No products match.</li>{/each}</ul><span class="label">{picked.length} chosen</span></div>{/if}

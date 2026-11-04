@@ -8,7 +8,7 @@
  let names=$derived(settleKinds[party.kind]??[]);
  let docs=$derived(records.filter(x=>x.customerId===party.id&&names.includes(x.kind)&&x.status!=='draft'));
  let counts=$derived(names.map(k=>`${docs.filter(x=>x.kind===k).length} ${kindLabels[k].many.toLowerCase()}`).join(' and '));
- let carried=$derived<[string,string][]>([['Amount',owed(party.closingPaise,money)],...(party.kind==='customers'?[['Fine gold',owed(party.closingFineGoldMg,grams)],['Fine silver',owed(party.closingFineSilverMg,grams)]] as [string,string][]:[])]);
+ let carried=$derived<[string,string][]>([['Amount',owed(party.closingPaise,money)],...(party.kind==='customers'?[['Fine gold',owed(party.closingFineGoldMg,grams)],['Fine silver',owed(party.closingFineSilverMg,grams)],...Object.entries(party.closingFine??{}).map(([m,mg])=>[`Fine ${m.toLowerCase()}`,owed(mg,grams)])] as [string,string][]:[])]);
  let busy=$state(false);let error=$state('');
  async function confirm(){busy=true;error='';try{await settle(party);open=false}catch(e){error=(e as Error).message}finally{busy=false}}
 </script>

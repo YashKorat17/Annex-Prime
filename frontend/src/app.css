@@ -174,8 +174,9 @@
 	.no-scrollbar::-webkit-scrollbar {
 		display: none;
 	}
+	/* Metals the company added (Brass, …) share one colour. */
 	.metal-dot {
-		@apply inline-block size-2 shrink-0 rounded-full;
+		@apply inline-block size-2 shrink-0 rounded-full bg-amber-700/70;
 	}
 	.metal-dot.gold {
 		background: var(--gold);

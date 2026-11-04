@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineTotals, fullRackLabel, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workTemplates, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
+import { billPaid, byGroup, fineByMetal, fullRackLabel, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -216,8 +216,8 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         didParseCell: ({ section, column, cell }) => { if (section === 'head' && column.index) cell.styles.halign = 'right'; },
       });
       const subtotal = (record.lines || []).reduce((sum, line) => sum + line.amountPaise, 0);
-      const fine = fineTotals(record.lines || []);
-      const totals = [...(fine.gold ? [['Fine gold (g)', weight(fine.gold)]] : []), ...(fine.silver ? [['Fine silver (g)', weight(fine.silver)]] : []),
+      const fine = Object.entries(fineByMetal(record.lines || [])).filter(([, mg]) => mg);
+      const totals = [...fine.map(([m, mg]) => [`Fine ${m.toLowerCase()} (g)`, weight(mg)]),
         ['Subtotal', amount(subtotal)], ...(record.discountPaise ? [['Discount', `- ${amount(record.discountPaise)}`]] : []), ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
       if (record.kind === 'invoices') {
         const paid = billPaid(record, records);
@@ -258,7 +258,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Entry', safeText(record.name)], ['Metal / purity', safeText(`${record.metal} / ${record.purity || '-'}`)], [record.direction === 'out' ? 'Removed (g)' : 'Added (g)', weight(record.weightMg)],
         ['Source', safeText(record.paymentId ? `Fine payment from ${record.customerName}` : 'Entered by hand')], ['Date', date(record.date)],
       ] : record.kind === 'works' ? [
-        ['Template', safeText(workTemplates[record.type]?.label || record.type)], ...(workTemplates[record.type]?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow))]),
+        ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
         ['Paid (INR)', amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)]] : []),
       ] : [['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [['Payment method', safeText(record.method || '-')]] : [])];
@@ -365,25 +365,24 @@ export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord
 /** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
 export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
-  const statement = buildCustomerStatement(customer.id, records, range);
+  const statement = buildCustomerStatement(customer.id, records, range, metal);
   const { invoices, payments } = statementParts(statement);
   const show = new Set(printOf(company).show);
-  const fineOf = (gold: number, silver: number) => metal === 'Silver' ? silver : gold;
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
   const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
       body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
-        [`Fine ${owedText(fineOf(statement.openingFine.goldMg, statement.openingFine.silverMg), weight)}`, `Fine ${signedWeight(fineOf(invoices.goldMg, invoices.silverMg))}`, `Fine ${signedWeight(fineOf(payments.goldMg, payments.silverMg))}`, `Fine ${owedText(fineOf(statement.closingFine.goldMg, statement.closingFine.silverMg), weight)}`]],
+        [`Fine ${owedText(statement.openingFine, weight)}`, `Fine ${signedWeight(invoices.fineMg)}`, `Fine ${signedWeight(payments.fineMg)}`, `Fine ${owedText(statement.closingFine, weight)}`]],
       styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 },
       didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 1) { cell.styles.fontSize = f(8.5); cell.styles.fontStyle = 'normal'; } },
       columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid',
     });
     // Part 1 lists the invoices and part 2 the payments, each with its own total row.
     const part = (titleText: string, rows: typeof invoices, empty: string) => {
-      const body = rows.entries.map(e => [date(e.date), `${safeText(e.reference)}\n${safeText(e.description)}`, signedWeight(fineOf(e.goldMg, e.silverMg)), e.debitPaise ? amount(e.debitPaise) : '-', e.creditPaise ? amount(e.creditPaise) : '-']);
+      const body = rows.entries.map(e => [date(e.date), `${safeText(e.reference)}\n${safeText(e.description)}`, signedWeight(e.fineMg), e.debitPaise ? amount(e.debitPaise) : '-', e.creditPaise ? amount(e.creditPaise) : '-']);
       y = table({ startY: y + gap(10), head: [[{ content: titleText, colSpan: 5, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Date', 'Reference / description', `Fine ${metal.toLowerCase()} (g)`, 'Debit (INR)', 'Credit (INR)']],
-        body: body.length ? [...body, ['', 'Total', signedWeight(fineOf(rows.goldMg, rows.silverMg)), amount(rows.debitPaise), amount(rows.creditPaise)]] : [[{ content: empty, colSpan: 5, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
+        body: body.length ? [...body, ['', 'Total', signedWeight(rows.fineMg), amount(rows.debitPaise), amount(rows.creditPaise)]] : [[{ content: empty, colSpan: 5, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
         columnStyles: { 0: { cellWidth: w(24) }, 1: { cellWidth: w(62) }, 2: { cellWidth: w(30), halign: 'right' }, 3: { cellWidth: w(30), halign: 'right' }, 4: { cellWidth: w(30), halign: 'right' } },
         styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
         didParseCell: ({ section, row, cell }) => { if (section === 'body' && body.length && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
@@ -415,17 +414,19 @@ export async function buildWorkStatementPDF(employee: ERPRecord, company: Compan
     let y = table({ startY: top, head: [['EMPLOYEE']], body: [[partyLines(employee, employee.name, show)]] });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Work', 'Paid', 'Closing balance']], body: [[owedText(employee.openingPaise, amount), amount(total(works)), amount(total(wages)), owedText(closing, amount)]],
       styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid' });
-    for (const [key, template] of Object.entries(workTemplates)) {
+    for (const [key, template] of Object.entries(workTypes)) {
       const own = works.filter(r => r.type === key);
       if (!own.length) continue;
       const fields = template.fields;
       const figure = (x: WorkField) => x.type === 'grams' || x.type === 'rupees';
+      const wide = (x: WorkField) => !figure(x) && x.type !== 'date';
       // The last row totals the weights and the amount; a rate has no total.
       const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(own.reduce((s, r) => s + Number(r[x.key] ?? 0), 0)) : x.key === 'amountPaise' ? amount(total(own)) : '';
       y = table({ startY: y + gap(10), head: [[{ content: safeText(template.label.toUpperCase()), colSpan: fields.length, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], fields.map(workHead)],
         body: [...own.map(r => fields.map(x => safeText(workCell(r, x, workShow)))), fields.map(sum)],
         // The text column takes what the others leave.
-        columnStyles: Object.fromEntries(fields.map((x, i) => [i, { cellWidth: w(x.type === 'text' ? 176 - 22 * (fields.length - 1) : 22), halign: figure(x) ? 'right' : 'left' }])),
+        // Text columns (name, pieces, products, comment) share what the 22 mm figure and date columns leave.
+        columnStyles: Object.fromEntries(fields.map((x, i) => [i, { cellWidth: w(wide(x) ? (176 - 22 * fields.filter(y => !wide(y)).length) / fields.filter(wide).length : 22), halign: figure(x) ? 'right' : 'left' }])),
         styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
         didParseCell: ({ section, row, column, cell }) => { if (section === 'head' && row.index === 1 && figure(fields[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === own.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
       });
@@ -442,7 +443,7 @@ export async function buildWorkStatementPDF(employee: ERPRecord, company: Compan
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
 export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
-  const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg };
+  const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine };
   return party.kind === 'employees' ? buildWorkStatementPDF(opened, company, docs, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
 

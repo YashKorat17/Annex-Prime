@@ -1,6 +1,7 @@
 package app
 
 import (
+	"maps"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -26,11 +27,32 @@ type Company struct {
 	PAN          string    `bson:"pan" json:"pan"`
 	GoldMg       int64     `bson:"fg" json:"goldMg"`
 	SilverMg     int64     `bson:"fs" json:"silverMg"`
-	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
+	// MetalsMg is the metal stock of the metals the company made itself (Settings.Metals), by name.
+	MetalsMg  map[string]int64 `bson:"fx,omitempty" json:"metalsMg,omitempty"`
+	CreatedAt time.Time        `bson:"c_at" json:"createdAt"`
 	// Print is how documents print; nil until first saved, when the app uses its defaults.
 	Print *PrintSettings `bson:"print,omitempty" json:"print,omitempty"`
 	// Settings is how the company works; nil until first saved (see settingsOf).
 	Settings *Settings `bson:"set,omitempty" json:"settings,omitempty"`
+	// WorkTemplates are the company's own names for types of work, each on one work type (see work.go).
+	WorkTemplates []WorkTemplate `bson:"w_tpl,omitempty" json:"workTemplates"`
+}
+
+// WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
+type WorkTemplate struct {
+	ID   string `bson:"id" json:"id"`
+	Name string `bson:"name" json:"name"`
+	Type string `bson:"type" json:"type"` // one of workTypes
+}
+
+// MetalSetting is one metal the company works in and how its weights show: Gold and Silver are always
+// there; precious or imitation metals (Brass) can be added. Unit g or kg and Decimals 0–3 are display only:
+// weights are always stored in milligrams and typed in grams.
+type MetalSetting struct {
+	Name     string `bson:"name" json:"name"`
+	Type     string `bson:"type" json:"type"` // precious or imitation
+	Unit     string `bson:"unit" json:"unit"`
+	Decimals int    `bson:"w_dec" json:"decimals"`
 }
 
 // Settings: the metal the app opens in (OneMetal: the company works only in it, so there is no
@@ -51,6 +73,8 @@ type Settings struct {
 	RackLowMg      int64    `bson:"rl_wt" json:"rackLowMg"`
 	AESSendOff     bool     `bson:"aes_s_off" json:"aesSendOff"`
 	AESReceiveOff  bool     `bson:"aes_r_off" json:"aesReceiveOff"`
+	// Metals: every metal and its weight settings, Gold and Silver first (see metalsOf).
+	Metals []MetalSetting `bson:"metals,omitempty" json:"metals"`
 }
 
 // PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
@@ -89,13 +113,18 @@ type Session struct {
 	Seen     time.Time `json:"seen"`
 }
 
-// Metal is "Gold" or "Silver" in the API and is stored short, as c: "G" or "S".
+// Metal is "Gold", "Silver" or a metal the company added (Settings.Metals) in the API. Gold and Silver are
+// stored short, as c: "G" or "S"; an added metal by its name, which is at least 2 characters.
 // Products, invoices, estimates, orders, payments and metal stock belong to one metal (the commodity
 // chosen in the app's header); customers, racks and expenses to none.
 type Metal string
 
 func (m Metal) MarshalBSONValue() (byte, []byte, error) {
-	t, b, err := bson.MarshalValue(map[Metal]string{"Gold": "G", "Silver": "S"}[m])
+	s := string(m)
+	if code, ok := map[Metal]string{"Gold": "G", "Silver": "S"}[m]; ok {
+		s = code
+	}
+	t, b, err := bson.MarshalValue(s)
 	return byte(t), b, err
 }
 func (m *Metal) UnmarshalBSONValue(t byte, b []byte) error {
@@ -105,8 +134,65 @@ func (m *Metal) UnmarshalBSONValue(t byte, b []byte) error {
 			return err
 		}
 	}
-	*m = map[string]Metal{"G": "Gold", "S": "Silver"}[s]
+	*m = Metal(s)
+	if name, ok := map[string]Metal{"G": "Gold", "S": "Silver"}[s]; ok {
+		*m = name
+	}
 	return nil
+}
+
+// metalBSON is how a metal is stored, for filters written by hand.
+func metalBSON(m Metal) string {
+	if code, ok := map[Metal]string{"Gold": "G", "Silver": "S"}[m]; ok {
+		return code
+	}
+	return string(m)
+}
+
+// fineField is where a fine balance of one metal is stored: prefix "cl_" or "op_" on parties
+// (cl_fg, cl_fs, cl_fx.Brass), "" on the company (fg, fs, fx.Brass).
+func fineField(prefix string, m Metal) string {
+	switch m {
+	case "Gold":
+		return prefix + "fg"
+	case "Silver":
+		return prefix + "fs"
+	}
+	return prefix + "fx." + string(m)
+}
+
+// closingFine and openingFine read a party's fine in one metal; addClosingFine moves it.
+func (r Record) closingFine(m Metal) int64 {
+	switch m {
+	case "Gold":
+		return r.ClosingFineGoldMg
+	case "Silver":
+		return r.ClosingFineSilverMg
+	}
+	return r.ClosingFine[string(m)]
+}
+func (r Record) openingFine(m Metal) int64 {
+	switch m {
+	case "Gold":
+		return r.OpeningFineGoldMg
+	case "Silver":
+		return r.OpeningFineSilverMg
+	}
+	return r.OpeningFine[string(m)]
+}
+func (r *Record) addClosingFine(m Metal, mg int64) {
+	switch m {
+	case "Gold":
+		r.ClosingFineGoldMg += mg
+	case "Silver":
+		r.ClosingFineSilverMg += mg
+	default:
+		r.ClosingFine = maps.Clone(r.ClosingFine)
+		if r.ClosingFine == nil {
+			r.ClosingFine = map[string]int64{}
+		}
+		r.ClosingFine[string(m)] += mg
+	}
 }
 
 // Bag is a number of bags of one bag (packing) weight on a line.
@@ -262,6 +348,19 @@ type Record struct {
 	BookMg              int64        `bson:"book_wt" json:"bookMg"`                      // a metal stock check: the computer's stock that day; WeightMg is what was weighed
 	ReturnMg            int64        `bson:"ret_wt,omitempty" json:"returnMg,omitempty"` // works: the weight that came back
 	NetMg               int64        `bson:"net,omitempty" json:"netMg,omitempty"`       // works: weight − return weight
+	// Works: the template it was entered from, its piece rows (pieces × rate) and its products (name,
+	// weight, touch; their weights add up to WeightMg). A difference work keeps weight − return in FineMg.
+	// Employees: the templates they work on (TemplateIDs).
+	TemplateID  string       `bson:"tpl_id,omitempty" json:"templateId,omitempty"`
+	TemplateIDs []string     `bson:"tpl_ids,omitempty" json:"templateIds,omitempty"`
+	PieceRows   []WorkPiece  `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
+	WorkItems   []WorkItem   `bson:"w_items,omitempty" json:"workItems,omitempty"`
+	// Customers and employees: fine in the metals the company added (Settings.Metals), by name; Gold and
+	// Silver have their own fields above.
+	OpeningFine map[string]int64 `bson:"op_fx,omitempty" json:"openingFine,omitempty"`
+	ClosingFine map[string]int64 `bson:"cl_fx,omitempty" json:"closingFine,omitempty"`
+	// Products: cost estimates (see marginer.go), saved only through PUT /records/products/:id/marginers.
+	Marginers []Marginer `bson:"mgn,omitempty" json:"marginers,omitempty"`
 	RatePaise           int64        `bson:"rate" json:"ratePaise"`
 	AmountPaise         int64        `bson:"amt" json:"amountPaise"`
 	PaidPaise           int64        `bson:"paid" json:"paidPaise"`
@@ -313,6 +412,62 @@ type Record struct {
 	StockReason string     `bson:"-" json:"stockReason,omitempty"`
 	KeepStock   bool       `bson:"-" json:"keepStock,omitempty"`
 	BaseAt      *time.Time `bson:"-" json:"baseAt,omitempty"`
+}
+
+// WorkPiece is one row of a pieces work: pieces × rate per piece.
+type WorkPiece struct {
+	Name        string `bson:"name" json:"name"`
+	Pieces      int64  `bson:"pcs" json:"pieces"`
+	RatePaise   int64  `bson:"rate" json:"ratePaise"`
+	AmountPaise int64  `bson:"amt" json:"amountPaise"`
+}
+
+// WorkItem is one product given out on a multi-product work.
+type WorkItem struct {
+	Name     string `bson:"name" json:"name"`
+	WeightMg int64  `bson:"wt" json:"weightMg"`
+	TouchBps int64  `bson:"touch" json:"touchBps"`
+}
+
+// Marginer is one cost estimate of a product (a version): cost lines in groups, fixed material and
+// other costs, and the margins of a cash and a debit (credit) quote. A product may hold several; the
+// primary one is the product's answer. Totals are never stored: the app works them out (marginTotals).
+type Marginer struct {
+	ID            string        `bson:"id" json:"id"`
+	Name          string        `bson:"name" json:"name"`
+	Primary       bool          `bson:"main" json:"primary"`
+	Groups        []MarginGroup `bson:"grps" json:"groups"`
+	MaterialPaise int64         `bson:"mat" json:"materialPaise"`
+	OtherPaise    int64         `bson:"oth" json:"otherPaise"`
+	CashBps       int64         `bson:"cash" json:"cashMarginBps"`
+	DebitBps      int64         `bson:"debit" json:"debitMarginBps"`
+	GSTBps        int64         `bson:"gst" json:"gstBps"`
+	PiecesPerKg   int64         `bson:"pcs_kg" json:"piecesPerKg"`
+	Notes         string        `bson:"notes" json:"notes"`
+	UpdatedAt     time.Time     `bson:"u_at" json:"updatedAt"`
+}
+
+// MarginGroup is a heading of cost lines, such as Melting, Wax or Other.
+type MarginGroup struct {
+	ID    string       `bson:"id" json:"id"`
+	Name  string       `bson:"name" json:"name"`
+	Lines []MarginLine `bson:"lines" json:"lines"`
+}
+
+// MarginLine is one cost: a weight line bills qty × rate; a piece line bills pieces × qty (the weight of
+// one piece) × rate, or pieces × rate when no weight is given. Qty is in thousandths of its unit (grams,
+// kgs, pieces or unit); rates are paise per unit, CreditPaise the rate on credit (0: the same). Days is
+// how long the step takes.
+type MarginLine struct {
+	ID          string `bson:"id" json:"id"`
+	Kind        string `bson:"kind" json:"kind"` // weight or piece
+	Name        string `bson:"name" json:"name"`
+	Pieces      int64  `bson:"pcs" json:"pieces"`
+	Qty         int64  `bson:"qty" json:"qty"`
+	Unit        string `bson:"unit" json:"unit"`
+	RatePaise   int64  `bson:"rate" json:"ratePaise"`
+	CreditPaise int64  `bson:"cr_rate" json:"creditPaise"`
+	Days        int64  `bson:"days" json:"days"`
 }
 
 // Image is a product photo or a signature; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).

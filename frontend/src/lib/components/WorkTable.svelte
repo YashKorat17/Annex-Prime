@@ -1,10 +1,10 @@
 <script lang="ts">
- import { dateLabel, grams, money, workCell, workTemplates, type ERPRecord } from '$lib/types';
- // An employee's work under each template, with that template's own columns.
+ import { dateLabel, grams, money, workCell, workTypes, type ERPRecord } from '$lib/types';
+ // An employee's work under each work type, with that type's own columns.
  let {rows}:{rows:ERPRecord[]}=$props();
- let groups=$derived(Object.entries(workTemplates).map(([key,t])=>({key,...t,rows:rows.filter(r=>r.type===key)})).filter(g=>g.rows.length));
+ let groups=$derived(Object.entries(workTypes).map(([key,t])=>({key,...t,rows:rows.filter(r=>r.type===key)})).filter(g=>g.rows.length));
  const show={date:dateLabel,grams,rupees:money};
- const align=(type:string)=>type==='grams'||type==='rupees'?'num':type==='date'?'whitespace-nowrap':'';
+ const align=(type:string)=>type==='grams'||type==='rupees'?'num':type==='date'?'whitespace-nowrap':type==='comment'?'max-w-64 truncate':'';
 </script>
 <div class="grid gap-3">
  {#each groups as g (g.key)}<section class="grid gap-2">{#if groups.length>1}<h3 class="font-medium">{g.label}</h3>{/if}

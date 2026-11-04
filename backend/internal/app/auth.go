@@ -580,10 +580,12 @@ func (a *App) updatePrint(c *gin.Context) {
 // settingsOf is the company's settings, or the defaults before they are first saved:
 // Gold with the Gold | Silver switch, weights to 3 decimals, low-stock emails to the business email.
 func settingsOf(c Company) Settings {
+	s := Settings{Metal: "Gold", WeightDecimals: 3, LowStockMail: true, MailTo: []string{}}
 	if c.Settings != nil {
-		return *c.Settings
+		s = *c.Settings
 	}
-	return Settings{Metal: "Gold", WeightDecimals: 3, LowStockMail: true, MailTo: []string{}}
+	s.Metals = metalsOf(s)
+	return s
 }
 
 // updateSettings saves how the company works, shared by everyone in it.
@@ -607,8 +609,14 @@ func (a *App) updateSettings(c *gin.Context) {
 		}
 	}
 	in.MailTo = mailTo
-	if (in.Metal != "Gold" && in.Metal != "Silver") || in.WeightDecimals < 0 || in.WeightDecimals > 3 || len(in.MailTo) > 5 {
-		fail(c, 400, "Choose Gold or Silver, 0 to 3 decimals for weights and up to 5 email addresses")
+	metals, err := cleanMetals(in.Metals)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	in.Metals = metals
+	if !knownMetal(in, in.Metal) || in.WeightDecimals < 0 || in.WeightDecimals > 3 || len(in.MailTo) > 5 {
+		fail(c, 400, "Choose a metal from the list, 0 to 3 decimals for weights and up to 5 email addresses")
 		return
 	}
 	if in.RackClear && (in.RackClearMg < 1 || in.RackClearMg > maxWeight || !validRackClear(in.RackClearAfter, in.RackClearUnit)) {
@@ -621,12 +629,25 @@ func (a *App) updateSettings(c *gin.Context) {
 	}
 	var after Company
 	wasOff := false
-	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
 			return e
 		}
 		after, wasOff = before, settingsOf(before).AESReceiveOff
+		// A metal that is renamed or taken out of the list must not leave records, balances or stock behind in it.
+		for _, m := range metalsOf(settingsOf(before)) {
+			if knownMetal(in, Metal(m.Name)) {
+				continue
+			}
+			n, e := a.metalUses(ctx, tenant(c), Metal(m.Name))
+			if e != nil {
+				return e
+			}
+			if n > 0 || before.MetalsMg[m.Name] != 0 {
+				return businessError(m.Name + " is used by products, documents, balances or metal stock, so it cannot be renamed or removed")
+			}
+		}
 		after.Settings = &in
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"set": in}}); e != nil {
 			return e
@@ -634,7 +655,7 @@ func (a *App) updateSettings(c *gin.Context) {
 		return a.auditChange(ctx, c, "updated settings", "companies", after.ID, after.Name, before, after)
 	})
 	if err != nil {
-		dbError(c, err)
+		operationError(c, err)
 		return
 	}
 	if wasOff && !in.AESReceiveOff {

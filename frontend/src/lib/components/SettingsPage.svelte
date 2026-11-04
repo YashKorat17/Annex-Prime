@@ -7,8 +7,8 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabs } from '$lib/menu';
- import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, metals, type LabelSize, type Metal } from '$lib/types';
- import { patterns, upper, validPhone, validGSTIN, validEmail, title } from '$lib/validate';
+ import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, imitationMetals, metalName, metalStock, type LabelSize, type Metal, type MetalSetting } from '$lib/types';
+ import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
@@ -29,7 +29,13 @@
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
  const saved=(()=>store.settings)();
- let mode=$state<'both'|Metal>(saved.oneMetal?saved.metal:'both');let opensIn=$state<Metal>(saved.metal);let decimals=$state(saved.weightDecimals);
+ let mode=$state<'both'|Metal>(saved.oneMetal?saved.metal:'both');let opensIn=$state<Metal>(saved.metal);
+ // Every metal and how its weights show. Gold and Silver stay; added ones (precious or imitation, such as Brass) can be renamed or removed until something uses them.
+ let metalRows=$state<MetalSetting[]>(saved.metals.map(m=>({...m})));
+ let metalNames=$derived(metalRows.map(m=>titleWords(m.name)).filter(Boolean));
+ const builtIn=(m:MetalSetting,i:number)=>i<2;
+ function addMetal(name='',type:MetalSetting['type']='precious'){metalRows.push({name,type,unit:'g',decimals:metalRows[0]?.decimals??3})}
+ function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  // Annex Ecosystem: invoices go to and come from other companies on AnnexPrime unless turned off.
  let aesSend=$state(!saved.aesSendOff);let aesReceive=$state(!saved.aesReceiveOff);
@@ -48,7 +54,11 @@
   if(emails.some(x=>!validEmail(x))||emails.length>5){setError='Enter up to 5 valid email addresses, separated by commas.';return}
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){setError='Enter a weight above zero and, for days, 1 to 3650.';return}
   if((rackLow||0)<0){setError='Enter a low rack weight of zero or more.';return}
-  setBusy=true;try{toast.success((await store.updateSettings({metal:mode==='both'?opensIn:mode,oneMetal:mode!=='both',weightDecimals:decimals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:Math.round((rackLow||0)*1000),aesSendOff:!aesSend,aesReceiveOff:!aesReceive})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
+  const metals=metalRows.map(m=>({...m,name:titleWords(m.name)}));
+  if(metals.some(m=>!metalName.test(m.name))){setError='A metal is named in 2–30 letters, digits, spaces or hyphens, starting with a letter.';return}
+  if(new Set(metals.map(m=>m.name.toLowerCase())).size!==metals.length){setError='Two metals have the same name.';return}
+  const metal=mode==='both'?opensIn:mode;if(!metals.some(m=>m.name===metal)){setError='Choose the metal the app opens in from the list.';return}
+  setBusy=true;try{toast.success((await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:Math.round((rackLow||0)*1000),aesSendOff:!aesSend,aesReceiveOff:!aesReceive})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
  async function save(e:SubmitEvent){e.preventDefault();error='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
   if(!validPhone(f.phone)){error='Enter a valid business phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
@@ -70,7 +80,7 @@
  </Tabs.List>
 
  <Tabs.Content value="business" class="rounded-lg border p-5">
-  <h2 class="font-semibold">Business details</h2><p class="label mb-4">Printed on statements and record printouts. Company ID: <strong>{c.slug}</strong> · Fine in metal stock: Gold {grams(c.goldMg||0)} · Silver {grams(c.silverMg||0)}</p>
+  <h2 class="font-semibold">Business details</h2><p class="label mb-4">Printed on statements and record printouts. Company ID: <strong>{c.slug}</strong> · Fine in metal stock: {store.settings.metals.map(m=>`${m.name} ${grams(metalStock(c,m.name))}`).join(' · ')}</p>
   <form class="grid gap-4" onsubmit={save}>
    <fieldset class="grid gap-4 sm:grid-cols-2" disabled={!canEdit||busy}>
     <label class="grid gap-1.5 sm:col-span-2"><span class="label">Business name</span><Input name="name" value={c.name} required minlength={2} maxlength={100} oninput={title}/></label>
@@ -92,17 +102,27 @@
  <Tabs.Content value="working" class="grid gap-5 rounded-lg border p-5">
   <div><h2 class="font-semibold">Metal and weights</h2><p class="label">For everyone in the business.</p></div>
   <fieldset class="grid gap-5" disabled={!canEdit||setBusy}>
+   <div class="grid gap-2"><div><span class="font-medium">Metals</span><p class="label">Gold and Silver are always here. Add precious metals, or imitation ones such as Brass. Each metal has its own products, bills, payments, fine balances and metal stock. A metal something uses cannot be renamed or removed.</p></div>
+    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Show weights in</th><th>Metal stock</th><th></th></tr></thead><tbody>
+     {#each metalRows as m,i (i)}<tr>
+      <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m,i)}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
+      <td>{#if builtIn(m,i)}Precious{:else}<select class="select min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</td>
+      <td><select class="select" aria-label="Decimals" bind:value={m.decimals}>{#each [0,1,2,3] as n}<option value={n}>{n} · {sample(n)}</option>{/each}</select></td>
+      <td><select class="select" aria-label="Unit" bind:value={m.unit}><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option></select></td>
+      <td class="num">{grams(metalStock(c,m.name))}</td>
+      <td>{#if !builtIn(m,i)}<Button type="button" size="sm" variant="ghost" onclick={()=>metalRows.splice(i,1)}>Remove</Button>{/if}</td>
+     </tr>{/each}
+    </tbody></table></div>
+    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button><Button type="button" variant="outline" onclick={addImitation} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
+    <span class="label">Decimals and unit change only how weights show on screen; entries, stock and PDFs stay in grams and keep every milligram.</span>
+   </div>
    <div class="grid gap-1.5"><span class="label">The business works in</span>
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The business works in">{#each [['both','Gold and silver'],['Gold','Gold only'],['Silver','Silver only']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={mode}/>{label}</label>{/each}</div>
-    <span class="label">{mode==='both'?'The Gold | Silver switch in the header changes the metal for that browser tab.':`The app always works in ${mode.toLowerCase()}, without the Gold | Silver switch.`}</span>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The business works in">{#each [['both','All these metals'],...metalNames.map(n=>[n,`${n} only`])] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={mode}/>{label}</label>{/each}</div>
+    <span class="label">{mode==='both'?'The metal switch in the header changes the metal for that browser tab.':`The app always works in ${mode.toLowerCase()}, without the metal switch.`}</span>
    </div>
    {#if mode==='both'}<div class="grid gap-1.5"><span class="label">The app opens in</span>
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The app opens in">{#each metals as m}<label class="choice"><input type="radio" class="sr-only" value={m} bind:group={opensIn}/><span class={['metal-dot',m.toLowerCase()]}></span>{m}</label>{/each}</div>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The app opens in">{#each metalNames as m (m)}<label class="choice"><input type="radio" class="sr-only" value={m} bind:group={opensIn}/><span class={['metal-dot',m.toLowerCase()]}></span>{m}</label>{/each}</div>
    </div>{/if}
-   <div class="grid gap-1.5"><span class="label">Decimals shown for weights and fine</span>
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Decimals for weights">{#each [0,1,2,3] as n}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={decimals}/>{n} · {sample(n)}</label>{/each}</div>
-    <span class="label">Only how weights show on screen, in PDFs and printouts; entries and stock keep every milligram.</span>
-   </div>
   </fieldset>
   {#if setError&&tab==='working'}<p class="text-destructive" role="alert">{setError}</p>{/if}
   {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
