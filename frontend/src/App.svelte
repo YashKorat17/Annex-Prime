@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount, tick, untrack } from 'svelte';
- import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, Settings as SettingsIcon } from '@lucide/svelte';
+ import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, Settings as SettingsIcon, Building2, Check } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Toaster } from '$lib/components/ui/sonner';
@@ -10,8 +10,8 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
- import { title as titleCase } from '$lib/validate';
+ import { canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, businessTypes, maxFirms, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { title as titleCase, upper, patterns, validPhone, validGSTIN } from '$lib/validate';
  import Sidebar from '$lib/components/Sidebar.svelte';
  import AuthPage from '$lib/components/AuthPage.svelte';
  import Dashboard from '$lib/components/Dashboard.svelte';
@@ -32,13 +32,21 @@
  import Links from '$lib/components/Links.svelte';
  import CareDesk from '$lib/components/CareDesk.svelte';
  import Scanner from '$lib/components/Scanner.svelte';
+ import MarginerPage from '$lib/components/MarginerPage.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);let loadError=$state('');
  let menu=$state(false);let collapsed=$state(false);
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
- const pages=['scanner','statistics','files','backups','team','activity','settings','links','care'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care'};
+ // Firms: an owner's account runs up to 5 businesses, each with its own GSTIN and books; the account menu switches between them.
+ let firmOpen=$state(false);let firmError=$state('');
+ async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
+ async function addFirm(e:SubmitEvent){e.preventDefault();firmError='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
+  if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
+  if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
+  busy=true;try{const reply=await store.addFirm(f);firmOpen=false;toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void chooseFirm((reply.data as {id:string}).id)}})}catch(err){firmError=(err as Error).message}finally{busy=false}}
+ const pages=['scanner','statistics','files','backups','team','activity','settings','links','care','marginer'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer'};
  type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string};
  // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
  let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};const kind=pathKind(a);
@@ -132,6 +140,10 @@
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div></div>
+     {#if store.firms.length}<div class="border-b py-1" role="group" aria-label="Firms"><div class="label px-2.5 py-1">Firms · {store.firms.length} of {maxFirms}</div>
+      {#each store.firms as f (f.id)}<button class="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-muted" aria-current={f.id===store.company.id} onclick={()=>chooseFirm(f.id)}>{#if f.id===store.company.id}<Check class="size-4 shrink-0"/>{:else}<Building2 class="text-muted-foreground size-4 shrink-0"/>{/if}<span class="min-w-0 flex-1"><span class="block truncate">{f.name}</span><span class="label block truncate">{f.gstin||'No GSTIN'}{f.main?' · main':''}</span></span></button>{/each}
+      {#if store.firms.length<maxFirms}<button class="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;firmError='';firmOpen=true}}><Plus class="size-4"/>Add firm</button>{/if}
+     </div>{/if}
      <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={logout}><LogOut class="size-4"/>Sign out</button>
@@ -161,6 +173,7 @@
   {:else if view.page==='care'}{#if canWrite(user.role,'customers')}<CareDesk {store}/>{:else}<p>Your role does not allow this.</p>{/if}
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
+  {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
   {:else if view.page==='files'}<Files {store} writable={canWrite(user.role,'files')}/>
   {:else if view.page==='backups'}{#if user.role==='owner'}<Backups {store} owner/>{:else}<p>Only the company's main account can use backups.</p>{/if}
   {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}
@@ -178,6 +191,21 @@
 
 <Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>Opening amount, invoices, payments and running balance.</Dialog.Description></Dialog.Header>{#if record?.kind==='customers'}<CustomerStatement customer={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Role</span><select class="select" name="role"><option value="staff">Staff: customers, estimates, orders, files</option><option value="accountant">Accountant: sales, finance, files</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</select></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>
+<Dialog.Root bind:open={firmOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>Add firm</Dialog.Title><Dialog.Description>Another business on your account (up to {maxFirms}), with its own GSTIN, details, logo, settings, team and books. You sign in once and switch firms from this menu.</Dialog.Description></Dialog.Header>
+ <form class="grid gap-4" onsubmit={addFirm}><fieldset class="grid gap-4 sm:grid-cols-2" disabled={busy}>
+  <label class="grid gap-1.5 sm:col-span-2"><span class="label">Firm name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase} placeholder="Shreeji Silver"/></label>
+  <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" name="businessType">{#each businessTypes as t}<option selected={t===store.company.businessType}>{t}</option>{/each}</select></label>
+  <label class="grid gap-1.5"><span class="label">Business email (yours, or one only this firm uses)</span><Input name="email" type="email" required maxlength={254} value={user.email}/></label>
+  <label class="grid gap-1.5"><span class="label">Phone</span><Input name="phone" type="tel" required pattern={patterns.phone} value={store.company.phone??''}/></label>
+  <label class="grid gap-1.5"><span class="label">GSTIN (optional, its own)</span><Input name="gstin" pattern={patterns.gstin} maxlength={15} oninput={upper}/></label>
+  <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input name="pan" pattern={patterns.pan} maxlength={10} oninput={upper}/></label>
+  <label class="grid gap-1.5"><span class="label">PIN code</span><Input name="pincode" required pattern={patterns.pincode} inputmode="numeric" maxlength={6} value={store.company.pincode??''}/></label>
+  <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={store.company.address??''}/></label>
+  <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={titleCase} value={store.company.city??''}/></label>
+  <label class="grid gap-1.5"><span class="label">State</span><Input name="state" required minlength={2} maxlength={80} oninput={titleCase} value={store.company.state??''}/></label>
+ </fieldset>
+ {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
+ <Button type="submit" disabled={busy}>{busy?'Adding…':'Add firm'}</Button></form></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>

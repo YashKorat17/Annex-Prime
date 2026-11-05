@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canWrite, inMetal, metalSetting, normalize, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings } from './types';
+import { canWrite, inMetal, metalSetting, normalize, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
@@ -35,9 +35,14 @@ export class WorkspaceStore {
  // The main account of the whole server (ROOT_EMAIL): it alone may download the entire database.
  root = $state(false);
  company = $state<Company>(noCompany());
+ // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
+ firms = $state<Firm[]>([]);
  settings = $derived(settingsOf(this.company));
  async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.setCompany(auth.company); this.listen(); await this.refresh(); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.setCompany(auth.company); this.listen(); await this.refresh(); }
+ // The page starts afresh in the firm: its own records, metals, live updates and lists.
+ async switchFirm(id: string) { await api<AuthResponse>(`/firms/${id}/switch`, 'POST'); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } location.assign('/'); }
+ async addFirm(input: Partial<Company>) { const reply = await api<Reply<Company>>('/firms', 'POST', input); this.firms = (await api<Reply<Firm[]>>('/firms')).data; return reply; }
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
  // components that load their own (notifications). Lists a page loads itself reload only once it opened them.
@@ -89,12 +94,12 @@ export class WorkspaceStore {
    this.again = false;
    if (!this.user) return;
    this.loadedAt = Date.now();
-   const { company, ...data } = await loadWorkspace(this.user.role);
+   const { company, firms, ...data } = await loadWorkspace(this.user.role);
    if (!this.user) return;
-   this.data = data; this.setCompany(company);
+   this.data = data; this.firms = firms; this.setCompany(company);
   } while (this.again);
  }
- signedOut() { this.root = false; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.root = false; this.firms = []; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -129,8 +134,8 @@ export class WorkspaceStore {
  async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, party: normalize(data.party), docs: data.docs.map(normalize) }; }
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
- // Uploads one photo (product) or signature; the API stores it under uploads/<company>/<use>/ and returns its ID.
- async addImage(file: File, use: 'products' | 'signatures' | 'banners' = 'products') {
+ // Uploads one photo (product), signature, logo or banner; the API stores it under uploads/<company>/<use>/ and returns its ID.
+ async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'banners' = 'products') {
   const form = new FormData(); form.append('use', use); form.append('file', await shrinkImage(file), file.name.replace(/\.[^.]*$/, '') + '.jpg');
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }

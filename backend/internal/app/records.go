@@ -646,8 +646,9 @@ func (a *App) createRecord(c *gin.Context) {
 		r.StockGroups = nil
 	}
 	if kind != "racks" {
-		r.RackItems = nil
+		r.RackItems, r.RackQty, r.Box = nil, "", false
 	}
+	r.SoldIn = "" // set only when a sale empties a box
 	if kind != "products" && kind != "racks" {
 		r.Group = ""
 	}
@@ -946,8 +947,18 @@ func (a *App) updateRecord(c *gin.Context) {
 			if in.BaseAt != nil && !in.BaseAt.Truncate(time.Millisecond).Equal(r.UpdatedAt.Truncate(time.Millisecond)) {
 				return businessError("This rack changed while you were editing it; open it again")
 			}
+			if in.RackQty != r.RackQty {
+				s, e := a.settingsFor(ctx, tenant(c))
+				if e != nil {
+					return e
+				}
+				if e = rackQtyChange(r, in.RackQty, isImitation(s, r.Metal)); e != nil {
+					return e
+				}
+			}
 			r.Name, r.QRCode, r.Notes, r.RackItems, r.Group = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems), groupPath(in.Group)
 			r.MinStockMg = in.MinStockMg // the rack's own low weight; 0 follows Settings.RackLowMg
+			r.RackQty, r.Box = in.RackQty, in.Box
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -1467,7 +1478,7 @@ func (a *App) rackStock(c *gin.Context) {
 		ProductID string `json:"productId"`
 		TouchBps  int64  `json:"touchBps"`
 		WeightMg  int64  `json:"weightMg"`
-		Pieces    int64  `json:"pieces"` // imitation metals only
+		Pieces    int64  `json:"pieces"` // racks that count pieces
 		KeepStock bool   `json:"keepStock"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.ProductID == "" || in.TouchBps < 0 || in.TouchBps > 10000 || in.WeightMg < 0 || in.WeightMg > maxWeight || in.Pieces < 0 || in.Pieces > 1000000 || in.WeightMg+in.Pieces == 0 {
@@ -1489,20 +1500,32 @@ func (a *App) rackStock(c *gin.Context) {
 			return e
 		}
 		imitation := isImitation(s, r.Metal)
-		if !imitation {
+		if !validTouch(imitation, in.TouchBps) {
+			return touchError(r.Metal, imitation)
+		}
+		// The rack takes what it counts; a precious metal's pieces are the rack's own count, not stock.
+		weight, pieces := rackHolds(r, imitation)
+		if !weight {
+			in.WeightMg = 0
+		}
+		if !pieces {
 			in.Pieces = 0
 		}
-		if !validTouch(imitation, in.TouchBps) || (!imitation && in.WeightMg < 1) {
-			return touchError(r.Metal, imitation)
+		if in.WeightMg+in.Pieces < 1 || (weight && !pieces && in.WeightMg < 1) || (pieces && !weight && in.Pieces < 1) {
+			return businessError("Rack " + r.Name + " counts " + rackQtyWords(weight, pieces) + "; enter that")
+		}
+		stockPcs := in.Pieces
+		if !imitation {
+			stockPcs = 0
 		}
 		detail := fmt.Sprintf("%s: +%s%s · placed on rack %s", p.Code, qtyLabel(in.WeightMg, in.Pieces), touchAt(in.TouchBps), r.Name)
 		product = p
 		if in.KeepStock {
-			if e = a.checkPlaced(ctx, tenant(c), p, in.TouchBps, in.WeightMg, in.Pieces); e != nil {
+			if e = a.checkPlaced(ctx, tenant(c), p, in.TouchBps, in.WeightMg, stockPcs); e != nil {
 				return e
 			}
-		} else {
-			if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, in.WeightMg, in.Pieces); e != nil || !ok {
+		} else if in.WeightMg > 0 || stockPcs > 0 {
+			if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, in.WeightMg, stockPcs); e != nil || !ok {
 				return cmp.Or(e, error(businessError("Stock changed while saving; retry")))
 			}
 			if product, e = a.getRecord(ctx, tenant(c), "products", p.ID); e != nil {
@@ -1521,7 +1544,7 @@ func (a *App) rackStock(c *gin.Context) {
 	}
 	a.indexRecords(rack, product)
 	message := fmt.Sprintf("Added %s of %s to rack %s and to stock", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
-	if in.KeepStock {
+	if in.KeepStock || (in.WeightMg == 0 && in.TouchBps > 0) {
 		message = fmt.Sprintf("Placed %s of %s on rack %s", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
 	}
 	ok(c, 200, message, rack)
@@ -1585,7 +1608,7 @@ func (a *App) shiftRack(c *gin.Context) {
 		ProductID string `json:"productId"`
 		TouchBps  int64  `json:"touchBps"`
 		WeightMg  int64  `json:"weightMg"`
-		Pieces    int64  `json:"pieces"` // imitation metals only; a precious line has none
+		Pieces    int64  `json:"pieces"` // racks that count pieces
 	}
 	if c.ShouldBindJSON(&in) != nil || in.ToRackID == "" || in.ToRackID == c.Param("id") || in.ProductID == "" || in.WeightMg < 0 || in.WeightMg > maxWeight || in.Pieces < 0 || in.Pieces > 1000000 || in.WeightMg+in.Pieces == 0 {
 		fail(c, 400, "Choose a product line, a weight above zero and another rack")
@@ -1603,6 +1626,13 @@ func (a *App) shiftRack(c *gin.Context) {
 		}
 		if target.Metal != r.Metal {
 			return businessError("Rack " + target.Name + " holds " + string(target.Metal) + ", not " + string(r.Metal))
+		}
+		s, e := a.settingsFor(ctx, tenant(c))
+		if e != nil {
+			return e
+		}
+		if weight, pieces := rackHolds(target, isImitation(s, target.Metal)); (in.WeightMg > 0 && !weight) || (in.Pieces > 0 && !pieces) {
+			return businessError("Rack " + target.Name + " counts " + rackQtyWords(weight, pieces) + " only")
 		}
 		detail := fmt.Sprintf("Shifted %s%s from rack %s to rack %s", qtyLabel(in.WeightMg, in.Pieces), touchAt(in.TouchBps), r.Name, target.Name)
 		if from, e = a.moveRack(ctx, c, r.ID, in.ProductID, in.TouchBps, -in.WeightMg, -in.Pieces, detail); e != nil {

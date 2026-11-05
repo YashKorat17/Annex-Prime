@@ -203,6 +203,10 @@ func (a *App) trimRacks(ctx context.Context, c *gin.Context, p Record, touchBps 
 	}
 	stock := stockAt(p, touchBps)
 	over, overPcs := held.WeightMg-stock.WeightMg, held.Pieces-stock.Pieces
+	// A precious metal's pieces on racks are the racks' own count, not stock, so only weight is trimmed.
+	if touchBps > 0 {
+		overPcs = 0
+	}
 	for _, l := range lines {
 		if over <= 0 && overPcs <= 0 {
 			break
@@ -256,6 +260,10 @@ func (a *App) postRack(ctx context.Context, c *gin.Context, before []RackItem, r
 	}
 	for l, d := range deltas {
 		delta, pcs := d.WeightMg, d.Pieces
+		// A precious metal's pieces on a rack (touch above 0) are the rack's own count: only weight is stock.
+		if l.touchBps > 0 {
+			pcs = 0
+		}
 		if delta == 0 && pcs == 0 {
 			continue
 		}
@@ -598,18 +606,36 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 			return nil, e
 		}
 		if line.RackID != "" {
-			// A rack deleted since the invoice was issued has nothing to put back.
-			if rack, missing := a.getRecord(ctx, tenant(c), "racks", line.RackID); dir > 0 || missing == nil {
-				move, movePcs := -sign*net, -sign*pcs
+			// A rack deleted since the invoice was issued has nothing to put back, unless it is a box this invoice sold.
+			rack, missing := a.getRecord(ctx, tenant(c), "racks", line.RackID)
+			if missing != nil && dir < 0 {
+				rack, missing = a.reviveBox(ctx, c, line.RackID, r)
+			}
+			if dir > 0 || missing == nil {
+				// The rack moves what it counts: weight, pieces (the line's, on a precious metal too) or both.
+				rackNet, rackPcs := net, line.Pieces
+				if weight, pieces := rackHolds(rack, imitation); missing == nil {
+					if !weight {
+						rackNet = 0
+					}
+					if !pieces {
+						rackPcs = 0
+					}
+				}
+				move, movePcs := -sign*rackNet, -sign*rackPcs
+				held := heldOn(rack, product.ID, touch)
 				// Reversing weight that has since left the rack (auto-removed, shifted): take what is still there.
 				if dir < 0 && (move < 0 || movePcs < 0) {
-					held := heldOn(rack, product.ID, touch)
 					if move < 0 {
-						move = -min(net, held.WeightMg)
+						move = -min(rackNet, held.WeightMg)
 					}
 					if movePcs < 0 {
-						movePcs = -min(pcs, held.Pieces)
+						movePcs = -min(rackPcs, held.Pieces)
 					}
+				}
+				// A precious metal's pieces are the rack's own count: a bill takes no more than the rack holds.
+				if !imitation && movePcs < 0 {
+					movePcs = -min(-movePcs, held.Pieces)
 				}
 				if move != 0 || movePcs != 0 {
 					if _, e = a.moveRack(ctx, c, line.RackID, product.ID, touch, move, movePcs, r.Code+label+product.Code); e != nil {
@@ -625,6 +651,12 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 			}
 		}
 		fine += line.FineMg // every line is in the bill's metal (priceLines)
+	}
+	// A box the bill emptied is sold whole, and goes.
+	if dir > 0 && sign > 0 {
+		if e = a.sellBoxes(ctx, c, r); e != nil {
+			return nil, e
+		}
 	}
 	return a.postBalance(ctx, c, r.CustomerID, r.Code+label+strings.ReplaceAll(typeOf(r.Type), "_", " "), r.Metal, sign*r.AmountPaise, sign*fine)
 }

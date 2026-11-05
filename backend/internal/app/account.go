@@ -3,6 +3,7 @@ package app
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -71,12 +73,16 @@ func (a *App) deleteAccount(c *gin.Context) {
 	if owner {
 		what = "their account and the business with all its data"
 	}
+	if owner && len(u.Firms) > 0 {
+		what = "their account and its businesses (every firm) with all their data"
+	}
 	err := a.tx(ctx, func(ctx context.Context) error {
 		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": u.TenantID}, bson.M{"$set": bson.M{"del_at": at}}); e != nil {
 			return e
 		}
+		// An owner's firms go with the account (see firms.go).
 		if owner {
-			if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": u.TenantID}, bson.M{"$set": bson.M{"del_at": at}}); e != nil {
+			if _, e := a.db.Collection("companies").UpdateMany(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, bson.M{"$set": bson.M{"del_at": at}}); e != nil {
 				return e
 			}
 		}
@@ -90,8 +96,8 @@ func (a *App) deleteAccount(c *gin.Context) {
 	ids := []string{u.ID}
 	if owner {
 		var team []string
-		if e := a.db.Collection("users").Distinct(ctx, "_id", bson.M{"tid": u.TenantID}).Decode(&team); e == nil {
-			ids = team
+		if e := a.db.Collection("users").Distinct(ctx, "_id", bson.M{"tid": bson.M{"$in": firmIDs(u)}}).Decode(&team); e == nil {
+			ids = append(team, u.ID)
 		}
 	}
 	for _, id := range ids {
@@ -99,7 +105,7 @@ func (a *App) deleteAccount(c *gin.Context) {
 			log.Printf("account deletion: could not sign out %s: %v", id, e)
 		}
 	}
-	a.changed(u.TenantID, "devices", "")
+	a.changed(tenant(c), "devices", "")
 	when := dayLabel(at)
 	a.spawn("delete email", func() {
 		body := "You asked to delete " + strings.TrimPrefix(what, "their ") + " on AnnexPrime.\r\n\r\nIt is locked now and will be deleted for good on " + when + ". To keep it, sign in before then and tick Keep my account.\r\n\r\nIf you did not ask for this, sign in with Keep my account and change your password.\r\n"
@@ -136,7 +142,7 @@ func (a *App) lockIn(c *gin.Context, u *User, company *Company, keep bool) bool 
 			return e
 		}
 		if u.Role == "owner" {
-			if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": u.TenantID}, bson.M{"$unset": bson.M{"del_at": ""}}); e != nil {
+			if _, e := a.db.Collection("companies").UpdateMany(ctx, bson.M{"_id": bson.M{"$in": firmIDs(*u)}}, bson.M{"$unset": bson.M{"del_at": ""}}); e != nil {
 				return e
 			}
 		}
@@ -175,7 +181,17 @@ func (a *App) deleteDueAccounts() {
 	}
 	for _, u := range users {
 		if u.Role == "owner" {
-			err = a.deleteCompany(ctx, u.TenantID)
+			// The firms first (one already gone is skipped): the owner's own record goes with the registered company, last.
+			for _, id := range u.Firms {
+				if err = a.deleteCompany(ctx, id); errors.Is(err, mongo.ErrNoDocuments) {
+					err = nil
+				} else if err != nil {
+					break
+				}
+			}
+			if err == nil {
+				err = a.deleteCompany(ctx, u.TenantID)
+			}
 		} else {
 			_ = a.endSessions(ctx, u.ID, "")
 			if _, err = a.db.Collection("users").DeleteOne(ctx, merge(bson.M{"_id": u.ID}, due)); err == nil {

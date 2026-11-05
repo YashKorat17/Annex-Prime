@@ -117,7 +117,9 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return mongo.IndexModel{Keys: bson.D{{Key: field, Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})}
 	}
 	indexes := map[string][]mongo.IndexModel{
-		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, once("email"), once("gstin")},
+		// A business email is one account's: registered companies' are unique here, and a firm may share its owner's
+		// (see emailFree), so firms (own set) are left out.
+		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": ""})}, once("gstin")},
 		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname")},
 		"files":     {{Keys: key("c_at", -1)}},
 		"folders":   {{Keys: key("name", 1)}},
@@ -284,6 +286,9 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/auth/logout", a.logout)
 	api.GET("/live", a.liveEvents)
 	api.PATCH("/account", a.updateAccount)
+	api.GET("/firms", a.listFirms)
+	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
+	api.POST("/firms/:id/switch", a.switchFirm)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
 	api.POST("/account/delete/code", a.rateLimit("password", 10, time.Minute), a.deleteCode)
 	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), a.deleteAccount)

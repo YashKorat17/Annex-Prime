@@ -1,8 +1,10 @@
-import type { Company, ERPRecord, User, Workspace } from './types';
+import type { Company, ERPRecord, Firm, User, Workspace } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
+// The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
+let firm = '';
 let signedOut = () => {};
-export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean }
+export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[] }
 // Every API reply carries a message for the person; data holds the record or rows.
 export interface Reply<T = unknown> { message: string; data: T; total?: number }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.
@@ -16,11 +18,12 @@ const statusWords: Record<number, string> = { 400: 'The request was not valid', 
 const failure = (status: number, error?: string) => Object.assign(new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`)), { status });
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> {
  const form = body instanceof FormData;
- const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
+ const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
   .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
  const data = await response.json().catch(() => ({}));
  if (!response.ok) {
   if (response.status === 401 && !path.startsWith('/auth/')) signedOut();
+  if (response.status === 412) setTimeout(() => location.reload(), 1500);
   throw failure(response.status, data.error);
  }
  return data as T;
@@ -40,22 +43,24 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
   request.responseType = 'json';
   request.setRequestHeader('X-CSRF-Token', csrf);
   request.setRequestHeader('X-Tab', tabId);
+  if (firm) request.setRequestHeader('X-Firm', firm);
   request.upload.onprogress = e => progress(Math.round(e.loaded * 100 / e.total));
   request.onerror = () => failed(new Error('The connection dropped during the upload; try again.'));
   request.onload = () => {
    if (request.status >= 200 && request.status < 300) return done(request.response);
    if (request.status === 401) signedOut();
+   if (request.status === 412) setTimeout(() => location.reload(), 1500);
    failed(failure(request.status, request.response?.error));
   };
   request.send(form);
  });
 }
-export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; }
-export async function loadWorkspace(role: string): Promise<Workspace & { company: Company }> {
+export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; }
+export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[] }> {
  const lists = await Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { let page = 1; const rows = []; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=200&page=${page}`); rows.push(...result.data); if(rows.length>=(result.total??0) || !result.data.length) break; page++; } return rows; }));
  const admin = ['owner','admin'].includes(role);
  const [team, audit, me] = await Promise.all([admin ? api<Reply<User[]>>('/team') : Promise.resolve({data:[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[]}), api<AuthResponse>('/auth/me')]);
- return { records:lists.flat().map(normalize), team:team.data, audit:audit.data, company:me.company };
+ return { records:lists.flat().map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [] };
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
 export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);

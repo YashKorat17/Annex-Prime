@@ -11,6 +11,7 @@
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
+ import SignaturePad from './SignaturePad.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
  const tabs=settingsTabs;
@@ -56,6 +57,11 @@
  const toggle=(list:string[],key:string,on:boolean)=>on?[...list,key]:list.filter(x=>x!==key);
  const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
  async function uploadSign(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{ps.signImage=await store.addImage(file,'signatures')}catch(err){printError=(err as Error).message}finally{printBusy=false;input.value=''}}
+ // The business's logo prints at the top left of every document, beside its name.
+ async function uploadLogo(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{ps.logoImage=await store.addImage(file,'logos')}catch(err){printError=(err as Error).message}finally{printBusy=false;input.value=''}}
+ // A signature drawn on the pad is stored like an uploaded one; Save print settings puts it on documents.
+ let padOpen=$state(false);
+ async function drawnSign(file:File){ps.signImage=await store.addImage(file,'signatures');padOpen=false;toast.success('Signature ready. Save print settings to use it.')}
  async function savePrint(){if(!ps.copies.length){printError='Choose at least one copy to print.';return}printBusy=true;printError='';try{toast.success((await store.updatePrint({...ps,copies:copyNames.filter(x=>ps.copies.includes(x))})).message)}catch(err){printError=(err as Error).message}finally{printBusy=false}}
  async function saveSettings(){setError='';const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
   if(emails.some(x=>!validEmail(x))||emails.length>5){setError='Enter up to 5 valid email addresses, separated by commas.';return}
@@ -188,13 +194,22 @@
    <div class="grid gap-1.5"><span class="label">Copies to print, each marked at the top</span><div class="flex flex-wrap gap-4">{#each copyNames as name}<label class="flex items-center gap-2"><input type="checkbox" checked={ps.copies.includes(name)} onchange={e=>ps.copies=toggle(ps.copies,name,e.currentTarget.checked)}/>{name}</label>{/each}</div></div>
    {#each printParts as [group,parts]}<div class="grid gap-1.5"><span class="label">{group} details to show</span><div class="grid gap-2 sm:grid-cols-3">{#each parts as [key,label]}<label class="flex items-center gap-2"><input type="checkbox" checked={ps.show.includes(key)} onchange={e=>ps.show=toggle(ps.show,key,e.currentTarget.checked)}/>{label}</label>{/each}</div></div>{/each}
    <div class="grid gap-3 sm:grid-cols-[auto_1fr] sm:items-end">
+    <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if ps.logoImage}<img src={imageSrc(ps.logoImage)} alt="Business logo" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No logo</span>{/if}</div>
+    <div class="grid gap-2">
+     <span class="font-medium">Logo</span>
+     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={uploadLogo}/>{ps.logoImage?'Change logo':'Upload logo'}</label>{#if ps.logoImage}<Button variant="ghost" onclick={()=>ps.logoImage=''}>Remove</Button>{/if}</div>
+     <span class="label">Printed at the top left of invoices, estimates, orders, payments and statements, beside the business name. A logo on white or a transparent background looks best.</span>
+    </div>
+   </div>
+   <div class="grid gap-3 sm:grid-cols-[auto_1fr] sm:items-end">
     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if ps.signImage}<img src={imageSrc(ps.signImage)} alt="Authorised signature" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No signature image</span>{/if}</div>
     <div class="grid gap-2">
      <label class="grid gap-1.5"><span class="label">Signature label</span><Input bind:value={ps.signLabel} maxlength={60} placeholder="Authorised Signatory"/></label>
-     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={uploadSign}/>{ps.signImage?'Change signature':'Upload signature'}</label>{#if ps.signImage}<Button variant="ghost" onclick={()=>ps.signImage=''}>Remove</Button>{/if}</div>
-     <span class="label">A photo or scan of the signature (or stamp) on white. Without one, printouts leave a line to sign on.</span>
+     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={uploadSign}/>{ps.signImage?'Change signature':'Upload signature'}</label><Button variant="outline" onclick={()=>padOpen=!padOpen}>{padOpen?'Close signature pad':'Draw signature'}</Button>{#if ps.signImage}<Button variant="ghost" onclick={()=>ps.signImage=''}>Remove</Button>{/if}</div>
+     <span class="label">A photo or scan of the signature (or stamp) on white, or sign on the pad with a finger, pen or mouse. Without one, printouts leave a line to sign on.</span>
     </div>
    </div>
+   {#if padOpen}<SignaturePad save={drawnSign} cancel={()=>padOpen=false}/>{/if}
   </fieldset>
   {#if printError}<p class="mt-3 text-destructive" role="alert">{printError}</p>{/if}
   <div class="mt-4">{#if canEdit}<Button onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{:else}{@render onlyAdmins('print settings')}{/if}</div>
@@ -224,7 +239,7 @@
    <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>
    <section class="border-destructive/40 mt-6 grid max-w-xl gap-2 rounded-lg border p-4">
     <h3 class="text-destructive font-medium">Delete account</h3>
-    <p class="label">{store.user.role==='owner'?`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`:'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p>
+    <p class="label">{store.user.role==='owner'?(store.firms.length>1?`Your account runs ${store.firms.length} firms (${store.firms.map(f=>f.name).join(', ')}): deleting it deletes every one of them with every record, file, backup and team account.`:`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`):'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p>
     {#if !del.open}<Button type="button" variant="outline" class="text-destructive justify-self-start" onclick={()=>del.open=true}><Trash2 data-icon="inline-start"/>Delete my account…</Button>
     {:else}<form class="grid gap-2" onsubmit={deleteStep}>
      <label class="grid gap-1.5"><span class="label">Step 1: your password</span><Input bind:value={del.password} type="password" required maxlength={72} autocomplete="current-password" disabled={del.sent}/></label>

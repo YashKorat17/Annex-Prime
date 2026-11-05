@@ -34,6 +34,8 @@
   if (!r) note(`No product or rack has the code “${code}”.`, false);
   else if (r.kind === 'products') { rack = undefined; void send({ productId: r.id }, r.name); }
   else if (pair.target === 'rack') note(`${r.name} is a rack; scan products for it.`, false);
+  // A box goes to the bill whole: a sale adds every line in it.
+  else if (r.box) { rack = undefined; void send({ productId: '', rackId: r.id }, `Box ${r.name}`); }
   else rack = r;
  }
  function unpair() { pair = undefined; rack = undefined; try { sessionStorage.removeItem(key); } catch { /* no storage */ } }

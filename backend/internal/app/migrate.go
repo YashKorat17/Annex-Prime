@@ -33,7 +33,7 @@ var shortNames = map[string]bson.M{
 		"dueDate": "due", "createdAt": "c_at", "updatedAt": "u_at", "deletedAt": "d_at", "deletedBy": "d_by"},
 }
 
-const schemaVersion = 11
+const schemaVersion = 12
 
 // migrate upgrades stored documents once per database, one schema step at a time.
 func (a *App) migrate(ctx context.Context) error {
@@ -50,7 +50,7 @@ func (a *App) migrate(ctx context.Context) error {
 	for _, step := range []struct {
 		v  int
 		up func(context.Context) error
-	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}, {8, a.migrateAES}, {9, a.migrateListIndexes}, {10, a.migrateMetalData}, {11, a.migrateMetalData}} {
+	}{{2, a.migrateShortNames}, {3, a.migrateMetalStock}, {4, a.migrateMetalCodes}, {5, a.migrateTitleNames}, {6, a.migrateUploads}, {7, a.migrateUniqueEmail}, {8, a.migrateAES}, {9, a.migrateListIndexes}, {10, a.migrateMetalData}, {11, a.migrateMetalData}, {12, a.migrateFirms}} {
 		if m.V < step.v {
 			if err := step.up(ctx); err != nil {
 				return err
@@ -168,6 +168,21 @@ func (a *App) migrateUploads(ctx context.Context) error {
 // users.email needs the plain index gone. A new database has neither that index nor the collection.
 func (a *App) migrateUniqueEmail(ctx context.Context) error {
 	err := a.db.Collection("users").Indexes().DropOne(ctx, "email_1")
+	var cmd mongo.CommandError
+	if errors.As(err, &cmd) && (cmd.Code == 26 || cmd.Code == 27) {
+		return nil
+	}
+	return err
+}
+
+// migrateFirms is schema 12: an owner's account runs several firms (see firms.go). Every company so far was
+// registered on its own, so its owner is blank; the unique business email index is rebuilt over those only,
+// since a firm may carry its owner's email.
+func (a *App) migrateFirms(ctx context.Context) error {
+	if _, err := a.db.Collection("companies").UpdateMany(ctx, bson.M{"own": bson.M{"$exists": false}}, bson.M{"$set": bson.M{"own": ""}}); err != nil {
+		return err
+	}
+	err := a.db.Collection("companies").Indexes().DropOne(ctx, "email_1")
 	var cmd mongo.CommandError
 	if errors.As(err, &cmd) && (cmd.Code == 26 || cmd.Code == 27) {
 		return nil

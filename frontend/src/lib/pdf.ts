@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
+import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -46,11 +46,12 @@ async function withFonts(doc: jsPDF, fonts?: PDFFonts) {
   return doc;
 }
 
-// The signature image, fetched once per document; a missing one prints a blank line to sign on.
-async function signatureImage(settings: PrintSettings) {
-  if (!settings.signImage || !settings.show.includes('signature') || typeof window === 'undefined') return '';
+// An uploaded image (the signature, the logo) as a data URL, fetched once per document; a missing one prints
+// without it: a blank line to sign on, no logo.
+async function imageData(id: string | undefined) {
+  if (!id || typeof window === 'undefined') return '';
   try {
-    const response = await fetch(`/api/images/${settings.signImage}`, { credentials: 'same-origin' });
+    const response = await fetch(`/api/images/${id}`, { credentials: 'same-origin' });
     if (!response.ok) return '';
     const blob = await response.blob();
     return await new Promise<string>((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.onerror = fail; r.readAsDataURL(blob); });
@@ -71,7 +72,7 @@ async function render(company: Company, title: string, reference: string, status
   const [W, H] = per === 2 ? [ph, pw] : [pw, ph];
   const doc = await withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), fonts);
   doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexPrime' });
-  const sign = await signatureImage(settings);
+  const [sign, logo] = await Promise.all([imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
   // Each copy's frame; type and spacing shrink with it, and rows tighten on frames narrower than A4.
   const fw = W / per;
   const s = Math.min(1, Math.max(0.78, fw / 210));
@@ -89,12 +90,16 @@ async function render(company: Company, title: string, reference: string, status
 
   let fx = 0, copy = '', pages = new Set<number>();
   const left = () => fx + m, right = () => fx + fw - m;
+  // The logo sits at the top left, up to 20 mm high and 34 mm wide (for A4), and the business name and details beside it.
+  const logoSize = (() => { if (!logo) return [0, 0]; const p = doc.getImageProperties(logo), h = 20 * s, wd = Math.min(34 * s, h * p.width / p.height); return [wd, wd * p.height / p.width]; })();
+  const textLeft = () => left() + (logoSize[0] ? logoSize[0] + 4 * s : 0);
+  const textWidth = width * 0.6 - (logoSize[0] ? logoSize[0] + 4 * s : 0);
   // The header's height depends on the business details shown, not on the page, so it is measured once.
   doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
-  const nameLines: string[] = doc.splitTextToSize(safeText(company.name), width * 0.6);
+  const nameLines: string[] = doc.splitTextToSize(safeText(company.name), textWidth);
   doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
-  const detailLines: string[] = details.flatMap(d => doc.splitTextToSize(d, width * 0.6));
-  const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s);
+  const detailLines: string[] = details.flatMap(d => doc.splitTextToSize(d, textWidth));
+  const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s, logoSize[1]);
   const pad = m * 0.75;
   const contentTop = pad + headerHeight + 7 * s;
   const footerLine = H - m * 0.9;
@@ -102,10 +107,11 @@ async function render(company: Company, title: string, reference: string, status
   const header = () => {
     pages.add(doc.getCurrentPageInfo().pageNumber);
     const y = pad + lineMm(f(15), 0.8);
+    if (logo) doc.addImage(logo, left(), pad, logoSize[0], logoSize[1]);
     doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
-    doc.text(nameLines, left(), y, { lineHeightFactor: 1.15 });
+    doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
-    if (detailLines.length) doc.text(detailLines, left(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
+    if (detailLines.length) doc.text(detailLines, textLeft(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
     doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
     doc.text(safeText(title), right(), y, { align: 'right' });
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(8)); doc.setTextColor(90);

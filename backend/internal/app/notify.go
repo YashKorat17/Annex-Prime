@@ -39,8 +39,12 @@ func lowStock(p Record, weight func(int64) string) []string {
 }
 
 // lowRack says why a rack is low, or nothing: its weight at or under its own low weight, or the default
-// in Settings. An empty rack counts. The same test as the app's isLowRack.
+// in Settings. An empty rack counts. A box (sold whole) and a rack counting pieces alone have no low weight.
+// The same test as the app's isLowRack.
 func lowRack(r Record, s Settings, weight func(int64) string) string {
+	if r.Box || r.RackQty == "piece" {
+		return ""
+	}
 	limit := r.MinStockMg
 	if limit == 0 {
 		limit = s.RackLowMg

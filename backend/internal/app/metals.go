@@ -83,8 +83,11 @@ func touchAt(touch int64) string {
 	return " at " + touchLabel(touch) + " touch"
 }
 
-// qtyLabel is a weight with its pieces, when it has any: "12.500 g", "12.500 g · 4 pcs".
+// qtyLabel is a weight with its pieces, when it has any: "12.500 g", "12.500 g · 4 pcs", or pieces alone: "4 pcs".
 func qtyLabel(mg, pcs int64) string {
+	if mg == 0 && pcs != 0 {
+		return fmt.Sprintf("%d pcs", pcs)
+	}
 	s := fmt.Sprintf("%.3f g", float64(mg)/1000)
 	if pcs != 0 {
 		s += fmt.Sprintf(" · %d pcs", pcs)
@@ -93,9 +96,9 @@ func qtyLabel(mg, pcs int64) string {
 }
 
 // purityRules holds a record to how its metal works. An imitation metal has no touch: a product keeps one
-// stock line (weight and pieces) and no stock groups, wastage or purity; a rack holds weight and pieces; a
-// payment takes cash only; and a customer has no fine in it. A precious metal's stock and racks hold
-// weight at a touch, without pieces.
+// stock line (weight and pieces) and no stock groups, wastage or purity; a payment takes cash only; and a
+// customer has no fine in it. A precious metal's stock is weight at a touch, without pieces. A rack counts
+// weight, pieces or both (rackRules), at a touch on a precious metal.
 func purityRules(s Settings, r *Record) error {
 	if r.Kind == "customers" {
 		for m := range r.OpeningFine {
@@ -126,17 +129,12 @@ func purityRules(s Settings, r *Record) error {
 			}
 		}
 	case "racks":
-		for i, item := range r.RackItems {
+		for _, item := range r.RackItems {
 			if !validTouch(imitation, item.TouchBps) {
 				return touchError(r.Metal, imitation)
 			}
-			if !imitation {
-				if item.WeightMg < 1 {
-					return businessError("Each rack line needs a weight")
-				}
-				r.RackItems[i].Pieces = 0
-			}
 		}
+		return rackRules(r, imitation)
 	case "payments":
 		if imitation && slices.ContainsFunc(r.Parts, func(p PayPart) bool { return p.Mode != "cash" }) {
 			return businessError(string(r.Metal) + " has no fine, so its payments take cash rows only")

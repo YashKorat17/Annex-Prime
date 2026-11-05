@@ -30,6 +30,8 @@ export interface ERPRecord {
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
  category: string; group: string; metal: string; metals?: string[]; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; stockGroups: StockGroup[]; rackItems: RackItem[];
+ // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
+ rackQty?: ''|RackQty; box?: boolean; soldIn?: string;
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
  customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; method: string; status: string;
@@ -70,10 +72,10 @@ export interface WorkTemplate { id: string; name: string; type: WorkType }
 export interface WorkField { key:'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes'; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean }
 export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
 export type WorkOut = { weightMg: number; netMg: number; diffMg: number; fineMg: number; amountPaise: number };
-// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back). The difference is what was taken off.
-const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'|'netMg'>) => (w.returnMg || weightMg) - (w.netMg ?? 0);
+// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back). The difference is weight − return weight.
+const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'>) => weightMg - (w.returnMg ?? 0);
 const wf = { date:{key:'date',label:'Date',type:'date'}, name:{key:'name',label:'Name',type:'text'}, weight:{key:'weightMg',label:'Weight',type:'grams',unit:'g'}, ret:{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},
- net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
+ net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference (weight − return)',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
 const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1000);
 export const workTypes: Record<WorkType,{ label:string; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }> = {
  weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,wf.rate,wf.amount,wf.comment],
@@ -89,7 +91,7 @@ export const workTypeOf = (r: Pick<ERPRecord,'type'>) => workTypes[r.type as Wor
 // A work's template name for lists, while that template exists; else its type.
 export const workLabel = (r: ERPRecord, c: Company) => c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
 // One figure of a saved work entry; the difference is worked out, as it is not stored.
-export const workValue = (r: ERPRecord, key: WorkField['key']) => key === 'diffMg' ? (r.netMg || r.returnMg ? diffOf(r.weightMg, r) : 0) : r[key];
+export const workValue = (r: ERPRecord, key: WorkField['key']) => key === 'diffMg' ? diffOf(r.weightMg, r) : r[key];
 // One field of a work entry as text, in the screen's or the PDF's formats.
 export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }) =>
  f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
@@ -177,7 +179,10 @@ export interface PublicTicket { code: string; topic: string; status: string; nam
 // A date and time in the viewer's own zone, for end times and messages.
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
 // How documents print, shared by the company: page size, copies on one sheet, which copies, which details, the signature.
-export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string }
+// One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered.
+export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean }
+export const maxFirms = 5;
+export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string }
 export const pageSizes = ['A4','A5','Letter','Legal'] as const;
 export const copyNames = ['Original','Duplicate','Triplicate'];
 // The details a printout can show; the same list the API accepts.
@@ -186,7 +191,7 @@ export const printParts: [group: string, parts: [key: string, label: string][]][
  ['Customer or supplier', [['partyBusiness','Business name'],['partyAddress','Address'],['partyPhone','Phone numbers'],['partyEmail','Email'],['partyGstin','GSTIN']]],
  ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature']]],
 ];
-export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory' });
+export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'' });
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
@@ -235,9 +240,9 @@ export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.
 // Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
 export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);
 // "12.500 g · 4 pcs", or the weight alone when there are no pieces.
-export const qtyLabel = (mg: number, pieces = 0) => pieces ? `${grams(mg)} · ${pieces.toLocaleString('en-IN')} pcs` : grams(mg);
+export const qtyLabel = (mg: number, pieces = 0) => pieces ? (mg ? `${grams(mg)} · ${pieces.toLocaleString('en-IN')} pcs` : `${pieces.toLocaleString('en-IN')} pcs`) : grams(mg);
 // A stock or rack line as a chip: "91.6% · 12.500 g", or "12.500 g · 4 pcs" on an imitation metal, whose lines sit at touch 0.
-export const stockChip = (s: Stock) => s.touchBps ? `${percent(s.touchBps)} · ${grams(s.weightMg)}` : qtyLabel(s.weightMg, s.pieces);
+export const stockChip = (s: Stock) => s.touchBps ? `${percent(s.touchBps)} · ${qtyLabel(s.weightMg, s.pieces)}` : qtyLabel(s.weightMg, s.pieces);
 // A product's stock group holds every stock line of that product with a touch in its range, including stock added later.
 export const groupStock = (p: ERPRecord, g: StockGroup) => p.stocks.filter(s => s.touchBps >= g.minTouchBps && s.touchBps <= g.maxTouchBps).reduce((sum, s) => sum + s.weightMg, 0);
 // Rack lines by their product's stock groups, counted as groupStock counts them; lines outside every group come last, as group null.
@@ -285,7 +290,14 @@ export const isLow = (p: ERPRecord) => p.kind === 'products' && ((p.minStockMg >
 export const lowStock = (products: ERPRecord[]) => products.flatMap(p => [...(p.minStockMg > 0 && stockTotal(p) <= p.minStockMg ? [{ key: p.id, product: p, label: p.code, held: stockTotal(p), min: p.minStockMg }] : []), ...lowGroups(p).map(g => ({ key: p.id + g.id, product: p, label: `Stock group ${g.name}`, held: groupStock(p, g), min: g.minStockMg }))]);
 // The weight a rack counts as low at: its own (minStockMg), or the default in Settings; 0 means no alert.
 export const rackLimit = (r: ERPRecord, s: Settings) => r.minStockMg || s.rackLowMg;
-export const isLowRack = (r: ERPRecord, s: Settings) => r.kind === 'racks' && rackLimit(r, s) > 0 && r.weightMg <= rackLimit(r, s);
+// A box (sold whole) and a rack counting pieces alone have no low weight. Mirrors the API's lowRack.
+export const isLowRack = (r: ERPRecord, s: Settings) => r.kind === 'racks' && !r.box && r.rackQty !== 'piece' && rackLimit(r, s) > 0 && r.weightMg <= rackLimit(r, s);
+// What a rack counts: weight, pieces, or both. Blank is the metal's own way: weight on a precious metal's rack, both on an imitation one's.
+// A precious metal's pieces on a rack are the rack's own count; its stock is weight at a touch. Mirrors the API's rackHolds.
+export type RackQty = 'weight'|'piece'|'both';
+export const rackQtyLabels: Record<RackQty,string> = { weight:'Weight', piece:'Pieces', both:'Weight and pieces' };
+export const rackQtyOf = (r: Pick<ERPRecord,'rackQty'>, imitation: boolean): RackQty => r.rackQty || (imitation ? 'both' : 'weight');
+export const rackHolds = (r: Pick<ERPRecord,'rackQty'>, imitation: boolean) => { const q = rackQtyOf(r, imitation); return { weight: q !== 'piece', pieces: q !== 'weight' }; };
 export const invoiceTypes: Record<string,string> = { sales:'Sales', retail:'Retail', purchase:'Purchase', sales_return:'Sales return', purchase_return:'Purchase return' };
 // +1: the party owes us more and stock goes out; −1: the reverse. Matches the API's invoiceSign.
 export const invoiceSign: Record<string,number> = { sales:1, retail:1, purchase:-1, sales_return:-1, purchase_return:1 };
@@ -409,7 +421,7 @@ export function marginTotals(m: Marginer) {
  const cashBeforeGst = Math.round(costPaise * (1 + m.cashMarginBps / 10000)), debitBeforeGst = Math.round(creditCostPaise * (1 + m.debitMarginBps / 10000));
  const cashGst = Math.round(cashBeforeGst * m.gstBps / 10000), debitGst = Math.round(debitBeforeGst * m.gstBps / 10000);
  const cashPrice = cashBeforeGst + cashGst, debitPrice = debitBeforeGst + debitGst, per = (paise: number) => m.piecesPerKg > 0 ? Math.round(paise / m.piecesPerKg) : 0;
- return { groups, linesPaise: sum('paise'), mg: sum('mg'), days: sum('days'), costPaise, creditCostPaise, cashBeforeGst, cashGst, cashPrice, cashProfit: cashBeforeGst - costPaise, debitBeforeGst, debitGst, debitPrice, debitProfit: debitBeforeGst - creditCostPaise, debitUplift: debitPrice - cashPrice, pieceCost: per(costPaise), pieceCash: per(cashPrice), pieceDebit: per(debitPrice) };
+ return { groups, linesPaise: sum('paise'), mg: sum('mg'), days: sum('days'), costPaise, creditCostPaise, cashBeforeGst, cashGst, cashPrice, cashProfit: cashBeforeGst - costPaise, debitBeforeGst, debitGst, debitPrice, debitProfit: debitBeforeGst - creditCostPaise, debitUplift: debitPrice - cashPrice, pieceCost: per(costPaise), pieceCash: per(cashPrice), pieceDebit: per(debitPrice), pieceCashBeforeGst: per(cashBeforeGst), pieceDebitBeforeGst: per(debitBeforeGst) };
 }
 // Every cost line priced before, by name, the latest first: typing a name fills its rate (the cost book).
 export function costBook(records: ERPRecord[]) {

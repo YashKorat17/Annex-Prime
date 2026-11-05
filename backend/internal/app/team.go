@@ -19,7 +19,8 @@ func (a *App) listTeam(c *gin.Context) {
 	if !requireWrite(c, "team") {
 		return
 	}
-	cur, err := a.db.Collection("users").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(200))
+	// A firm's team is its own people and the owner of the account it belongs to.
+	cur, err := a.db.Collection("users").Find(c.Request.Context(), bson.M{"$or": bson.A{bson.M{"tid": tenant(c)}, bson.M{"firms": tenant(c)}}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(200))
 	if err != nil {
 		dbError(c, err)
 		return

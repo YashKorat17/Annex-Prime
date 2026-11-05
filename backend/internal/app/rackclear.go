@@ -52,7 +52,8 @@ func lastMoved(i RackItem, rack Record) time.Time {
 func splitIdle(rack Record, s Settings, since time.Time, billed map[stockKey]bool) (keep, gone []RackItem) {
 	keep = []RackItem{}
 	for _, i := range rack.RackItems {
-		if i.WeightMg <= s.RackClearMg && lastMoved(i, rack).Before(since) && !billed[stockKey{i.ProductID, i.TouchBps}] {
+		// A line counted in pieces alone has no weight to judge by, so it stays.
+		if i.WeightMg <= s.RackClearMg && (i.WeightMg > 0 || i.Pieces == 0) && lastMoved(i, rack).Before(since) && !billed[stockKey{i.ProductID, i.TouchBps}] {
 			gone = append(gone, i)
 		} else {
 			keep = append(keep, i)
@@ -89,7 +90,8 @@ func (a *App) clearRacks(ctx context.Context, company Company) (int, error) {
 		return 0, nil
 	}
 	col := a.db.Collection("records")
-	cur, e := col.Find(ctx, bson.M{"tid": company.ID, "kind": "racks", "is_delete": bson.M{"$ne": true}, "r_items.wt": bson.M{"$lte": s.RackClearMg}})
+	// A box is sold whole, so nothing comes off it by itself.
+	cur, e := col.Find(ctx, bson.M{"tid": company.ID, "kind": "racks", "is_delete": bson.M{"$ne": true}, "box": bson.M{"$ne": true}, "r_items.wt": bson.M{"$lte": s.RackClearMg}})
 	if e != nil {
 		return 0, e
 	}

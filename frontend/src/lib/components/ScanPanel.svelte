@@ -29,6 +29,8 @@
   error = ''; const r = findCode(code, records);
   if (!r) { error = `No product or rack has the code “${code}”.`; return; }
   if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: 0 }); }
+  // A box goes onto the bill whole (the bill decides: a sale adds its lines); any other rack offers its lines.
+  else if (target === 'doc' && r.box) { rack = undefined; onscan({ productId: '', rackId: r.id, touchBps: 0 }); }
   else if (target === 'doc') rack = r;
   else error = `${r.name} is a rack; scan a product.`;
  }

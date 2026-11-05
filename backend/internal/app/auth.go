@@ -116,13 +116,20 @@ func (a *App) authenticate(c *gin.Context) {
 			_ = a.redis.SetArgs(c.Request.Context(), key, data, redis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
 		}
 	}
+	// The session works in the account's own company or one of its firms (see firms.go).
 	var u User
-	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "tid": s.TenantID, "active": true, "del_at": bson.M{"$exists": false}}).Decode(&u); err != nil {
+	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "$or": bson.A{bson.M{"tid": s.TenantID}, bson.M{"firms": s.TenantID}}, "active": true, "del_at": bson.M{"$exists": false}}).Decode(&u); err != nil {
 		fail(c, 401, "Account unavailable")
 		return
 	}
 	if c.Request.Method != "GET" && subtle.ConstantTimeCompare([]byte(c.GetHeader("X-CSRF-Token")), []byte(s.CSRF)) != 1 {
 		fail(c, 403, "Invalid security token")
+		return
+	}
+	// A tab names the firm it shows; after a switch in another tab it must reload, or it would save into the other firm.
+	// Signing out works from any tab.
+	if firm := c.GetHeader("X-Firm"); firm != "" && firm != s.TenantID && c.FullPath() != "/api/auth/logout" {
+		fail(c, 412, "You switched to another firm in another tab. This page reloads to show it.")
 		return
 	}
 	c.Set("session", s)
@@ -155,7 +162,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company) {
 	}
 	c.SetSameSite(http.SameSiteStrictMode)
 	c.SetCookie("annexprime_session", token, int(sessionTTL.Seconds()), "/api", "", a.cfg.SecureCookies, true)
-	c.JSON(200, gin.H{"message": "Welcome, " + u.Name, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u)})
+	c.JSON(200, gin.H{"message": "Welcome, " + u.Name, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u), "firms": a.firmList(c.Request.Context(), u)})
 }
 func userSessionsKey(userID string) string { return "annexprime:user-sessions:" + userID }
 
@@ -289,6 +296,12 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 	c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID})
 	c.Set("user", u)
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
+		// The unique index covers registered companies; a firm may carry its owner's email, never someone else's.
+		if n, e := a.db.Collection("companies").CountDocuments(ctx, bson.M{"email": company.Email}); e != nil {
+			return e
+		} else if n > 0 {
+			return businessError(takenWords["email"])
+		}
 		if _, e := a.db.Collection("companies").InsertOne(ctx, company); e != nil {
 			return e
 		}
@@ -301,7 +314,7 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 		return a.auditChange(ctx, c, "created owner", "users", u.ID, u.Name, nil, u)
 	})
 	if err != nil {
-		dbError(c, err)
+		operationError(c, err)
 		return
 	}
 	a.claimed(c.Request.Context(), company)
@@ -471,7 +484,7 @@ func (a *App) updateAccount(c *gin.Context) {
 	}
 	after.Username = in.Username
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
-		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"uname": in.Username}}); e != nil {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": before.TenantID}, bson.M{"$set": bson.M{"uname": in.Username}}); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "updated username", "users", before.ID, before.Name, before, after)
@@ -480,8 +493,9 @@ func (a *App) updateAccount(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	// A username leads to the company the account registered, whichever firm it is working in.
 	var company Company
-	if e := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": tenant(c)}).Decode(&company); e == nil {
+	if e := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": before.TenantID}).Decode(&company); e == nil {
 		a.claimed(c.Request.Context(), company)
 	}
 	ok(c, 200, "Username saved", after)
@@ -509,8 +523,13 @@ func (a *App) updateCompany(c *gin.Context) {
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
 			return e
 		}
-		if in.Email != before.Email && actor(c).Role != "owner" {
-			return businessError("Only the company owner can change the business email")
+		if in.Email != before.Email {
+			if actor(c).Role != "owner" {
+				return businessError("Only the company owner can change the business email")
+			}
+			if e := a.emailFree(ctx, in.Email, actor(c)); e != nil {
+				return e
+			}
 		}
 		after, oldGSTIN = before, before.GSTIN
 		after.Name, after.BusinessType, after.Email, after.Phone, after.Address, after.City, after.State, after.Pincode, after.GSTIN, after.PAN = in.Name, in.BusinessType, in.Email, in.Phone, in.Address, in.City, in.State, in.Pincode, in.GSTIN, in.PAN
@@ -558,9 +577,11 @@ func (a *App) updatePrint(c *gin.Context) {
 	}
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
-		if in.SignImage != "" {
-			if e := a.validImages(ctx, tenant(c), []string{in.SignImage}); e != nil {
-				return e
+		for _, id := range []string{in.SignImage, in.LogoImage} {
+			if id != "" {
+				if e := a.validImages(ctx, tenant(c), []string{id}); e != nil {
+					return e
+				}
 			}
 		}
 		var before Company
@@ -691,7 +712,7 @@ func (a *App) me(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF, "root": a.isRoot(actor(c))})
+	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF, "root": a.isRoot(actor(c)), "firms": a.firmList(c.Request.Context(), actor(c))})
 }
 func (a *App) logout(c *gin.Context) {
 	token, _ := c.Cookie("annexprime_session")

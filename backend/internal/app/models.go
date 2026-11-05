@@ -38,6 +38,9 @@ type Company struct {
 	WorkTemplates []WorkTemplate `bson:"w_tpl,omitempty" json:"workTemplates"`
 	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"deleteAt,omitempty"`
+	// Owner is the account a firm belongs to (see firms.go); blank on a company registered on its own. Always
+	// stored, as the unique business email index covers registered companies only (own: "").
+	Owner string `bson:"own" json:"-"`
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
@@ -82,7 +85,8 @@ type Settings struct {
 }
 
 // PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
-// Triplicate), which business, party and document details show, and the authorised signature.
+// Triplicate), which business, party and document details show, the business's logo and the authorised
+// signature (uploaded, or drawn on the signature pad and stored as an image).
 type PrintSettings struct {
 	PageSize  string   `bson:"size" json:"pageSize"`
 	PerPage   int      `bson:"per_pg" json:"perPage"`
@@ -90,6 +94,7 @@ type PrintSettings struct {
 	Show      []string `bson:"show" json:"show"`
 	SignImage string   `bson:"sign_img" json:"signImage"` // an uploaded image's ID, or none for a blank line
 	SignLabel string   `bson:"sign_l" json:"signLabel"`
+	LogoImage string   `bson:"logo,omitempty" json:"logoImage"` // an uploaded image's ID, printed beside the business name; none for no logo
 }
 type User struct {
 	ID           string    `bson:"_id" json:"id"`
@@ -102,6 +107,8 @@ type User struct {
 	Active       bool      `bson:"active" json:"active"`
 	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
 	MainDevice   string    `bson:"main_dev,omitempty" json:"-"` // hash of the device cookie of the browser that signs out the others
+	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).
+	Firms []string `bson:"firms,omitempty" json:"-"`
 	// When the person asked to delete their account, it is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"deleteAt,omitempty"`
 }
@@ -389,6 +396,12 @@ type Record struct {
 	Stocks              []Stock      `bson:"stk" json:"stocks"`
 	StockGroups         []StockGroup `bson:"st_grp" json:"stockGroups"`
 	RackItems           []RackItem   `bson:"r_items" json:"rackItems"`
+	// Racks: what the rack counts (weight, piece or both; blank: weight, and pieces too on an imitation metal), and
+	// whether it is a box, sold whole by scanning it on a bill and removed when a sale empties it (SoldIn: that
+	// bill; reversing it brings the box back). See boxes.go.
+	RackQty string `bson:"r_qty,omitempty" json:"rackQty,omitempty"`
+	Box     bool   `bson:"box,omitempty" json:"box,omitempty"`
+	SoldIn  string `bson:"sold,omitempty" json:"soldIn,omitempty"`
 	MinTouchBps         int64        `bson:"min_t" json:"minTouchBps"`
 	MaxTouchBps         int64        `bson:"max_t" json:"maxTouchBps"`
 	WeightMg            int64        `bson:"wt" json:"weightMg"`
@@ -529,7 +542,7 @@ type MarginLine struct {
 type Image struct {
 	ID        string    `bson:"_id" json:"id"`
 	TenantID  string    `bson:"tid" json:"-"`
-	Use       string    `bson:"use" json:"use"` // products or signatures, the folder it is stored in
+	Use       string    `bson:"use" json:"use"` // products, signatures, logos or banners: the folder it is stored in
 	Name      string    `bson:"name" json:"name"`
 	Type      string    `bson:"type" json:"type"`
 	Size      int64     `bson:"size" json:"size"`
