@@ -110,17 +110,17 @@ func (a *App) listFirms(c *gin.Context) {
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d firms", len(firms)), "data": firms})
 }
 
-// createFirm: POST /firms, a new firm on the owner's account with its own business details. It starts with the
-// default settings and no records; the owner switches to it to set it up.
+// createFirm: POST /firms, another company registered on the owner's account from Settings → Companies, with its
+// own business details. It starts with the default settings and no records; the owner switches to it from the sidebar.
 func (a *App) createFirm(c *gin.Context) {
 	u := actor(c)
 	if u.Role != "owner" {
-		fail(c, 403, "Only the owner of the account can add firms")
+		fail(c, 403, "Only the owner of the account can register another company")
 		return
 	}
 	var in Company
 	if err := c.ShouldBindJSON(&in); err != nil {
-		badBody(c, "Invalid firm details", err)
+		badBody(c, "Invalid company details", err)
 		return
 	}
 	firm, msg := cleanCompany(Company{Name: in.Name, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
@@ -129,7 +129,7 @@ func (a *App) createFirm(c *gin.Context) {
 		return
 	}
 	if len(firmIDs(u)) >= maxFirms {
-		fail(c, 409, fmt.Sprintf("An account can run up to %d firms", maxFirms))
+		fail(c, 409, fmt.Sprintf("An account can run up to %d companies", maxFirms))
 		return
 	}
 	ctx := c.Request.Context()
@@ -157,7 +157,7 @@ func (a *App) createFirm(c *gin.Context) {
 			return e
 		}
 		if res.ModifiedCount != 1 {
-			return businessError(fmt.Sprintf("An account can run up to %d firms", maxFirms))
+			return businessError(fmt.Sprintf("An account can run up to %d companies", maxFirms))
 		}
 		if _, e = a.db.Collection("companies").InsertOne(ctx, firm); e != nil {
 			return e
@@ -170,7 +170,7 @@ func (a *App) createFirm(c *gin.Context) {
 	}
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
-	ok(c, 201, firm.Name+" added. Switch to it from the account menu to set it up.", firm)
+	ok(c, 201, firm.Name+" registered. Switch to it from the sidebar to set it up.", firm)
 }
 
 // switchFirm: POST /firms/:id/switch, the session works in another of the account's firms from now on.
@@ -178,7 +178,7 @@ func (a *App) switchFirm(c *gin.Context) {
 	u := actor(c)
 	id := c.Param("id")
 	if u.Role != "owner" || !slices.Contains(firmIDs(u), id) {
-		fail(c, 404, "This firm is not on your account")
+		fail(c, 404, "This company is not on your account")
 		return
 	}
 	ctx := c.Request.Context()
@@ -194,7 +194,7 @@ func (a *App) switchFirm(c *gin.Context) {
 		err = a.redis.SetArgs(ctx, c.GetString("sessionKey"), data, redis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
 	}
 	if err != nil {
-		fail(c, 503, "Could not switch firm; try again")
+		fail(c, 503, "Could not switch company; try again")
 		return
 	}
 	c.Set("session", s)

@@ -23,8 +23,8 @@ type Config struct {
 	Redis, Qdrant bool
 	// CareEmail gets a copy of reports of fraud or misused data, since the business may be what they are about.
 	CareEmail string
-	// RootEmail (ROOT_EMAIL) is the main account of the whole server: the company owner signed up with it alone
-	// may download the entire database, every company's (see dumpDatabase).
+	// RootEmail (ROOT_EMAIL) picks the root account of the whole server: the first company owner signed up with it
+	// becomes root for good (see claimRoot). Root alone uses backups and downloads the entire database.
 	RootEmail string
 	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
 	Domain string

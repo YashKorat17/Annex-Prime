@@ -318,6 +318,11 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 		return
 	}
 	a.claimed(c.Request.Context(), company)
+	// The first owner signed up with ROOT_EMAIL becomes the server's one root account.
+	if a.claimRoot(c.Request.Context()) == u.ID {
+		u.Root = true
+		c.Set("user", u)
+	}
 	a.newSession(c, u, company)
 }
 
@@ -743,15 +748,6 @@ func canWrite(role, kind string) bool {
 		return kind == "customers" || kind == "orders" || kind == "estimates" || kind == "files"
 	}
 	return false
-}
-// requireOwner lets only the company's main account through: the owner who registered the company,
-// whose email is the company's. Backups are theirs alone, because a backup holds every record and file.
-func requireOwner(c *gin.Context) bool {
-	if actor(c).Role != "owner" {
-		fail(c, 403, "Only the company's main account can use backups")
-		return false
-	}
-	return true
 }
 
 func requireWrite(c *gin.Context, kind string) bool {

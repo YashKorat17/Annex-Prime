@@ -6,7 +6,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import QrScanner from './QrScanner.svelte';
  import { go } from '$lib/router.svelte';
- import { menu, settingsTabs, type MenuItem } from '$lib/menu';
+ import { menu, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
  import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, type ERPRecord, type User } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Search everything: pages, settings tabs, "New …" shortcuts, and every record of both metals. Records the app holds match at
@@ -19,7 +19,8 @@
  // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out.
  let pages=$derived<Hit[]>([
   ...sections.flatMap(s=>s.items.map(i=>({key:i.href,group:s.title||'Go to',title:i.label,sub:s.title,href:i.href,icon:i.icon}))),
-  ...settingsTabs.map(([v,label,icon])=>({key:`tab-${v}`,group:'Settings',title:label,sub:'Settings',href:`/settings?tab=${v}`,icon})),
+  ...searchPages.map(i=>({key:i.href,group:i.section,title:i.label,sub:i.section,href:i.href,icon:i.icon})),
+  ...settingsTabsFor(user).map(([v,label,icon])=>({key:`tab-${v}`,group:'Settings',title:label,sub:'Settings',href:`/settings?tab=${v}`,icon})),
   ...kinds.filter(k=>canWrite(user.role,k)&&icons[`/${kindPath(k)}`]).map(k=>({key:`new-${k}`,group:'New',title:`New ${kindLabels[k].one.toLowerCase()}`,sub:kindLabels[k].many,href:`/${kindPath(k)}/new`,icon:Plus})),
  ]);
  const documents=['invoices','estimates','orders','payments','expenses','commodities','works','wages'];

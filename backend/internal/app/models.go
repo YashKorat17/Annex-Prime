@@ -107,6 +107,8 @@ type User struct {
 	Active       bool      `bson:"active" json:"active"`
 	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
 	MainDevice   string    `bson:"main_dev,omitempty" json:"-"` // hash of the device cookie of the browser that signs out the others
+	// Root: the one root account of the whole server, for its whole life (see claimRoot). It alone uses backups.
+	Root bool `bson:"root,omitempty" json:"root,omitempty"`
 	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).
 	Firms []string `bson:"firms,omitempty" json:"-"`
 	// When the person asked to delete their account, it is locked and goes for good at DeleteAt (see account.go).

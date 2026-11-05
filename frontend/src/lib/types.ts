@@ -115,7 +115,8 @@ export function changeNotes(paise: number) {
  return { notes: out, left };
 }
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; createdAt: string }
+// root: the one root account of the whole server, for its whole life; it alone sees backups.
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; createdAt: string; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; settings?: Settings; workTemplates?: WorkTemplate[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),

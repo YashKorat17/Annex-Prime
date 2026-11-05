@@ -120,7 +120,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		// A business email is one account's: registered companies' are unique here, and a firm may share its owner's
 		// (see emailFree), so firms (own set) are left out.
 		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": ""})}, once("gstin")},
-		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname")},
+		// One user at most carries root (see claimRoot).
+		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname"), {Keys: bson.D{{Key: "root", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"root": true})}},
 		"files":     {{Keys: key("c_at", -1)}},
 		"folders":   {{Keys: key("name", 1)}},
 		"images":    {{Keys: key("use", 1, "c_at", -1)}},
@@ -158,6 +159,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 			return nil, err
 		}
 	}
+	a.claimRoot(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go a.autoBackups()

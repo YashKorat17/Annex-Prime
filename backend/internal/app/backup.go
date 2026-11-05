@@ -182,7 +182,7 @@ func (a *App) zipUpload(z *zip.Writer, rel string) error {
 }
 
 func (a *App) listBackups(c *gin.Context) {
-	if !requireOwner(c) {
+	if !a.requireRoot(c) {
 		return
 	}
 	cur, err := a.db.Collection("backups").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(200))
@@ -200,7 +200,7 @@ func (a *App) listBackups(c *gin.Context) {
 
 // createBackup starts a backup in the background; the list shows it as running until it is ready.
 func (a *App) createBackup(c *gin.Context) {
-	if !requireOwner(c) {
+	if !a.requireRoot(c) {
 		return
 	}
 	ctx := c.Request.Context()
@@ -241,7 +241,7 @@ func (a *App) findBackup(c *gin.Context) (Backup, bool) {
 }
 
 func (a *App) downloadBackup(c *gin.Context) {
-	if !requireOwner(c) {
+	if !a.requireRoot(c) {
 		return
 	}
 	b, found := a.findBackup(c)
@@ -261,7 +261,7 @@ func (a *App) downloadBackup(c *gin.Context) {
 
 // uploadBackup adds a downloaded backup of this company back to the list, for example on a new server.
 func (a *App) uploadBackup(c *gin.Context) {
-	if !requireOwner(c) {
+	if !a.requireRoot(c) {
 		return
 	}
 	header, err := c.FormFile("file")
@@ -326,8 +326,7 @@ func readManifest(path string) (backupManifest, error) {
 // ponytail: not one transaction (restores can outgrow MongoDB's 60 s transaction limit); a failed
 // restore is undone by restoring the safety backup.
 func (a *App) restoreBackup(c *gin.Context) {
-	if actor(c).Role != "owner" {
-		fail(c, 403, "Only the company owner can restore a backup")
+	if !a.requireRoot(c) {
 		return
 	}
 	var in struct {
@@ -527,7 +526,7 @@ func docField(d bson.D, key string) any {
 }
 
 func (a *App) deleteBackup(c *gin.Context) {
-	if !requireOwner(c) {
+	if !a.requireRoot(c) {
 		return
 	}
 	var b Backup

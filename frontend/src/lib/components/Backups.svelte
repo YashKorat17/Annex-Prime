@@ -8,7 +8,8 @@
  import Status from './Status.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { bytes, type Backup } from '$lib/types';
- let {store, owner}:{store:WorkspaceStore;owner:boolean}=$props();
+ // Only the root account of AnnexPrime (one per server, for good) reaches this page.
+ let {store}:{store:WorkspaceStore}=$props();
  let busy=$state(false);let loading=$state(true);let restoring=$state<Backup|null>(null);let confirm=$state('');let deleting=$state<Backup|null>(null);
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
  const contents=(b:Backup)=>[['records','records'],['files','files'],['images','images'],['users','team members'],['audit','log entries']].filter(([k])=>b.counts?.[k]).map(([k,l])=>`${b.counts[k]} ${l}`).join(' · ')||'—';
@@ -25,7 +26,7 @@
 </script>
 <div class="grid gap-4">
  {#if store.root}<form class="grid gap-3 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-end" onsubmit={dumpStep}>
-  <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Whole database</h2><p class="label mt-1 max-w-2xl text-sm">As the main account of AnnexPrime you can download every collection of the database, every company's, as one .zip of JSON lines. Uploaded files stay on the server and are not in it. A code is emailed to {store.user?.email} first.</p>
+  <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Whole database</h2><p class="label mt-1 max-w-2xl text-sm">As the root account of AnnexPrime you can download every collection of the database, every company's, as one .zip of JSON lines. Uploaded files stay on the server and are not in it. A code is emailed to {store.user?.email} first.</p>
    {#if dump.sent}<label class="mt-3 grid max-w-xs gap-1.5"><span class="label">The 6-digit code</span><Input bind:value={dump.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code"/></label>{/if}</div></div>
   <Button type="submit" disabled={busy}><Download data-icon="inline-start"/>{dump.sent?'Download database':'Email me a code'}</Button>
  </form>{/if}
@@ -46,14 +47,13 @@
     <td><Status value={b.status}/></td>
     <td><div class="flex justify-end gap-0.5">{#if b.status==='ready'}
      <Button variant="ghost" size="icon-sm" title="Download" aria-label="Download backup" href={`/api/backups/${b.id}`} download><Download/></Button>
-     {#if owner}<Button variant="ghost" size="icon-sm" title="Restore" aria-label="Restore backup" onclick={()=>{restoring=b;confirm=''}}><RotateCcw/></Button>{/if}{/if}
+     <Button variant="ghost" size="icon-sm" title="Restore" aria-label="Restore backup" onclick={()=>{restoring=b;confirm=''}}><RotateCcw/></Button>{/if}
      {#if b.status!=='running'}<Button variant="ghost" size="icon-sm" title="Delete" aria-label="Delete backup" onclick={()=>deleting=b}><Trash2/></Button>{/if}
     </div></td>
    </tr>{/each}
   </tbody></table>
   {:else}<p class="label px-4 py-10 text-center">{loading?'Loading backups…':'No backups yet. The first automatic backup runs within the hour.'}</p>{/if}
  </div>
- {#if !owner}<p class="label">Only the company owner can restore a backup.</p>{/if}
 </div>
 <Dialog.Root open={!!restoring} onOpenChange={o=>{if(!o)restoring=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Restore this backup?</Dialog.Title><Dialog.Description>All records, product images and files are replaced with the ones in the backup of {restoring?when(restoring.createdAt):''}. Changes made since then are lost from the lists. A safety backup of the current data is made first, so you can undo this. Team accounts, business details and the activity log stay as they are.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={async e=>{e.preventDefault();if(restoring&&await run(()=>store.restoreBackup(restoring!)))restoring=null}}><label class="grid gap-1.5"><span class="label">Type RESTORE to confirm</span><Input bind:value={confirm} required pattern="RESTORE" autocomplete="off"/></label><div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={()=>restoring=null}>Cancel</Button><Button type="submit" variant="destructive" disabled={busy||confirm!=='RESTORE'}>{busy?'Restoring…':'Restore'}</Button></div></form>

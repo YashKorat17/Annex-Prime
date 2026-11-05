@@ -35,10 +35,23 @@ func passwordIs(c *gin.Context, password string) bool {
 	return true
 }
 
+// rootStays refuses to delete the root account: there is one in the server's whole life (see claimRoot), so
+// deleting it would leave backups with no one.
+func rootStays(c *gin.Context) bool {
+	if actor(c).Root {
+		fail(c, 409, "The root account of AnnexPrime cannot be deleted")
+		return true
+	}
+	return false
+}
+
 // deleteCode is step one: the password is right, so the code for step two goes to the account's email.
 func (a *App) deleteCode(c *gin.Context) {
 	var in struct {
 		Password string `json:"password"`
+	}
+	if rootStays(c) {
+		return
 	}
 	if c.ShouldBindJSON(&in) != nil || !passwordIs(c, in.Password) {
 		if !c.IsAborted() {
@@ -55,6 +68,9 @@ func (a *App) deleteAccount(c *gin.Context) {
 	var in struct {
 		Password string `json:"password"`
 		Code     string `json:"code"`
+	}
+	if rootStays(c) {
+		return
 	}
 	if c.ShouldBindJSON(&in) != nil || !passwordIs(c, in.Password) {
 		if !c.IsAborted() {
@@ -246,15 +262,58 @@ func (a *App) deleteCompany(ctx context.Context, tid string) error {
 	return nil
 }
 
-// isRoot says the signed-in person is the main account of the whole server: the owner who signed up with
-// ROOT_EMAIL. An owner's email was proved by a code at sign-up, and emails are unique, so no one else can be it.
-func (a *App) isRoot(u User) bool {
-	return a.cfg.RootEmail != "" && u.Role == "owner" && strings.EqualFold(u.Email, a.cfg.RootEmail)
+// The root account is the main account of the whole server, and there is one in its whole life: the first company
+// owner signed up with ROOT_EMAIL. Claiming it writes meta "root" once (its _id makes a second write fail) and sets
+// User.Root, which a unique index allows on one user only. The flag stays with that account for good: changing
+// ROOT_EMAIL, or the account's own email, gives root to no one else, and the root account cannot be deleted.
+// Root alone sees and uses backups and downloads the whole database; everyone else, owners too, never sees them.
+func (a *App) isRoot(u User) bool { return u.Root }
+
+// claimRoot runs at start-up and after each sign-up: while no account has ever been root, the owner holding
+// ROOT_EMAIL becomes it. It answers the root account's ID, or "" when there is none yet.
+func (a *App) claimRoot(ctx context.Context) string {
+	meta := a.db.Collection("meta")
+	var claim struct {
+		User string `bson:"user"`
+	}
+	err := meta.FindOne(ctx, bson.M{"_id": "root"}).Decode(&claim)
+	if err == nil {
+		// Claimed before; the flag is put back should a write have stopped half-way.
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": claim.User, "root": bson.M{"$ne": true}}, bson.M{"$set": bson.M{"root": true}}); e != nil {
+			log.Printf("root account: %v", e)
+		}
+		return claim.User
+	}
+	email := strings.ToLower(strings.TrimSpace(a.cfg.RootEmail))
+	if !errors.Is(err, mongo.ErrNoDocuments) || email == "" {
+		return ""
+	}
+	var u User
+	if a.db.Collection("users").FindOne(ctx, bson.M{"email": email, "role": "owner"}).Decode(&u) != nil {
+		return ""
+	}
+	err = a.tx(ctx, func(ctx context.Context) error {
+		if _, e := meta.InsertOne(ctx, bson.M{"_id": "root", "user": u.ID, "email": u.Email, "at": time.Now().UTC()}); e != nil {
+			return e
+		}
+		_, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID}, bson.M{"$set": bson.M{"root": true}})
+		return e
+	})
+	if err != nil {
+		// Another start-up or sign-up claimed it at the same moment; that one stands.
+		if mongo.IsDuplicateKeyError(err) {
+			return a.claimRoot(ctx)
+		}
+		log.Printf("root account: %v", err)
+		return ""
+	}
+	log.Printf("root account: %s (%s) is the root account of this server", u.Name, u.Email)
+	return u.ID
 }
 
 func (a *App) requireRoot(c *gin.Context) bool {
 	if !a.isRoot(actor(c)) {
-		fail(c, 403, "Only the main account of AnnexPrime can download the whole database")
+		fail(c, 403, "Only the root account of AnnexPrime can use backups")
 		return false
 	}
 	return true

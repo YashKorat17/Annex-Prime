@@ -1,20 +1,20 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { LogOut, Printer, Save, Trash2 } from '@lucide/svelte';
+ import { Building, Check, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
- import { settingsTabs } from '$lib/menu';
- import { blankRecord, businessTypes, grams, imageSrc, printOf, pageSizes, copyNames, printParts, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting } from '$lib/types';
+ import { settingsTabsFor } from '$lib/menu';
+ import { blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, pageSizes, copyNames, printParts, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
  import SignaturePad from './SignaturePad.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
- const tabs=settingsTabs;
+ let tabs=$derived(settingsTabsFor(store.user));
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
@@ -29,6 +29,13 @@
  let pass=$state({current:'',next:'',again:''});let passBusy=$state(false);let passError=$state('');
  async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);pass={current:'',next:'',again:''}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
+ // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books.
+ let firmBusy=$state(false);let firmError=$state('');
+ async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
+ async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const f=Object.fromEntries(new FormData(form)) as Record<string,string>;
+  if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
+  if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
+  firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void switchTo(reply.data.id)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
@@ -112,6 +119,28 @@
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
    {#if canEdit}<Button type="submit" class="justify-self-start" disabled={busy}><Save data-icon="inline-start"/>{busy?'Saving…':'Save business details'}</Button>{:else}{@render onlyAdmins('business details')}{/if}
   </form>
+ </Tabs.Content>
+
+ <Tabs.Content value="companies" class="grid gap-5 rounded-lg border p-5">
+  <div><h2 class="font-semibold">Companies</h2><p class="label">Your account runs up to {maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. You sign in once and switch company from the top of the sidebar.</p></div>
+  <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label truncate">{[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</div></div>{#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}>Switch</Button>{/if}</li>{/each}</ul>
+  {#if store.firms.length<maxFirms}<form class="grid gap-4 border-t pt-4" onsubmit={register}>
+   <div><h3 class="font-medium">Register another company</h3><p class="label">It starts empty with the default settings; switch to it to add its logo, settings, team and records.</p></div>
+   <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
+    <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
+    <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" name="businessType">{#each businessTypes as t}<option selected={t===c.businessType}>{t}</option>{/each}</select></label>
+    <label class="grid gap-1.5"><span class="label">Business email (yours, or one only this company uses)</span><Input name="email" type="email" required maxlength={254} value={store.user?.email??''}/></label>
+    <label class="grid gap-1.5"><span class="label">Phone</span><Input name="phone" type="tel" required pattern={patterns.phone} value={c.phone??''}/></label>
+    <label class="grid gap-1.5"><span class="label">GSTIN (optional, its own)</span><Input name="gstin" pattern={patterns.gstin} maxlength={15} oninput={upper}/></label>
+    <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input name="pan" pattern={patterns.pan} maxlength={10} oninput={upper}/></label>
+    <label class="grid gap-1.5"><span class="label">PIN code</span><Input name="pincode" required pattern={patterns.pincode} inputmode="numeric" maxlength={6} value={c.pincode??''}/></label>
+    <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
+    <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
+    <label class="grid gap-1.5"><span class="label">State</span><Input name="state" required minlength={2} maxlength={80} oninput={title} value={c.state??''}/></label>
+   </fieldset>
+   {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
+   <Button type="submit" class="justify-self-start" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>
+  </form>{:else}<p class="label border-t pt-4">Your account runs {maxFirms} companies, the most it can.</p>{/if}
  </Tabs.Content>
 
  <Tabs.Content value="working" class="grid gap-5 rounded-lg border p-5">
@@ -239,8 +268,9 @@
    <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>
    <section class="border-destructive/40 mt-6 grid max-w-xl gap-2 rounded-lg border p-4">
     <h3 class="text-destructive font-medium">Delete account</h3>
-    <p class="label">{store.user.role==='owner'?(store.firms.length>1?`Your account runs ${store.firms.length} firms (${store.firms.map(f=>f.name).join(', ')}): deleting it deletes every one of them with every record, file, backup and team account.`:`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`):'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p>
-    {#if !del.open}<Button type="button" variant="outline" class="text-destructive justify-self-start" onclick={()=>del.open=true}><Trash2 data-icon="inline-start"/>Delete my account…</Button>
+    <p class="label">{store.user.role==='owner'?(store.firms.length>1?`Your account runs ${store.firms.length} companies (${store.firms.map(f=>f.name).join(', ')}): deleting it deletes every one of them with every record, file, backup and team account.`:`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`):'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p>
+    {#if store.user.root}<p class="font-medium">This is the root account of AnnexPrime, the only one this server will ever have, so it cannot be deleted.</p>
+    {:else if !del.open}<Button type="button" variant="outline" class="text-destructive justify-self-start" onclick={()=>del.open=true}><Trash2 data-icon="inline-start"/>Delete my account…</Button>
     {:else}<form class="grid gap-2" onsubmit={deleteStep}>
      <label class="grid gap-1.5"><span class="label">Step 1: your password</span><Input bind:value={del.password} type="password" required maxlength={72} autocomplete="current-password" disabled={del.sent}/></label>
      {#if del.sent}<label class="grid gap-1.5"><span class="label">Step 2: the 6-digit code emailed to {store.user.email}</span><Input bind:value={del.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code"/></label>{/if}
