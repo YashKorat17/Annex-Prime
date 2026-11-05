@@ -23,6 +23,9 @@ type Config struct {
 	Redis, Qdrant bool
 	// CareEmail gets a copy of reports of fraud or misused data, since the business may be what they are about.
 	CareEmail string
+	// RootEmail (ROOT_EMAIL) is the main account of the whole server: the company owner signed up with it alone
+	// may download the entire database, every company's (see dumpDatabase).
+	RootEmail string
 	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
 	Domain string
 }
@@ -49,7 +52,7 @@ func LoadConfig() (Config, error) {
 	}
 	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
-		UploadDir: env("UPLOAD_DIR", "../uploads"), FilesDir: env("FILES_DIR", "data/files"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), "."))}
+		UploadDir: env("UPLOAD_DIR", "../uploads"), FilesDir: env("FILES_DIR", "data/files"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), "."))}
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
 		c.SMTPUser += "@gmail.com"

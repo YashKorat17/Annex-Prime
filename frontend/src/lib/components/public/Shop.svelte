@@ -30,7 +30,12 @@
  let way=$state<'new'|'customer'|'annex'>('new');let login=$state('');let password=$state('');let visitor=$state<Visitor|null>(null);
  const noBuyer=():WebBuyer=>({name:'',business:'',phone:'',email:'',address:'',city:'',state:'',gstin:''});
  let buyer=$state(noBuyer());let note=$state('');
- onMount(()=>{pub<LinkPage>(`/links/${token}?view=1`).then(r=>{page=r.data;if(r.data.visitor)welcome(r.data.visitor)}).catch(e=>closed=(e as Error).message)});
+ // Live stock: an order placed on any page, or a change in the shop's books, reloads the products here at once,
+ // so no visitor orders what another just took. Bursts of changes reload once.
+ onMount(()=>{pub<LinkPage>(`/links/${token}?view=1`).then(r=>{page=r.data;if(r.data.visitor)welcome(r.data.visitor)}).catch(e=>closed=(e as Error).message);
+  const live=new EventSource(`/api/public/links/${token}/live`);let wait:ReturnType<typeof setTimeout>|undefined;
+  live.onmessage=()=>{clearTimeout(wait);wait=setTimeout(()=>void pub<LinkPage>(`/links/${token}`).then(r=>{page=r.data}).catch(e=>closed=(e as Error).message),400)};
+  return()=>{clearTimeout(wait);live.close()}});
  function welcome(v:Visitor){visitor=v;buyer={...noBuyer(),...v.buyer};way=v.way}
  let home=$derived(base||'/');
  let parts=$derived(route.path.slice(base.length).split('/').filter(Boolean));
@@ -82,9 +87,14 @@
 
  // One product's page: a new product starts at its first photo and touch, with the order fields empty.
  let product=$derived(sub==='p'?products.find(p=>p.id===parts[1])??null:null);
- $effect(()=>{const p=product;untrack(()=>{photo=0;touch=p?.touches?.[0]?.touchBps??0;weight='';pieces='';lineNote=''})});
+ // Keyed by the product's ID: a live reload of the same product keeps what the visitor is typing.
+ $effect(()=>{void product?.id;untrack(()=>{photo=0;touch=product?.touches?.[0]?.touchBps??0;weight='';pieces='';lineNote=''})});
+ // What is left to order: the stock shown (at the chosen touch) less what this order already holds of it. Shown only when the link shows weight.
+ let left=$derived(product&&shows('weight')?(touch?product.touches?.find(t=>t.touchBps===touch)?.weightMg??0:product.weightMg??0)-cart.filter(l=>l.productId===product!.id&&(!touch||l.touchBps===touch)).reduce((s,l)=>s+l.weightMg,0):undefined);
  let related=$derived(product?products.filter(p=>p.id!==product!.id&&(p.group||p.category)&&(p.group||p.category)===(product!.group||product!.category)).slice(0,4):[]);
  function add(e:SubmitEvent){e.preventDefault();if(!product)return;const weightMg=Math.round(Number(weight)*1000);if(!(weightMg>=1)){toast.error('Enter the weight you want, in grams');return}
+  if(product.available===false){toast.error(`${product.name} is out of stock`);return}
+  if(left!==undefined&&weightMg>left){toast.error(left>0?`Only ${(left/1000).toFixed(3)} g of ${product.name} is left to order`:`${product.name} has no stock left to order`);return}
   cart.push({productId:product.id,name:product.name,touchBps:touch,weightMg,pieces:Math.max(Math.round(Number(pieces)||0),0),note:lineNote.trim()});keep(cartKey,cart);
   toast.success(`${product.name} added to your order`,{action:{label:'View order',onClick:()=>go(`${base}/cart`)}});weight='';pieces='';lineNote=''}
  function remove(i:number){cart.splice(i,1);keep(cartKey,cart)}
@@ -188,7 +198,7 @@
       {#if product.notes}<p class="whitespace-pre-wrap">{product.notes}</p>{/if}
       <form class="grid gap-3 rounded-lg border p-4" onsubmit={add}>
        {#if product.touches?.length}<label class="field"><span class="label">Touch</span><select class="select" bind:value={touch}>{#each product.touches as t (t.touchBps)}<option value={t.touchBps}>{percent(t.touchBps)}{t.weightMg?` · ${grams(t.weightMg)}`:''}</option>{/each}</select></label>{/if}
-       <div class="grid grid-cols-2 gap-3"><label class="field"><span class="label">Weight (g)</span><Input bind:value={weight} type="number" min="0.001" step="0.001" inputmode="decimal" required/></label><label class="field"><span class="label">Pieces (optional)</span><Input bind:value={pieces} type="number" min="0" step="1" inputmode="numeric"/></label></div>
+       <div class="grid grid-cols-2 gap-3"><label class="field"><span class="label">Weight (g){#if left!==undefined} · {Math.max(left,0)/1000} g left{/if}</span><Input bind:value={weight} type="number" min="0.001" max={left!==undefined?Math.max(left,0)/1000:undefined} step="0.001" inputmode="decimal" required/></label><label class="field"><span class="label">Pieces (optional)</span><Input bind:value={pieces} type="number" min="0" step="1" inputmode="numeric"/></label></div>
        <label class="field"><span class="label">Note (optional)</span><Input bind:value={lineNote} maxlength={300} placeholder="Size, design or length"/></label>
        <Button type="submit" size="lg"><ShoppingBag data-icon="inline-start"/>Add to order</Button>
        <p class="label">{page.seller.name} confirms the final price before anything is charged.</p>

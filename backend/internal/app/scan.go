@@ -37,7 +37,7 @@ func (a *App) scanEvents(c *gin.Context) {
 	if !valid {
 		return
 	}
-	a.stream(c, key, "Scanning is unavailable; check that Redis is running", nil)
+	a.stream(c, actor(c).ID, key, "Scanning is unavailable; check that Redis is running", nil)
 }
 
 // sendScan passes one scan to the page listening on the channel.

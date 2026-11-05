@@ -24,11 +24,11 @@ export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexPrime username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
  // aesTo and aesName: the company an invoice reached.
- username: string; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAt?: string;
+ username: string; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAt?: string; aesAdded?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
- category: string; group: string; metal: string; purity: string; hsn: string; qrCode: string; images: string[];
+ category: string; group: string; metal: string; metals?: string[]; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; stockGroups: StockGroup[]; rackItems: RackItem[];
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
@@ -67,31 +67,35 @@ export type WorkType = 'weight'|'piece'|'diff'|'multi';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
 export interface WorkItem { name: string; weightMg: number; touchBps: number }
 export interface WorkTemplate { id: string; name: string; type: WorkType }
-export interface WorkField { key:'date'|'name'|'weightMg'|'returnMg'|'netMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes'; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean }
-export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
-export type WorkOut = { weightMg: number; netMg: number; fineMg: number; amountPaise: number };
+export interface WorkField { key:'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes'; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean }
+export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
+export type WorkOut = { weightMg: number; netMg: number; diffMg: number; fineMg: number; amountPaise: number };
+// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back). The difference is what was taken off.
+const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'|'netMg'>) => (w.returnMg || weightMg) - (w.netMg ?? 0);
 const wf = { date:{key:'date',label:'Date',type:'date'}, name:{key:'name',label:'Name',type:'text'}, weight:{key:'weightMg',label:'Weight',type:'grams',unit:'g'}, ret:{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},
- net:{key:'netMg',label:'Net weight',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
+ net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
 const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1000);
 export const workTypes: Record<WorkType,{ label:string; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }> = {
- weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.rate,wf.amount,wf.comment],
-  price:w=>{const netMg=w.weightMg-(w.returnMg??0);return {weightMg:w.weightMg,netMg,fineMg:0,amountPaise:perGram(netMg,w.ratePaise)}} },
- piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
-  price:w=>({weightMg:w.weightMg,netMg:w.weightMg-(w.returnMg??0),fineMg:0,amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
+ weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,wf.rate,wf.amount,wf.comment],
+  price:w=>{const netMg=w.netMg??0;return {weightMg:w.weightMg,netMg,diffMg:diffOf(w.weightMg,w),fineMg:0,amountPaise:perGram(netMg,w.ratePaise)}} },
+ piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
+  price:w=>({weightMg:w.weightMg,netMg:w.netMg??0,diffMg:diffOf(w.weightMg,w),fineMg:0,amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
  diff: { label:'Difference + rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
-  price:w=>({weightMg:w.weightMg,netMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
- multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,wf.net,wf.rate,wf.amount,wf.comment],
-  price:w=>{const weightMg=w.workItems.reduce((s,p)=>s+p.weightMg,0),netMg=weightMg-(w.returnMg??0);return {weightMg,netMg,fineMg:0,amountPaise:perGram(netMg,w.ratePaise)}} },
+  price:w=>({weightMg:w.weightMg,netMg:0,diffMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
+ multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,wf.net,wf.diff,wf.rate,wf.amount,wf.comment],
+  price:w=>{const weightMg=w.workItems.reduce((s,p)=>s+p.weightMg,0),netMg=w.netMg??0;return {weightMg,netMg,diffMg:diffOf(weightMg,w),fineMg:0,amountPaise:perGram(netMg,w.ratePaise)}} },
 };
 export const workTypeOf = (r: Pick<ERPRecord,'type'>) => workTypes[r.type as WorkType];
 // A work's template name for lists, while that template exists; else its type.
 export const workLabel = (r: ERPRecord, c: Company) => c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
+// One figure of a saved work entry; the difference is worked out, as it is not stored.
+export const workValue = (r: ERPRecord, key: WorkField['key']) => key === 'diffMg' ? (r.netMg || r.returnMg ? diffOf(r.weightMg, r) : 0) : r[key];
 // One field of a work entry as text, in the screen's or the PDF's formats.
 export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }) =>
- f.type==='text'||f.type==='comment' ? String(r[f.key]??'') : f.type==='date' ? show.date(String(r[f.key]??''))
+ f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
  : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
  : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
- : show[f.type](Number(r[f.key]??0));
+ : show[f.type](Number(workValue(r,f.key)??0));
 // A work entry's figures in one line, for lists holding several types.
 export const workDetail = (r: ERPRecord) => (workTypeOf(r)?.fields??[]).filter(f=>!['date','name','amountPaise','notes'].includes(f.key)).map(f=>[f.label,workCell(r,f,{date:dateLabel,grams,rupees:money})]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
 // The templates offered on an employee's work: the ones linked to them, else all.
@@ -299,12 +303,14 @@ export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
  return { methods: [...methods], returned: payments.reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
 }
 export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));
-// The app works in one metal at a time (the header switch); these kinds belong to one, so one metal's data never shows in another.
-// The rest (customers, expenses, employees and their work) belong to none, though a customer's amount and fine are kept per metal.
+// The app works in one metal at a time (the header switch); each metal is a book of its own, so a new metal starts empty.
+// These kinds belong to one metal; a customer belongs to each metal in its metals (made in one, joining another with a bill of it),
+// and its amount and fine are kept per metal.
 // Gold, Silver, or a metal the company added in Settings (Brass…).
 export type Metal = string;
-export const metalKinds: Kind[] = ['products','racks','invoices','estimates','orders','payments','commodities'];
-export const inMetal = (r: ERPRecord, metal: Metal) => !metalKinds.includes(r.kind) || r.metal === metal;
+export const metalKinds: Kind[] = ['products','racks','invoices','estimates','orders','payments','commodities','expenses','employees','works','wages'];
+export const metalsOfRecord = (r: ERPRecord): Metal[] => r.kind === 'customers' ? r.metals ?? [] : metalKinds.includes(r.kind) && r.metal ? [r.metal] : [];
+export const inMetal = (r: ERPRecord, metal: Metal) => r.kind === 'customers' ? !!r.metals?.includes(metal) : !metalKinds.includes(r.kind) || r.metal === metal;
 // A customer's opening or closing fine in one metal.
 export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverMg'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'>, metal: string, opening = false) => metal === 'Silver' ? (opening ? c.openingFineSilverMg : c.closingFineSilverMg) : metal === 'Gold' ? (opening ? c.openingFineGoldMg : c.closingFineGoldMg) : ((opening ? c.openingFine : c.closingFine)?.[metal] ?? 0);
 // A party's opening or closing amount: a customer's in one metal, an employee's (no metal) as it is.

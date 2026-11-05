@@ -17,9 +17,18 @@
  // A running backup finishes in the background; check on it every few seconds.
  $effect(()=>{if(!running)return;const t=setInterval(()=>store.loadBackups().catch(()=>{}),3000);return()=>clearInterval(t)});
  async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);return true}catch(e){toast.error((e as Error).message);return false}finally{busy=false}}
+ // The main account of the whole server downloads the entire database (every company) after a code emailed to it.
+ let dump=$state({sent:false,code:''});
+ async function dumpStep(e:SubmitEvent){e.preventDefault();if(!dump.sent){if(await run(()=>store.dumpCode()))dump.sent=true;return}
+  let url='';if(await run(async()=>{const r=await store.dumpTicket(dump.code);url=r.data.url;return r})){dump={sent:false,code:''};location.assign(url)}}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];input.value='';if(!file)return;if(!file.name.toLowerCase().endsWith('.zip')){toast.error('Choose an AnnexPrime backup .zip file.');return}await run(()=>store.uploadBackup(file))}
 </script>
 <div class="grid gap-4">
+ {#if store.root}<form class="grid gap-3 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-end" onsubmit={dumpStep}>
+  <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Whole database</h2><p class="label mt-1 max-w-2xl text-sm">As the main account of AnnexPrime you can download every collection of the database, every company's, as one .zip of JSON lines. Uploaded files stay on the server and are not in it. A code is emailed to {store.user?.email} first.</p>
+   {#if dump.sent}<label class="mt-3 grid max-w-xs gap-1.5"><span class="label">The 6-digit code</span><Input bind:value={dump.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code"/></label>{/if}</div></div>
+  <Button type="submit" disabled={busy}><Download data-icon="inline-start"/>{dump.sent?'Download database':'Email me a code'}</Button>
+ </form>{/if}
  <section class="grid gap-4 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-center">
   <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Backups of all data and files</h2><p class="label mt-1 max-w-2xl text-sm">Each backup is one .zip with every record, product image, uploaded file, team account and the activity log of {store.company.name}. A backup is made automatically every day and the newest seven are kept. Download backups to keep a copy away from this computer.</p></div></div>
   <div class="flex flex-wrap gap-2">

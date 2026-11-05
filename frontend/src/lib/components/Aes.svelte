@@ -8,7 +8,7 @@
  import Status from './Status.svelte';
  import LineTable from './LineTable.svelte';
  import { route, go } from '$lib/router.svelte';
- import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, lineStyle, money, taxLabel, type AesInvoice, type AesMatch } from '$lib/types';
+ import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, taxLabel, type AesInvoice, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // The Annex Ecosystem: invoices other businesses on AnnexPrime billed to this one, one of them when id is set, those this one sent,
  // and businesses holding a customer's GSTIN, which get nothing until the seller confirms them. The open tab is in the address, as in Settings.
@@ -20,12 +20,18 @@
  let text=$derived(query.trim().toLowerCase());
  const matches=(...values:string[])=>values.join(' ').toLowerCase().includes(text);
  let received=$derived(store.aes.filter(r=>matches(r.code,r.from.name,r.from.gstin||'')));
- let sent=$derived(store.records.filter(r=>r.kind==='invoices'&&r.aesTo&&matches(r.code,r.customerName,r.aesName||'')).sort((a,b)=>(b.aesAt||'').localeCompare(a.aesAt||'')));
+ let sent=$derived(store.records.filter(r=>(r.kind==='invoices'||r.kind==='payments')&&r.aesTo&&matches(r.code,r.customerName,r.aesName||'')).sort((a,b)=>(b.aesAt||'').localeCompare(a.aesAt||'')));
  // Those still waiting for an answer come first.
  let gstinRows=$derived(store.aesMatches.filter(m=>matches(m.customer.name,m.customer.gstin,m.company.name)).sort((a,b)=>Number(b.state==='ask')-Number(a.state==='ask')));
  let waiting=$derived(store.aesMatches.filter(m=>m.state==='ask').length);
  const answers:Record<AesMatch['state'],string>={ask:'Waiting for you',yes:'Invoices go to them',no:'Not sent'};
  async function decide(m:AesMatch,send:boolean){deciding=m.customer.id;try{toast.success((await store.decideAes(m,send)).message)}catch(e){toast.error((e as Error).message)}finally{deciding=''}}
+ // Payments reach the other business too. The seller recorded the direction: money it received is a payment this business made.
+ const kindLabel=(r:ERPRecord,mine:boolean)=>r.kind==='payments'?(r.direction==='received')===mine?'Payment received':'Payment made':`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}`;
+ const notAdded=(r:AesInvoice)=>!r.aesAdded;
+ let toAdd=$derived(store.aes.filter(notAdded).length);
+ let marking=$state('');
+ async function mark(r:AesInvoice,added:boolean){marking=r.id;try{toast.success((await store.markAesAdded(r,added)).message)}catch(e){toast.error((e as Error).message)}finally{marking=''}}
  let bill=$derived(id?store.aes.find(r=>r.id===id):undefined);
  let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
@@ -39,11 +45,12 @@
   <Button variant="ghost" size="sm" class="no-print justify-self-start" href="/aes"><ArrowLeft data-icon="inline-start"/>AES invoices</Button>
   {#if bill}<section class="grid gap-5 rounded-lg border bg-white p-4 md:p-6">
    <div class="flex flex-wrap items-start justify-between gap-3">
-    <div class="min-w-0"><div class="label flex items-center gap-1.5"><span class={['metal-dot',bill.metal.toLowerCase()]}></span>{bill.metal} · {invoiceTypes[bill.type]||'Sales'} invoice · {taxLabel(bill)}</div><h2 class="text-2xl font-semibold break-words">{bill.code}</h2><div class="label">{dateLabel(bill.date)}{bill.dueDate?` · due ${dateLabel(bill.dueDate)}`:''}</div></div>
+    <div class="min-w-0"><div class="label flex items-center gap-1.5"><span class={['metal-dot',bill.metal.toLowerCase()]}></span>{bill.metal} · {bill.kind==='payments'?kindLabel(bill,false):`${invoiceTypes[bill.type]||'Sales'} invoice · ${taxLabel(bill)}`}</div><h2 class="text-2xl font-semibold break-words">{bill.code}</h2><div class="label">{dateLabel(bill.date)}{bill.dueDate?` · due ${dateLabel(bill.dueDate)}`:''}</div></div>
     <Status value={bill.status}/>
    </div>
    <dl class="facts"><div><dt>From</dt><dd>{bill.from.name}</dd></div><div><dt>GSTIN</dt><dd>{bill.from.gstin||'—'}</dd></div><div><dt>Phone</dt><dd>{bill.from.phone||'—'}</dd></div><div><dt>Address</dt><dd>{[bill.from.address,place(bill)].filter(Boolean).join(', ')||'—'}</dd></div></dl>
-   <div class="overflow-x-auto rounded-md border px-2"><LineTable lines={bill.lines} style={lineStyle(bill)}/></div>
+   {#if bill.kind==='payments'}<dl class="facts">{#each paymentParts(bill) as x}<div><dt>{x.label}</dt><dd>{x.value}</dd></div>{/each}<div><dt>Total</dt><dd>{money(bill.amountPaise)}</dd></div></dl>
+   {:else}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={bill.lines} style={lineStyle(bill)}/></div>
    <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
     {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
     <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
@@ -52,7 +59,8 @@
     <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(bill.amountPaise)}</dd></div>
     <div class="flex justify-between"><dt>Paid</dt><dd>{money(bill.paidPaise)}</dd></div>
     <div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(bill.amountPaise-bill.paidPaise)}</dd></div>
-   </dl>
+   </dl>{/if}
+   {#if writable}<label class="no-print flex items-center gap-2 rounded-md border p-3 font-medium"><input type="checkbox" checked={!!bill.aesAdded} disabled={marking===bill.id} onchange={e=>mark(bill!,e.currentTarget.checked)}/>Added to my books{#if !bill.aesAdded}<span class="label font-normal">· a reminder comes two days after it arrived or changed</span>{/if}</label>{/if}
    {#if bill.notes}<div><div class="label">Notes</div><p class="whitespace-pre-wrap">{bill.notes}</p></div>{/if}
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
    <div class="no-print flex flex-wrap gap-2 border-t pt-4"><Button variant="outline" disabled={pdfBusy} onclick={()=>makePDF('exportRecordPDF')}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button><Button variant="outline" disabled={pdfBusy} onclick={()=>makePDF('printRecordPDF')}><Printer data-icon="inline-start"/>Print</Button></div>
@@ -67,13 +75,14 @@
   {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
   <Tabs.Root value={tab} onValueChange={v=>go(`/aes?tab=${v}`,true)} class="grid gap-3">
    <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="AES invoices">
-    {#each [['received',`Received (${received.length})`],['sent',`Sent (${sent.length})`],['matches',`GSTIN matches${waiting?` (${waiting} to check)`:''}`]] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['received',`Received (${received.length}${toAdd?`, ${toAdd} not in your books`:''})`],['sent',`Sent (${sent.length})`],['matches',`GSTIN matches${waiting?` (${waiting} to check)`:''}`]] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
-   <Tabs.Content value="received"><div class="overflow-x-auto rounded-lg border px-2">{#if received.length}<table class="data-table w-full"><thead><tr><th>From</th><th>Invoice</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th></tr></thead><tbody>
-    {#each received as r (r.id)}<tr><td><div class="font-medium">{r.from.name}</div><div class="label">{r.from.gstin||place(r)}</div></td><td><a class="font-medium hover:underline" href={`/aes/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{invoiceTypes[r.type]||'Sales'} · {taxLabel(r)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td></tr>{/each}
+   <Tabs.Content value="received"><div class="overflow-x-auto rounded-lg border px-2">{#if received.length}<table class="data-table w-full"><thead><tr><th>From</th><th>Invoice or payment</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th><th>In your books</th></tr></thead><tbody>
+    {#each received as r (r.id)}<tr><td><div class="font-medium">{r.from.name}</div><div class="label">{r.from.gstin||place(r)}</div></td><td><a class="font-medium hover:underline" href={`/aes/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,false)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(r.kind==='payments'?r.fineMg+r.cutFineMg:docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{r.kind==='payments'?'—':money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td>
+     <td>{#if writable}<label class="flex items-center gap-2 whitespace-nowrap"><input type="checkbox" checked={!!r.aesAdded} disabled={marking===r.id} onchange={e=>mark(r,e.currentTarget.checked)}/>{r.aesAdded?'Added':'Not yet'}</label>{:else}{r.aesAdded?'Added':'Not yet'}{/if}</td></tr>{/each}
    </tbody></table>{:else}{@render empty('No business on AnnexPrime has sent you an invoice yet.')}{/if}</div></Tabs.Content>
-   <Tabs.Content value="sent"><div class="overflow-x-auto rounded-lg border px-2">{#if sent.length}<table class="data-table w-full"><thead><tr><th>Sent to</th><th>Invoice</th><th>Date</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
-    {#each sent as r (r.id)}<tr><td><div class="font-medium">{r.aesName}</div><div class="label">{r.customerName}</div></td><td><a class="font-medium hover:underline" href={`/invoices/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{invoiceTypes[r.type]||'Sales'} · {taxLabel(r)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{money(r.amountPaise)}</td><td><Status value={r.status}/></td></tr>{/each}
+   <Tabs.Content value="sent"><div class="overflow-x-auto rounded-lg border px-2">{#if sent.length}<table class="data-table w-full"><thead><tr><th>Sent to</th><th>Invoice or payment</th><th>Date</th><th class="num">Amount</th><th>Status</th><th>In their books</th></tr></thead><tbody>
+    {#each sent as r (r.id)}<tr><td><div class="font-medium">{r.aesName}</div><div class="label">{r.customerName}</div></td><td><a class="font-medium hover:underline" href={`/${kindPath(r.kind)}/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,true)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{money(r.amountPaise)}</td><td><Status value={r.status}/></td><td>{r.aesAdded?'Added':'Not yet'}</td></tr>{/each}
    </tbody></table>{:else}{@render empty('Invoices you save for customers on AnnexPrime show here.')}{/if}</div></Tabs.Content>
    <Tabs.Content value="matches" class="grid gap-3">
     <p class="label">These businesses on AnnexPrime hold the GSTIN of one of your customers. A GSTIN is typed in when a business registers and is not proved, so anyone could use another business's. Check the name, email and phone, and nothing goes to them until you say it is them.</p>

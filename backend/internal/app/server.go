@@ -160,6 +160,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go safely("search sync", a.syncSearchIndex)
 	go a.autoBackups()
 	go a.autoClearRacks()
+	go a.autoDeleteAccounts()
+	go a.autoRemindAES()
 	return a, nil
 }
 func (a *App) Close() {
@@ -187,7 +189,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live"
+	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/root/dump/") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -216,7 +218,7 @@ func (a *App) Router() *gin.Engine {
 		}
 		// Uploads, backups and their downloads move large bodies; everything else stays small and quick.
 		limit, timeout := int64(1<<20), 12*time.Second
-		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/files") || strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") {
+		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/files") || strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") || strings.HasPrefix(p, "/api/root/dump/") {
 			limit, timeout = maxVideoBytes+1<<20, time.Hour
 			if strings.HasPrefix(p, "/api/backups") {
 				limit, timeout = maxBackupUpload, 10*time.Minute
@@ -226,7 +228,7 @@ func (a *App) Router() *gin.Engine {
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" {
+		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) {
 			// Scan and live streams stay open while their page does (the browser reconnects if one drops).
 			timeout = 12 * time.Hour
 			rc := http.NewResponseController(c.Writer)
@@ -265,6 +267,7 @@ func (a *App) Router() *gin.Engine {
 	open.Use(a.rateLimit("public", 600, time.Minute))
 	open.GET("/links/:token", a.publicLink, a.linkPage)
 	open.GET("/links/:token/images/:id", a.publicLink, a.linkImage)
+	open.GET("/links/:token/live", a.publicLink, a.shopLive)
 	open.POST("/links/:token/sign-in", a.rateLimit("link-sign-in", 10, time.Minute), a.publicLink, a.linkSignIn)
 	open.POST("/links/:token/sign-out", a.linkSignOut)
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
@@ -282,6 +285,8 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/live", a.liveEvents)
 	api.PATCH("/account", a.updateAccount)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
+	api.POST("/account/delete/code", a.rateLimit("password", 10, time.Minute), a.deleteCode)
+	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), a.deleteAccount)
 	api.GET("/devices", a.listDevices)
 	api.DELETE("/devices/:id", a.removeDevice)
 	api.POST("/devices/main/code", a.mainDeviceCode)
@@ -325,6 +330,9 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/backups/:id", a.downloadBackup)
 	api.POST("/backups/:id/restore", a.restoreBackup)
 	api.DELETE("/backups/:id", a.deleteBackup)
+	api.POST("/root/dump/code", a.rateLimit("password", 10, time.Minute), a.dumpCode)
+	api.POST("/root/dump", a.rateLimit("password", 10, time.Minute), a.dumpTicket)
+	api.GET("/root/dump/:token", a.dumpDatabase)
 	api.GET("/team", a.listTeam)
 	api.POST("/team", a.createUser)
 	api.PATCH("/team/:id", a.updateUser)
@@ -333,6 +341,7 @@ func (a *App) Router() *gin.Engine {
 	// Find hands over a business's contact details, so scraping them stays slow: a person adds a few at a time.
 	api.GET("/aes/find", a.rateLimit("aes-find", 60, time.Hour), a.findAES)
 	api.GET("/aes/matches", a.listMatches)
+	api.POST("/aes/added/:id", a.markAdded)
 	api.POST("/aes/matches", a.decideMatch)
 	api.GET("/notices", a.listNotices)
 	api.POST("/notices/read", a.readNotices)
@@ -432,7 +441,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/root/dump/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}

@@ -14,12 +14,28 @@ import (
 // each on one of these; the frontend's workTypes says which fields each form and table shows.
 var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "diff": diffWork, "multi": multiWork}
 
-// returned checks weight and return weight; net weight = weight − return weight.
-func returned(r *Record, need bool) error {
+// weighed checks weight and return weight.
+func weighed(r *Record, need bool) error {
 	if (need && r.WeightMg < 1) || r.WeightMg < 0 || r.WeightMg > maxWeight || r.ReturnMg < 0 || r.ReturnMg > r.WeightMg {
 		return businessError("Enter a weight, and a return weight of no more than that")
 	}
-	r.NetMg = r.WeightMg - r.ReturnMg
+	return nil
+}
+
+// returned checks weight, return weight and net weight. Net weight is typed by the user: the return weight after
+// what was taken off it, or the weight when nothing came back, so it is no more than that. The difference (what
+// was taken off) is shown, not stored.
+func returned(r *Record, need bool) error {
+	if err := weighed(r, need); err != nil {
+		return err
+	}
+	limit := r.WeightMg
+	if r.ReturnMg > 0 {
+		limit = r.ReturnMg
+	}
+	if r.NetMg < 0 || r.NetMg > limit || (need && r.NetMg < 1) {
+		return businessError("Enter a net weight of no more than the return weight (the weight, when nothing came back)")
+	}
 	return nil
 }
 
@@ -34,7 +50,7 @@ func perGram(mg, rate int64) (int64, error) {
 	return (mg*rate + 500) / 1000, nil
 }
 
-// weightWork: net weight × rate. amount = (weight − return weight) × rate per gram.
+// weightWork: net weight × rate. amount = net weight (typed) × rate per gram.
 func weightWork(r *Record) (err error) {
 	if err = returned(r, true); err == nil {
 		r.AmountPaise, err = perGram(r.NetMg, r.RatePaise)
@@ -67,16 +83,16 @@ func pieceWork(r *Record) error {
 
 // diffWork: difference + rate. fine = weight − return weight; amount = weight × rate per gram.
 func diffWork(r *Record) (err error) {
-	if err = returned(r, true); err != nil {
+	if err = weighed(r, true); err != nil {
 		return err
 	}
-	r.FineMg, r.NetMg = r.NetMg, 0
+	r.FineMg, r.NetMg = r.WeightMg-r.ReturnMg, 0
 	r.AmountPaise, err = perGram(r.WeightMg, r.RatePaise)
 	return err
 }
 
 // multiWork: net weight × rate over several products. total weight = Σ product weights;
-// net = total − return weight; amount = net × rate per gram.
+// net weight is typed as on weightWork; amount = net × rate per gram.
 func multiWork(r *Record) error {
 	if len(r.WorkItems) < 1 || len(r.WorkItems) > 100 {
 		return businessError("Add between 1 and 100 products")

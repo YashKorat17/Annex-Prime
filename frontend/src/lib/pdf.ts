@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
+import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type PrintSettings, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -431,7 +431,7 @@ export async function buildWorkStatementPDF(employee: ERPRecord, company: Compan
       const figure = (x: WorkField) => x.type === 'grams' || x.type === 'rupees';
       const wide = (x: WorkField) => !figure(x) && x.type !== 'date';
       // The last row totals the weights and the amount; a rate has no total.
-      const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(own.reduce((s, r) => s + Number(r[x.key] ?? 0), 0)) : x.key === 'amountPaise' ? amount(total(own)) : '';
+      const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(own.reduce((s, r) => s + Number(workValue(r, x.key) ?? 0), 0)) : x.key === 'amountPaise' ? amount(total(own)) : '';
       y = table({ startY: y + gap(10), head: [[{ content: safeText(template.label.toUpperCase()), colSpan: fields.length, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], fields.map(workHead)],
         body: [...own.map(r => fields.map(x => safeText(workCell(r, x, workShow)))), fields.map(sum)],
         // The text column takes what the others leave.

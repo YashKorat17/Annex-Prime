@@ -117,7 +117,7 @@ func (a *App) authenticate(c *gin.Context) {
 		}
 	}
 	var u User
-	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "tid": s.TenantID, "active": true}).Decode(&u); err != nil {
+	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "tid": s.TenantID, "active": true, "del_at": bson.M{"$exists": false}}).Decode(&u); err != nil {
 		fail(c, 401, "Account unavailable")
 		return
 	}
@@ -155,7 +155,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company) {
 	}
 	c.SetSameSite(http.SameSiteStrictMode)
 	c.SetCookie("annexprime_session", token, int(sessionTTL.Seconds()), "/api", "", a.cfg.SecureCookies, true)
-	c.JSON(200, gin.H{"message": "Welcome, " + u.Name, "user": u, "company": company, "csrfToken": s.CSRF})
+	c.JSON(200, gin.H{"message": "Welcome, " + u.Name, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u)})
 }
 func userSessionsKey(userID string) string { return "annexprime:user-sessions:" + userID }
 
@@ -323,6 +323,7 @@ func (a *App) login(c *gin.Context) {
 	var in struct {
 		Login    string `json:"login"`
 		Password string `json:"password"`
+		Keep     bool   `json:"keep"` // stop the deletion of an account in its lock-in (see account.go)
 	}
 	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || strings.TrimSpace(in.Login) == "" || len(in.Login) > 254 {
 		fail(c, 400, "Enter your email or username, and your password")
@@ -346,6 +347,9 @@ func (a *App) login(c *gin.Context) {
 		return
 	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
+	if !a.lockIn(c, &u, &company, in.Keep) {
+		return
+	}
 	if old, e := c.Cookie("annexprime_session"); e == nil {
 		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
 	}
@@ -687,7 +691,7 @@ func (a *App) me(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF})
+	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF, "root": a.isRoot(actor(c))})
 }
 func (a *App) logout(c *gin.Context) {
 	token, _ := c.Cookie("annexprime_session")

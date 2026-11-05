@@ -66,9 +66,13 @@ func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company,
 	return to, named || party.AESOk == to.ID, nil
 }
 
-// shareInvoice stamps an invoice being saved with the company it reaches, or clears the stamp. It runs
-// on every save, so a changed customer or a setting turned off takes effect with the save.
+// aesKinds are what reaches the company a customer is: invoices, and payments made with it.
+var aesKinds = bson.A{"invoices", "payments"}
+
+// shareInvoice stamps an invoice or payment being saved with the company it reaches, or clears the stamp. It
+// runs on every save, so a changed customer or a setting turned off takes effect with the save.
 func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
+	r.AESAdded, r.AESRemind = nil, nil // changed: the company it reached checks its books again
 	var to Company
 	if r.Status != "draft" {
 		party, e := a.getRecord(ctx, tid, "customers", r.CustomerID)
@@ -95,9 +99,10 @@ func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
 
 // shareNotice tells the company a saved invoice reached, and any company it left, what happened to it.
 func (a *App) shareNotice(was string, r Record) {
-	if r.Kind != "invoices" || (was == "" && r.AESTo == "") {
+	if (r.Kind != "invoices" && r.Kind != "payments") || (was == "" && r.AESTo == "") {
 		return
 	}
+	what := map[string]string{"invoices": "invoice", "payments": "payment"}[r.Kind]
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var from Company
@@ -106,14 +111,14 @@ func (a *App) shareNotice(was string, r Record) {
 		return
 	}
 	if was != "" && (was != r.AESTo || r.IsDelete) {
-		a.notice(ctx, was, from.Name+" withdrew invoice "+r.Code, "/aes", false)
+		a.notice(ctx, was, from.Name+" withdrew "+what+" "+r.Code, "/aes", false)
 	}
 	switch {
 	case r.AESTo == "" || r.IsDelete:
 	case was == r.AESTo:
-		a.notice(ctx, r.AESTo, from.Name+" changed invoice "+r.Code, "/aes/"+r.ID, false)
+		a.notice(ctx, r.AESTo, from.Name+" changed "+what+" "+r.Code+"; check it in your books", "/aes/"+r.ID, false)
 	default:
-		a.notice(ctx, r.AESTo, from.Name+" sent you invoice "+r.Code, "/aes/"+r.ID, true)
+		a.notice(ctx, r.AESTo, from.Name+" sent you "+what+" "+r.Code, "/aes/"+r.ID, true)
 	}
 }
 
@@ -156,7 +161,7 @@ func (a *App) mailCompany(tid, subject, body string) {
 // deliver stamps a seller's saved invoices to these customers, and says how many newly reached the company.
 func (a *App) deliver(ctx context.Context, tid string, customers []string, to Company) (int64, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": "invoices", "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}, bson.M{"$set": bson.M{"aes_to": to.ID, "aes_n": to.Name, "aes_at": now}})
+	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": bson.M{"$in": aesKinds}, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}, bson.M{"$set": bson.M{"aes_to": to.ID, "aes_n": to.Name, "aes_at": now}})
 	if err != nil {
 		return 0, err
 	}
@@ -174,7 +179,7 @@ func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to C
 		sent, err = a.deliver(ctx, tid, []string{party.ID}, found)
 		return found, sent, 0, err
 	}
-	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": "invoices", "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_n": "", "aes_at": ""}})
+	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": bson.M{"$in": aesKinds}, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_n": "", "aes_at": ""}})
 	if err != nil {
 		return Company{}, 0, 0, err
 	}
@@ -320,7 +325,7 @@ func sharedCompany(c Company) Company {
 // ponytail: the newest 500 in one reply; page it if a company receives more.
 func (a *App) listAES(c *gin.Context) {
 	ctx := c.Request.Context()
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"aes_to": tenant(c), "kind": "invoices", "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{"aes_to": tenant(c), "kind": bson.M{"$in": aesKinds}, "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -362,9 +367,104 @@ func (a *App) listAES(c *gin.Context) {
 	}
 	rows := make([]aesInvoice, 0, len(bills))
 	for _, b := range bills {
-		rows = append(rows, aesInvoice{sharedCopy(b), sellers[b.TenantID], parties[b.CustomerID]})
+		shared := sharedCopy(b)
+		if b.Kind == "payments" {
+			shared = sharedPayment(b)
+			shared.CustomerID, shared.CustomerName, shared.Balance, shared.AESAt = b.CustomerID, b.CustomerName, b.Balance, b.AESAt
+		}
+		shared.AESAdded = b.AESAdded
+		rows = append(rows, aesInvoice{shared, sellers[b.TenantID], parties[b.CustomerID]})
 	}
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows})
+}
+
+// markAdded records that a received invoice or payment is in this company's own books, or takes that back:
+// POST /aes/added/:id {added}. Until it is, remindAES reminds the company.
+func (a *App) markAdded(c *gin.Context) {
+	if !requireWrite(c, "invoices") {
+		return
+	}
+	var in struct {
+		Added bool `json:"added"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid answer", err)
+		return
+	}
+	change := bson.M{"$unset": bson.M{"aes_add": ""}}
+	message := "Marked as not in your books yet"
+	if in.Added {
+		change, message = bson.M{"$set": bson.M{"aes_add": time.Now().UTC().Truncate(time.Millisecond)}}, "Marked as added to your books"
+	}
+	res, err := a.db.Collection("records").UpdateOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "aes_to": tenant(c), "kind": bson.M{"$in": aesKinds}, "is_delete": bson.M{"$ne": true}}, change)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if res.MatchedCount == 0 {
+		fail(c, 404, "This was withdrawn by the business that sent it")
+		return
+	}
+	ok(c, 200, message, nil)
+}
+
+// aesRemindAfter is how long a received invoice or payment may wait before the company is reminded that it is
+// not in its own books. ponytail: one wait for everyone; make it a setting if businesses ask for their own.
+const aesRemindAfter = 48 * time.Hour
+
+// autoRemindAES checks hourly for invoices and payments that reached a company and are still not in its books.
+func (a *App) autoRemindAES() {
+	time.Sleep(3 * time.Minute)
+	for {
+		safely("AES reminders", a.remindAES)
+		time.Sleep(time.Hour)
+	}
+}
+
+// remindAES tells each company, once per invoice or payment (again after the seller changes it), what other
+// businesses recorded with it two days ago or more that it has not marked as added to its own books.
+func (a *App) remindAES() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cutoff := time.Now().UTC().Add(-aesRemindAfter)
+	cur, err := a.db.Collection("records").Find(ctx, bson.M{"aes_to": bson.M{"$gt": ""}, "kind": bson.M{"$in": aesKinds}, "aes_add": bson.M{"$exists": false}, "aes_rem": bson.M{"$exists": false},
+		"is_delete": bson.M{"$ne": true}, "aes_at": bson.M{"$lte": cutoff}, "u_at": bson.M{"$lte": cutoff}}, options.Find().SetLimit(2000))
+	if err != nil {
+		log.Printf("AES reminders: %v", err)
+		return
+	}
+	var due []Record
+	if err = cur.All(ctx, &due); err != nil {
+		log.Printf("AES reminders: %v", err)
+		return
+	}
+	byCompany := map[string][]Record{}
+	for _, r := range due {
+		byCompany[r.AESTo] = append(byCompany[r.AESTo], r)
+	}
+	for to, rows := range byCompany {
+		var company Company
+		if a.db.Collection("companies").FindOne(ctx, bson.M{"_id": to}).Decode(&company) != nil || settingsOf(company).AESReceiveOff {
+			continue
+		}
+		ids, names := bson.A{}, []string{}
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+			if len(names) < 5 {
+				var from Company
+				_ = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": r.TenantID}).Decode(&from)
+				names = append(names, r.Code+" from "+from.Name)
+			}
+		}
+		text := fmt.Sprintf("%d invoices and payments businesses recorded with you are not in your books yet: %s", len(rows), strings.Join(names, ", "))
+		if len(rows) > len(names) {
+			text += " and more"
+		}
+		a.notice(ctx, to, text+". Add them, then mark them as added on the AES page", "/aes", true)
+		if _, err = a.db.Collection("records").UpdateMany(ctx, bson.M{"_id": bson.M{"$in": ids}}, bson.M{"$set": bson.M{"aes_rem": time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
+			log.Printf("AES reminders: %v", err)
+		}
+	}
 }
 
 // findAES finds a business to add as a customer, by the exact username or GSTIN. A company that has

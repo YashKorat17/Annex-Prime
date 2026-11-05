@@ -61,6 +61,9 @@ func (a *App) checkMetal(ctx context.Context, tid string, r *Record) error {
 	if r.Kind != "customers" && !knownMetal(s, r.Metal) {
 		return businessError("Select a metal from Settings → Metal and weights")
 	}
+	if r.Kind == "customers" && (len(r.Metals) == 0 || slices.ContainsFunc(r.Metals, func(m Metal) bool { return !knownMetal(s, m) })) {
+		return businessError("A customer is made in a metal from Settings → Metal and weights")
+	}
 	return purityRules(s, r)
 }
 
@@ -184,7 +187,7 @@ func cleanMetals(in []MetalSetting) ([]MetalSetting, error) {
 // metalUses counts what holds a metal: records of it, deleted ones too (they can be seen in the activity
 // log and may come back with a backup), shopping links and web orders on it, and any party's amount or fine in it.
 func (a *App) metalUses(ctx context.Context, tid string, m Metal) (int64, error) {
-	n, err := a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "c": metalBSON(m)})
+	n, err := a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "$or": bson.A{bson.M{"c": metalBSON(m)}, bson.M{"cs": metalBSON(m)}}})
 	if err != nil || n > 0 {
 		return n, err
 	}

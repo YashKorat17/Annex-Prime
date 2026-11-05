@@ -36,6 +36,8 @@ type Company struct {
 	Settings *Settings `bson:"set,omitempty" json:"settings,omitempty"`
 	// WorkTemplates are the company's own names for types of work, each on one work type (see work.go).
 	WorkTemplates []WorkTemplate `bson:"w_tpl,omitempty" json:"workTemplates"`
+	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
+	DeleteAt *time.Time `bson:"del_at,omitempty" json:"deleteAt,omitempty"`
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
@@ -100,6 +102,8 @@ type User struct {
 	Active       bool      `bson:"active" json:"active"`
 	CreatedAt    time.Time `bson:"c_at" json:"createdAt"`
 	MainDevice   string    `bson:"main_dev,omitempty" json:"-"` // hash of the device cookie of the browser that signs out the others
+	// When the person asked to delete their account, it is locked and goes for good at DeleteAt (see account.go).
+	DeleteAt *time.Time `bson:"del_at,omitempty" json:"deleteAt,omitempty"`
 }
 
 // Session is one sign-in, kept in Redis. Device is the hash of the browser's device cookie; Agent, IP,
@@ -370,6 +374,9 @@ type Record struct {
 	Category            string       `bson:"cat" json:"category"`
 	Group               string       `bson:"grp" json:"group"` // products and racks: a product group such as Chain, or a rack group; those sharing the name form it. "Shop / Front Counter" is a group inside a group (see groupPath)
 	Metal               Metal        `bson:"c" json:"metal"`
+	// Customers: the metals they show in, each a book of its own. One is made in a metal and joins another only
+	// when a document of that metal is made for them (see partyIn), so a new metal starts with no customers.
+	Metals              []Metal      `bson:"cs,omitempty" json:"metals,omitempty"`
 	Purity              string       `bson:"purity" json:"purity"`
 	HSN                 string       `bson:"hsn" json:"hsn"`
 	QRCode              string       `bson:"qr" json:"qrCode"`
@@ -387,7 +394,7 @@ type Record struct {
 	WeightMg            int64        `bson:"wt" json:"weightMg"`
 	BookMg              int64        `bson:"book_wt" json:"bookMg"`                      // a metal stock check: the computer's stock that day; WeightMg is what was weighed
 	ReturnMg            int64        `bson:"ret_wt,omitempty" json:"returnMg,omitempty"` // works: the weight that came back
-	NetMg               int64        `bson:"net,omitempty" json:"netMg,omitempty"`       // works: weight − return weight
+	NetMg               int64        `bson:"net,omitempty" json:"netMg,omitempty"`       // works: the return weight after what was taken off it, typed in
 	// Works: the template it was entered from, its piece rows (pieces × rate) and its products (name,
 	// weight, touch; their weights add up to WeightMg). A difference work keeps weight − return in FineMg.
 	// Employees: the templates they work on (TemplateIDs).
@@ -440,6 +447,10 @@ type Record struct {
 	AESTo     string     `bson:"aes_to,omitempty" json:"aesTo,omitempty"`
 	AESName   string     `bson:"aes_n,omitempty" json:"aesName,omitempty"`
 	AESAt     time.Time  `bson:"aes_at,omitempty" json:"aesAt,omitzero"`
+	// When the company it reached said it is in its own books (see markAdded), and when it was reminded it is not
+	// (see remindAES). Every save by the seller clears both, as the copy in the books may need changing.
+	AESAdded  *time.Time `bson:"aes_add,omitempty" json:"aesAdded,omitempty"`
+	AESRemind *time.Time `bson:"aes_rem,omitempty" json:"-"`
 	CreatedAt time.Time  `bson:"c_at" json:"createdAt"`
 	UpdatedAt time.Time  `bson:"u_at" json:"updatedAt"`
 	IsDelete  bool       `bson:"is_delete" json:"is_delete"`

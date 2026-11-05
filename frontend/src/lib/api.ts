@@ -2,7 +2,7 @@ import type { Company, ERPRecord, User, Workspace } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 let signedOut = () => {};
-export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string }
+export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean }
 // Every API reply carries a message for the person; data holds the record or rows.
 export interface Reply<T = unknown> { message: string; data: T; total?: number }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.
@@ -12,7 +12,8 @@ export const sessionEnded = () => signedOut();
 export const tabId = Math.random().toString(36).slice(2);
 // What went wrong in a few words, when the API's own reply says nothing (a proxy page, a dropped connection).
 const statusWords: Record<number, string> = { 400: 'The request was not valid', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 429: 'Too many requests; wait a minute' };
-const failure = (status: number, error?: string) => new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`));
+// The status rides along, so a page can answer one (423: an account in its lock-in before deletion).
+const failure = (status: number, error?: string) => Object.assign(new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`)), { status });
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> {
  const form = body instanceof FormData;
  const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })

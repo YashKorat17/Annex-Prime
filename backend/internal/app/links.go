@@ -429,6 +429,99 @@ type shopProduct struct {
 	Trending      int         `json:"trending,omitempty"` // the same over the last 30 days
 }
 
+// heldStock is stock promised to web orders not yet invoiced, by product: lines of orders waiting for an
+// answer, and of the open orders accepted ones became (the team may have changed them). A shop shows stock
+// less these and takes no order beyond what is left, so a visitor never orders what another just took.
+// ponytail: reads every accepted web order of these products each time; keep only recent ones if it slows.
+func (a *App) heldStock(ctx context.Context, tid string, ids []string) (map[string][]Stock, error) {
+	held := map[string][]Stock{}
+	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tid, "status": bson.M{"$in": bson.A{"new", "accepted"}}, "lines.pro_id": bson.M{"$in": ids}})
+	if err != nil {
+		return nil, err
+	}
+	var waiting []WebOrder
+	if err = cur.All(ctx, &waiting); err != nil {
+		return nil, err
+	}
+	accepted := []string{}
+	for _, w := range waiting {
+		if w.Status == "accepted" {
+			accepted = append(accepted, w.OrderID)
+			continue
+		}
+		for _, l := range w.Lines {
+			held[l.ProductID] = append(held[l.ProductID], Stock{TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces})
+		}
+	}
+	if len(accepted) == 0 {
+		return held, nil
+	}
+	cur, err = a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": accepted}, "tid": tid, "kind": "orders", "status": bson.M{"$in": bson.A{"open", "in_progress", "ready"}}, "is_delete": bson.M{"$ne": true}})
+	if err != nil {
+		return nil, err
+	}
+	var open []Record
+	if err = cur.All(ctx, &open); err != nil {
+		return nil, err
+	}
+	for _, o := range open {
+		for _, l := range o.Lines {
+			held[l.ProductID] = append(held[l.ProductID], Stock{TouchBps: l.TouchBps, WeightMg: l.NetWeightMg, Pieces: l.Pieces})
+		}
+	}
+	return held, nil
+}
+
+// takeStock takes weight and pieces off stock lines: the line at touch first, then the heaviest. A line
+// left empty goes.
+func takeStock(stocks []Stock, touch, mg, pcs int64) []Stock {
+	out := slices.Clone(stocks)
+	slices.SortStableFunc(out, func(x, y Stock) int {
+		return cmp.Or(cmp.Compare(boolInt(y.TouchBps == touch), boolInt(x.TouchBps == touch)), cmp.Compare(y.WeightMg, x.WeightMg))
+	})
+	for i := range out {
+		w, p := min(mg, out[i].WeightMg), min(pcs, out[i].Pieces)
+		out[i].WeightMg, out[i].Pieces, mg, pcs = out[i].WeightMg-w, out[i].Pieces-p, mg-w, pcs-p
+	}
+	return sortStocks(out)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// freeStock is a product's stock less what web orders hold of it.
+func freeStock(p Record, held map[string][]Stock) []Stock {
+	stocks := p.Stocks
+	for _, h := range held[p.ID] {
+		stocks = takeStock(stocks, h.TouchBps, h.WeightMg, h.Pieces)
+	}
+	return stocks
+}
+
+// shopLock lets one order at a time through a company's shops, so two visitors cannot both take the last of a product.
+func (a *App) shopLock(ctx context.Context, tid string) (func(), error) {
+	key := "annexprime:" + a.cfg.Database + ":shop-order:" + tid
+	for range 50 {
+		got, err := a.redis.SetNX(ctx, key, 1, 10*time.Second).Result()
+		if err != nil {
+			return nil, err
+		}
+		if got {
+			return func() { a.redis.Del(context.Background(), key) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil, errors.New("another order is being placed")
+}
+
 // shownProduct copies only the fields this link shows, so a hidden field is not sent at all.
 func shownProduct(p Record, show []string) shopProduct {
 	has := func(field string) bool { return slices.Contains(show, field) }
@@ -613,8 +706,18 @@ func (a *App) linkPage(c *gin.Context) {
 			dbError(c, err)
 			return
 		}
+		ids := make([]string, len(rows))
+		for i, p := range rows {
+			ids[i] = p.ID
+		}
+		held, err := a.heldStock(ctx, link.TenantID, ids)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
 		products := make([]shopProduct, len(rows))
 		for i, p := range rows {
+			p.Stocks = freeStock(p, held)
 			products[i] = shownProduct(p, link.Show)
 		}
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
@@ -1022,10 +1125,20 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	for i, l := range in.Lines {
 		ids[i] = l.ProductID
 	}
+	unlock, err := a.shopLock(ctx, link.TenantID)
+	if err != nil {
+		fail(c, 503, "Many orders are coming in; try again in a moment")
+		return
+	}
+	defer unlock()
 	rows := []Record{}
 	cur, err := a.db.Collection("records").Find(ctx, merge(shopFilter(link), bson.M{"_id": bson.M{"$in": ids}}))
 	if err == nil {
 		err = cur.All(ctx, &rows)
+	}
+	var held map[string][]Stock
+	if err == nil {
+		held, err = a.heldStock(ctx, link.TenantID, ids)
 	}
 	if err != nil {
 		dbError(c, err)
@@ -1046,6 +1159,25 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		if slices.Contains(link.Show, "touches") {
 			line.TouchBps = l.TouchBps
 		}
+		// Only what is left after other web orders, and after this order's earlier lines, can be ordered: at
+		// the touch chosen when there is one, and in pieces when the stock counts them.
+		free := freeStock(rows[i], held)
+		var mg, pcs int64
+		for _, s := range free {
+			if line.TouchBps == 0 || s.TouchBps == line.TouchBps {
+				mg += s.WeightMg
+			}
+			pcs += s.Pieces
+		}
+		if line.WeightMg > mg || (pcs > 0 && line.Pieces > pcs) {
+			left := "is no longer in stock in this quantity"
+			if slices.Contains(link.Show, "weight") {
+				left = "has only " + qtyLabel(mg, pcs) + touchAt(line.TouchBps) + " left"
+			}
+			fail(c, 409, rows[i].Name+" "+left+". Lower it or remove it, and order again.")
+			return
+		}
+		held[line.ProductID] = append(held[line.ProductID], Stock{TouchBps: line.TouchBps, WeightMg: line.WeightMg, Pieces: line.Pieces})
 		lines = append(lines, line)
 	}
 	today := "annexprime:web-orders:" + link.ID + ":" + time.Now().UTC().Format(time.DateOnly)
@@ -1077,6 +1209,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		log.Printf("counting an order on link %s failed: %v", link.ID, err)
 	}
 	a.visitorAudit(c, link.TenantID, buyer.Name, "placed web order", "links", link.ID, w.Code+" on "+link.Name)
+	a.shopChanged(link.TenantID)
 	a.spawn("web order notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1219,8 +1352,11 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 			if party, e = a.getRecord(ctx, tenant(c), "customers", in.CustomerID); e != nil {
 				return businessError("Select a customer from this company")
 			}
+			if e = a.partyIn(ctx, tenant(c), party.ID, w.Metal); e != nil {
+				return e
+			}
 		} else {
-			party = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "customers", Name: w.Buyer.Name, BusinessName: w.Buyer.Business, Email: w.Buyer.Email, Phones: []string{w.Buyer.Phone}, Address: w.Buyer.Address, City: w.Buyer.City, State: w.Buyer.State, GSTIN: w.Buyer.GSTIN, Status: "active", Date: istDate(now), CreatedAt: now, UpdatedAt: now}
+			party = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "customers", Name: w.Buyer.Name, BusinessName: w.Buyer.Business, Email: w.Buyer.Email, Phones: []string{w.Buyer.Phone}, Address: w.Buyer.Address, City: w.Buyer.City, State: w.Buyer.State, GSTIN: w.Buyer.GSTIN, Metals: []Metal{w.Metal}, Status: "active", Date: istDate(now), CreatedAt: now, UpdatedAt: now}
 			party.Code = kinds["customers"] + "-" + strings.ToUpper(party.ID[:8])
 			if e := validateRecord(party); e != nil {
 				return e

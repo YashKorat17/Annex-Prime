@@ -158,6 +158,7 @@ Every variable is in `.env`, with a comment on each. In particular:
 | `APP_ENV` | Set to `production` to enable deployment configuration checks |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email for verification codes (587 STARTTLS or 465 TLS; Gmail needs an app password). Required in production, which refuses to start with `SMTP_USER` but no password |
 | `CARE_EMAIL` | Gets a copy of Customer Care reports of fraud or misused data, since the business may be what they are about |
+| `ROOT_EMAIL` | The main account of the whole server (default yashkorat17@gmail.com): the company owner signed up with it alone can download the entire database from Backups, after an emailed code |
 | `DOMAIN` | The site's domain on a real server; shops with their own web address open at `<slug>.DOMAIN`. Read by the API and by the frontend build. |
 | `UPLOAD_DIR`, `BACKUP_DIR` | Uploads (images and files) and backups; default `uploads` at the project root and `data/backups` under `backend` (not committed) |
 | `FILES_DIR` | Where earlier versions kept files (default `data/files` under `backend`); read once to move them into `UPLOAD_DIR` |

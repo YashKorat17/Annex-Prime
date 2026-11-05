@@ -20,9 +20,32 @@ import (
 
 var kinds = map[string]string{"customers": "CUS", "products": "PRD", "racks": "RAC", "invoices": "INV", "estimates": "EST", "payments": "PAY", "orders": "ORD", "expenses": "EXP", "commodities": "COM", "employees": "EMP", "works": "WRK", "wages": "WGE"}
 
-// metalKinds belong to one metal (Gold, Silver, Brass…), so one metal's data never shows in another; the rest
-// (customers, expenses, employees and their work) to none. A rack holds products of its own metal only.
-var metalKinds = []string{"products", "racks", "invoices", "estimates", "orders", "payments", "commodities"}
+// metalKinds belong to one metal (Gold, Silver, Brass…), so one metal's data never shows in another: each
+// metal is a book of its own, and a new one starts empty. A rack holds products of its own metal only.
+// Customers belong to every metal in their Metals list instead (see partyIn).
+var metalKinds = []string{"products", "racks", "invoices", "estimates", "orders", "payments", "commodities", "expenses", "employees", "works", "wages"}
+
+// sameBook holds a document to its party's metal: an employee works in one metal only; a customer joins the
+// document's metal (partyIn).
+func (a *App) sameBook(ctx context.Context, tid string, party Record, m Metal) error {
+	if party.Kind == "customers" {
+		return a.partyIn(ctx, tid, party.ID, m)
+	}
+	if party.Metal != m {
+		return businessError(party.Name + " works in " + string(party.Metal) + "; switch to " + string(party.Metal) + " in the header")
+	}
+	return nil
+}
+
+// partyIn puts a customer in a metal's book when a document of that metal is made for them. Customers are
+// picked within one metal, so this matters for those found another way (a web order, the API).
+func (a *App) partyIn(ctx context.Context, tid, id string, m Metal) error {
+	if m == "" {
+		return nil
+	}
+	_, err := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": id, "tid": tid, "kind": "customers"}, bson.M{"$addToSet": bson.M{"cs": metalBSON(m)}})
+	return err
+}
 
 // singular names a kind in messages: "Customer saved".
 var singular = map[string]string{"customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry", "employees": "Employee", "works": "Work", "wages": "Work payment"}
@@ -196,7 +219,7 @@ func validateRecord(r Record) error {
 	if slices.Contains(metalKinds, r.Kind) && r.Metal == "" {
 		return businessError("Select a metal")
 	}
-	if len(r.OpeningFine) > 30 || len(r.OpeningAmounts) > 30 {
+	if len(r.OpeningFine) > 30 || len(r.OpeningAmounts) > 30 || len(r.Metals) > 30 {
 		return businessError("Too many metals in the opening balance")
 	}
 	for m, mg := range r.OpeningFine {
@@ -608,7 +631,9 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Metal = ""
 	}
 	if kind != "customers" {
-		r.City = ""
+		r.City, r.Metals = "", nil
+	} else {
+		r.Metals = slices.Compact(slices.Sorted(slices.Values(r.Metals))) // the metal the form is in
 	}
 	r.Name, r.BusinessName, r.Category, r.City, r.State, r.Group = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.City), titleWords(r.State), groupPath(r.Group)
 	r.GSTIN = strings.ToUpper(strings.TrimSpace(r.GSTIN))
@@ -693,6 +718,9 @@ func (a *App) createRecord(c *gin.Context) {
 			if e != nil {
 				return businessError("Select " + partyWords[partyOf(kind)] + " from this company")
 			}
+			if e = a.sameBook(ctx, tenant(c), customer, r.Metal); e != nil {
+				return e
+			}
 			r.CustomerName = customer.Name
 		} else if kind == "invoices" || kind == "estimates" || kind == "orders" || kind == "payments" || kind == "works" || kind == "wages" {
 			return businessError("Select " + partyWords[partyOf(kind)])
@@ -740,6 +768,9 @@ func (a *App) createRecord(c *gin.Context) {
 			}
 			if metal != nil {
 				extra = append(extra, *metal)
+			}
+			if e = a.shareInvoice(ctx, tenant(c), &r); e != nil {
+				return e
 			}
 		} else if kind == "commodities" {
 			r.Parts, r.Cash, r.ReturnPaise, r.FineMg, r.CutFineMg, r.CutPaise = nil, nil, 0, 0, 0, 0
@@ -859,9 +890,12 @@ func (a *App) updateRecord(c *gin.Context) {
 			if e != nil {
 				return businessError("Select an employee from this company")
 			}
+			if e = a.sameBook(ctx, tenant(c), employee, r.Metal); e != nil {
+				return e
+			}
 			r.CustomerID, r.CustomerName, r.Date, r.Notes = employee.ID, employee.Name, in.Date, in.Notes
 			if kind == "works" {
-				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.RatePaise
+				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
 				r.TemplateID, r.PieceRows, r.WorkItems = in.TemplateID, in.PieceRows, in.WorkItems
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
 					return e
@@ -965,6 +999,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			if e != nil {
 				return businessError("Select a customer from this company")
 			}
+			if e = a.sameBook(ctx, tenant(c), customer, r.Metal); e != nil {
+				return e
+			}
 			r.CustomerID, r.CustomerName, r.Direction, r.Parts, r.Cash, r.ReturnPaise, r.AmountPaise, r.Method, r.FineMg, r.CutFineMg, r.RatePaise, r.InvoiceID, r.Date, r.Notes = customer.ID, customer.Name, in.Direction, in.Parts, in.Cash, in.ReturnPaise, in.AmountPaise, in.Method, in.FineMg, in.CutFineMg, in.RatePaise, in.InvoiceID, in.Date, in.Notes
 			metal, e := a.postPayment(ctx, c, &r)
 			if e != nil {
@@ -972,6 +1009,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			if metal != nil {
 				extra = append(extra, *metal)
+			}
+			if e = a.shareInvoice(ctx, tenant(c), &r); e != nil {
+				return e
 			}
 		case "orders", "invoices", "estimates":
 			if kind == "orders" && in.Status != "" && in.Status != r.Status {
@@ -992,6 +1032,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			customer, e := a.getRecord(ctx, tenant(c), "customers", in.CustomerID)
 			if e != nil {
 				return businessError("Select a customer from this company")
+			}
+			if e = a.sameBook(ctx, tenant(c), customer, r.Metal); e != nil {
+				return e
 			}
 			if kind == "invoices" {
 				if _, ok := invoiceSign[typeOf(in.Type)]; !ok {

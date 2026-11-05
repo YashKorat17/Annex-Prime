@@ -32,10 +32,12 @@ export class WorkspaceStore {
  webOrders = $state<WebOrder[]>([]);
  tickets = $state<Ticket[]>([]);
  user = $state<User | null>(null);
+ // The main account of the whole server (ROOT_EMAIL): it alone may download the entire database.
+ root = $state(false);
  company = $state<Company>(noCompany());
  settings = $derived(settingsOf(this.company));
  async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.setCompany(auth.company); this.listen(); await this.refresh(); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.setCompany(auth.company); this.listen(); await this.refresh(); }
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
  // components that load their own (notifications). Lists a page loads itself reload only once it opened them.
@@ -92,7 +94,7 @@ export class WorkspaceStore {
    this.data = data; this.setCompany(company);
   } while (this.again);
  }
- signedOut() { this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.root = false; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -137,6 +139,11 @@ export class WorkspaceStore {
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // A new password signs out the account's other devices; this one stays.
  changePassword(current: string, password: string) { return this.withDevices(api<Reply>('/account/password', 'POST', { current, password })); }
+ // Deleting the account: the password emails a code; the password and code lock it for 15 days, then it goes.
+ deleteCode(password: string) { return api<Reply>('/account/delete/code', 'POST', { password }); }
+ async deleteAccount(password: string, code: string) { const reply = await api<Reply>('/account/delete', 'POST', { password, code }); this.signedOut(); return reply; }
+ dumpCode() { return api<Reply>('/root/dump/code', 'POST'); }
+ dumpTicket(code: string) { return api<Reply<{ url: string }>>('/root/dump', 'POST', { code }); }
  // Your signed-in devices; once one is main (by an emailed code), only it signs out the others.
  async loadDevices() { this.opened.add('devices'); this.devices = (await api<Reply<Devices>>('/devices')).data; }
  private async withDevices(call: Promise<Reply>) { const reply = await call; if (this.user) quiet(this.loadDevices()); return reply; }
@@ -168,6 +175,8 @@ export class WorkspaceStore {
  async loadAes() { this.opened.add('aes'); const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]>>('/aes'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesMatches = matches.data; }
  findAes(q: string) { return api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); }
  // Yes sends the customer's saved invoices to that company; no takes back any that went.
+ // A received invoice or payment is in this company's own books (or not yet); until it is, a reminder comes after two days.
+ async markAesAdded(r: AesInvoice, added: boolean) { const reply = await api<Reply>(`/aes/added/${r.id}`, 'POST', { added }); await this.loadAes(); return reply; }
  async decideAes(m: AesMatch, send: boolean) { const reply = await this.after(api('/aes/matches', 'POST', { customerId: m.customer.id, companyId: m.company.id, send })); await this.loadAes(); return reply; }
  async loadNotices() { this.notices = (await api<Reply<Notice[]>>('/notices')).data; }
  // One notification, or all of them.

@@ -10,7 +10,7 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canSettle, canWrite, kindLabels, kindPath, pathKind, metalKinds, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
  import Sidebar from '$lib/components/Sidebar.svelte';
  import AuthPage from '$lib/components/AuthPage.svelte';
@@ -46,9 +46,9 @@
   return (pages as readonly string[]).includes(a)&&!b?{page:a as (typeof pages)[number]}:{page:'missing'}});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // Opening a gold or silver record (from search, a link or a scan) switches the app to its metal.
- $effect(()=>{const r=record;if(r&&metalKinds.includes(r.kind)&&r.metal&&r.metal!==untrack(()=>store.metal))store.setMetal(r.metal as Metal)});
+ $effect(()=>{const r=record,ms=r?metalsOfRecord(r):[];if(ms.length&&!ms.includes(untrack(()=>store.metal)))store.setMetal(ms[0])});
  // Switching metal on a record of the other metal goes to that module's list.
- function chooseMetal(m:Metal){store.setMetal(m);if(record&&metalKinds.includes(record.kind)&&record.metal!==m)go(`/${kindPath(record.kind)}`)}
+ function chooseMetal(m:Metal){store.setMetal(m);const ms=record?metalsOfRecord(record):[];if(record&&ms.length&&!ms.includes(m))go(`/${kindPath(record.kind)}`)}
  let user=$derived(store.user);
  let isAdmin=$derived(!!user&&['owner','admin'].includes(user.role));
  const authPaths:Record<string,'login'|'register'|'forgot'>={'/login':'login','/register':'register','/forgot-password':'forgot'};

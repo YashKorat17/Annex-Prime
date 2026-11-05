@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { LogOut, Printer, Save } from '@lucide/svelte';
+ import { LogOut, Printer, Save, Trash2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -22,6 +22,9 @@
  let username=$state((()=>store.user?.username||'')());let nameBusy=$state(false);let nameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();nameBusy=true;nameError='';try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){nameError=(err as Error).message}finally{nameBusy=false}}
  // A new password signs out your other devices, so anyone using the old one is out; this device stays signed in.
+ // Delete account: the password sends a code to the account's email; both lock the account for 15 days, then it goes for good.
+ let del=$state({password:'',code:'',sent:false,busy:false,error:'',open:false});
+ async function deleteStep(e:SubmitEvent){e.preventDefault();del.error='';del.busy=true;try{if(!del.sent){toast.success((await store.deleteCode(del.password)).message);del.sent=true}else{toast.success((await store.deleteAccount(del.password,del.code)).message,{duration:15000});go('/login')}}catch(err){del.error=(err as Error).message}finally{del.busy=false}}
  let pass=$state({current:'',next:'',again:''});let passBusy=$state(false);let passError=$state('');
  async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);pass={current:'',next:'',again:''}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
@@ -37,7 +40,7 @@
  const builtIn=(m:MetalSetting)=>m.name==='Gold'||m.name==='Silver';
  function addMetal(name='',type:MetalSetting['type']='precious'){metalRows.push({name,type,unit:'g',decimals:metalRows[0]?.decimals??3})}
  // What this browser sees holding a saved metal: its records, a party's amount or fine in it, metal stock. The API also counts deleted records.
- const holds=(r:ERPRecord,name:string)=>r.metal===name||(r.kind==='customers'||r.kind==='employees')&&[fineOf(r,name),fineOf(r,name,true),r.openingAmounts?.[name],r.closingAmounts?.[name]].some(Boolean);
+ const holds=(r:ERPRecord,name:string)=>r.metal===name||!!r.metals?.includes(name)||(r.kind==='customers'||r.kind==='employees')&&[fineOf(r,name),fineOf(r,name,true),r.openingAmounts?.[name],r.closingAmounts?.[name]].some(Boolean);
  const inUse=(name:string)=>saved.metals.some(m=>m.name===name)&&(metalStock(c,name)!==0||store.data.records.some(r=>holds(r,name)));
  function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
@@ -218,7 +221,18 @@
     {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
     <Button type="submit" variant="outline" class="justify-self-start" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
    </form>
-   <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>{/if}
+   <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>
+   <section class="border-destructive/40 mt-6 grid max-w-xl gap-2 rounded-lg border p-4">
+    <h3 class="text-destructive font-medium">Delete account</h3>
+    <p class="label">{store.user.role==='owner'?`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`:'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p>
+    {#if !del.open}<Button type="button" variant="outline" class="text-destructive justify-self-start" onclick={()=>del.open=true}><Trash2 data-icon="inline-start"/>Delete my account…</Button>
+    {:else}<form class="grid gap-2" onsubmit={deleteStep}>
+     <label class="grid gap-1.5"><span class="label">Step 1: your password</span><Input bind:value={del.password} type="password" required maxlength={72} autocomplete="current-password" disabled={del.sent}/></label>
+     {#if del.sent}<label class="grid gap-1.5"><span class="label">Step 2: the 6-digit code emailed to {store.user.email}</span><Input bind:value={del.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code"/></label>{/if}
+     {#if del.error}<p class="text-destructive" role="alert">{del.error}</p>{/if}
+     <div class="flex flex-wrap gap-2"><Button type="submit" variant="destructive" disabled={del.busy}>{del.busy?'Please wait…':del.sent?'Delete my account in 15 days':'Email me a code'}</Button><Button type="button" variant="outline" onclick={()=>del={password:'',code:'',sent:false,busy:false,error:'',open:false}}>Cancel</Button></div>
+    </form>{/if}
+   </section>{/if}
  </Tabs.Content>
 
  <Tabs.Content value="devices" class="rounded-lg border p-5"><Devices {store} {logout}/></Tabs.Content>
