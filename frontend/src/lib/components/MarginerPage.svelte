@@ -27,9 +27,10 @@
    {#if product}<Button variant="outline" href={`/products/${product.id}`}><ExternalLink data-icon="inline-start"/>Open product</Button>{/if}
   </div>
   {#if !product}<p class="label">Cost estimates in versions: cost lines by weight or pieces in groups you arrange by dragging, material and other costs, and the cash and debit price with their margins, without and with GST. Changes save by themselves.</p>
-   {#if estimated.length}<div class="flex flex-wrap gap-2">{#each estimated as p (p.id)}{@const t = marginTotals(primary(p)!)}<Button variant="outline" size="sm" class="h-auto py-1.5" onclick={() => open(p.id)}><Calculator data-icon="inline-start"/>{p.name}<span class="font-normal opacity-75">{money(t.cashBeforeGst)} · {money(t.cashPrice)} GST</span></Button>{/each}</div>{/if}
+   {#if estimated.length}<div class="flex flex-wrap gap-2">{#each estimated as p (p.id)}{@const t = marginTotals(primary(p)!)}<Button variant="outline" size="sm" class="h-auto py-1.5" title="Cash price with GST" onclick={() => open(p.id)}><Calculator data-icon="inline-start"/>{p.name}<span class="font-normal opacity-75">{money(t.cashPrice)}</span></Button>{/each}</div>{/if}
   {/if}
  </section>
- {#if product}{#key product.id}<section class="rounded-lg border bg-white p-4 md:p-6"><h2 class="mb-3 font-semibold">{product.name} <span class="label font-normal">· {product.code}</span></h2><Marginer {product} records={store.records} {store} {writable}/></section>{/key}
+ <!-- The product's marginer sits on the page itself: its parts are cards of their own. -->
+ {#if product}{#key product.id}<section class="grid min-w-0 gap-3"><h2 class="text-lg font-semibold">{product.name} <span class="label text-sm font-normal">· {product.code}{product.category ? ` · ${product.category}` : ''}</span></h2><Marginer {product} records={store.records} {store} {writable}/></section>{/key}
  {:else if chosen}<p>This product was not found in {store.metal.toLowerCase()}. It may be of another metal or deleted.</p>{/if}
 </div>

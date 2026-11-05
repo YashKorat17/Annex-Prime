@@ -410,6 +410,10 @@ export const copyMarginer = (m: Marginer, name: string): Marginer => { const c: 
 // What a line bills its rate on: pieces count in thousandths, like qty.
 export const marginQty = (l: MarginLine) => l.kind === 'piece' ? (l.qty ? l.pieces * l.qty / 1e6 : l.pieces / 1000) : l.qty / 1000;
 export const marginLineCost = (l: MarginLine, credit = false) => Math.round(marginQty(l) * (credit && l.creditPaise ? l.creditPaise : l.ratePaise));
+// A line's quantity and rate in words, for the cost sheet and its PDF: "10.000 g", "5 pcs × 1.200 g", "₹50.00 / g".
+const marginNumber = (thousandths: number) => (thousandths / 1000).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+export const marginQtyText = (l: MarginLine) => l.kind === 'piece' ? `${marginNumber(l.pieces)} pcs${l.qty ? ` × ${marginNumber(l.qty)} ${marginUnits[l.unit]}` : ''}` : `${marginNumber(l.qty)} ${marginUnits[l.unit]}`;
+export const marginRateUnit = (l: MarginLine) => l.kind === 'piece' && !l.qty ? 'pc' : marginUnits[l.unit];
 // Metal a line accounts for, in milligrams; pieces and units weigh nothing.
 export const marginLineMg = (l: MarginLine) => { const per = l.unit === 'grams' ? 1 : l.unit === 'kgs' ? 1000 : 0; return Math.round(per * (l.kind === 'piece' ? l.pieces * l.qty / 1000 : l.qty)); };
 // The quote, worked out and never stored: cost = lines + material + other; price before GST = cost × (1 + margin); GST on top.

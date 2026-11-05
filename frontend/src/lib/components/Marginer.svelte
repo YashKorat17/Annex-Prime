@@ -1,17 +1,20 @@
 <script lang="ts">
  import { onDestroy } from 'svelte';
- import { Plus, Trash2, Copy, Star, Save, Columns3, GripVertical, ChevronUp, ChevronDown } from '@lucide/svelte';
+ import { Plus, Trash2, Copy, Star, Save, Columns3, GripVertical, ChevronUp, ChevronDown, ChevronRight, FileDown, ChevronsDownUp, ChevronsUpDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { blankMarginer, copyMarginer, costBook, grams, marginTotals, marginUnits, money, percent, uid, type ERPRecord, type MarginLine, type MarginUnit, type Marginer } from '$lib/types';
+ import { blankMarginer, copyMarginer, costBook, grams, marginLineCost, marginQtyText, marginRateUnit, marginTotals, marginUnits, money, percent, uid, type ERPRecord, type MarginLine, type MarginUnit, type Marginer } from '$lib/types';
  // The product marginer: cost estimates of one product in versions, as in Annex Enterprise's cost estimator. Each version prices its
  // cost lines (by weight, or pieces × weight) in groups, adds material and other costs, and quotes a cash and a debit price with their
  // margins, each without and with GST. One version is primary. A version can start blank, as a copy of another, or as a copy from another product.
  // Groups and lines move by dragging their handle (a line also into another group), or with the arrows on a touch screen.
  // Auto-save (on unless turned off in this browser) saves a moment after each change.
+ // The result reads top down for anyone: four answer figures, the groups to edit (each folds away), the other costs and margins,
+ // then the cost sheet: cost group by group (each opens to its lines) and the cash and debit price worked out step by step.
+ // Colours are the same everywhere, PDF included: cost red, cash price blue, debit price violet, profit green, GST amber, metal brown.
  let { product, records, store, writable }: { product: ERPRecord; records: ERPRecord[]; store: WorkspaceStore; writable: boolean } = $props();
  // The editor keeps rupees, units and percents as typed; saving turns them into paise, thousandths and hundredths of a percent.
  type EditLine = { id: string; kind: MarginLine['kind']; name: string; pieces?: number; qty?: number; unit: MarginUnit; rate?: number; credit?: number; days?: number };
@@ -27,7 +30,9 @@
  let active = $state(versions.find(v => v.primary)?.id ?? versions[0]?.id ?? '');
  let v = $derived(versions.find(x => x.id === active));
  let apiList = $derived(versions.map(toApi));
- let totals = $derived(v ? marginTotals(toApi(v)) : null);
+ // The open version as the API holds it, and its quote.
+ let current = $derived(v ? toApi(v) : null);
+ let totals = $derived(current ? marginTotals(current) : null);
  // Unsaved: what the editor holds differs from the product's saved versions (their saved times aside).
  const shape = (list: Marginer[]) => JSON.stringify(list.map(m => ({ ...m, updatedAt: '' })));
  let dirty = $derived(shape(apiList) !== shape(savedList().map(toApi)));
@@ -44,9 +49,17 @@
  function copyFrom() { const m = source?.marginers?.find(x => x.id === sourceVersion); if (!m || !source) return; add(copyMarginer(m, `${source.name} · ${m.name}`)); sourceId = ''; sourceVersion = ''; }
  function remove() { const i = versions.findIndex(x => x.id === active); if (i < 0) return; const was = versions[i].primary; versions.splice(i, 1); if (was && versions[0]) versions[0].primary = true; active = versions[0]?.id ?? ''; }
  function makePrimary() { for (const x of versions) x.primary = x.id === active; }
- function addLine(g: EditGroup, kind: MarginLine['kind']) { g.lines.push({ id: uid(), kind, name: '', unit: kind === 'piece' ? 'pieces' : 'grams', pieces: kind === 'piece' ? 1 : undefined }); }
+ function addLine(g: EditGroup, kind: MarginLine['kind']) { g.lines.push({ id: uid(), kind, name: '', unit: kind === 'piece' ? 'pieces' : 'grams', pieces: kind === 'piece' ? 1 : undefined }); folded[g.id] = false; }
  function fill(l: EditLine) { const hit = book.get(l.name.trim().toLowerCase())?.line; if (!hit || l.rate) return; l.kind = hit.kind; l.unit = hit.unit; l.rate = hit.ratePaise / 100; l.credit = hit.creditPaise ? hit.creditPaise / 100 : undefined; l.days = hit.days || undefined; }
  const lineAmount = (l: EditLine, credit = false) => { const q = l.kind === 'piece' ? (l.qty ? (l.pieces || 0) * l.qty : (l.pieces || 0)) : (l.qty || 0); return Math.round(q * n(credit && l.credit ? l.credit : l.rate, 100)); };
+
+ // Folding: a group in the editor hides its lines (folded), and a group of the cost sheet opens to its lines (opened). By group ID, this visit only.
+ let folded = $state<Record<string, boolean>>({});
+ let opened = $state<Record<string, boolean>>({});
+ let allFolded = $derived(!!v?.groups.length && v.groups.every(g => folded[g.id]));
+ let allOpened = $derived(!!v?.groups.length && v.groups.every(g => opened[g.id]));
+ const foldAll = (to: boolean) => { for (const g of v?.groups ?? []) folded[g.id] = to; };
+ const openAll = (to: boolean) => { for (const g of v?.groups ?? []) opened[g.id] = to; };
 
  // Drag and drop: a group by its handle onto another group; a line by its handle onto another line (it takes that place) or onto a
  // group (it goes last there). The arrows move one step, for touch screens and keyboards.
@@ -96,88 +109,186 @@
  });
  // Leaving the page saves what auto-save had not saved yet.
  onDestroy(() => { clearTimeout(timer); if (auto && writable && dirty && !busy && !check()) void store.saveMarginers(product, apiList).catch(() => toast.error('The last marginer changes could not be saved')); });
- const rows: [string, (t: ReturnType<typeof marginTotals>) => string][] = [['Cost lines', t => money(t.linesPaise)], ['Total cost', t => money(t.costPaise)], ['Cash price without GST', t => money(t.cashBeforeGst)], ['Cash price with GST', t => money(t.cashPrice)], ['Cash profit', t => money(t.cashProfit)], ['Debit price without GST', t => money(t.debitBeforeGst)], ['Debit price with GST', t => money(t.debitPrice)], ['Debit profit', t => money(t.debitProfit)], ['Metal weight', t => grams(t.mg)], ['Days', t => String(t.days)], ['Cash price per piece (with GST)', t => t.pieceCash ? money(t.pieceCash) : '—']];
+
+ // PDF: the open version, or every version (a table side by side, then each on its own page). Unsaved changes print as shown.
+ let exporting = $state<'' | 'one' | 'all'>('');
+ async function pdf(which: 'one' | 'all') {
+  const list = which === 'all' ? apiList : current ? [current] : [];
+  exporting = which;
+  try { const { exportMarginerPDF } = await import('$lib/pdf'); await exportMarginerPDF(product, list, store.company); }
+  catch (e) { toast.error((e as Error).message); } finally { exporting = ''; }
+ }
+
+ type Totals = ReturnType<typeof marginTotals>;
+ // The comparison: one row per figure, coloured like the cost sheet.
+ const rows: [string, (t: Totals, m: Marginer) => string, string][] = [
+  ['Cost lines', t => money(t.linesPaise), ''], ['Material cost', (_, m) => money(m.materialPaise), ''], ['Other cost', (_, m) => money(m.otherPaise), ''],
+  ['Total cost', t => money(t.costPaise), 'font-semibold text-rose-700'],
+  ['Cash margin (profit)', (t, m) => `${percent(m.cashMarginBps)} · ${money(t.cashProfit)}`, 'text-emerald-700'],
+  ['Cash price without GST', t => money(t.cashBeforeGst), ''], ['Cash price with GST', t => money(t.cashPrice), 'font-semibold text-blue-700'],
+  ['Cost on credit', t => money(t.creditCostPaise), ''], ['Debit margin (profit)', (t, m) => `${percent(m.debitMarginBps)} · ${money(t.debitProfit)}`, 'text-emerald-700'],
+  ['Debit price without GST', t => money(t.debitBeforeGst), ''], ['Debit price with GST', t => money(t.debitPrice), 'font-semibold text-violet-700'],
+  ['GST', (_, m) => percent(m.gstBps), 'text-amber-700'], ['Metal weight', t => t.mg ? grams(t.mg) : '—', 'text-amber-900'], ['Days', t => String(t.days), ''],
+  ['Cash per piece with GST', t => t.pieceCash ? money(t.pieceCash) : '—', ''],
+ ];
+ // The two price cards: cost, plus the margin (the profit), equals the price without GST; plus GST, the price with GST.
+ type Price = { title: string; tone: string; edge: string; costLabel: string; cost: number; marginBps: number; profit: number; before: number; gst: number; price: number; pieceBefore: number; piece: number };
+ let prices = $derived<Price[]>(current && totals ? [
+  { title: 'Cash price', tone: 'text-blue-700', edge: 'border-t-blue-600', costLabel: 'Cost', cost: totals.costPaise, marginBps: current.cashMarginBps, profit: totals.cashProfit, before: totals.cashBeforeGst, gst: totals.cashGst, price: totals.cashPrice, pieceBefore: totals.pieceCashBeforeGst, piece: totals.pieceCash },
+  { title: 'Debit price', tone: 'text-violet-700', edge: 'border-t-violet-600', costLabel: 'Cost on credit rates', cost: totals.creditCostPaise, marginBps: current.debitMarginBps, profit: totals.debitProfit, before: totals.debitBeforeGst, gst: totals.debitGst, price: totals.debitPrice, pieceBefore: totals.pieceDebitBeforeGst, piece: totals.pieceDebit }] : []);
+ const lines = (k: number) => `${k} ${k === 1 ? 'line' : 'lines'}`;
 </script>
-<div class="grid gap-4">
+
+{#snippet figure(label: string, value: string, tone: string, hint: string)}
+ <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
+{/snippet}
+
+{#snippet priceCard(p: Price)}
+ <dl class={['grid content-start gap-1.5 rounded-lg border border-t-4 bg-white p-3 text-sm', p.edge]}>
+  <h4 class={['mb-1 font-semibold', p.tone]}>{p.title}</h4>
+  <div class="sum-row"><dt>{p.costLabel}</dt><dd class="text-rose-700">{money(p.cost)}</dd></div>
+  <div class="sum-row"><dt>+ Margin {percent(p.marginBps)} <span class="label">(your profit)</span></dt><dd class="font-medium text-emerald-700">{money(p.profit)}</dd></div>
+  <div class="sum-row border-t pt-1.5 font-medium"><dt>= Price without GST</dt><dd>{money(p.before)}</dd></div>
+  <div class="sum-row"><dt>+ GST {percent(current?.gstBps ?? 0)}</dt><dd class="text-amber-700">{money(p.gst)}</dd></div>
+  <div class={['sum-row border-t pt-1.5 text-base font-semibold', p.tone]}><dt>= Price with GST</dt><dd>{money(p.price)}</dd></div>
+  {#if p.piece}<div class="sum-row mt-1 rounded-md bg-muted px-2 py-1.5"><dt>Per piece</dt><dd>{money(p.pieceBefore)} <span class="label">+ GST =</span> <span class={['font-semibold', p.tone]}>{money(p.piece)}</span></dd></div>{/if}
+ </dl>
+{/snippet}
+
+<div class="grid min-w-0 gap-4">
  <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="Versions">
-  {#each versions as x (x.id)}{@const t = marginTotals(toApi(x))}<Button type="button" role="tab" aria-selected={x.id === active} variant={x.id === active && !comparing ? 'default' : 'outline'} size="sm" class="h-auto py-1.5" onclick={() => { active = x.id; comparing = false; }}>{#if x.primary}<Star class="size-3.5" aria-label="Primary"/>{/if}{x.name || 'Unnamed'}<span class="font-normal opacity-75">{money(t.cashBeforeGst)} · {money(t.cashPrice)} GST</span></Button>{/each}
+  {#each versions as x (x.id)}{@const t = marginTotals(toApi(x))}<Button type="button" role="tab" aria-selected={x.id === active} variant={x.id === active && !comparing ? 'default' : 'outline'} size="sm" class="h-auto py-1.5" title="Cash price with GST" onclick={() => { active = x.id; comparing = false; }}>{#if x.primary}<Star class="size-3.5" aria-label="Primary"/>{/if}{x.name || 'Unnamed'}<span class="font-normal opacity-75">{money(t.cashPrice)}</span></Button>{/each}
   {#if versions.length > 1}<Button type="button" size="sm" variant={comparing ? 'default' : 'ghost'} onclick={() => comparing = !comparing}><Columns3 data-icon="inline-start"/>Compare</Button>{/if}
   {#if writable}<Button type="button" size="sm" variant="ghost" onclick={() => add(blankMarginer(nextName()))}><Plus data-icon="inline-start"/>New version</Button>{/if}
+  {#if versions.length}<Button type="button" size="sm" variant="outline" class="ml-auto" disabled={!!exporting} onclick={() => pdf('all')}><FileDown data-icon="inline-start"/>{exporting === 'all' ? 'Making PDF…' : versions.length > 1 ? `PDF of all ${versions.length} versions` : 'PDF of the marginer'}</Button>{/if}
  </div>
- {#if writable && sources.length}<div class="flex flex-wrap items-end gap-2 rounded-md bg-muted p-3"><span class="label w-full">Copy a marginer from another product</span>
-  <select class="select min-w-48" aria-label="Product" bind:value={sourceId} onchange={() => sourceVersion = source?.marginers?.find(x => x.primary)?.id ?? source?.marginers?.[0]?.id ?? ''}><option value="">Choose a product</option>{#each sources as p (p.id)}<option value={p.id}>{p.name} · {p.code}</option>{/each}</select>
-  {#if source}<select class="select min-w-40" aria-label="Version" bind:value={sourceVersion}>{#each source.marginers ?? [] as m (m.id)}<option value={m.id}>{m.name}{m.primary ? ' (primary)' : ''} · {money(marginTotals(m).cashPrice)}</option>{/each}</select>{/if}
+ {#if writable && sources.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted p-3"><span class="label w-full">Copy a marginer from another product</span>
+  <select class="select min-w-48 flex-1 sm:flex-none" aria-label="Product" bind:value={sourceId} onchange={() => sourceVersion = source?.marginers?.find(x => x.primary)?.id ?? source?.marginers?.[0]?.id ?? ''}><option value="">Choose a product</option>{#each sources as p (p.id)}<option value={p.id}>{p.name} · {p.code}</option>{/each}</select>
+  {#if source}<select class="select min-w-40 flex-1 sm:flex-none" aria-label="Version" bind:value={sourceVersion}>{#each source.marginers ?? [] as m (m.id)}<option value={m.id}>{m.name}{m.primary ? ' (primary)' : ''} · {money(marginTotals(m).cashPrice)}</option>{/each}</select>{/if}
   <Button type="button" size="sm" variant="outline" disabled={!sourceVersion} onclick={copyFrom}><Copy data-icon="inline-start"/>Copy here</Button></div>{/if}
 
  {#if comparing}
-  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
-   {#each rows as [label, show] (label)}<tr><td>{label}</td>{#each versions as x (x.id)}<td class="num">{show(marginTotals(toApi(x)))}</td>{/each}</tr>{/each}
+  <div class="overflow-x-auto rounded-lg border bg-white px-2"><table class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
+   {#each rows as [label, show, tone] (label)}<tr><td class={tone}>{label}</td>{#each apiList as m (m.id)}<td class={['num', tone]}>{show(marginTotals(m), m)}</td>{/each}</tr>{/each}
   </tbody></table></div>
- {:else if v && totals}
-  <!-- Never disabled while saving: auto-save runs while you type. -->
-  <fieldset class="grid gap-4" disabled={!writable}>
-   <div class="flex flex-wrap items-end gap-2">
-    <label class="field min-w-56 flex-1"><span class="label">Version name</span><Input maxlength={80} bind:value={v.name}/></label>
-    {#if !v.primary}<Button type="button" variant="outline" onclick={makePrimary}><Star data-icon="inline-start"/>Make primary</Button>{:else}<span class="label py-2">Primary: the product's answer</span>{/if}
-    <Button type="button" variant="outline" onclick={duplicate}><Copy data-icon="inline-start"/>Duplicate</Button>
-    <Button type="button" variant="ghost" onclick={remove}><Trash2 data-icon="inline-start"/>Delete version</Button>
-   </div>
-   <datalist id="cost-book">{#each [...book.values()] as b (b.line.id)}<option value={b.line.name}>{money(b.line.ratePaise)} / {marginUnits[b.line.unit]}</option>{/each}</datalist>
-   {#each v.groups as g, gi (g.id)}{@const gt = totals.groups[gi]}
-    <section class={['grid gap-2 rounded-md border p-3 transition-colors', over === `g${gi}` && 'border-black bg-muted', drag?.line === undefined && drag?.group === gi && 'opacity-50']} aria-label={`Group ${g.name}`}
-     ondragover={e => enter(e, `g${gi}`, !!drag && (drag.line !== undefined || drag.group !== gi))} ondragleave={() => { if (over === `g${gi}`) over = ''; }} ondrop={e => dropOnGroup(e, gi)}>
-     <div class="flex flex-wrap items-center gap-2">
-      {#if writable}<span class="cursor-grab text-muted-foreground active:cursor-grabbing" role="button" tabindex="-1" aria-label={`Drag group ${g.name}`} title="Drag to move the group" draggable="true" ondragstart={e => start(e, { group: gi })} ondragend={end}><GripVertical class="size-4"/></span>
-      <span class="flex"><Button type="button" size="icon-sm" variant="ghost" aria-label="Move group up" disabled={gi === 0} onclick={() => moveGroup(gi, gi - 1)}><ChevronUp/></Button><Button type="button" size="icon-sm" variant="ghost" aria-label="Move group down" disabled={gi === v.groups.length - 1} onclick={() => moveGroup(gi, gi + 1)}><ChevronDown/></Button></span>{/if}
-      <Input class="max-w-56 font-medium" aria-label="Group name" maxlength={80} bind:value={g.name}/><span class="label ml-auto tabular-nums">{money(gt?.paise ?? 0)}{gt?.mg ? ` · ${grams(gt.mg)}` : ''}{gt?.days ? ` · ${gt.days} days` : ''}</span><Button type="button" size="icon" variant="ghost" aria-label="Remove group" onclick={() => v!.groups.splice(gi, 1)}><Trash2/></Button>
-     </div>
-     {#if g.lines.length}<div class="overflow-x-auto"><table class="data-table w-full min-w-[56rem]"><thead><tr>{#if writable}<th class="w-16"></th>{/if}<th>Cost</th><th class="num">Pieces</th><th class="num">Qty</th><th>Unit</th><th class="num">Rate (₹)</th><th class="num">Credit rate (₹)</th><th class="num">Days</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-      {#each g.lines as l, li (l.id)}<tr class={[over === `l${gi}.${li}` && 'bg-muted shadow-[inset_0_2px_0_0_black]', drag?.group === gi && drag?.line === li && 'opacity-50']} ondragover={e => { if (drag?.line !== undefined) { e.stopPropagation(); enter(e, `l${gi}.${li}`, true); } }} ondrop={e => dropOnLine(e, gi, li)}>
-       {#if writable}<td class="whitespace-nowrap"><span class="inline-flex cursor-grab align-middle text-muted-foreground active:cursor-grabbing" role="button" tabindex="-1" aria-label={`Drag ${l.name || 'cost line'}`} title="Drag to move the line, also into another group" draggable="true" ondragstart={e => start(e, { group: gi, line: li })} ondragend={end}><GripVertical class="size-4"/></span><span class="inline-flex"><Button type="button" size="icon-sm" variant="ghost" aria-label="Move line up" disabled={gi === 0 && li === 0} onclick={() => stepLine(gi, li, -1)}><ChevronUp/></Button><Button type="button" size="icon-sm" variant="ghost" aria-label="Move line down" disabled={gi === v.groups.length - 1 && li === g.lines.length - 1} onclick={() => stepLine(gi, li, 1)}><ChevronDown/></Button></span></td>{/if}
-       <td><Input aria-label="Cost name" list="cost-book" maxlength={120} bind:value={l.name} onchange={() => fill(l)} placeholder={l.kind === 'piece' ? 'e.g. Stone setting' : 'e.g. Casting'}/></td>
-       <td class="w-24">{#if l.kind === 'piece'}<Input aria-label="Pieces" type="number" min="0" step="1" bind:value={l.pieces}/>{:else}<span class="label">—</span>{/if}</td>
-       <td class="w-28"><Input aria-label={l.kind === 'piece' ? 'Weight of one piece' : 'Quantity'} type="number" min="0" step="0.001" bind:value={l.qty} placeholder={l.kind === 'piece' ? 'per piece' : ''}/></td>
-       <td class="w-28"><select class="select" aria-label="Unit" bind:value={l.unit}>{#each Object.entries(marginUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</select></td>
-       <td class="w-28"><Input aria-label="Rate" type="number" min="0" step="0.01" bind:value={l.rate}/></td>
-       <td class="w-28"><Input aria-label="Credit rate" type="number" min="0" step="0.01" bind:value={l.credit} placeholder="Same"/></td>
-       <td class="w-20"><Input aria-label="Days" type="number" min="0" step="1" bind:value={l.days}/></td>
-       <td class="num whitespace-nowrap">{money(lineAmount(l))}{#if l.credit}<div class="label">{money(lineAmount(l, true))} credit</div>{/if}</td>
-       <td><Button type="button" size="icon" variant="ghost" aria-label="Remove cost" onclick={() => g.lines.splice(li, 1)}><Trash2/></Button></td>
-      </tr>{/each}
-     </tbody></table></div>{:else if drag?.line !== undefined}<p class="label rounded-md border border-dashed px-3 py-2">Drop the line here</p>{/if}
-     <div class="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onclick={() => addLine(g, 'weight')}><Plus data-icon="inline-start"/>Weight line</Button><Button type="button" size="sm" variant="outline" onclick={() => addLine(g, 'piece')}><Plus data-icon="inline-start"/>Piece line</Button></div>
-    </section>
-   {/each}
-   <Button type="button" variant="outline" class="justify-self-start" onclick={() => v!.groups.push({ id: uid(), name: 'Other', lines: [] })}><Plus data-icon="inline-start"/>Add group</Button>
-   <div class="grid gap-4 md:grid-cols-[1fr_22rem]">
-    <div class="grid content-start gap-3 sm:grid-cols-3">
-     <label class="field"><span class="label">Material cost (₹)</span><Input type="number" min="0" step="0.01" bind:value={v.material}/></label>
-     <label class="field"><span class="label">Other cost (₹)</span><Input type="number" min="0" step="0.01" bind:value={v.other}/></label>
-     <label class="field"><span class="label">Pieces per kg</span><Input type="number" min="0" step="1" bind:value={v.ppk} placeholder="For a per-piece price"/></label>
-     <label class="field"><span class="label">Cash margin (%)</span><Input type="number" min="0" max="1000" step="0.01" bind:value={v.cash}/></label>
-     <label class="field"><span class="label">Debit margin (%)</span><Input type="number" min="0" max="1000" step="0.01" bind:value={v.debit}/></label>
-     <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={v.gst} placeholder="3"/></label>
-     <label class="field sm:col-span-3"><span class="label">Notes</span><Textarea maxlength={2000} rows={2} bind:value={v.notes}/></label>
+ {:else if v && current && totals}
+  <!-- The version: its name and actions. Never disabled while saving: auto-save runs while you type. -->
+  <div class="flex flex-wrap items-end gap-2">
+   {#if writable}<label class="field min-w-56 flex-1"><span class="label">Version name</span><Input maxlength={80} bind:value={v.name}/></label>
+   {:else}<h3 class="flex-1 text-base font-semibold">{v.name}</h3>{/if}
+   {#if v.primary}<span class="flex h-9 items-center gap-1.5 rounded-md bg-amber-50 px-2.5 text-xs font-medium text-amber-800"><Star class="size-3.5"/>Primary: the product's answer</span>
+   {:else if writable}<Button type="button" variant="outline" onclick={makePrimary}><Star data-icon="inline-start"/>Make primary</Button>{/if}
+   <Button type="button" variant="outline" disabled={!!exporting} onclick={() => pdf('one')}><FileDown data-icon="inline-start"/>{exporting === 'one' ? 'Making PDF…' : 'PDF of this version'}</Button>
+   {#if writable}<Button type="button" variant="outline" onclick={duplicate}><Copy data-icon="inline-start"/>Duplicate</Button>
+    <Button type="button" variant="ghost" class="text-destructive" onclick={remove}><Trash2 data-icon="inline-start"/>Delete version</Button>{/if}
+  </div>
+
+  <!-- The answer at a glance. -->
+  <div class="grid grid-cols-2 gap-2 lg:grid-cols-4">
+   {@render figure('Total cost', money(totals.costPaise), 'text-rose-700', 'Cost lines + material + other')}
+   {@render figure('Cash price with GST', money(totals.cashPrice), 'text-blue-700', `${money(totals.cashBeforeGst)} before GST`)}
+   {@render figure('Debit price with GST', money(totals.debitPrice), 'text-violet-700', `${money(totals.debitBeforeGst)} before GST`)}
+   {@render figure('Cash profit', money(totals.cashProfit), 'text-emerald-700', `Debit profit ${money(totals.debitProfit)}`)}
+  </div>
+
+  <!-- The groups to edit; each folds away to its total. -->
+  <div class="flex flex-wrap items-center justify-between gap-2">
+   <h3 class="font-semibold">Cost groups <span class="label font-normal">· {v.groups.length} {v.groups.length === 1 ? 'group' : 'groups'}, {lines(v.groups.reduce((s, g) => s + g.lines.length, 0))}</span></h3>
+   {#if v.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => foldAll(!allFolded)}>{#if allFolded}<ChevronsUpDown data-icon="inline-start"/>Show all lines{:else}<ChevronsDownUp data-icon="inline-start"/>Fold all groups{/if}</Button>{/if}
+  </div>
+  <datalist id="cost-book">{#each [...book.values()] as b (b.line.id)}<option value={b.line.name}>{money(b.line.ratePaise)} / {marginUnits[b.line.unit]}</option>{/each}</datalist>
+  {#each v.groups as g, gi (g.id)}{@const gt = totals.groups[gi]}
+   <section class={['grid min-w-0 gap-2 rounded-lg border bg-white p-3 transition-colors', over === `g${gi}` && 'border-black bg-muted', drag?.line === undefined && drag?.group === gi && 'opacity-50']} aria-label={`Group ${g.name}`}
+    ondragover={e => enter(e, `g${gi}`, !!drag && (drag.line !== undefined || drag.group !== gi))} ondragleave={() => { if (over === `g${gi}`) over = ''; }} ondrop={e => dropOnGroup(e, gi)}>
+    <div class="flex flex-wrap items-center gap-2">
+     <Button type="button" size="icon-sm" variant="ghost" aria-expanded={!folded[g.id]} aria-label={folded[g.id] ? `Show the lines of ${g.name}` : `Fold ${g.name}`} title={folded[g.id] ? 'Show the lines' : 'Fold the group'} onclick={() => folded[g.id] = !folded[g.id]}><ChevronRight class={['transition-transform', !folded[g.id] && 'rotate-90']}/></Button>
+     {#if writable}<span class="cursor-grab text-muted-foreground active:cursor-grabbing" role="button" tabindex="-1" aria-label={`Drag group ${g.name}`} title="Drag to move the group" draggable="true" ondragstart={e => start(e, { group: gi })} ondragend={end}><GripVertical class="size-4"/></span>
+      <span class="flex"><Button type="button" size="icon-sm" variant="ghost" aria-label="Move group up" disabled={gi === 0} onclick={() => moveGroup(gi, gi - 1)}><ChevronUp/></Button><Button type="button" size="icon-sm" variant="ghost" aria-label="Move group down" disabled={gi === v.groups.length - 1} onclick={() => moveGroup(gi, gi + 1)}><ChevronDown/></Button></span>
+      <Input class="max-w-56 font-medium" aria-label="Group name" maxlength={80} bind:value={g.name}/>
+     {:else}<span class="font-medium">{g.name || 'Group'}</span>{/if}
+     <span class="label">{lines(g.lines.length)}</span>
+     <span class="ml-auto flex flex-wrap items-baseline justify-end gap-x-3 gap-y-0.5 tabular-nums">
+      {#if gt?.mg}<span class="text-xs text-amber-900">{grams(gt.mg)}</span>{/if}
+      {#if gt?.days}<span class="label">{gt.days} days</span>{/if}
+      {#if gt && gt.creditPaise !== gt.paise}<span class="label">credit {money(gt.creditPaise)}</span>{/if}
+      <span class="font-semibold text-rose-700">{money(gt?.paise ?? 0)}</span>
+     </span>
+     {#if writable}<Button type="button" size="icon" variant="ghost" aria-label="Remove group" onclick={() => v!.groups.splice(gi, 1)}><Trash2/></Button>{/if}
     </div>
-    <dl class="grid content-start gap-1.5 rounded-md bg-muted p-3 text-sm">
-     <div class="sum-row"><dt>Cost lines</dt><dd>{money(totals.linesPaise)}</dd></div>
-     <div class="sum-row font-semibold"><dt>Total cost</dt><dd>{money(totals.costPaise)}</dd></div>
-     <div class="sum-row mt-2 font-semibold"><dt>Cash price without GST (+{percent(n(v.cash, 100))})</dt><dd>{money(totals.cashBeforeGst)}</dd></div>
-     <div class="sum-row"><dt>GST {percent(n(v.gst, 100))}</dt><dd>{money(totals.cashGst)}</dd></div>
-     <div class="sum-row font-semibold"><dt>Cash price with GST</dt><dd>{money(totals.cashPrice)}</dd></div>
-     <div class="sum-row"><dt>Cash profit</dt><dd>{money(totals.cashProfit)}</dd></div>
-     <div class="sum-row mt-2"><dt>Cost on credit</dt><dd>{money(totals.creditCostPaise)}</dd></div>
-     <div class="sum-row font-semibold"><dt>Debit price without GST (+{percent(n(v.debit, 100))})</dt><dd>{money(totals.debitBeforeGst)}</dd></div>
-     <div class="sum-row"><dt>GST {percent(n(v.gst, 100))}</dt><dd>{money(totals.debitGst)}</dd></div>
-     <div class="sum-row font-semibold"><dt>Debit price with GST</dt><dd>{money(totals.debitPrice)}</dd></div>
-     <div class="sum-row"><dt>Debit profit</dt><dd>{money(totals.debitProfit)}</dd></div>
-     {#if totals.mg || totals.days}<div class="sum-row mt-2"><dt>Metal · days</dt><dd>{grams(totals.mg)} · {totals.days}</dd></div>{/if}
-     {#if totals.pieceCash}<div class="sum-row"><dt>Per piece: cost</dt><dd>{money(totals.pieceCost)}</dd></div>
-      <div class="sum-row"><dt>Per piece: cash without · with GST</dt><dd>{money(totals.pieceCashBeforeGst)} · {money(totals.pieceCash)}</dd></div>
-      <div class="sum-row"><dt>Per piece: debit without · with GST</dt><dd>{money(totals.pieceDebitBeforeGst)} · {money(totals.pieceDebit)}</dd></div>{/if}
-    </dl>
+    {#if !folded[g.id]}
+     <fieldset class="grid min-w-0 gap-2" disabled={!writable}>
+      {#if g.lines.length}<div class="overflow-x-auto"><table class="data-table w-full min-w-[56rem]"><thead><tr>{#if writable}<th class="w-16"></th>{/if}<th>Cost</th><th class="num">Pieces</th><th class="num">Qty</th><th>Unit</th><th class="num">Rate (₹)</th><th class="num">Credit rate (₹)</th><th class="num">Days</th><th class="num">Amount</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
+       {#each g.lines as l, li (l.id)}<tr class={[over === `l${gi}.${li}` && 'bg-muted shadow-[inset_0_2px_0_0_black]', drag?.group === gi && drag?.line === li && 'opacity-50']} ondragover={e => { if (drag?.line !== undefined) { e.stopPropagation(); enter(e, `l${gi}.${li}`, true); } }} ondrop={e => dropOnLine(e, gi, li)}>
+        {#if writable}<td class="whitespace-nowrap"><span class="inline-flex cursor-grab align-middle text-muted-foreground active:cursor-grabbing" role="button" tabindex="-1" aria-label={`Drag ${l.name || 'cost line'}`} title="Drag to move the line, also into another group" draggable="true" ondragstart={e => start(e, { group: gi, line: li })} ondragend={end}><GripVertical class="size-4"/></span><span class="inline-flex"><Button type="button" size="icon-sm" variant="ghost" aria-label="Move line up" disabled={gi === 0 && li === 0} onclick={() => stepLine(gi, li, -1)}><ChevronUp/></Button><Button type="button" size="icon-sm" variant="ghost" aria-label="Move line down" disabled={gi === v.groups.length - 1 && li === g.lines.length - 1} onclick={() => stepLine(gi, li, 1)}><ChevronDown/></Button></span></td>{/if}
+        <td><Input aria-label="Cost name" list="cost-book" maxlength={120} bind:value={l.name} onchange={() => fill(l)} placeholder={l.kind === 'piece' ? 'e.g. Stone setting' : 'e.g. Casting'}/></td>
+        <td class="w-24">{#if l.kind === 'piece'}<Input aria-label="Pieces" type="number" min="0" step="1" bind:value={l.pieces}/>{:else}<span class="label">—</span>{/if}</td>
+        <td class="w-28"><Input aria-label={l.kind === 'piece' ? 'Weight of one piece' : 'Quantity'} type="number" min="0" step="0.001" bind:value={l.qty} placeholder={l.kind === 'piece' ? 'per piece' : ''}/></td>
+        <td class="w-28"><select class="select" aria-label="Unit" bind:value={l.unit}>{#each Object.entries(marginUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</select></td>
+        <td class="w-28"><Input aria-label="Rate" type="number" min="0" step="0.01" bind:value={l.rate}/></td>
+        <td class="w-28"><Input aria-label="Credit rate" type="number" min="0" step="0.01" bind:value={l.credit} placeholder="Same"/></td>
+        <td class="w-20"><Input aria-label="Days" type="number" min="0" step="1" bind:value={l.days}/></td>
+        <td class="num whitespace-nowrap font-medium">{money(lineAmount(l))}{#if l.credit}<div class="label font-normal">{money(lineAmount(l, true))} credit</div>{/if}</td>
+        {#if writable}<td><Button type="button" size="icon" variant="ghost" aria-label="Remove cost" onclick={() => g.lines.splice(li, 1)}><Trash2/></Button></td>{/if}
+       </tr>{/each}
+      </tbody></table></div>{:else if drag?.line !== undefined}<p class="label rounded-md border border-dashed px-3 py-2">Drop the line here</p>{:else}<p class="label px-1">No costs in this group yet.</p>{/if}
+      {#if writable}<div class="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onclick={() => addLine(g, 'weight')}><Plus data-icon="inline-start"/>Weight line</Button><Button type="button" size="sm" variant="outline" onclick={() => addLine(g, 'piece')}><Plus data-icon="inline-start"/>Piece line</Button></div>{/if}
+     </fieldset>
+    {/if}
+   </section>
+  {/each}
+  {#if writable}<Button type="button" variant="outline" class="justify-self-start" onclick={() => v!.groups.push({ id: uid(), name: 'Other', lines: [] })}><Plus data-icon="inline-start"/>Add group</Button>{/if}
+
+  <!-- Costs outside the groups, and the margins. -->
+  <fieldset class="form-card min-w-0" disabled={!writable}>
+   <div class="form-card-head"><h3>Other costs and margins</h3><p>Material and other cost add to the cost lines. The margin is your profit on the cost; GST goes on top of the price.</p></div>
+   <div class="grid gap-3 sm:grid-cols-3">
+    <label class="field"><span class="label">Material cost (₹)</span><Input type="number" min="0" step="0.01" bind:value={v.material}/></label>
+    <label class="field"><span class="label">Other cost (₹)</span><Input type="number" min="0" step="0.01" bind:value={v.other}/></label>
+    <label class="field"><span class="label">Pieces per kg</span><Input type="number" min="0" step="1" bind:value={v.ppk} placeholder="For a per-piece price"/></label>
+    <label class="field"><span class="label">Cash margin (%)</span><Input type="number" min="0" max="1000" step="0.01" bind:value={v.cash}/></label>
+    <label class="field"><span class="label">Debit margin (%)</span><Input type="number" min="0" max="1000" step="0.01" bind:value={v.debit}/></label>
+    <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={v.gst} placeholder="3"/></label>
+    <label class="field sm:col-span-3"><span class="label">Notes</span><Textarea maxlength={2000} rows={2} bind:value={v.notes}/></label>
    </div>
   </fieldset>
+
+  <!-- The cost sheet: cost by group (each opens to its lines), then the two prices step by step. -->
+  <section class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]" aria-label="Cost sheet">
+   <div class="min-w-0 rounded-lg border bg-white">
+    <div class="flex items-center justify-between gap-2 border-b px-3 py-2"><h4 class="font-semibold">Cost by group</h4>
+     {#if current.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => openAll(!allOpened)}>{#if allOpened}<ChevronsDownUp data-icon="inline-start"/>Close all{:else}<ChevronsUpDown data-icon="inline-start"/>Open all{/if}</Button>{/if}
+    </div>
+    {#each current.groups as g, gi (g.id)}{@const gt = totals.groups[gi]}
+     <details class="group border-b" bind:open={opened[g.id]}>
+      <summary class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 hover:bg-muted [&::-webkit-details-marker]:hidden">
+       <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"/>
+       <span class="min-w-0 flex-1 truncate font-medium">{g.name || 'Group'}</span>
+       <span class="label hidden sm:inline">{lines(g.lines.length)}{gt.mg ? ` · ${grams(gt.mg)}` : ''}{gt.days ? ` · ${gt.days} days` : ''}</span>
+       <span class="font-semibold tabular-nums">{money(gt.paise)}</span>
+      </summary>
+      {#if g.lines.length}<table class="w-full text-sm"><tbody>
+       {#each g.lines as l (l.id)}{@const cost = marginLineCost(l)}{@const credit = marginLineCost(l, true)}
+        <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {money(l.ratePaise)} / {marginRateUnit(l)}{l.creditPaise ? ` · credit ${money(l.creditPaise)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
+         <td class="num py-1.5 pr-3 align-top">{money(cost)}{#if credit !== cost}<div class="label">{money(credit)} credit</div>{/if}</td></tr>
+       {/each}
+      </tbody></table>{:else}<p class="label pb-2 pl-9">No costs in this group.</p>{/if}
+     </details>
+    {/each}
+    <dl class="grid gap-1.5 px-3 py-2.5 text-sm">
+     <div class="sum-row"><dt>Cost lines</dt><dd>{money(totals.linesPaise)}</dd></div>
+     <div class="sum-row"><dt>+ Material cost</dt><dd>{money(current.materialPaise)}</dd></div>
+     <div class="sum-row"><dt>+ Other cost</dt><dd>{money(current.otherPaise)}</dd></div>
+     <div class="sum-row border-t pt-2 text-base font-semibold text-rose-700"><dt>= Total cost</dt><dd>{money(totals.costPaise)}</dd></div>
+     {#if totals.creditCostPaise !== totals.costPaise}<div class="sum-row text-rose-700"><dt>Total cost on credit rates</dt><dd>{money(totals.creditCostPaise)}</dd></div>{/if}
+     {#if totals.mg || totals.days}<div class="sum-row text-amber-900"><dt>Metal · days of work</dt><dd>{grams(totals.mg)} · {totals.days} days</dd></div>{/if}
+    </dl>
+   </div>
+   <div class="grid min-w-0 content-start gap-3">
+    <div class="grid gap-3 sm:grid-cols-2">{#each prices as p (p.title)}{@render priceCard(p)}{/each}</div>
+    {#if totals.debitUplift}<p class="label">The debit price is {money(totals.debitUplift)} above the cash price (with GST). The debit price starts from the credit rates, or the cash rate where a line has none.</p>{/if}
+    {#if current.piecesPerKg > 0}<p class="label">Per piece: the price divided by {current.piecesPerKg} pieces per kg. Per piece cost {money(totals.pieceCost)}.</p>{/if}
+   </div>
+  </section>
  {:else}
   <p class="label">No cost estimate yet.{writable ? ' Start a new version, or copy one from another product.' : ''}</p>
  {/if}

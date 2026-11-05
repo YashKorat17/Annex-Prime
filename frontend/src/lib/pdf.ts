@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
-import { autoTable, type UserOptions } from 'jspdf-autotable';
+import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, type Company, type ERPRecord, type LabelSize, type Metal, type Settlement, type WorkField } from './types.ts';
+import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -502,5 +502,98 @@ export async function buildLowStockPDF(company: Company, records: ERPRecord[], m
 
 export async function exportLowStockPDF(company: Company, records: ERPRecord[], metal: Metal) {
   const result = await buildLowStockPDF(company, records, metal);
+  result.document.save(result.filename);
+}
+
+// The cost estimate's colours, the same as on screen: cost red, cash price blue, debit price violet, profit green, GST amber.
+const tone = { cost: [190, 18, 60], cash: [29, 78, 216], debit: [109, 40, 217], profit: [21, 128, 61], gst: [180, 83, 9], metal: [146, 64, 14] } satisfies Record<string, Color>;
+type CellStyles = NonNullable<UserOptions['styles']>;
+
+/** A product's cost estimates (the marginer): one version, or every version after a table setting them side by side, each
+ * version then on its own page. A version shows its answer, its cost group by group (each line's quantity, rate and amount),
+ * then the cash and debit price worked out step by step. What is on screen prints, saved or not. */
+export async function buildMarginerPDF(product: ERPRecord, versions: Marginer[], company: Company, fonts?: PDFFonts) {
+  if (!versions.length) throw new Error('There is no cost estimate to export yet.');
+  const today = businessToday(), all = versions.length > 1;
+  const reference = [product.name, product.code].filter(Boolean).join(' - ');
+  const document = await render(company, all ? 'COST ESTIMATES' : 'COST ESTIMATE', reference, `As on ${date(today)}`, false, fonts, [''], ({ table, top, f, gap, w }) => {
+    const cell = (content: string, color?: Color, bold = false, extra: CellStyles & { colSpan?: number } = {}): CellInput => {
+      const { colSpan, ...styles } = extra;
+      return { content: safeText(content), colSpan, styles: { ...(color === undefined ? {} : { textColor: color }), ...(bold ? { fontStyle: 'bold' as const } : {}), ...styles } };
+    };
+    const right = (content: string) => cell(content, undefined, false, { halign: 'right' });
+    const title = (content: string, colSpan: number) => cell(content, 20, true, { colSpan, fontSize: f(12), fillColor: false, lineWidth: 0 });
+    const pad = (v: number) => ({ top: gap(v), bottom: gap(v), left: w(2.5), right: w(2.5) });
+    let y = top;
+    if (all) {
+      const ts = versions.map(marginTotals);
+      const rows: [string, (t: ReturnType<typeof marginTotals>, m: Marginer) => string, Color?, boolean?][] = [
+        ['Cost lines', t => amount(t.linesPaise)], ['Material cost', (_, m) => amount(m.materialPaise)], ['Other cost', (_, m) => amount(m.otherPaise)],
+        ['Total cost', t => amount(t.costPaise), tone.cost, true],
+        ['Cash margin (profit)', (t, m) => `${pct(m.cashMarginBps)}  ·  ${amount(t.cashProfit)}`, tone.profit],
+        ['Cash price without GST', t => amount(t.cashBeforeGst)], ['Cash price with GST', t => amount(t.cashPrice), tone.cash, true],
+        ['Cost on credit', t => amount(t.creditCostPaise)], ['Debit margin (profit)', (t, m) => `${pct(m.debitMarginBps)}  ·  ${amount(t.debitProfit)}`, tone.profit],
+        ['Debit price without GST', t => amount(t.debitBeforeGst)], ['Debit price with GST', t => amount(t.debitPrice), tone.debit, true],
+        ['GST', (_, m) => pct(m.gstBps), tone.gst], ['Metal (g)', t => t.mg ? weight(t.mg) : '-', tone.metal], ['Days', t => String(t.days)],
+        ['Cash per piece with GST', t => t.pieceCash ? amount(t.pieceCash) : '-'],
+      ];
+      const col = w(120) / versions.length;
+      y = table({ startY: y, head: [[title('All versions side by side', versions.length + 1)], ['', ...versions.map(m => right(`${m.name}${m.primary ? ' (primary)' : ''}`))]],
+        body: rows.map(([label, show, color, bold]) => [cell(label, undefined, bold), ...versions.map((m, i) => cell(show(ts[i], m), color, bold, { halign: 'right' }))]),
+        columnStyles: Object.fromEntries([[0, { cellWidth: w(56) }], ...versions.map((_, i) => [i + 1, { cellWidth: col }])]),
+        styles: { fontSize: f(versions.length > 4 ? 7.6 : 8.6), cellPadding: pad(1.7) } });
+    }
+    for (const m of versions) {
+      const t = marginTotals(m);
+      // The answer first: what the product costs and what it sells for.
+      y = table({ startY: y, pageBreak: all ? 'always' : 'auto',
+        head: [[title(`${m.name}${m.primary ? '  ·  primary' : ''}`, 4)], ['Total cost (INR)', 'Cash price with GST (INR)', 'Debit price with GST (INR)', 'Cash profit (INR)']],
+        body: [[cell(amount(t.costPaise), tone.cost, true), cell(amount(t.cashPrice), tone.cash, true), cell(amount(t.debitPrice), tone.debit, true), cell(amount(t.cashProfit), tone.profit, true)]],
+        styles: { fontSize: f(11), cellPadding: pad(2.2), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } } });
+      // Group by group: the group and its total, then its lines.
+      const lines: CellInput[][] = m.groups.flatMap((g, gi) => {
+        const gt = t.groups[gi];
+        const head = [cell(`${g.name || 'Group'}  (${g.lines.length ? `${g.lines.length} ${g.lines.length === 1 ? 'line' : 'lines'}` : 'no costs'})`, 20, true, { colSpan: 5, fillColor: 244 }),
+          cell(gt.creditPaise !== gt.paise ? `${amount(gt.paise)}\ncredit ${amount(gt.creditPaise)}` : amount(gt.paise), 20, true, { fillColor: 244, halign: 'right' })];
+        if (!g.lines.length) return [head];
+        return [head, ...g.lines.map(l => {
+          const cost = marginLineCost(l), credit = marginLineCost(l, true), unit = marginRateUnit(l);
+          return [cell(l.name || '-'), cell(marginQtyText(l)), right(`${amount(l.ratePaise)} / ${unit}`), right(l.creditPaise ? `${amount(l.creditPaise)} / ${unit}` : 'Same'), right(l.days ? String(l.days) : '-'),
+            right(credit !== cost ? `${amount(cost)}\ncredit ${amount(credit)}` : amount(cost))];
+        })];
+      });
+      const sum = (label: string, value: string, color?: Color, bold = false) => [cell(label, color, bold, { colSpan: 5, halign: 'right' }), cell(value, color, bold, { halign: 'right' })];
+      y = table({ startY: y + gap(6), head: [['Cost by group', 'Quantity', right('Rate (INR)'), right('Credit rate (INR)'), right('Days'), right('Amount (INR)')]],
+        body: [...lines, sum('Cost lines', amount(t.linesPaise)), sum('Material cost', amount(m.materialPaise)), sum('Other cost', amount(m.otherPaise)), sum('Total cost', amount(t.costPaise), tone.cost, true),
+          ...(t.creditCostPaise !== t.costPaise ? [sum('Total cost on credit (the debit price starts here)', amount(t.creditCostPaise), tone.cost)] : [])],
+        columnStyles: { 0: { cellWidth: w(50) }, 1: { cellWidth: w(32) }, 2: { cellWidth: w(26) }, 3: { cellWidth: w(26) }, 4: { cellWidth: w(12) }, 5: { cellWidth: w(30) } },
+        styles: { fontSize: f(8.4), cellPadding: pad(1.5) } });
+      // The price, step by step: cost, plus the margin (the profit), plus GST.
+      const row = (label: string, cash: string, debit: string, o: { color?: Color; cash?: Color; debit?: Color; bold?: boolean; size?: number } = {}) => {
+        const extra: CellStyles = { halign: 'right', ...(o.size ? { fontSize: f(o.size) } : {}) };
+        return [cell(label, o.color, o.bold), cell(cash, o.cash ?? o.color, o.bold, extra), cell(debit, o.debit ?? o.color, o.bold, extra)];
+      };
+      const perPiece = (paise: number) => amount(Math.round(paise / m.piecesPerKg));
+      y = table({ startY: y + gap(6), pageBreak: 'avoid', head: [['Price worked out', right('Cash (INR)'), right('Debit (INR)')]],
+        body: [row('Cost', amount(t.costPaise), amount(t.creditCostPaise), { color: tone.cost }),
+          row('+ Margin (your profit)', `${pct(m.cashMarginBps)}  ·  ${amount(t.cashProfit)}`, `${pct(m.debitMarginBps)}  ·  ${amount(t.debitProfit)}`, { color: tone.profit }),
+          row('= Price without GST', amount(t.cashBeforeGst), amount(t.debitBeforeGst), { bold: true }),
+          row(`+ GST ${pct(m.gstBps)}`, amount(t.cashGst), amount(t.debitGst), { color: tone.gst }),
+          row('= Price with GST', amount(t.cashPrice), amount(t.debitPrice), { bold: true, cash: tone.cash, debit: tone.debit, size: 10.5 }),
+          ...(m.piecesPerKg > 0 ? [row(`Per piece cost (${m.piecesPerKg} pieces per kg)`, perPiece(t.costPaise), perPiece(t.creditCostPaise)),
+            row('Per piece without GST', amount(t.pieceCashBeforeGst), amount(t.pieceDebitBeforeGst)),
+            row('Per piece with GST', amount(t.pieceCash), amount(t.pieceDebit), { bold: true, cash: tone.cash, debit: tone.debit })] : [])],
+        columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50) }, 2: { cellWidth: w(50) } }, styles: { fontSize: f(9), cellPadding: pad(1.6) } });
+      const facts = [t.mg ? `Metal ${weight(t.mg)} g` : '', t.days ? `${t.days} days of work` : '', t.debitUplift ? `Debit sells ${amount(t.debitUplift)} above cash (with GST)` : '', m.updatedAt ? `Saved ${date(m.updatedAt)}` : ''].filter(Boolean).join('   ·   ');
+      y = table({ startY: y + gap(6), pageBreak: 'avoid', body: [...(facts ? [[cell(facts, tone.metal, true)]] : []), ...(m.notes.trim() ? [[cell(`Notes: ${m.notes.trim()}`, 60)]] : []),
+        [cell('Cost = cost lines + material + other cost. The debit price starts from the credit rates (the cash rate where a line has none). Profit is the margin; GST is collected for the government and left out of it.', 110)]],
+        styles: { fontSize: f(8.2), cellPadding: pad(1.2), lineWidth: 0 } });
+    }
+  });
+  return { document, filename: fileName(`Cost-estimate-${product.code || product.name}-${all ? 'all-versions' : versions[0].name}`) };
+}
+
+export async function exportMarginerPDF(product: ERPRecord, versions: Marginer[], company: Company) {
+  const result = await buildMarginerPDF(product, versions, company);
   result.document.save(result.filename);
 }
