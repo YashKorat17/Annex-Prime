@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"slices"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, d
 		return nil, businessError("The customer balance would be outside the supported range")
 	}
 	after.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-	if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": inc, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
+	if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": inc, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
 		return nil, e
 	}
 	return &PartyBalance{amount(before), before.closingFine(metal), amount(after), after.closingFine(metal)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
@@ -61,8 +62,8 @@ func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, d
 // moveStock adds or removes weight and pieces at one touch of a product (pieces only on an imitation
 // metal, whose stock sits at touch 0); false means not enough stock.
 func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, delta, pcs int64) (bool, error) {
-	col := a.db.Collection("records")
-	base := bson.M{"_id": productID, "tid": tid, "kind": "products", "is_delete": bson.M{"$ne": true}}
+	col := a.col("products")
+	base := bson.M{"_id": productID, "tid": tid, "is_delete": bson.M{"$ne": true}}
 	changedAt := time.Now().UTC().Truncate(time.Millisecond)
 	inc := bson.M{"stk.$.wt": delta}
 	if pcs != 0 {
@@ -156,12 +157,8 @@ type rackLine struct {
 // rackLines lists the racks holding a product at one touch, heaviest first, with their totals.
 func (a *App) rackLines(ctx context.Context, tid, productID string, touchBps int64) ([]rackLine, Stock, error) {
 	total := Stock{TouchBps: touchBps}
-	cur, e := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "racks", "is_delete": bson.M{"$ne": true}, "r_items": bson.M{"$elemMatch": bson.M{"pro_id": productID, "touch": touchBps}}})
+	racks, e := a.findRecords(ctx, "racks", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "r_items": bson.M{"$elemMatch": bson.M{"pro_id": productID, "touch": touchBps}}}, options.Find().SetProjection(bson.M{"r_items": 1}))
 	if e != nil {
-		return nil, total, e
-	}
-	var racks []Record
-	if e = cur.All(ctx, &racks); e != nil {
 		return nil, total, e
 	}
 	lines := []rackLine{}
@@ -449,7 +446,7 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 	if e := a.moveMetal(ctx, r.TenantID, r.Metal, signedMetal(entry)); e != nil {
 		return nil, e
 	}
-	if _, e := a.db.Collection("records").InsertOne(ctx, entry); e != nil {
+	if e := a.saveRecord(ctx, entry); e != nil {
 		return nil, e
 	}
 	return &entry, a.auditChange(ctx, c, "created commodities", "commodities", entry.ID, entry.Code+" · from "+r.Code, nil, entry)
@@ -469,12 +466,8 @@ func signedMetal(r Record) int64 {
 // bookMetal is the computer's stock of a metal at the end of a date: the sum of its entries up to
 // then, as the metal stock statement adds them.
 func (a *App) bookMetal(ctx context.Context, tid string, metal Metal, date string) (int64, error) {
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "commodities", "c": metalBSON(metal), "date": bson.M{"$lte": date}, "is_delete": bson.M{"$ne": true}})
+	rows, err := a.findRecords(ctx, "commodities", bson.M{"tid": tid, "c": metalBSON(metal), "date": bson.M{"$lte": date}, "is_delete": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"dir": 1, "wt": 1}))
 	if err != nil {
-		return 0, err
-	}
-	var rows []Record
-	if err = cur.All(ctx, &rows); err != nil {
 		return 0, err
 	}
 	var mg int64
@@ -527,7 +520,7 @@ func (a *App) allocatePayment(ctx context.Context, c *gin.Context, r *Record) er
 		status = "paid"
 	}
 	changedAt := time.Now().UTC().Truncate(time.Millisecond)
-	res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": inv.ID, "tid": tenant(c), "paid": inv.PaidPaise}, bson.M{"$set": bson.M{"paid": paid, "status": status, "u_at": changedAt}})
+	res, e := a.col("invoices").UpdateOne(ctx, bson.M{"_id": inv.ID, "tid": tenant(c), "paid": held(inv.PaidPaise)}, bson.M{"$set": bson.M{"paid": paid, "status": status, "u_at": changedAt}})
 	if e != nil {
 		return e
 	}
@@ -588,7 +581,7 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 		}
 		product, e := a.getRecord(ctx, tenant(c), "products", line.ProductID)
 		if e != nil {
-			return nil, businessError("A product on this invoice is unavailable: " + line.Description)
+			return nil, businessError("A product on " + r.Code + " is unavailable")
 		}
 		touch := line.stockTouch()
 		ok, e := a.moveStock(ctx, tenant(c), product.ID, touch, -sign*net, -sign*pcs)
@@ -596,7 +589,7 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 			return nil, e
 		}
 		if !ok {
-			return nil, businessError(fmt.Sprintf("Insufficient stock for %s%s", line.Description, touchAt(touch)))
+			return nil, businessError(fmt.Sprintf("Insufficient stock for %s%s", product.Name, touchAt(touch)))
 		}
 		after, e := a.getRecord(ctx, tenant(c), "products", product.ID)
 		if e != nil {
@@ -675,7 +668,7 @@ func (a *App) unpostPayment(ctx context.Context, c *gin.Context, r Record) (*Rec
 				after.Status = "partial"
 			}
 			after.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-			res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": inv.ID, "tid": tenant(c), "paid": inv.PaidPaise}, bson.M{"$set": bson.M{"paid": after.PaidPaise, "status": after.Status, "u_at": after.UpdatedAt}})
+			res, e := a.col("invoices").UpdateOne(ctx, bson.M{"_id": inv.ID, "tid": tenant(c), "paid": held(inv.PaidPaise)}, setFields(bson.M{"paid": after.PaidPaise, "status": after.Status, "u_at": after.UpdatedAt}))
 			if e != nil {
 				return nil, e
 			}
@@ -690,8 +683,8 @@ func (a *App) unpostPayment(ctx context.Context, c *gin.Context, r Record) (*Rec
 	if _, e := a.postBalance(ctx, c, r.CustomerID, r.Code+" reversed · "+r.Direction+" "+payParts(r), r.Metal, sign*r.AmountPaise-sign*r.CutPaise, sign*(r.FineMg+r.CutFineMg)); e != nil {
 		return nil, e
 	}
-	var entry Record
-	if e := a.db.Collection("records").FindOne(ctx, bson.M{"tid": tenant(c), "kind": "commodities", "pay_id": r.ID, "is_delete": bson.M{"$ne": true}}).Decode(&entry); errors.Is(e, mongo.ErrNoDocuments) {
+	entry, e := a.findRecord(ctx, "commodities", bson.M{"tid": tenant(c), "pay_id": r.ID, "is_delete": bson.M{"$ne": true}})
+	if errors.Is(e, mongo.ErrNoDocuments) {
 		return nil, nil
 	} else if e != nil {
 		return nil, e
@@ -702,7 +695,7 @@ func (a *App) unpostPayment(ctx context.Context, c *gin.Context, r Record) (*Rec
 	before := entry
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	entry.IsDelete, entry.DeletedAt, entry.DeletedBy, entry.UpdatedAt = true, &now, actor(c).ID, now
-	if _, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": entry.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); e != nil {
+	if _, e := a.col("commodities").UpdateOne(ctx, bson.M{"_id": entry.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); e != nil {
 		return nil, e
 	}
 	return &entry, a.auditChange(ctx, c, "deleted commodities", "commodities", entry.ID, entry.Code+" · with "+r.Code, before, entry)
@@ -731,7 +724,7 @@ func (a *App) addComment(c *gin.Context) {
 		if e != nil {
 			return e
 		}
-		res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c), "cmts.199": bson.M{"$exists": false}}, bson.M{"$push": bson.M{"cmts": comment}})
+		res, e := a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c), "cmts.199": bson.M{"$exists": false}}, bson.M{"$push": bson.M{"cmts": comment}})
 		if e != nil {
 			return e
 		}

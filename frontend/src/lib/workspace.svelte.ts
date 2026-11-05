@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canWrite, inMetal, metalSetting, normalize, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm } from './types';
+import { canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
@@ -130,8 +130,8 @@ export class WorkspaceStore {
  comment(record: ERPRecord, text: string) { return this.after(api(`/records/${record.kind}/${record.id}/comments`, 'POST', { text })); }
  // Settling closes a party's account, so everything reloads. Settled data loads when its tab opens: settled documents are in no list, only under their settlement.
  settle(party: ERPRecord) { return this.after(api(`/records/${party.kind}/${party.id}/settle`, 'POST')); }
- async loadSettlements(type: Settlement['type'], party = '') { return (await api<Reply<Settlement[]>>(`/settlements?type=${type}${party ? `&party=${party}` : ''}`)).data; }
- async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, party: normalize(data.party), docs: data.docs.map(normalize) }; }
+ async loadSettlements(type: Settlement['type'], party = '') { return (await api<Reply<Settlement[]>>(`/settlements?type=${type}${party ? `&party=${party}` : ''}`)).data.map(normalizeSettlement); }
+ async settled(id: string) { const { data } = await api<Reply<{ settlement: Settlement; party: ERPRecord; docs: ERPRecord[] }>>(`/settlements/${id}`); return { ...data, settlement: normalizeSettlement(data.settlement), party: normalize(data.party), docs: data.docs.map(normalize) }; }
  undoSettlement(s: Settlement) { return this.after(api(`/settlements/${s.id}`, 'DELETE')); }
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product), signature, logo or banner; the API stores it under uploads/<company>/<use>/ and returns its ID.
@@ -178,7 +178,7 @@ export class WorkspaceStore {
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
  // Annex Ecosystem: invoices other companies on AnnexPrime billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
  async loadAes() { this.opened.add('aes'); const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]>>('/aes'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesMatches = matches.data; }
- findAes(q: string) { return api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); }
+ async findAes(q: string) { const reply = await api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); return { ...reply, data: normalize({ ...reply.data, kind: 'customers' }) }; }
  // Yes sends the customer's saved invoices to that company; no takes back any that went.
  // A received invoice or payment is in this company's own books (or not yet); until it is, a reminder comes after two days.
  async markAesAdded(r: AesInvoice, added: boolean) { const reply = await api<Reply>(`/aes/added/${r.id}`, 'POST', { added }); await this.loadAes(); return reply; }

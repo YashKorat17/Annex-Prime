@@ -23,11 +23,11 @@ import (
 )
 
 // A backup is a zip holding manifest.json, one <collection>.jsonl per collection (MongoDB
-// canonical extended JSON, so dates survive) and uploads/<path> for each image and file except videos.
-// Version 1 backups held image bytes in images.jsonl and files as files/<id>; they still restore.
+// canonical extended JSON, so dates survive), each kind of record in its own, and uploads/<path> for each
+// image and file except videos. Version 3 is the first with a collection per kind; older ones do not restore.
 const (
 	maxBackupUpload = 1 << 30
-	backupVersion   = 2
+	backupVersion   = 3
 	keepAutoBackups = 7
 	// What a backup may unpack to. An uploaded zip is untrusted: a few MB of zip can claim terabytes, and
 	// its documents are read into memory, so one company could otherwise stop the server for all of them.
@@ -37,7 +37,16 @@ const (
 
 // backupCollections are the company's documents, by the field that holds its ID. Links, web orders and
 // care tickets are copied for safekeeping; a restore leaves them as they are, as it does the team.
-var backupCollections = []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}, {"records", "tid"}, {"images", "tid"}, {"files", "tid"}, {"folders", "tid"}, {"audit", "tid"}, {"links", "tid"}, {"web_orders", "tid"}, {"tickets", "tid"}}
+var backupCollections = func() []struct{ name, key string } {
+	out := []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}}
+	for _, kind := range recordKinds {
+		out = append(out, struct{ name, key string }{kind, "tid"})
+	}
+	for _, name := range []string{"images", "files", "folders", "audit", "links", "web_orders", "tickets"} {
+		out = append(out, struct{ name, key string }{name, "tid"})
+	}
+	return out
+}()
 
 // backupDoc is what a backup keeps of one document: everything but password hashes. An administrator can
 // download a backup, and a hash in it could be cracked offline to take over the owner's account. A
@@ -315,7 +324,7 @@ func readManifest(path string) (backupManifest, error) {
 		return m, err
 	}
 	defer f.Close()
-	if err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m); err == nil && (m.Version < 1 || m.Version > backupVersion) {
+	if err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m); err == nil && m.Version != backupVersion {
 		err = errors.New("unsupported backup version")
 	}
 	return m, err
@@ -384,18 +393,19 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 			return counts, errors.New("the backup unpacks to more than this server accepts")
 		}
 	}
-	names := []string{"records", "images", "files", "folders"}
+	uploads := []string{"images", "files", "folders"}
+	names := append(slices.Clone(recordKinds), uploads...)
 	all := map[string][]any{}
 	for _, name := range names {
-		if all[name], err = readDocs(z, name+".jsonl", tid); name == "folders" && errors.Is(err, os.ErrNotExist) {
-			all[name], err = []any{}, nil // backups from before folders: every file goes to the top
+		if all[name], err = readDocs(z, name+".jsonl", tid); errors.Is(err, os.ErrNotExist) {
+			all[name], err = []any{}, nil // a backup taken when the company had none of these
 		}
 		if err != nil {
 			return counts, err
 		}
 		// An uploaded zip is untrusted: every upload path must stay inside this company's folder.
 		for _, d := range all[name] {
-			if rel, _ := docField(d.(bson.D), "path").(string); name != "records" && rel != "" && !validUpload(tid, rel) {
+			if rel, _ := docField(d.(bson.D), "path").(string); slices.Contains(uploads, name) && rel != "" && !validUpload(tid, rel) {
 				return counts, errors.New("the backup holds an upload outside its company's folder")
 			}
 		}
@@ -413,7 +423,7 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 		counts[name] = len(docs)
 		for _, d := range docs {
 			rel, _ := docField(d.(bson.D), "path").(string)
-			if name == "records" || rel == "" {
+			if !slices.Contains(uploads, name) || rel == "" {
 				continue
 			}
 			f, err := z.Open("uploads/" + rel)
@@ -428,19 +438,12 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 			}
 		}
 	}
-	// Version 1 backups: image bytes in images.jsonl and files as files/<id>.
-	if err = a.moveUploads(ctx, tid, func(_, id string) (io.ReadCloser, error) { return z.Open("files/" + id) }); err != nil {
-		return counts, err
-	}
-	if err = a.upgradeRecords(ctx, tid); err != nil {
-		return counts, err
-	}
 	if err = a.restoredMetals(ctx, tid); err != nil {
 		return counts, err
 	}
 	// Metal stock balances belong to the restored metal entries.
-	cur, aggErr := a.db.Collection("records").Aggregate(ctx, bson.A{
-		bson.M{"$match": bson.M{"tid": tid, "kind": "commodities", "dir": bson.M{"$ne": "check"}, "is_delete": bson.M{"$ne": true}}},
+	cur, aggErr := a.col("commodities").Aggregate(ctx, bson.A{
+		bson.M{"$match": bson.M{"tid": tid, "dir": bson.M{"$ne": "check"}, "is_delete": bson.M{"$ne": true}}},
 		bson.M{"$group": bson.M{"_id": "$c", "wt": bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{"$dir", "out"}}, bson.M{"$multiply": bson.A{"$wt", -1}}, "$wt"}}}}},
 	})
 	if aggErr != nil {
@@ -462,22 +465,26 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 			set["fx"].(bson.M)[string(s.Metal)] = s.Wt
 		}
 	}
-	_, err = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": set})
+	_, err = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, setFields(set))
 	return counts, err
 }
 
 // restoredMetals keeps the company's metals in step with restored records: a metal removed since the
-// backup was taken comes back to the list (as precious, its type unknown), and old records get their
-// metal split (upgradeMetals).
+// backup was taken comes back to the list (as precious, its type unknown).
 func (a *App) restoredMetals(ctx context.Context, tid string) error {
 	var company Company
 	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
 		return err
 	}
-	var used []Metal
-	if err := a.db.Collection("records").Distinct(ctx, "c", bson.M{"tid": tid, "c": bson.M{"$nin": bson.A{nil, ""}}}).Decode(&used); err != nil {
-		return err
+	used := []Metal{}
+	for _, kind := range recordKinds {
+		var some []Metal
+		if err := a.col(kind).Distinct(ctx, "c", bson.M{"tid": tid, "c": bson.M{"$nin": bson.A{nil, ""}}}).Decode(&some); err != nil {
+			return err
+		}
+		used = append(used, some...)
 	}
+	used = slices.Compact(slices.Sorted(slices.Values(used)))
 	s := settingsOf(company)
 	missing := false
 	for _, m := range used {
@@ -491,7 +498,7 @@ func (a *App) restoredMetals(ctx context.Context, tid string) error {
 		}
 		company.Settings = &s
 	}
-	return a.upgradeMetals(ctx, company)
+	return nil
 }
 
 // readDocs reads one collection from a backup, keeping only documents of this company.

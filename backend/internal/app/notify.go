@@ -122,11 +122,7 @@ func (a *App) notifyLow(tid string) {
 
 // lowProducts lists the products at or under a minimum.
 func (a *App) lowProducts(ctx context.Context, tid string, weight func(int64) string) ([]lowItem, error) {
-	products := []Record{}
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "products", "is_delete": bson.M{"$ne": true}, "$or": bson.A{bson.M{"min_wt": bson.M{"$gt": 0}}, bson.M{"st_grp.min_wt": bson.M{"$gt": 0}}}})
-	if err == nil {
-		err = cur.All(ctx, &products)
-	}
+	products, err := a.findRecords(ctx, "products", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "$or": bson.A{bson.M{"min_wt": bson.M{"$gt": 0}}, bson.M{"st_grp.min_wt": bson.M{"$gt": 0}}}})
 	if err != nil {
 		return nil, err
 	}
@@ -142,15 +138,11 @@ func (a *App) lowProducts(ctx context.Context, tid string, weight func(int64) st
 // lowRacks lists the racks at or under their low weight. With no default in Settings, only racks with
 // their own low weight can be.
 func (a *App) lowRacks(ctx context.Context, tid string, set Settings, weight func(int64) string) ([]lowItem, error) {
-	filter := bson.M{"tid": tid, "kind": "racks", "is_delete": bson.M{"$ne": true}}
+	filter := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}
 	if set.RackLowMg == 0 {
 		filter["min_wt"] = bson.M{"$gt": 0}
 	}
-	racks := []Record{}
-	cur, err := a.db.Collection("records").Find(ctx, filter)
-	if err == nil {
-		err = cur.All(ctx, &racks)
-	}
+	racks, err := a.findRecords(ctx, "racks", filter)
 	if err != nil {
 		return nil, err
 	}

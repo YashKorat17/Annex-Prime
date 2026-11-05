@@ -111,7 +111,7 @@ func (a *App) saveMarginers(c *gin.Context) {
 		}
 		after = before
 		after.Marginers, after.UpdatedAt = list, now
-		if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"mgn": list, "u_at": now}}); e != nil {
+		if _, e = a.col("products").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": tenant(c)}, setFields(bson.M{"mgn": list, "u_at": now})); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "updated cost estimates", "products", before.ID, before.Code, before, after)

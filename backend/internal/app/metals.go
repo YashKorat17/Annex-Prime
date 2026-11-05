@@ -185,7 +185,7 @@ func cleanMetals(in []MetalSetting) ([]MetalSetting, error) {
 // metalUses counts what holds a metal: records of it, deleted ones too (they can be seen in the activity
 // log and may come back with a backup), shopping links and web orders on it, and any party's amount or fine in it.
 func (a *App) metalUses(ctx context.Context, tid string, m Metal) (int64, error) {
-	n, err := a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "$or": bson.A{bson.M{"c": metalBSON(m)}, bson.M{"cs": metalBSON(m)}}})
+	n, err := a.countIn(ctx, recordKinds, bson.M{"tid": tid, "$or": bson.A{bson.M{"c": metalBSON(m)}, bson.M{"cs": metalBSON(m)}}})
 	if err != nil || n > 0 {
 		return n, err
 	}
@@ -198,7 +198,7 @@ func (a *App) metalUses(ctx context.Context, tid string, m Metal) (int64, error)
 	for _, f := range []string{fineField("cl_", m), fineField("op_", m), "cl_ax." + string(m), "op_ax." + string(m)} {
 		held = append(held, bson.M{f: bson.M{"$nin": bson.A{0, nil}}})
 	}
-	return a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tid, "$or": held})
+	return a.countIn(ctx, recordKinds, bson.M{"tid": tid, "$or": held})
 }
 
 // companyStock is the company's metal stock of one metal.

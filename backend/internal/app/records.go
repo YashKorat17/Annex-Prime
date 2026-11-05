@@ -43,7 +43,7 @@ func (a *App) partyIn(ctx context.Context, tid, id string, m Metal) error {
 	if m == "" {
 		return nil
 	}
-	_, err := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": id, "tid": tid, "kind": "customers"}, bson.M{"$addToSet": bson.M{"cs": metalBSON(m)}})
+	_, err := a.col("customers").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, bson.M{"$addToSet": bson.M{"cs": metalBSON(m)}})
 	return err
 }
 
@@ -73,14 +73,12 @@ func operationError(c *gin.Context, err error) {
 	}
 }
 func scope(c *gin.Context) bson.M {
-	return bson.M{"tid": tenant(c), "kind": c.Param("kind"), "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
+	return bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
 }
 
 // getRecord finds a live record: deleted and settled ones cannot be edited, posted against or linked to.
 func (a *App) getRecord(ctx context.Context, tid, kind, id string) (Record, error) {
-	var r Record
-	err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": id, "tid": tid, "kind": kind, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}).Decode(&r)
-	return r, err
+	return a.findRecord(ctx, kind, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
 }
 func (a *App) listRecords(c *gin.Context) {
 	if _, ok := kinds[c.Param("kind")]; !ok {
@@ -97,7 +95,12 @@ func (a *App) listRecords(c *gin.Context) {
 		return
 	}
 	if q != "" {
-		filter["$or"] = textMatch(q)
+		or, err := a.textFilter(c.Request.Context(), tenant(c), q)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		filter["$or"] = or
 	}
 	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
 	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
@@ -105,25 +108,22 @@ func (a *App) listRecords(c *gin.Context) {
 		fail(c, 400, "Page must be 1–500 and limit 1–200")
 		return
 	}
-	cur, err := a.db.Collection("records").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
+	kind := c.Param("kind")
+	rows, err := a.findRecords(c.Request.Context(), kind, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	rows := []Record{}
-	if err = cur.All(c.Request.Context(), &rows); err != nil {
-		dbError(c, err)
-		return
-	}
+	a.withNames(c.Request.Context(), rows)
 	// Only a full page can have more after it; a short one is the end of the list, so its total needs no count.
 	total := (page-1)*limit + int64(len(rows))
 	if int64(len(rows)) == limit {
-		if total, err = a.db.Collection("records").CountDocuments(c.Request.Context(), filter); err != nil {
+		if total, err = a.col(kind).CountDocuments(c.Request.Context(), filter); err != nil {
 			dbError(c, err)
 			return
 		}
 	}
-	c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", total, c.Param("kind")), "data": rows, "total": total, "page": page, "limit": limit})
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", total, kind), "data": rows, "total": total, "page": page, "limit": limit})
 }
 
 // recordsByID reads live records of one kind in one query; a missing ID is simply not in the map.
@@ -132,12 +132,8 @@ func (a *App) recordsByID(ctx context.Context, tid, kind string, ids []string) (
 	if len(ids) == 0 {
 		return found, nil
 	}
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid, "kind": kind, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	rows, err := a.findRecords(ctx, kind, bson.M{"_id": bson.M{"$in": ids}, "tid": tid, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
 	if err != nil {
-		return nil, err
-	}
-	rows := []Record{}
-	if err = cur.All(ctx, &rows); err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
@@ -145,10 +141,12 @@ func (a *App) recordsByID(ctx context.Context, tid, kind string, ids []string) (
 	}
 	return found, nil
 }
+
+// textMatch finds records holding q in their own fields; textFilter adds the names of what they point at.
 func textMatch(q string) bson.A {
 	pattern := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
 	out := bson.A{}
-	for _, field := range []string{"name", "code", "cus_n", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "uname", "addr", "city", "purity", "lines.desc", "r_items.pro_n"} {
+	for _, field := range []string{"name", "code", "phones", "bus_n", "hsn", "qr", "cat", "grp", "email", "gstin", "uname", "addr", "city", "purity"} {
 		out = append(out, bson.M{field: pattern})
 	}
 	return out
@@ -627,6 +625,13 @@ func (a *App) createRecord(c *gin.Context) {
 	if kind != "invoices" {
 		r.NoTax, r.DiscountPaise = false, 0
 	}
+	// A new form starts with every field's default (GST 3%, Bank transfer); only the kinds that use them keep them.
+	if kind != "products" {
+		r.TaxBps = 0
+	}
+	if kind != "payments" && kind != "expenses" && kind != "wages" {
+		r.Method = ""
+	}
 	if !slices.Contains(metalKinds, kind) {
 		r.Metal = ""
 	}
@@ -790,7 +795,7 @@ func (a *App) createRecord(c *gin.Context) {
 				r.FineMg = fine
 			}
 		}
-		if _, e := a.db.Collection("records").InsertOne(ctx, r); e != nil {
+		if e := a.saveRecord(ctx, r); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "created "+kind, kind, r.ID, r.Code, nil, r)
@@ -806,7 +811,7 @@ func (a *App) createRecord(c *gin.Context) {
 	if kind == "invoices" {
 		message += ". Stock and the party balance are posted."
 	}
-	ok(c, 201, message, r)
+	ok(c, 201, message, a.named(c.Request.Context(), r))
 }
 func (a *App) updateRecord(c *gin.Context) {
 	kind := c.Param("kind")
@@ -1073,7 +1078,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			return e
 		}
 		r.UpdatedAt = time.Now().UTC()
-		if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
+		if e = a.saveRecord(ctx, r); e != nil {
 			return e
 		}
 		saved = r
@@ -1089,7 +1094,7 @@ func (a *App) updateRecord(c *gin.Context) {
 	if relinked {
 		a.spawn("customer check", func() { a.askCustomer(saved) })
 	}
-	ok(c, 200, singular[kind]+" "+saved.Code+" updated", saved)
+	ok(c, 200, singular[kind]+" "+saved.Code+" updated", a.named(c.Request.Context(), saved))
 }
 
 // bulkEdit is one change for many products: fields left out stay as they are on each product.
@@ -1165,11 +1170,7 @@ func (a *App) bulkUpdate(c *gin.Context) {
 	var saved []Record
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		saved = nil // a retried transaction starts again
-		rows := []Record{}
-		cur, e := a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": in.IDs}, "tid": tenant(c), "kind": kind, "is_delete": bson.M{"$ne": true}})
-		if e == nil {
-			e = cur.All(ctx, &rows)
-		}
+		rows, e := a.findRecords(ctx, kind, bson.M{"_id": bson.M{"$in": in.IDs}, "tid": tenant(c), "is_delete": bson.M{"$ne": true}})
 		if e != nil {
 			return e
 		}
@@ -1190,7 +1191,7 @@ func (a *App) bulkUpdate(c *gin.Context) {
 				return businessError(r.Name + ": " + e.Error())
 			}
 			r.UpdatedAt = time.Now().UTC()
-			if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
+			if e = a.saveRecord(ctx, r); e != nil {
 				return e
 			}
 			if e = a.auditChange(ctx, c, "updated "+kind, kind, r.ID, r.Code, before, r); e != nil {
@@ -1205,6 +1206,7 @@ func (a *App) bulkUpdate(c *gin.Context) {
 		return
 	}
 	a.indexRecords(saved...)
+	a.withNames(c.Request.Context(), saved)
 	ok(c, 200, fmt.Sprintf("%d %s%s updated", len(saved), one, map[bool]string{true: "", false: "s"}[len(saved) == 1]), saved)
 }
 func (a *App) archiveRecord(c *gin.Context) {
@@ -1240,7 +1242,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 			}
 			// The estimate or order it came from can be invoiced again.
 			for source, status := range map[string]string{"estimates": "draft", "orders": "ready"} {
-				if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"tid": tenant(c), "kind": source, "conv_id": r.ID}, bson.M{"$set": bson.M{"status": status, "conv_id": ""}}); e != nil {
+				if _, e = a.col(source).UpdateOne(ctx, bson.M{"tid": tenant(c), "conv_id": r.ID}, bson.M{"$set": bson.M{"status": status}, "$unset": bson.M{"conv_id": ""}}); e != nil {
 					return e
 				}
 			}
@@ -1265,7 +1267,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 			if kind == "products" {
 				used = bson.A{bson.M{"lines.pro_id": r.ID}, bson.M{"r_items.pro_id": r.ID}}
 			}
-			n, e := a.db.Collection("records").CountDocuments(ctx, bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "$or": used})
+			n, e := a.countIn(ctx, recordKinds, bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "$or": used})
 			if e != nil {
 				return e
 			}
@@ -1279,7 +1281,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 		r.DeletedAt = &now
 		r.DeletedBy = actor(c).ID
 		r.UpdatedAt = now
-		_, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}})
+		_, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}})
 		if e != nil {
 			return e
 		}
@@ -1312,7 +1314,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 			return businessError("Only a draft invoice can be issued")
 		}
 		changedAt := time.Now().UTC().Truncate(time.Millisecond)
-		res, e := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c), "status": "draft"}, bson.M{"$set": bson.M{"status": "issued", "u_at": changedAt}})
+		res, e := a.col("invoices").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c), "status": "draft"}, bson.M{"$set": bson.M{"status": "issued", "u_at": changedAt}})
 		if e != nil {
 			return e
 		}
@@ -1329,7 +1331,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 		if e = a.shareInvoice(ctx, tenant(c), &after); e != nil {
 			return e
 		}
-		if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, after); e != nil {
+		if e = a.saveRecord(ctx, after); e != nil {
 			return e
 		}
 		issued = after
@@ -1343,7 +1345,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 	ok(c, 200, "Invoice issued. Stock and the customer balance are posted.", nil)
 }
 func (a *App) dropEmptyStock(ctx context.Context, tid, id string) error {
-	_, err := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, bson.M{"$pull": bson.M{"stk": bson.M{"wt": 0, "pcs": bson.M{"$in": bson.A{0, nil}}}}})
+	_, err := a.col("products").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, bson.M{"$pull": bson.M{"stk": bson.M{"wt": held(int64(0)), "pcs": held(int64(0))}}})
 	return err
 }
 
@@ -1392,14 +1394,14 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		if e = a.shareInvoice(ctx, tenant(c), &result); e != nil {
 			return e
 		}
-		if _, e = a.db.Collection("records").InsertOne(ctx, result); e != nil {
+		if e = a.saveRecord(ctx, result); e != nil {
 			return e
 		}
 		after := r
 		after.Status = map[string]string{"estimates": "converted", "orders": "completed"}[kind]
 		after.ConvertedID = result.ID
 		after.UpdatedAt = result.CreatedAt
-		if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": result.ID, "u_at": result.CreatedAt}}); e != nil {
+		if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": result.ID, "u_at": result.CreatedAt}}); e != nil {
 			return e
 		}
 		if e = a.auditChange(ctx, c, "created invoices", "invoices", result.ID, result.Code+" · from "+r.Code, nil, result); e != nil {
@@ -1547,7 +1549,7 @@ func (a *App) rackStock(c *gin.Context) {
 	if in.KeepStock || (in.WeightMg == 0 && in.TouchBps > 0) {
 		message = fmt.Sprintf("Placed %s of %s on rack %s", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
 	}
-	ok(c, 200, message, rack)
+	ok(c, 200, message, a.named(c.Request.Context(), rack))
 }
 
 // moveRack puts weight and pieces of a product at one touch on a rack (positive) or takes them off
@@ -1588,7 +1590,7 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 		return r, e
 	}
 	r.UpdatedAt = now
-	if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, r); e != nil {
+	if e = a.saveRecord(ctx, r); e != nil {
 		return r, e
 	}
 	return r, a.auditChange(ctx, c, "updated racks", "racks", r.ID, detail, before, r)
@@ -1646,7 +1648,7 @@ func (a *App) shiftRack(c *gin.Context) {
 		return
 	}
 	a.indexRecords(from, to)
-	ok(c, 200, fmt.Sprintf("Shifted %s to rack %s", qtyLabel(in.WeightMg, in.Pieces), to.Name), from)
+	ok(c, 200, fmt.Sprintf("Shifted %s to rack %s", qtyLabel(in.WeightMg, in.Pieces), to.Name), a.named(c.Request.Context(), from))
 }
 
 // canSoftDelete: every record except a metal stock entry made by a fine payment, which goes with its payment.

@@ -100,10 +100,6 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, index: newSearchIndex(cfg), indexQ: make(chan []Record, 256)}
 	a.mail = a.sendMail
-	if err = a.migrate(ctx); err != nil {
-		a.Close()
-		return nil, err
-	}
 	// key builds an index on the company and the given fields (1 ascending, -1 descending).
 	key := func(fields ...any) bson.D {
 		d := bson.D{{Key: "tid", Value: 1}}
@@ -118,40 +114,50 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	indexes := map[string][]mongo.IndexModel{
 		// A business email is one account's: registered companies' are unique here, and a firm may share its owner's
-		// (see emailFree), so firms (own set) are left out.
-		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": ""})}, once("gstin")},
+		// (see emailFree), so firms (own set) are left out. A registered company stores no owner, which null matches.
+		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": nil})}, once("gstin")},
 		// One user at most carries root (see claimRoot).
-		"users":     {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname"), {Keys: bson.D{{Key: "root", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"root": true})}},
-		"files":     {{Keys: key("c_at", -1)}},
-		"folders":   {{Keys: key("name", 1)}},
-		"images":    {{Keys: key("use", 1, "c_at", -1)}},
-		"backups":   {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
-		// Lists and search read one company's kind newest first; the index holds the list's whole sort,
-		// _id too, or MongoDB would sort every record of the kind for each page. Product and rack QR codes
-		// are unique within their kind, so a scan opens one record. The rest find what uses a customer,
-		// product or payment before it changes or is deleted.
-		"records": {
-			{Keys: key("kind", 1, "code", 1), Options: options.Index().SetUnique(true)},
-			{Keys: key("kind", 1, "c_at", -1, "_id", 1)},
-			{Keys: key("kind", 1, "date", 1)},
-			{Keys: key("kind", 1, "conv_id", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"conv_id": bson.M{"$gt": ""}})},
-			{Keys: key("kind", 1, "qr", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"is_delete": false, "qr": bson.M{"$gt": ""}})},
-			{Keys: key("cus_id", 1, "kind", 1)},
-			{Keys: key("lines.pro_id", 1)},
-			{Keys: key("r_items.pro_id", 1)},
-			{Keys: key("pay_id", 1)},
-			{Keys: key("stl_id", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"stl_id": bson.M{"$gt": ""}})},
-			// AES looks across companies: invoices that reached one, and customers holding its GSTIN or a username.
-			{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"aes_to": bson.M{"$gt": ""}})},
-			{Keys: bson.D{{Key: "kind", Value: 1}, {Key: "gstin", Value: 1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"gstin": bson.M{"$gt": ""}})},
-			{Keys: bson.D{{Key: "kind", Value: 1}, {Key: "uname", Value: 1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"uname": bson.M{"$gt": ""}})},
-		},
+		"users":   {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname"), {Keys: bson.D{{Key: "root", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"root": true})}},
+		"files":   {{Keys: key("c_at", -1)}},
+		"folders": {{Keys: key("name", 1)}},
+		"images":  {{Keys: key("use", 1, "c_at", -1)}},
+		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
 		"audit":   {{Keys: key("at", -1, "_id", -1)}, {Keys: key("rec_id", 1, "at", -1)}, {Keys: key("entity", 1, "at", -1)}},
 		"notices": {{Keys: key("at", -1, "_id", 1)}},
 		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
 		"links":      {{Keys: bson.D{{Key: "tok", Value: 1}}, Options: options.Index().SetUnique(true)}, once("site"), {Keys: key("c_at", -1)}, {Keys: key("login", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})}},
 		"web_orders": {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
 		"tickets":    {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
+	}
+	// Each kind of record has its own collection. Lists and search read one company's records newest first;
+	// the index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes
+	// are unique within a company. The rest find what points at a customer, product, rack or payment.
+	partial := func(field string) *options.IndexOptionsBuilder {
+		return options.Index().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})
+	}
+	for _, kind := range recordKinds {
+		indexes[kind] = []mongo.IndexModel{{Keys: key("code", 1), Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1, "_id", 1)}}
+	}
+	// Product and rack QR codes are unique among live ones, so a scan opens one record; a deleted one stores
+	// is_delete, and a live one stores no is_delete, which null matches.
+	qr := mongo.IndexModel{Keys: key("qr", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"qr": bson.M{"$gt": ""}, "is_delete": nil})}
+	party, lines, settled := mongo.IndexModel{Keys: key("cus_id", 1)}, mongo.IndexModel{Keys: key("lines.pro_id", 1)}, mongo.IndexModel{Keys: key("stl_id", 1), Options: partial("stl_id")}
+	// AES looks across companies: invoices and payments that reached one, and customers holding its GSTIN or a username.
+	reached := mongo.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: partial("aes_to")}
+	for kind, more := range map[string][]mongo.IndexModel{
+		"customers":   {{Keys: bson.D{{Key: "gstin", Value: 1}}, Options: partial("gstin")}, {Keys: bson.D{{Key: "uname", Value: 1}}, Options: partial("uname")}},
+		"products":    {qr},
+		"racks":       {qr, {Keys: key("r_items.pro_id", 1)}},
+		"invoices":    {party, lines, settled, reached, {Keys: key("date", 1)}},
+		"estimates":   {party, lines, {Keys: key("conv_id", 1), Options: partial("conv_id")}},
+		"orders":      {party, lines, {Keys: key("conv_id", 1), Options: partial("conv_id")}},
+		"payments":    {party, settled, reached},
+		"commodities": {{Keys: key("pay_id", 1), Options: partial("pay_id")}, {Keys: key("c", 1, "date", 1)}},
+		"works":       {party, settled},
+		"wages":       {party, settled},
+		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},
+	} {
+		indexes[kind] = append(indexes[kind], more...)
 	}
 	for name, models := range indexes {
 		if _, err = a.db.Collection(name).Indexes().CreateMany(ctx, models); err != nil {
@@ -344,6 +350,7 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/team", a.createUser)
 	api.PATCH("/team/:id", a.updateUser)
 	api.GET("/audit", a.listAudit)
+	api.GET("/audit/:id", a.getAudit)
 	api.GET("/aes", a.listAES)
 	// Find hands over a business's contact details, so scraping them stays slow: a person adds a few at a time.
 	api.GET("/aes/find", a.rateLimit("aes-find", 60, time.Hour), a.findAES)

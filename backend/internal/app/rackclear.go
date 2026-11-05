@@ -65,12 +65,8 @@ func splitIdle(rack Record, s Settings, since time.Time, billed map[stockKey]boo
 // billedSince lists the products and touches on issued invoices dated since then. A bill counts
 // whichever rack, if any, it took the weight from: that stock is in use.
 func (a *App) billedSince(ctx context.Context, tid string, since time.Time) (map[stockKey]bool, error) {
-	cur, e := a.db.Collection("records").Find(ctx, bson.M{"tid": tid, "kind": "invoices", "is_delete": bson.M{"$ne": true}, "status": bson.M{"$ne": "draft"}, "date": bson.M{"$gte": since.Format(time.DateOnly)}}, options.Find().SetProjection(bson.M{"lines": 1}))
+	bills, e := a.findRecords(ctx, "invoices", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "status": bson.M{"$ne": "draft"}, "date": bson.M{"$gte": since.Format(time.DateOnly)}}, options.Find().SetProjection(bson.M{"lines.pro_id": 1, "lines.touch": 1, "lines.s_touch": 1}))
 	if e != nil {
-		return nil, e
-	}
-	var bills []Record
-	if e = cur.All(ctx, &bills); e != nil {
 		return nil, e
 	}
 	billed := map[stockKey]bool{}
@@ -89,16 +85,13 @@ func (a *App) clearRacks(ctx context.Context, company Company) (int, error) {
 	if !s.RackClear {
 		return 0, nil
 	}
-	col := a.db.Collection("records")
+	col := a.col("racks")
 	// A box is sold whole, so nothing comes off it by itself.
-	cur, e := col.Find(ctx, bson.M{"tid": company.ID, "kind": "racks", "is_delete": bson.M{"$ne": true}, "box": bson.M{"$ne": true}, "r_items.wt": bson.M{"$lte": s.RackClearMg}})
-	if e != nil {
+	racks, e := a.findRecords(ctx, "racks", bson.M{"tid": company.ID, "is_delete": bson.M{"$ne": true}, "box": bson.M{"$ne": true}, "r_items.wt": bson.M{"$lte": s.RackClearMg}})
+	if e != nil || len(racks) == 0 {
 		return 0, e
 	}
-	var racks []Record
-	if e = cur.All(ctx, &racks); e != nil || len(racks) == 0 {
-		return 0, e
-	}
+	a.withNames(ctx, racks)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	since := rackClearSince(s, now)
 	billed, e := a.billedSince(ctx, company.ID, since)
@@ -124,7 +117,7 @@ func (a *App) clearRacks(ctx context.Context, company Company) (int, error) {
 		changed := false
 		// A rack someone changed since it was read waits for the next check.
 		e = a.tx(ctx, func(ctx context.Context) error {
-			res, e := col.UpdateOne(ctx, bson.M{"_id": rack.ID, "tid": company.ID, "u_at": rack.UpdatedAt}, bson.M{"$set": bson.M{"r_items": keep, "wt": after.WeightMg, "u_at": now}})
+			res, e := col.UpdateOne(ctx, bson.M{"_id": rack.ID, "tid": company.ID, "u_at": rack.UpdatedAt}, setFields(bson.M{"r_items": keep, "wt": after.WeightMg, "u_at": now}))
 			if changed = e == nil && res.ModifiedCount == 1; !changed {
 				return e
 			}

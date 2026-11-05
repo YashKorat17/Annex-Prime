@@ -13,6 +13,8 @@
  const value=(v:unknown)=>v===undefined?'—':v===null?'—':typeof v==='object'?JSON.stringify(v,null,2):String(v);
  async function load(p:number){busy=true;error='';try{const result=await api<{data:Audit[];total:number}>(`/audit?page=${p}&limit=50`);remote=result.data;total=result.total??result.data.length;page=p}catch(e){error=(e as Error).message}finally{busy=false}}
  $effect(()=>{if(live&&canRead)void load(1)});
+ // The list leaves out each entry's full record before and after; opening one reads them.
+ async function show(event:Audit){selected=event;open=true;try{const {data}=await api<{data:Audit}>(`/audit/${event.id}`);if(selected?.id===event.id)selected=data}catch{/* the changed fields still show */}}
  function exportCSV(){const rows=[['Time','User ID','Name','Email','Role','Action','Entity','Record ID','Details','IP','Request ID','Changes'],...filtered.map(x=>[x.at,x.actorId||'',x.actor,x.actorEmail||'',x.actorRole||'',x.action,x.entity||'',x.recordId,x.detail,x.ip||'',x.requestId||'',JSON.stringify(x.changes||[])])];const cell=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='AnnexPrime-activity-log.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 </script>
 {#if !canRead}<p>Only the company owner and administrators can view the activity log.</p>{:else}
@@ -23,7 +25,7 @@
 </div>
 {#if error}<p class="mt-2 text-destructive" role="alert">{error}</p>{/if}
 <div class="mt-4 overflow-x-auto rounded-lg border px-2"><table class="data-table w-full"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Record</th></tr></thead><tbody>
- {#each filtered as event (event.id)}<tr><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><button class="text-left font-medium hover:underline" onclick={()=>{selected=event;open=true}}>{event.action}</button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
+ {#each filtered as event (event.id)}<tr><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><button class="text-left font-medium hover:underline" onclick={()=>show(event)}>{event.action}</button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
 </tbody></table></div>
 <div class="mt-3 flex items-center justify-between gap-2"><span class="label">{live?`${total} events · page ${page}`:`${filtered.length} events`}</span>{#if live}<div class="flex gap-2"><Button variant="outline" size="sm" disabled={busy||page===1} onclick={()=>load(page-1)}>Previous</Button><Button variant="outline" size="sm" disabled={busy||page*50>=total} onclick={()=>load(page+1)}>Next</Button></div>{/if}</div>
 {/if}

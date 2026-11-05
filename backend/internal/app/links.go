@@ -98,7 +98,7 @@ func (l Link) state(now time.Time) string {
 
 // shopFilter finds a shopping link's products: those it names, else its group and the groups inside it, else all of its metal.
 func shopFilter(l Link) bson.M {
-	filter := bson.M{"tid": l.TenantID, "kind": "products", "c": l.Metal, "is_delete": bson.M{"$ne": true}}
+	filter := bson.M{"tid": l.TenantID, "c": l.Metal, "is_delete": bson.M{"$ne": true}}
 	if len(l.ProductIDs) > 0 {
 		filter["_id"] = bson.M{"$in": l.ProductIDs}
 	} else if l.Group != "" {
@@ -235,6 +235,15 @@ func (a *App) listLinks(c *gin.Context) {
 	if err = cur.All(c.Request.Context(), &rows); err != nil {
 		dbError(c, err)
 		return
+	}
+	// A customer link names its customer by ID; the name is read here.
+	ids := []string{}
+	for _, l := range rows {
+		ids = append(ids, l.CustomerID)
+	}
+	names := a.lookup(c.Request.Context(), "customers", "name", bson.M{"tid": tenant(c)}, ids)
+	for i := range rows {
+		rows[i].CustomerName = names[rows[i].CustomerID]
 	}
 	ok(c, 200, fmt.Sprintf("%d links", len(rows)), rows)
 }
@@ -456,12 +465,8 @@ func (a *App) heldStock(ctx context.Context, tid string, ids []string) (map[stri
 	if len(accepted) == 0 {
 		return held, nil
 	}
-	cur, err = a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": accepted}, "tid": tid, "kind": "orders", "status": bson.M{"$in": bson.A{"open", "in_progress", "ready"}}, "is_delete": bson.M{"$ne": true}})
+	open, err := a.findRecords(ctx, "orders", bson.M{"_id": bson.M{"$in": accepted}, "tid": tid, "status": bson.M{"$in": bson.A{"open", "in_progress", "ready"}}, "is_delete": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"lines": 1}))
 	if err != nil {
-		return nil, err
-	}
-	var open []Record
-	if err = cur.All(ctx, &open); err != nil {
 		return nil, err
 	}
 	for _, o := range open {
@@ -596,8 +601,8 @@ func (a *App) placeSales(ctx context.Context, tid string, products []shopProduct
 	}
 	now := time.Now()
 	since := istDate(now.AddDate(0, 0, -trendingDays))
-	cur, err := a.db.Collection("records").Aggregate(ctx, bson.A{
-		bson.M{"$match": bson.M{"tid": tid, "kind": "invoices", "type": bson.M{"$nin": bson.A{"purchase", "purchase_return"}}, "status": bson.M{"$ne": "draft"},
+	cur, err := a.col("invoices").Aggregate(ctx, bson.A{
+		bson.M{"$match": bson.M{"tid": tid, "type": bson.M{"$nin": bson.A{"purchase", "purchase_return"}}, "status": bson.M{"$ne": "draft"},
 			"is_delete": bson.M{"$ne": true}, "date": bson.M{"$gte": istDate(now.AddDate(0, 0, -sellingDays))}, "lines.pro_id": bson.M{"$in": ids}}},
 		bson.M{"$unwind": "$lines"},
 		bson.M{"$match": bson.M{"lines.pro_id": bson.M{"$in": ids}}},
@@ -696,13 +701,8 @@ func (a *App) linkPage(c *gin.Context) {
 	page := gin.H{"type": link.Type, "name": link.Name, "bannerImage": link.BannerImage, "bannerTitle": link.BannerTitle, "bannerText": link.BannerText, "about": link.About, "seller": seller, "expiresAt": link.ExpiresAt}
 	visit := a.linkVisit(c, link)
 	if link.Type == "shop" {
-		cur, err := a.db.Collection("records").Find(ctx, shopFilter(link), options.Find().SetSort(bson.D{{Key: "grp", Value: 1}, {Key: "name", Value: 1}}).SetLimit(maxLinkProducts))
+		rows, err := a.findRecords(ctx, "products", shopFilter(link), options.Find().SetSort(bson.D{{Key: "grp", Value: 1}, {Key: "name", Value: 1}}).SetLimit(maxLinkProducts))
 		if err != nil {
-			dbError(c, err)
-			return
-		}
-		rows := []Record{}
-		if err = cur.All(ctx, &rows); err != nil {
 			dbError(c, err)
 			return
 		}
@@ -739,7 +739,7 @@ func (a *App) linkImage(c *gin.Context) {
 	link, id := c.MustGet("link").(Link), c.Param("id")
 	allowed := id == link.BannerImage
 	if !allowed && link.Type == "shop" && slices.Contains(link.Show, "photos") {
-		allowed = a.db.Collection("records").FindOne(ctx, merge(shopFilter(link), bson.M{"imgs": id}), options.FindOne().SetProjection(bson.M{"_id": 1})).Err() == nil
+		allowed = a.col("products").FindOne(ctx, merge(shopFilter(link), bson.M{"imgs": id}), options.FindOne().SetProjection(bson.M{"_id": 1})).Err() == nil
 	}
 	if !allowed {
 		fail(c, 404, "Image not found")
@@ -872,8 +872,8 @@ func (a *App) annexCustomer(ctx context.Context, tid string, co Company) (Record
 	for _, u := range members {
 		sure = append(sure, bson.M{"uname": u.Username})
 	}
-	live := bson.M{"tid": tid, "kind": "customers", "is_delete": bson.M{"$ne": true}}
-	err = a.db.Collection("records").FindOne(ctx, merge(live, bson.M{"$or": sure})).Decode(&party)
+	live := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}
+	party, err = a.findRecord(ctx, "customers", merge(live, bson.M{"$or": sure}))
 	if err == nil {
 		return party, "annex", nil
 	}
@@ -883,7 +883,7 @@ func (a *App) annexCustomer(ctx context.Context, tid string, co Company) (Record
 	if co.GSTIN == "" {
 		return Record{}, "", nil
 	}
-	err = a.db.Collection("records").FindOne(ctx, merge(live, bson.M{"gstin": co.GSTIN})).Decode(&party)
+	party, err = a.findRecord(ctx, "customers", merge(live, bson.M{"gstin": co.GSTIN}))
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return Record{}, "", nil
 	}
@@ -1003,11 +1003,8 @@ func (a *App) linkAccount(c *gin.Context) {
 		return
 	}
 	docs := func(kind string) ([]Record, error) {
-		rows := []Record{}
-		cur, e := a.db.Collection("records").Find(ctx, bson.M{"tid": link.TenantID, "kind": kind, "cus_id": party.ID, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "date", Value: -1}, {Key: "c_at", Value: -1}}).SetLimit(maxAccountDocs))
-		if e == nil {
-			e = cur.All(ctx, &rows)
-		}
+		rows, e := a.findRecords(ctx, kind, bson.M{"tid": link.TenantID, "cus_id": party.ID, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "date", Value: -1}, {Key: "c_at", Value: -1}}).SetLimit(maxAccountDocs))
+		a.withNames(ctx, rows)
 		return rows, e
 	}
 	lists := map[string][]Record{}
@@ -1055,10 +1052,9 @@ func cleanBuyer(b WebBuyer) (WebBuyer, string) {
 // guessCustomer looks for a customer with the buyer's GSTIN, phone or email, in that order. Anyone can type
 // these, so the result goes only to the team to check: the buyer is told nothing about it.
 func (a *App) guessCustomer(ctx context.Context, tid string, b WebBuyer) (Record, string) {
-	live := bson.M{"tid": tid, "kind": "customers", "is_delete": bson.M{"$ne": true}}
+	live := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}
 	try := func(extra bson.M) (Record, bool) {
-		var party Record
-		err := a.db.Collection("records").FindOne(ctx, merge(live, extra)).Decode(&party)
+		party, err := a.findRecord(ctx, "customers", merge(live, extra))
 		return party, err == nil
 	}
 	if b.GSTIN != "" {
@@ -1131,11 +1127,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		return
 	}
 	defer unlock()
-	rows := []Record{}
-	cur, err := a.db.Collection("records").Find(ctx, merge(shopFilter(link), bson.M{"_id": bson.M{"$in": ids}}))
-	if err == nil {
-		err = cur.All(ctx, &rows)
-	}
+	rows, err := a.findRecords(ctx, "products", merge(shopFilter(link), bson.M{"_id": bson.M{"$in": ids}}))
 	var held map[string][]Stock
 	if err == nil {
 		held, err = a.heldStock(ctx, link.TenantID, ids)
@@ -1225,8 +1217,8 @@ func (a *App) webStatus(ctx context.Context, w WebOrder) string {
 	if w.OrderID == "" {
 		return w.Status
 	}
-	var o Record
-	if err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": w.OrderID, "tid": w.TenantID, "kind": "orders", "is_delete": bson.M{"$ne": true}}).Decode(&o); err != nil {
+	o, err := a.findRecord(ctx, "orders", bson.M{"_id": w.OrderID, "tid": w.TenantID, "is_delete": bson.M{"$ne": true}}, options.FindOne().SetProjection(bson.M{"status": 1}))
+	if err != nil {
 		return "cancelled"
 	}
 	return o.Status
@@ -1258,7 +1250,8 @@ func (a *App) trackWebOrder(c *gin.Context) {
 	for i, l := range w.Lines {
 		lines[i] = WebLine{Name: l.Name, Code: l.Code, TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces, Note: l.Note}
 	}
-	ok(c, 200, w.Code, gin.H{"code": w.Code, "status": a.webStatus(ctx, w), "name": w.Buyer.Name, "metal": w.Metal, "lines": lines, "note": w.Note, "reason": w.Reason, "orderCode": w.OrderCode, "createdAt": w.CreatedAt, "seller": sellerOf(company)})
+	code := a.lookup(ctx, "orders", "code", bson.M{"tid": w.TenantID}, []string{w.OrderID})[w.OrderID]
+	ok(c, 200, w.Code, gin.H{"code": w.Code, "status": a.webStatus(ctx, w), "name": w.Buyer.Name, "metal": w.Metal, "lines": lines, "note": w.Note, "reason": w.Reason, "orderCode": code, "createdAt": w.CreatedAt, "seller": sellerOf(company)})
 }
 
 // listWebOrders lists a company's web orders, newest first, with how far each accepted one has got.
@@ -1288,7 +1281,14 @@ func (a *App) listWebOrders(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	// The order's code and the customer's name are read from them, deleted ones too.
+	parties := []string{}
+	for _, w := range rows {
+		parties = append(parties, w.CustomerID)
+	}
+	codes, names := a.lookup(ctx, "orders", "code", bson.M{"tid": tenant(c)}, ids), a.lookup(ctx, "customers", "name", bson.M{"tid": tenant(c)}, parties)
 	for i := range rows {
+		rows[i].OrderCode, rows[i].CustomerName = codes[rows[i].OrderID], names[rows[i].CustomerID]
 		if rows[i].OrderID != "" {
 			rows[i].OrderStatus = "cancelled"
 			if o, found := orders[rows[i].OrderID]; found {
@@ -1361,7 +1361,7 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 			if e := validateRecord(party); e != nil {
 				return e
 			}
-			if _, e := a.db.Collection("records").InsertOne(ctx, party); e != nil {
+			if e := a.saveRecord(ctx, party); e != nil {
 				return e
 			}
 			if e := a.auditChange(ctx, c, "created customers", "customers", party.ID, party.Code+" · from "+w.Code, nil, party); e != nil {
@@ -1401,7 +1401,7 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 		if e := validateRecord(order); e != nil {
 			return e
 		}
-		if _, e := a.db.Collection("records").InsertOne(ctx, order); e != nil {
+		if e := a.saveRecord(ctx, order); e != nil {
 			return e
 		}
 		if e := a.auditChange(ctx, c, "created orders", "orders", order.ID, order.Code+" · from "+w.Code, nil, order); e != nil {

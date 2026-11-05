@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -243,33 +244,43 @@ func (a *App) syncSearchIndex() {
 		log.Printf("search: Qdrant is unavailable, using MongoDB search: %v", err)
 		return
 	}
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{})
+	total := 0
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		if err := a.syncKind(ctx, kind, &total); err != nil {
+			log.Printf("search: syncing %s failed: %v", kind, err)
+			return
+		}
+	}
+	log.Printf("search: %d records synced to Qdrant", total)
+}
+
+// syncKind sends every record of one kind to Qdrant, 256 at a time, with the names they show.
+func (a *App) syncKind(ctx context.Context, kind string, total *int) error {
+	cur, err := a.col(kind).Find(ctx, bson.M{})
 	if err != nil {
-		log.Printf("search: reading records failed: %v", err)
-		return
+		return err
 	}
 	defer cur.Close(ctx)
-	batch, total := []Record{}, 0
+	batch := []Record{}
 	for more := true; more; {
 		more = cur.Next(ctx)
 		if more {
-			var p Record
+			p := Record{Kind: kind}
 			if err = cur.Decode(&p); err != nil {
-				log.Printf("search: %v", err)
-				return
+				return err
 			}
 			batch = append(batch, p)
 		}
 		if len(batch) == 256 || (!more && len(batch) > 0) {
+			a.withNames(ctx, batch)
 			if err = a.index.upsert(ctx, batch); err != nil {
-				log.Printf("search: indexing failed: %v", err)
-				return
+				return err
 			}
-			total += len(batch)
+			*total += len(batch)
 			batch = batch[:0]
 		}
 	}
-	log.Printf("search: %d records synced to Qdrant", total)
+	return cur.Err()
 }
 
 // indexRecords queues saved records for the search copy, so a save never waits for Qdrant. MongoDB is the
@@ -291,6 +302,7 @@ func (a *App) indexWorker() {
 		safely("search update", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+			a.withNames(ctx, rows) // a record is found by the names it shows, which it does not store
 			if err := a.index.upsert(ctx, rows); err != nil {
 				log.Printf("search: index update failed; the next API start resyncs Qdrant: %v", err)
 			}
@@ -316,10 +328,12 @@ func (a *App) searchRecords(c *gin.Context) {
 	}
 	ctx, tid := c.Request.Context(), tenant(c)
 	base := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
-	if kind != "" {
-		base["kind"] = kind
-	} else if actor(c).Role == "staff" || actor(c).Role == "viewer" {
-		base["kind"] = bson.M{"$nin": staffHidden}
+	// Every module, or the one asked for; staff and viewers never see what the company spends and pays its people.
+	searched := []string{kind}
+	if kind == "" {
+		searched = slices.DeleteFunc(slices.Sorted(maps.Keys(kinds)), func(k string) bool {
+			return (actor(c).Role == "staff" || actor(c).Role == "viewer") && slices.Contains(staffHidden, k)
+		})
 	}
 	// The vector search runs beside the MongoDB ones, and has only a moment: it adds matches, it is not needed for them.
 	type vectorHit struct {
@@ -338,20 +352,37 @@ func (a *App) searchRecords(c *gin.Context) {
 		ids, err := a.index.search(soon, tid, kind, q, 30)
 		vector <- vectorHit{ids, err}
 	}()
-	find := func(extra bson.M, opts ...options.Lister[options.FindOptions]) ([]Record, error) {
+	// find reads every searched module, newest first; limit keeps the newest of them all.
+	find := func(extra bson.M, limit int64) ([]Record, error) {
 		rows := []Record{}
-		cur, err := a.db.Collection("records").Find(ctx, merge(base, extra), opts...)
-		if err == nil {
-			err = cur.All(ctx, &rows)
+		for _, k := range searched {
+			opts := options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}})
+			if limit > 0 {
+				opts.SetLimit(limit)
+			}
+			found, err := a.findRecords(ctx, k, merge(base, extra), opts)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, found...)
 		}
-		return rows, err
+		if limit > 0 {
+			slices.SortStableFunc(rows, func(x, y Record) int { return y.CreatedAt.Compare(x.CreatedAt) })
+			rows = rows[:min(int64(len(rows)), limit)]
+		}
+		return rows, nil
 	}
-	exact, err := find(bson.M{"$or": bson.A{bson.M{"qr": q}, bson.M{"code": q}}})
+	exact, err := find(bson.M{"$or": bson.A{bson.M{"qr": q}, bson.M{"code": q}}}, 0)
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	literal, err := find(bson.M{"$or": textMatch(q)}, options.Find().SetLimit(30).SetSort(bson.D{{Key: "c_at", Value: -1}}))
+	or, err := a.textFilter(ctx, tid, q)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	literal, err := find(bson.M{"$or": or}, 30)
 	if err != nil {
 		dbError(c, err)
 		return
@@ -368,7 +399,7 @@ func (a *App) searchRecords(c *gin.Context) {
 		for i, id := range ids {
 			rank[id] = i + 1
 		}
-		if similar, err = find(bson.M{"_id": bson.M{"$in": ids}}); err != nil {
+		if similar, err = find(bson.M{"_id": bson.M{"$in": ids}}, 0); err != nil {
 			dbError(c, err)
 			return
 		}
@@ -395,5 +426,6 @@ func (a *App) searchRecords(c *gin.Context) {
 			rows = append(rows, m)
 		}
 	}
+	a.withNames(ctx, rows)
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d matches", len(rows)), "data": rows, "engine": engine})
 }

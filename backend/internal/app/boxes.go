@@ -98,7 +98,7 @@ func (a *App) sellBoxes(ctx context.Context, c *gin.Context, bill Record) error 
 		}
 		before, now := box, time.Now().UTC()
 		box.IsDelete, box.DeletedAt, box.DeletedBy, box.SoldIn, box.UpdatedAt = true, &now, actor(c).ID, bill.ID, now
-		if _, e = a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": box.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "sold": bill.ID, "u_at": now}}); e != nil {
+		if _, e = a.col("racks").UpdateOne(ctx, bson.M{"_id": box.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "sold": bill.ID, "u_at": now}}); e != nil {
 			return e
 		}
 		if e = a.auditChange(ctx, c, "sold box", "racks", box.ID, "Box "+box.Name+" sold on "+bill.Code+" and removed", before, box); e != nil {
@@ -111,13 +111,13 @@ func (a *App) sellBoxes(ctx context.Context, c *gin.Context, bill Record) error 
 // reviveBox brings back a box that a bill emptied and removed, as that bill is reversed (edited or deleted),
 // so its lines go back into it. Any other missing rack stays missing.
 func (a *App) reviveBox(ctx context.Context, c *gin.Context, rackID string, bill Record) (Record, error) {
-	var box Record
-	if err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": rackID, "tid": tenant(c), "kind": "racks", "is_delete": true, "sold": bill.ID}).Decode(&box); err != nil {
+	box, err := a.findRecord(ctx, "racks", bson.M{"_id": rackID, "tid": tenant(c), "is_delete": true, "sold": bill.ID})
+	if err != nil {
 		return box, err
 	}
 	before, now := box, time.Now().UTC()
 	box.IsDelete, box.DeletedAt, box.DeletedBy, box.SoldIn, box.UpdatedAt = false, nil, "", "", now
-	if _, err := a.db.Collection("records").UpdateOne(ctx, bson.M{"_id": box.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": false, "u_at": now}, "$unset": bson.M{"d_at": "", "d_by": "", "sold": ""}}); err != nil {
+	if _, err := a.col("racks").UpdateOne(ctx, bson.M{"_id": box.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"u_at": now}, "$unset": bson.M{"is_delete": "", "d_at": "", "d_by": "", "sold": ""}}); err != nil {
 		return box, err
 	}
 	return box, a.auditChange(ctx, c, "box back", "racks", box.ID, "Box "+box.Name+" is back: "+bill.Code+", which sold it, was reversed", before, box)

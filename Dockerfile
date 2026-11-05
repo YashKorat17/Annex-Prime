@@ -21,7 +21,7 @@ COPY --from=api /out/annexprime /app/annexprime
 # Uploaded files and backups live in the /data volume, owned by the image's non-root user.
 COPY --from=api --chown=65532:65532 /out/data /data
 COPY --from=web /src/frontend/dist /app/dist
-ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads FILES_DIR=/data/files BACKUP_DIR=/data/backups COOKIE_SECURE=true
+ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads BACKUP_DIR=/data/backups COOKIE_SECURE=true
 WORKDIR /app
 EXPOSE 8080
 USER nonroot

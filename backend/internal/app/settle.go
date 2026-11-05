@@ -1,9 +1,11 @@
 package app
 
 import (
-	"maps"
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,8 +30,8 @@ func canSettle(c *gin.Context, kind string) bool {
 
 // settleParty closes a party's account: its closing amount and fine become the opening ones, and the
 // documents behind them are marked is_settle, which leaves them out of every list, search and edit.
-// Nothing is removed: they stay in records, so in every backup, and are read through a settlements
-// record, itself is_settle so that only the handlers here see it. Stock and metal stock do not move.
+// Nothing is removed: they stay in their collections, so in every backup, and are read through a record in
+// settlements, a collection only the handlers here read. Stock and metal stock do not move.
 func (a *App) settleParty(c *gin.Context) {
 	kind := c.Param("kind")
 	docs, known := settleKinds[kind]
@@ -40,7 +42,6 @@ func (a *App) settleParty(c *gin.Context) {
 	if !canSettle(c, kind) {
 		return
 	}
-	records := a.db.Collection("records")
 	var s Record
 	var closed []Record
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
@@ -49,32 +50,34 @@ func (a *App) settleParty(c *gin.Context) {
 			return e
 		}
 		// Drafts have moved nothing, so they stay open.
-		open := bson.M{"tid": tenant(c), "cus_id": party.ID, "kind": bson.M{"$in": docs}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
+		open := bson.M{"tid": tenant(c), "cus_id": party.ID, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
 		closed = []Record{} // a retried transaction starts again
-		cur, e := records.Find(ctx, open, options.Find().SetProjection(bson.M{"_id": 1}))
-		if e == nil {
-			e = cur.All(ctx, &closed)
-		}
-		if e != nil {
-			return e
+		for _, doc := range docs {
+			rows, e := a.findRecords(ctx, doc, open, options.Find().SetProjection(bson.M{"_id": 1}))
+			if e != nil {
+				return e
+			}
+			closed = append(closed, rows...)
 		}
 		if len(closed) == 0 {
 			return businessError("Nothing to settle: no " + strings.Join(docs, " or ") + " since the last settlement")
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		s = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "settlements", Type: kind, CustomerID: party.ID, CustomerName: party.Name, Status: "completed", Date: now.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), IsSettle: true, SettledDocs: int64(len(closed)), CreatedAt: now, UpdatedAt: now,
+		s = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "settlements", Type: kind, CustomerID: party.ID, CustomerName: party.Name, Status: "completed", Date: now.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), SettledDocs: int64(len(closed)), CreatedAt: now, UpdatedAt: now,
 			OpeningPaise: party.OpeningPaise, OpeningFineGoldMg: party.OpeningFineGoldMg, OpeningFineSilverMg: party.OpeningFineSilverMg, ClosingPaise: party.ClosingPaise, ClosingFineGoldMg: party.ClosingFineGoldMg, ClosingFineSilverMg: party.ClosingFineSilverMg,
 			OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine, OpeningAmounts: party.OpeningAmounts, ClosingAmounts: party.ClosingAmounts}
 		s.Code = "STL-" + strings.ToUpper(s.ID[:8])
-		if _, e = records.InsertOne(ctx, s); e != nil {
+		if e = a.saveRecord(ctx, s); e != nil {
 			return e
 		}
-		if _, e = records.UpdateMany(ctx, open, bson.M{"$set": bson.M{"is_settle": true, "stl_id": s.ID, "u_at": now}}); e != nil {
-			return e
+		for _, doc := range docs {
+			if _, e = a.col(doc).UpdateMany(ctx, open, bson.M{"$set": bson.M{"is_settle": true, "stl_id": s.ID, "u_at": now}}); e != nil {
+				return e
+			}
 		}
 		after := party
 		after.OpeningPaise, after.OpeningFineGoldMg, after.OpeningFineSilverMg, after.OpeningFine, after.OpeningAmounts, after.UpdatedAt = party.ClosingPaise, party.ClosingFineGoldMg, party.ClosingFineSilverMg, maps.Clone(party.ClosingFine), nonZero(party.ClosingAmounts), now
-		if _, e = records.UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": after.OpeningFine, "op_ax": after.OpeningAmounts, "u_at": now}}); e != nil {
+		if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, setFields(bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": nonZero(after.OpeningFine), "op_ax": after.OpeningAmounts, "u_at": now})); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "settled "+kind, kind, party.ID, fmt.Sprintf("%s · %d closed", s.Code, len(closed)), party, after)
@@ -95,28 +98,23 @@ func (a *App) listSettlements(c *gin.Context) {
 	if !requireRead(c, c.Query("type")) {
 		return
 	}
-	filter := bson.M{"tid": tenant(c), "kind": "settlements", "type": c.Query("type"), "is_delete": bson.M{"$ne": true}}
+	filter := bson.M{"tid": tenant(c), "type": c.Query("type"), "is_delete": bson.M{"$ne": true}}
 	if party := c.Query("party"); party != "" {
 		filter["cus_id"] = party
 	}
-	cur, err := a.db.Collection("records").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
+	rows, err := a.findRecords(c.Request.Context(), "settlements", filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	rows := []Record{}
-	if err = cur.All(c.Request.Context(), &rows); err != nil {
-		dbError(c, err)
-		return
-	}
+	a.withNames(c.Request.Context(), rows)
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d settlements", len(rows)), "data": rows})
 }
 
 // settlement finds one settlement; a deleted one was undone.
 func (a *App) settlement(ctx context.Context, tid, id string) (Record, error) {
-	var s Record
-	err := a.db.Collection("records").FindOne(ctx, bson.M{"_id": id, "tid": tid, "kind": "settlements", "is_delete": bson.M{"$ne": true}}).Decode(&s)
-	return s, err
+	s, err := a.findRecord(ctx, "settlements", bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}})
+	return a.named(ctx, s), err
 }
 
 // getSettlement returns a settlement with its party and the documents it closed, for their PDFs.
@@ -135,16 +133,19 @@ func (a *App) getSettlement(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"tid": tenant(c), "stl_id": s.ID}, options.Find().SetSort(bson.D{{Key: "date", Value: 1}, {Key: "c_at", Value: 1}, {Key: "_id", Value: 1}}))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
 	docs := []Record{}
-	if err = cur.All(ctx, &docs); err != nil {
-		dbError(c, err)
-		return
+	for _, kind := range settleKinds[s.Type] {
+		rows, err := a.findRecords(ctx, kind, bson.M{"tid": tenant(c), "stl_id": s.ID})
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		docs = append(docs, rows...)
 	}
+	slices.SortFunc(docs, func(x, y Record) int {
+		return cmp.Or(cmp.Compare(x.Date, y.Date), x.CreatedAt.Compare(y.CreatedAt), cmp.Compare(x.ID, y.ID))
+	})
+	a.withNames(ctx, docs)
 	ok(c, 200, s.Code, gin.H{"settlement": s, "party": party, "docs": docs})
 }
 
@@ -160,14 +161,13 @@ func (a *App) undoSettlement(c *gin.Context) {
 	if !canSettle(c, s.Type) {
 		return
 	}
-	records := a.db.Collection("records")
 	var back []Record
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
 		s, e := a.settlement(ctx, tenant(c), c.Param("id"))
 		if e != nil {
 			return e
 		}
-		newer, e := records.CountDocuments(ctx, bson.M{"tid": tenant(c), "kind": "settlements", "cus_id": s.CustomerID, "is_delete": bson.M{"$ne": true}, "c_at": bson.M{"$gt": s.CreatedAt}})
+		newer, e := a.col("settlements").CountDocuments(ctx, bson.M{"tid": tenant(c), "cus_id": s.CustomerID, "is_delete": bson.M{"$ne": true}, "c_at": bson.M{"$gt": s.CreatedAt}})
 		if e != nil {
 			return e
 		}
@@ -179,16 +179,16 @@ func (a *App) undoSettlement(c *gin.Context) {
 			return e
 		}
 		back = []Record{} // a retried transaction starts again
-		cur, e := records.Find(ctx, bson.M{"tid": tenant(c), "stl_id": s.ID})
-		if e == nil {
-			e = cur.All(ctx, &back)
-		}
-		if e != nil {
-			return e
-		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		if _, e = records.UpdateMany(ctx, bson.M{"tid": tenant(c), "stl_id": s.ID}, bson.M{"$set": bson.M{"is_settle": false, "u_at": now}, "$unset": bson.M{"stl_id": ""}}); e != nil {
-			return e
+		for _, kind := range settleKinds[s.Type] {
+			rows, e := a.findRecords(ctx, kind, bson.M{"tid": tenant(c), "stl_id": s.ID})
+			if e != nil {
+				return e
+			}
+			back = append(back, rows...)
+			if _, e = a.col(kind).UpdateMany(ctx, bson.M{"tid": tenant(c), "stl_id": s.ID}, bson.M{"$set": bson.M{"u_at": now}, "$unset": bson.M{"is_settle": "", "stl_id": ""}}); e != nil {
+				return e
+			}
 		}
 		after := party
 		after.OpeningPaise -= s.ClosingPaise - s.OpeningPaise
@@ -210,10 +210,10 @@ func (a *App) undoSettlement(c *gin.Context) {
 		}
 		after.OpeningAmounts = nonZero(amounts)
 		after.UpdatedAt = now
-		if _, e = records.UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": after.OpeningFine, "op_ax": after.OpeningAmounts, "u_at": now}}); e != nil {
+		if _, e = a.col(s.Type).UpdateOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, setFields(bson.M{"op_amt": after.OpeningPaise, "op_fg": after.OpeningFineGoldMg, "op_fs": after.OpeningFineSilverMg, "op_fx": nonZero(after.OpeningFine), "op_ax": after.OpeningAmounts, "u_at": now})); e != nil {
 			return e
 		}
-		if _, e = records.UpdateOne(ctx, bson.M{"_id": s.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); e != nil {
+		if _, e = a.col("settlements").UpdateOne(ctx, bson.M{"_id": s.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "undid settlement", s.Type, party.ID, fmt.Sprintf("%s · %d reopened", s.Code, len(back)), party, after)

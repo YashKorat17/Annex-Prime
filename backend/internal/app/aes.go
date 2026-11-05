@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -67,7 +68,7 @@ func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company,
 }
 
 // aesKinds are what reaches the company a customer is: invoices, and payments made with it.
-var aesKinds = bson.A{"invoices", "payments"}
+var aesKinds = []string{"invoices", "payments"}
 
 // shareInvoice stamps an invoice or payment being saved with the company it reaches, or clears the stamp. It
 // runs on every save, so a changed customer or a setting turned off takes effect with the save.
@@ -161,11 +162,15 @@ func (a *App) mailCompany(tid, subject, body string) {
 // deliver stamps a seller's saved invoices to these customers, and says how many newly reached the company.
 func (a *App) deliver(ctx context.Context, tid string, customers []string, to Company) (int64, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": bson.M{"$in": aesKinds}, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}, bson.M{"$set": bson.M{"aes_to": to.ID, "aes_n": to.Name, "aes_at": now}})
-	if err != nil {
-		return 0, err
+	var sent int64
+	for _, kind := range aesKinds {
+		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}, bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}})
+		if err != nil {
+			return sent, err
+		}
+		sent += res.ModifiedCount
 	}
-	return res.ModifiedCount, nil
+	return sent, nil
 }
 
 // shareCustomer delivers a customer's saved invoices after what says who they are changed, or takes
@@ -179,11 +184,14 @@ func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to C
 		sent, err = a.deliver(ctx, tid, []string{party.ID}, found)
 		return found, sent, 0, err
 	}
-	res, err := a.db.Collection("records").UpdateMany(ctx, bson.M{"tid": tid, "kind": bson.M{"$in": aesKinds}, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_n": "", "aes_at": ""}})
-	if err != nil {
-		return Company{}, 0, 0, err
+	for _, kind := range aesKinds {
+		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_at": ""}})
+		if err != nil {
+			return Company{}, 0, taken, err
+		}
+		taken += res.ModifiedCount
 	}
-	return Company{}, 0, res.ModifiedCount, nil
+	return Company{}, 0, taken, nil
 }
 
 // askCustomer tells a seller that a customer it just saved has a GSTIN a company on AnnexPrime holds,
@@ -235,12 +243,8 @@ func (a *App) claimInvoices(ctx context.Context, company Company) (int64, []Reco
 	if len(match) == 0 {
 		return 0, nil, nil
 	}
-	cur, err = a.db.Collection("records").Find(ctx, bson.M{"kind": "customers", "tid": bson.M{"$ne": company.ID}, "is_delete": bson.M{"$ne": true}, "$or": match})
+	parties, err := a.findRecords(ctx, "customers", bson.M{"tid": bson.M{"$ne": company.ID}, "is_delete": bson.M{"$ne": true}, "$or": match})
 	if err != nil {
-		return 0, nil, err
-	}
-	var parties []Record
-	if err = cur.All(ctx, &parties); err != nil {
 		return 0, nil, err
 	}
 	bySeller, waiting := map[string][]string{}, []Record{}
@@ -325,23 +329,25 @@ func sharedCompany(c Company) Company {
 // ponytail: the newest 500 in one reply; page it if a company receives more.
 func (a *App) listAES(c *gin.Context) {
 	ctx := c.Request.Context()
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"aes_to": tenant(c), "kind": bson.M{"$in": aesKinds}, "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
 	bills := []Record{}
-	if err = cur.All(ctx, &bills); err != nil {
-		dbError(c, err)
-		return
+	for _, kind := range aesKinds {
+		rows, err := a.findRecords(ctx, kind, bson.M{"aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		bills = append(bills, rows...)
 	}
+	slices.SortFunc(bills, func(x, y Record) int { return cmp.Or(y.AESAt.Compare(x.AESAt), cmp.Compare(x.ID, y.ID)) })
+	bills = bills[:min(len(bills), 500)]
+	a.withNames(ctx, bills)
 	// Sellers and their customers in one query each, not one per bill.
 	sellerIDs, partyIDs := make([]string, 0, len(bills)), make([]string, 0, len(bills))
 	for _, b := range bills {
 		sellerIDs, partyIDs = append(sellerIDs, b.TenantID), append(partyIDs, b.CustomerID)
 	}
 	var sellerRows []Company
-	cur, err = a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": sellerIDs}})
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": sellerIDs}})
 	if err == nil {
 		err = cur.All(ctx, &sellerRows)
 	}
@@ -349,11 +355,7 @@ func (a *App) listAES(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	var partyRows []Record
-	cur, err = a.db.Collection("records").Find(ctx, bson.M{"_id": bson.M{"$in": partyIDs}, "kind": "customers", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
-	if err == nil {
-		err = cur.All(ctx, &partyRows)
-	}
+	partyRows, err := a.findRecords(ctx, "customers", bson.M{"_id": bson.M{"$in": partyIDs}, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
 	if err != nil {
 		dbError(c, err)
 		return
@@ -396,12 +398,16 @@ func (a *App) markAdded(c *gin.Context) {
 	if in.Added {
 		change, message = bson.M{"$set": bson.M{"aes_add": time.Now().UTC().Truncate(time.Millisecond)}}, "Marked as added to your books"
 	}
-	res, err := a.db.Collection("records").UpdateOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "aes_to": tenant(c), "kind": bson.M{"$in": aesKinds}, "is_delete": bson.M{"$ne": true}}, change)
-	if err != nil {
-		dbError(c, err)
-		return
+	var matched int64
+	for _, kind := range aesKinds {
+		res, err := a.col(kind).UpdateOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, change)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		matched += res.MatchedCount
 	}
-	if res.MatchedCount == 0 {
+	if matched == 0 {
 		fail(c, 404, "This was withdrawn by the business that sent it")
 		return
 	}
@@ -427,16 +433,15 @@ func (a *App) remindAES() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cutoff := time.Now().UTC().Add(-aesRemindAfter)
-	cur, err := a.db.Collection("records").Find(ctx, bson.M{"aes_to": bson.M{"$gt": ""}, "kind": bson.M{"$in": aesKinds}, "aes_add": bson.M{"$exists": false}, "aes_rem": bson.M{"$exists": false},
-		"is_delete": bson.M{"$ne": true}, "aes_at": bson.M{"$lte": cutoff}, "u_at": bson.M{"$lte": cutoff}}, options.Find().SetLimit(2000))
-	if err != nil {
-		log.Printf("AES reminders: %v", err)
-		return
-	}
 	var due []Record
-	if err = cur.All(ctx, &due); err != nil {
-		log.Printf("AES reminders: %v", err)
-		return
+	for _, kind := range aesKinds {
+		rows, err := a.findRecords(ctx, kind, bson.M{"aes_to": bson.M{"$gt": ""}, "aes_add": bson.M{"$exists": false}, "aes_rem": bson.M{"$exists": false},
+			"is_delete": bson.M{"$ne": true}, "aes_at": bson.M{"$lte": cutoff}, "u_at": bson.M{"$lte": cutoff}}, options.Find().SetLimit(2000).SetProjection(bson.M{"tid": 1, "code": 1, "aes_to": 1}))
+		if err != nil {
+			log.Printf("AES reminders: %v", err)
+			return
+		}
+		due = append(due, rows...)
 	}
 	byCompany := map[string][]Record{}
 	for _, r := range due {
@@ -447,9 +452,9 @@ func (a *App) remindAES() {
 		if a.db.Collection("companies").FindOne(ctx, bson.M{"_id": to}).Decode(&company) != nil || settingsOf(company).AESReceiveOff {
 			continue
 		}
-		ids, names := bson.A{}, []string{}
+		ids, names := map[string][]string{}, []string{}
 		for _, r := range rows {
-			ids = append(ids, r.ID)
+			ids[r.Kind] = append(ids[r.Kind], r.ID)
 			if len(names) < 5 {
 				var from Company
 				_ = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": r.TenantID}).Decode(&from)
@@ -461,8 +466,10 @@ func (a *App) remindAES() {
 			text += " and more"
 		}
 		a.notice(ctx, to, text+". Add them, then mark them as added on the AES page", "/aes", true)
-		if _, err = a.db.Collection("records").UpdateMany(ctx, bson.M{"_id": bson.M{"$in": ids}}, bson.M{"$set": bson.M{"aes_rem": time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
-			log.Printf("AES reminders: %v", err)
+		for kind, list := range ids {
+			if _, err := a.col(kind).UpdateMany(ctx, bson.M{"_id": bson.M{"$in": list}}, bson.M{"$set": bson.M{"aes_rem": time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
+				log.Printf("AES reminders: %v", err)
+			}
 		}
 	}
 }
@@ -509,14 +516,8 @@ func (a *App) listMatches(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	records := a.db.Collection("records")
-	cur, err := records.Find(ctx, bson.M{"tid": tenant(c), "kind": "customers", "is_delete": bson.M{"$ne": true}, "gstin": bson.M{"$gt": ""}})
+	parties, err := a.findRecords(ctx, "customers", bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "gstin": bson.M{"$gt": ""}})
 	if err != nil {
-		dbError(c, err)
-		return
-	}
-	var parties []Record
-	if err = cur.All(ctx, &parties); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -524,7 +525,7 @@ func (a *App) listMatches(c *gin.Context) {
 	for i, p := range parties {
 		gstins[i] = p.GSTIN
 	}
-	cur, err = a.db.Collection("companies").Find(ctx, bson.M{"gstin": bson.M{"$in": gstins}, "_id": bson.M{"$ne": tenant(c)}})
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"gstin": bson.M{"$in": gstins}, "_id": bson.M{"$ne": tenant(c)}})
 	if err != nil {
 		dbError(c, err)
 		return
@@ -550,7 +551,7 @@ func (a *App) listMatches(c *gin.Context) {
 		} else if p.AESNo == to.ID {
 			state = "no"
 		}
-		n, e := records.CountDocuments(ctx, bson.M{"tid": tenant(c), "kind": "invoices", "cus_id": p.ID, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}})
+		n, e := a.col("invoices").CountDocuments(ctx, bson.M{"tid": tenant(c), "cus_id": p.ID, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}})
 		if e != nil {
 			dbError(c, e)
 			return
@@ -596,7 +597,7 @@ func (a *App) decideMatch(c *gin.Context) {
 			party.AESOk, party.AESNo = holder.ID, ""
 		}
 		party.UpdatedAt = time.Now().UTC()
-		if _, e = a.db.Collection("records").ReplaceOne(ctx, bson.M{"_id": party.ID, "tid": tenant(c)}, party); e != nil {
+		if e = a.saveRecord(ctx, party); e != nil {
 			return e
 		}
 		if to, sent, taken, e = a.shareCustomer(ctx, tenant(c), party); e != nil {
@@ -652,7 +653,7 @@ func (a *App) readNotices(c *gin.Context) {
 		badBody(c, "Invalid notification", err)
 		return
 	}
-	filter := bson.M{"tid": tenant(c), "read": false}
+	filter := bson.M{"tid": tenant(c), "read": bson.M{"$ne": true}}
 	if in.ID != "" {
 		filter["_id"] = in.ID
 	}

@@ -144,7 +144,8 @@ func (a *App) listAudit(c *gin.Context) {
 	if len(bounds) > 0 {
 		filter["at"] = bounds
 	}
-	cur, err := a.db.Collection("audit").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetSkip((page-1)*limit).SetLimit(limit))
+	// The list leaves out each entry's full record before and after, the bulk of it; getAudit sends them for one entry.
+	cur, err := a.db.Collection("audit").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetSkip((page-1)*limit).SetLimit(limit).SetProjection(bson.M{"before": 0, "after": 0}))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -160,4 +161,17 @@ func (a *App) listAudit(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"data": rows, "total": total, "page": page, "limit": limit})
+}
+
+// getAudit is one activity log entry in full, with the record before and after the change.
+func (a *App) getAudit(c *gin.Context) {
+	if !requireWrite(c, "team") {
+		return
+	}
+	var event Audit
+	if err := a.db.Collection("audit").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&event); err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, event.Action, event)
 }

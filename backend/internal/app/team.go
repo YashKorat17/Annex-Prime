@@ -97,7 +97,7 @@ func (a *App) updateUser(c *gin.Context) {
 		if actor(c).Role == "admin" && (u.Role == "admin" || in.Role == "admin") {
 			return businessError("Only the owner can manage administrators")
 		}
-		_, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"role": in.Role, "active": in.Active}})
+		_, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": tenant(c)}, setFields(bson.M{"role": in.Role, "active": in.Active}))
 		if e != nil {
 			return e
 		}

@@ -90,6 +90,15 @@ func (a *App) listFiles(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	// A file names who uploaded it by their user ID; the name is read here.
+	by := []string{}
+	for _, f := range rows {
+		by = append(by, f.CreatedBy)
+	}
+	names := a.lookup(c.Request.Context(), "users", "name", bson.M{}, by)
+	for i := range rows {
+		rows[i].ByName = names[rows[i].CreatedBy]
+	}
 	folders, err := a.folders(c.Request.Context(), tenant(c))
 	if err != nil {
 		dbError(c, err)

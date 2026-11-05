@@ -45,7 +45,7 @@ $EnvDefaults = [ordered]@{
     USE_REDIS = 'no'; USE_QDRANT = 'no'; REDIS_ADDR = '127.0.0.1:6379'; QDRANT_URL = 'http://127.0.0.1:6333'; QDRANT_API_KEY = ''
     QDRANT_COLLECTION = 'annexprime_records'; COOKIE_SECURE = 'false'
     SMTP_HOST = ''; SMTP_PORT = '587'; SMTP_USER = ''; SMTP_PASSWORD = ''; SMTP_FROM = ''; CARE_EMAIL = ''; ROOT_EMAIL = 'yashkorat17@gmail.com'
-    UPLOAD_DIR = '../uploads'; BACKUP_DIR = 'data/backups'; FILES_DIR = 'data/files'
+    UPLOAD_DIR = '../uploads'; BACKUP_DIR = 'data/backups'
     STATIC_DIR = ''; TLS_CERT = ''; TLS_KEY = ''; TRUSTED_PROXIES = ''
     WSL_DISTRO = 'Ubuntu'; FRONTEND_PORT = '5173'; PROD_PORT = '443'; HOST_IP = ''
     MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
