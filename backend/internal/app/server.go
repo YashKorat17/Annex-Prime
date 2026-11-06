@@ -235,6 +235,9 @@ func (a *App) Router() *gin.Engine {
 	pub.POST("/register", a.register)
 	pub.POST("/login", a.login)
 	pub.POST("/reset", a.resetPassword)
+	pub.GET("/mpin", a.pinStatus)
+	pub.POST("/mpin", a.pinLogin)
+	pub.DELETE("/mpin", a.forgetPin)
 	// Pages people outside the company open: links and customer care. Nothing here reads a team session.
 	// Each page limits by address before it loads anything, so one visitor cannot use up a company's budget.
 	// The general limit is wide: every product photo is a request, and a mobile network shares one address among many people.
@@ -269,6 +272,8 @@ func (a *App) Router() *gin.Engine {
 	api.DELETE("/devices/:id", a.removeDevice)
 	api.POST("/devices/main/code", a.mainDeviceCode)
 	api.POST("/devices/main", a.rateLimit("main-device", 10, time.Minute), a.setMainDevice)
+	api.POST("/devices/mpin", a.rateLimit("password", 10, time.Minute), a.setPin)
+	api.DELETE("/devices/pins/:id", a.removePin)
 	api.PATCH("/company", a.updateCompany)
 	api.PATCH("/company/print", a.updatePrint)
 	api.PATCH("/company/settings", a.updateSettings)

@@ -167,6 +167,9 @@ export class WorkspaceStore {
  removeDevice(id: string) { return this.withDevices(api(`/devices/${id}`, 'DELETE')); }
  mainDeviceCode() { return api<Reply>('/devices/main/code', 'POST'); }
  setMainDevice(code: string) { return this.withDevices(api('/devices/main', 'POST', { code })); }
+ // An M-Pin signs this device in without the password; it works on this device alone (mpin.go).
+ setPin(pin: string, password: string) { return this.withDevices(api<Reply>('/devices/mpin', 'POST', { pin, password })); }
+ removePin(id: string) { return this.withDevices(api<Reply>(`/devices/pins/${id}`, 'DELETE')); }
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', input); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company/print', 'PATCH', input); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.

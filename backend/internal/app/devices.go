@@ -23,13 +23,28 @@ import (
 const deviceCookie = "annexprime_device"
 
 // deviceID is the hash of this browser's device cookie, as sessions and the account store it. A browser
-// without one gets one now.
+// without one gets one now, the same one however often a call asks (saving an M-Pin while signing in does twice).
 func (a *App) deviceID(c *gin.Context) string {
+	if id := c.GetString("deviceID"); id != "" {
+		return id
+	}
 	token, err := c.Cookie(deviceCookie)
 	if err != nil || len(token) != 64 {
 		token = randomToken()
 		c.SetSameSite(http.SameSiteStrictMode)
 		c.SetCookie(deviceCookie, token, 400*24*60*60, "/api", "", a.cfg.SecureCookies, true)
+	}
+	sum := sha256.Sum256([]byte(token))
+	id := hex.EncodeToString(sum[:])
+	c.Set("deviceID", id)
+	return id
+}
+
+// deviceOf reads this browser's device ID without giving it one: blank for a browser that has none.
+func deviceOf(c *gin.Context) string {
+	token, err := c.Cookie(deviceCookie)
+	if err != nil || len(token) != 64 {
+		return ""
 	}
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -62,6 +77,10 @@ type Device struct {
 	Seen    time.Time `json:"lastSeen"`
 	Current bool      `json:"current"`
 	Main    bool      `json:"main"`
+	// PinID: the M-Pin saved on this device, to remove it; blank for none. A device signed out that keeps its
+	// M-Pin is listed too (SignedOut), since the M-Pin still signs it in.
+	PinID     string `json:"pinId,omitempty"`
+	SignedOut bool   `json:"signedOut,omitempty"`
 }
 
 // sessionsOf reads a person's live sessions by their Redis key; ended ones leave the person's list.
@@ -97,12 +116,28 @@ func (a *App) listDevices(c *gin.Context) {
 		fail(c, 503, "Devices are unavailable; try again")
 		return
 	}
-	devices := []Device{}
+	pins, err := a.pinsOf(c.Request.Context(), u.ID)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	this := c.MustGet("session").(Session).Device
+	devices, listed := []Device{}, map[string]bool{}
 	for key, s := range sessions {
-		devices = append(devices, Device{ID: strings.TrimPrefix(key, "annexprime:session:"), Name: deviceName(s.Agent), IP: s.IP, At: s.At, Seen: s.Seen, Current: key == mine, Main: u.MainDevice != "" && s.Device == u.MainDevice})
+		listed[s.Device] = true
+		devices = append(devices, Device{ID: strings.TrimPrefix(key, "annexprime:session:"), Name: deviceName(s.Agent), IP: s.IP, At: s.At, Seen: s.Seen, Current: key == mine, Main: u.MainDevice != "" && s.Device == u.MainDevice, PinID: pins[s.Device].Ref})
+	}
+	for device, p := range pins {
+		if !listed[device] {
+			seen := p.Used
+			if seen.IsZero() {
+				seen = p.At
+			}
+			devices = append(devices, Device{Name: deviceName(p.Agent), IP: p.IP, At: p.At, Seen: seen, Main: device == u.MainDevice, PinID: p.Ref, SignedOut: true})
+		}
 	}
 	slices.SortFunc(devices, func(x, y Device) int { return y.Seen.Compare(x.Seen) })
-	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && c.MustGet("session").(Session).Device == u.MainDevice, "email": u.Email})
+	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "thisPin": this != "" && pins[this].Ref != "", "canPin": this != ""})
 }
 
 // removeDevice signs one device out. Any device signs itself out; others only from the main device, once
@@ -129,6 +164,14 @@ func (a *App) removeDevice(c *gin.Context) {
 		return
 	}
 	_ = a.redis.SRem(c.Request.Context(), userSessionsKey(u.ID), key).Err()
+	// Signed out from another device, it loses its M-Pin too, or the M-Pin would sign it straight back in.
+	// Signing itself out keeps it.
+	if target.Device != "" && target.Device != s.Device {
+		if _, err = a.db.Collection("mpins").DeleteOne(c.Request.Context(), bson.M{"_id": target.Device, "uid": u.ID}); err != nil {
+			dbError(c, err)
+			return
+		}
+	}
 	name := deviceName(target.Agent)
 	if err = a.auditChange(c.Request.Context(), c, "signed out device", "users", u.ID, u.Name+" signed out "+name, map[string]any{"device": name, "signedIn": true}, map[string]any{"device": name, "signedIn": false}); err != nil {
 		dbError(c, err)

@@ -3,9 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/brand.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover: the app draws under a phone's notch and home bar and pads itself with env(safe-area-inset-*);
+         resizes-content: the on-screen keyboard shrinks the page, so a focused field and the Save button stay in view. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#ffffff" />
     <meta name="description" content="AnnexPrime — a considered workspace for gold and silver businesses. Inventory, customers, invoicing, and more." />
+    <!-- Added to a phone's or tablet's home screen, AnnexPrime opens full screen like an app. -->
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/brand.svg" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="AnnexPrime" />
+    <meta name="format-detection" content="telephone=no" />
     <title>AnnexPrime — Jewellery Business Suite</title>
   </head>
   <body>

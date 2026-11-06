@@ -46,6 +46,14 @@
  // The racks holding a product, with its weight on each.
  const racksOf=(p:ERPRecord)=>records.filter(x=>x.kind==='racks').map(rack=>{const own=rack.rackItems.filter(i=>i.productId===p.id);return {rack,weightMg:own.reduce((s,i)=>s+i.weightMg,0),pieces:piecesOf(own)}}).filter(x=>x.weightMg>0||x.pieces>0);
  const view=(r:ERPRecord)=>`/${kindPath(kind)}/${r.id}`;
+ // A row's name and the line under it, in the table and on a phone's card alike.
+ const titleOf=(r:ERPRecord)=>['customers','products','racks','commodities','employees'].includes(kind)?r.name:r.code;
+ const sub=(r:ERPRecord)=>kind==='customers'?r.businessName||r.code:['products','racks','commodities','employees'].includes(kind)?r.code:kind==='works'?`${r.name} · ${workLabel(r,company)}`:kind==='wages'?r.method:kind==='orders'?r.name||`${r.lines.length} line${r.lines.length===1?'':'s'}`:kind==='payments'?`${r.direction==='paid'?'Paid':'Received'} · ${paymentParts(r).map(p=>p.label).join(' + ')}`:kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}${r.dueDate?` · due ${dateLabel(r.dueDate)}`:''}`:kind==='expenses'?r.category:r.dueDate?`Valid until ${dateLabel(r.dueDate)}`:'';
+ // A phone's card: who or what, and when (the table's middle columns, in one line).
+ const cardLine=(r:ERPRecord)=>kind==='customers'||kind==='employees'?[r.phones[0],r.city||r.address].filter(Boolean).join(' · '):kind==='products'?[r.group,r.category].filter(Boolean).join(' · '):kind==='racks'?[r.group,`${r.rackItems.length} product${r.rackItems.length===1?'':'s'}`].filter(Boolean).join(' · '):kind==='commodities'?`${r.metal} ${r.purity} · ${dateLabel(r.date)}`:`${kind==='expenses'?r.name:r.customerName||'—'} · ${kind==='orders'?(r.dueDate?`due ${dateLabel(r.dueDate)}`:'no due date'):dateLabel(r.date)}${kind==='works'?` · ${workDetail(r)}`:''}`;
+ // The card's figure on the right, and the small line under it.
+ const figure=(r:ERPRecord)=>kind==='customers'||kind==='employees'?owed(balance(r),money):kind==='products'?qtyLabel(stockTotal(r),piecesOf(r.stocks)):kind==='racks'?qtyLabel(r.weightMg,piecesOf(r.rackItems)):kind==='commodities'?(r.direction==='check'?grams(r.weightMg):`${r.direction==='out'?'−':'+'}${grams(r.weightMg)}`):kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):money(r.amountPaise);
+ const figureNote=(r:ERPRecord)=>kind==='customers'&&!imit?`${owed(fineOf(r,metal),grams)} fine`:kind==='products'?`${money(r.saleRatePaise)} / g`:kind==='racks'&&lowRack(r)?`Low at ${grams(rackLimit(r,settings))}`:lined&&!imit?`${grams(docFine(r))} fine`:kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'?`${money(r.paidPaise)} paid`:'';
  let lined=$derived(['invoices','estimates','orders'].includes(kind));
  // Issued invoices and payments keep the party's balance and fine from just before and after they posted.
  let posted=$derived(kind==='invoices'||kind==='payments');
@@ -76,6 +84,32 @@
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
 </script>
+{#snippet card(r:ERPRecord)}
+ <article class="record-card">
+  <div class="flex items-start gap-3">
+   {#if ticks}<input type="checkbox" class="relative z-10 mt-0.5 size-5 shrink-0" aria-label={`Select ${r.name||r.code}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/>{/if}
+   {#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-12 shrink-0 rounded-md border object-cover"/>{/if}
+   <div class="min-w-0 flex-1">
+    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}</a>
+    {#if sub(r)}<div class="label truncate">{sub(r)}</div>{/if}
+   </div>
+   <div class="shrink-0 text-right"><div class="font-semibold tabular-nums">{figure(r)}</div>{#if figureNote(r)}<div class="label tabular-nums">{figureNote(r)}</div>{/if}</div>
+  </div>
+  <div class="flex items-center justify-between gap-2">
+   <div class="flex min-w-0 flex-wrap items-center gap-2">
+    {#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}
+    {#if kind==='customers'}<CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/>{/if}
+    {#if cardLine(r)}<span class="label min-w-0 truncate">{cardLine(r)}</span>{/if}
+   </div>
+   <div class="relative z-10 flex shrink-0 gap-0.5">
+    {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{/if}
+    {#if writable&&canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} onclick={()=>deleting=r}><Trash2/></Button>{/if}
+    {#if kind==='racks'}<Button variant="ghost" size="icon-sm" aria-label={`Print the label of ${r.name}`} onclick={()=>printRackSheets([r],records).catch(e=>toast.error((e as Error).message))}><Printer/></Button>
+    {:else}<Button variant="ghost" size="icon-sm" href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`}><Printer/></Button>{/if}
+   </div>
+  </div>
+ </article>
+{/snippet}
 {#if kind==='commodities'}
  <div class="mb-4 rounded-lg border p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine {metal.toLowerCase()} in stock</div><div class="mt-1 text-3xl font-semibold tabular-nums">{grams(metalStock(company,metal))}</div><div class="label mt-1">Added {grams(metalIn(metal,'in'))} · removed {grams(metalIn(metal,'out'))}. Fine payments received add to it and fine paid out removes from it.</div></div>
 {/if}
@@ -86,8 +120,10 @@
 {:else if listView==='types'}<ProcessTypes {store} {writable}/>
 {:else}
 <div class="no-print flex flex-wrap items-center gap-2">
- <div class="relative min-w-56 flex-1"><Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label={`Search ${label}`} placeholder={kind==='products'||kind==='racks'?'Search name, code or scan a QR code…':`Search ${label}…`} bind:value={query} oninput={()=>page=1}/></div>
- <select class="select w-auto" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'With tax',notax:'Without tax'} as Record<string,string>)[f]||f}</option>{/each}</select>
+ <div class="relative min-w-56 flex-1 max-sm:basis-full"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" enterkeyhint="search" aria-label={`Search ${label}`} placeholder={kind==='products'||kind==='racks'?'Search name, code or scan a QR code…':`Search ${label}…`} bind:value={query} oninput={()=>page=1}/></div>
+ <!-- Phones: the filter and the buttons make one row that scrolls sideways; wider screens wrap them beside the search. -->
+ <div class="no-scrollbar -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 sm:contents">
+ <select class="select w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'With tax',notax:'Without tax'} as Record<string,string>)[f]||f}</option>{/each}</select>
  {#if grouped&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>{kindLabels[kind].one} group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
  {#if kind==='invoices'&&writable&&!imit}<Button variant="outline" href="/invoices/new?retail"><Store data-icon="inline-start"/>Retail invoice</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
@@ -103,11 +139,14 @@
   <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
   <Button variant="outline" onclick={()=>print()}><Printer data-icon="inline-start"/>Print list</Button>
  {/if}
+ </div>
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
 {#if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
 {:else}
-<div class="mt-4 overflow-x-auto rounded-lg border px-2">
+<!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
+{#if rows.length}<div class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r (r.id)}{@render card(r)}{/each}</div>{/if}
+<div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
  {#if rows.length}
  <table class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><input type="checkbox" aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onchange={e=>tick(rows.map(x=>x.id),e.currentTarget.checked)}/></th>{/if}
@@ -121,7 +160,7 @@
  </tr></thead><tbody>
  {#each rows as r (r.id)}<tr>
   {#if ticks}<td class="no-print"><input type="checkbox" aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/></td>{/if}
-  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{['customers','products','racks','commodities','employees'].includes(kind)?r.name:r.code}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}<div class="label">{kind==='customers'?r.businessName||r.code:['products','racks','commodities','employees'].includes(kind)?r.code:kind==='works'?`${r.name} · ${workLabel(r,company)}`:kind==='wages'?r.method:kind==='orders'?r.name||`${r.lines.length} line${r.lines.length===1?'':'s'}`:kind==='payments'?`${r.direction==='paid'?'Paid':'Received'} · ${paymentParts(r).map(p=>p.label).join(' + ')}`:kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}${r.dueDate?` · due ${dateLabel(r.dueDate)}`:''}`:kind==='expenses'?r.category:r.dueDate?`Valid until ${dateLabel(r.dueDate)}`:''}</div></div></div></td>
+  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>{#if !imit}<td class="num">{owed(fineOf(r,metal),grams)}</td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>
   {:else if kind==='products'}<td>{r.group||'—'}</td><td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
@@ -142,7 +181,7 @@
  </tbody></table>
  {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'}<Button href={`/${kindPath(kind)}/new`}><Plus data-icon="inline-start"/>Add the first one</Button>{/if}</div>{/if}
 </div>
-<div class="no-print mt-3 flex items-center justify-between gap-2"><span class="label">{filtered.length?`${(shown-1)*size+1}–${Math.min(shown*size,filtered.length)} of ${filtered.length}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=filtered.length} onclick={()=>page=shown+1}>Next</Button></div></div>
+<div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{filtered.length?`${(shown-1)*size+1}–${Math.min(shown*size,filtered.length)} of ${filtered.length}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=filtered.length} onclick={()=>page=shown+1}>Next</Button></div></div>
 {/if}
 {/if}
 <Dialog.Root open={!!deleting} onOpenChange={o=>{if(!o)deleting=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {deleting?.code}?</Dialog.Title><Dialog.Description>{deleting?.name||deleting?.customerName} disappears from lists but stays saved, with its history, in the activity log.{kind==='commodities'&&deleting?.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{deleting&&isPosted(deleting)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{kind==='works'||kind==='wages'?' The employee’s balance moves back.':''}</Dialog.Description></Dialog.Header><div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>deleting=null}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy?'Deleting…':'Delete'}</Button></div></Dialog.Content></Dialog.Root>

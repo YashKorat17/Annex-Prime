@@ -1,5 +1,6 @@
 <script lang="ts">
  import { onMount, tick, untrack } from 'svelte';
+ import { MediaQuery } from 'svelte/reactivity';
  import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, Settings as SettingsIcon } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -12,6 +13,7 @@
  import { route, go } from '$lib/router.svelte';
  import { canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
+ import { tabBar } from '$lib/menu';
  import Sidebar from '$lib/components/Sidebar.svelte';
  import AuthPage from '$lib/components/AuthPage.svelte';
  import Dashboard from '$lib/components/Dashboard.svelte';
@@ -41,6 +43,8 @@
  let startError=$state('');
  function start(){startError='';ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
  let menu=$state(false);let collapsed=$state(false);
+ // Phones: toasts drop from the top, clear of the tab bar and the thumb.
+ const phone=new MediaQuery('(max-width: 639.98px)');
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
@@ -115,29 +119,30 @@
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
 </script>
 
-<Toaster position="bottom-right" closeButton/>
+<Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexPrime…</span></div></div>
 {:else if !user&&startError&&!authMode}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexPrime could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
  {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
 {:else}
 <Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false} {logout}/>
-<div class={['flex min-h-dvh flex-col transition-[padding] duration-200',collapsed?'md:pl-16':'md:pl-64']}>
- <header class="no-print sticky top-0 z-20 flex h-14 items-center gap-2 border-b bg-white/95 px-4 backdrop-blur md:px-6">
-  <Button variant="ghost" size="icon" class="md:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
-  <Button variant="ghost" size="icon" class="hidden md:inline-flex" aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
+<!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
+<div class={['flex min-h-dvh flex-col transition-[padding] duration-200',collapsed?'lg:pl-16':'lg:pl-64']}>
+ <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
+  <Button variant="ghost" size="icon" class="lg:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
+  <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
   <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
    {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
    <!-- Up to three metals fit as buttons; more (imitation metals added in Settings) go in a list. -->
    {:else if store.settings.metals.length>3}<label class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold sm:text-sm"><span class={['metal-dot',store.metal.toLowerCase()]}></span><span class="sr-only">Commodity</span><select class="bg-white outline-none" value={store.metal} onchange={e=>chooseMetal(e.currentTarget.value)}>{#each store.settings.metals as m (m.name)}<option value={m.name}>{m.name}{m.type==='imitation'?' · imitation':''}</option>{/each}</select></label>
-   {:else}<div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span>{m}</button>{/each}</div>{/if}
+   {:else}<div class="flex shrink-0 rounded-lg border p-0.5" role="radiogroup" aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m}<button type="button" role="radio" aria-checked={store.metal===m} title={`Work in ${m.toLowerCase()}`} class={['flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold sm:px-2.5 sm:text-sm',store.metal===m?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>chooseMetal(m)}><span class={['metal-dot',m.toLowerCase()]}></span><span class="sm:hidden">{m.slice(0,1)}</span><span class="hidden sm:inline">{m}</span></button>{/each}</div>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
-   {#if newKind}<Button href={`/${kindPath(newKind)}/new`}><Plus data-icon="inline-start"/><span class="hidden sm:inline">New {kindLabels[newKind].one.toLowerCase()}</span><span class="sm:hidden">New</span></Button>{/if}
+   {#if newKind}<Button href={`/${kindPath(newKind)}/new`} class="hidden lg:inline-flex"><Plus data-icon="inline-start"/>New {kindLabels[newKind].one.toLowerCase()}</Button>{/if}
    <RackAlerts records={store.view} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>
    <Notices {store}/>
-   <details class="relative" onfocusout={e=>{const d=e.currentTarget;if(!d.contains(e.relatedTarget as Node))d.open=false}}>
+   <details class="relative hidden sm:block" onfocusout={e=>{const d=e.currentTarget;if(!d.contains(e.relatedTarget as Node))d.open=false}}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div></div>
@@ -149,7 +154,7 @@
   </div>
  </header>
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
- {#key store.weightFormat}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
+ {#key store.weightFormat}<main class={['mx-auto w-full max-w-7xl flex-1 p-3 sm:p-4 md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
   {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
@@ -180,13 +185,20 @@
   {:else if view.page==='settings'}<SettingsPage {store} canEdit={isAdmin} {logout}/>
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="text-4xl font-semibold">404</p><p>This page does not exist.</p><Button href="/">Go to overview</Button></div>{/if}
  </main>{/key}
- <footer class="no-print border-t bg-white px-4 py-3 md:px-6">
+ <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexPrime</span>
    <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a>{/if}</span>
   </div>
  </footer>
 </div>
+{#if view.page!=='form'}
+ <nav class="tab-bar no-print" aria-label="Quick links">
+  {#each tabBar(user) as t (t.href)}<a href={t.href} aria-current={(t.href==='/'?route.path==='/':route.path===t.href||route.path.startsWith(t.href+'/'))?'page':undefined}><t.icon class="size-5"/><span class="max-w-full truncate px-1">{t.label}</span></a>{/each}
+  <button type="button" aria-expanded={menu} aria-label="Open menu" onclick={()=>menu=true}><Menu class="size-5"/><span>Menu</span></button>
+ </nav>
+ {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}
+{/if}
 
 <Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>Opening amount, invoices, payments and running balance.</Dialog.Description></Dialog.Header>{#if record?.kind==='customers'}<CustomerStatement customer={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Role</span><select class="select" name="role"><option value="staff">Staff: customers, estimates, orders, files</option><option value="accountant">Accountant: sales, finance, files</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</select></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>

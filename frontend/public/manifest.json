@@ -1,0 +1,16 @@
+{
+  "name": "AnnexPrime",
+  "short_name": "AnnexPrime",
+  "description": "Gold and silver business: stock, customers, invoices and payments.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    { "src": "/brand.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

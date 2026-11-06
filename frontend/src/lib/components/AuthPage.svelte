@@ -1,13 +1,22 @@
 <script lang="ts">
- import { ArrowLeft, ArrowRight, MailCheck, ShieldCheck, Gem, Warehouse, ReceiptText } from '@lucide/svelte';
+ import { ArrowLeft, ArrowRight, MailCheck, ShieldCheck, Gem, Warehouse, ReceiptText, KeyRound } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import PinPad from './PinPad.svelte';
  import { api, type AuthResponse, type Reply } from '$lib/api';
  import { go } from '$lib/router.svelte';
- import { businessTypes, indianStates } from '$lib/types';
+ import { businessTypes, indianStates, type PinStatus } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, titleWords, title } from '$lib/validate';
  let {mode, authenticate}:{mode:'login'|'register'|'forgot';authenticate:(r:AuthResponse)=>Promise<void>}=$props();
+ // M-Pin: a device saved with one asks for it instead of the password (mpin.go). Use password instead shows the form.
+ let device=$state<PinStatus|null>(null);let usePassword=$state(false);let pinValue=$state('');
+ let saveDevice=$state(false);let newPin=$state({pin:'',confirm:''});
+ $effect(()=>{if(mode==='login')api<Reply<PinStatus>>('/auth/mpin').then(r=>device=r.data).catch(()=>device=null)});
+ let pinMode=$derived(mode==='login'&&!!device?.set&&!usePassword);
+ const initials=(s='')=>s.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase();
+ function pinLogin(pin:string){void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/mpin','POST',{pin,keep:keepable&&keep}))}catch(err){pinValue='';const status=(err as {status?:number}).status;if(status===423)keepable=true;if(status===404||status===410){device={set:false};usePassword=true}throw err}})}
+ function forgetPin(){void run(async()=>{const r=await api<Reply>('/auth/mpin','DELETE');toast.success(r.message);device={set:false};usePassword=true})}
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
@@ -19,7 +28,9 @@
  async function run(fn:()=>Promise<void>){busy=true;error='';try{await fn()}catch(e){error=(e as Error).message}finally{busy=false}}
  // An account waiting to be deleted refuses sign-in (423) until Keep my account is ticked, which stops the deletion.
  let keepable=$state(false);let keep=$state(false);
- function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/login','POST',{...f,keep:keepable&&keep}))}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
+ function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));
+  if(saveDevice&&newPin.pin!==newPin.confirm){error='The two M-Pins do not match.';return}
+  void run(async()=>{try{const auth=await api<AuthResponse>('/auth/login','POST',{...f,keep:keepable&&keep,...(saveDevice?{mpin:newPin.pin}:{})});if(saveDevice)toast.success('This device is saved. Next time, sign in with your M-Pin.');await authenticate(auth)}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
  function next(e:SubmitEvent){e.preventDefault();error='';
   if(step===1){if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
@@ -52,15 +63,33 @@
  <main class="flex items-center justify-center px-4 py-10 sm:px-8">
   <div class="grid w-full max-w-md gap-6">
    <div class="flex items-center gap-2 lg:hidden"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexPrime</span></div>
-   {#if mode==='login'}
+   {#if pinMode&&device}
+    <!-- This device is saved: its M-Pin signs in, here only. -->
+    <div class="grid justify-items-center gap-2 text-center">
+     <span class="grid size-16 place-items-center rounded-full bg-black text-xl font-semibold text-white">{initials(device.name)||'AP'}</span>
+     <h2 class="mt-2 text-2xl font-semibold tracking-tight">Welcome back, {device.name?.split(/\s+/)[0]}</h2>
+     <p class="label text-sm">{device.company?`${device.company} · `:''}Enter your M-Pin</p>
+    </div>
+    <PinPad length={device.length} bind:value={pinValue} {busy} done={pinLogin}/>
+    {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><input type="checkbox" bind:checked={keep}/>Keep my account: stop its deletion, then enter the M-Pin again</label>{/if}
+    {#if error}<p class="text-destructive text-center" role="alert">{error}</p>{:else if busy}<p class="label text-center">Signing in…</p>{/if}
+    {#if !device.length}<Button size="lg" disabled={busy||pinValue.length<4} onclick={()=>pinLogin(pinValue)}>Sign in<ArrowRight data-icon="inline-end"/></Button>{/if}
+    <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><button type="button" class="font-medium underline underline-offset-2" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</button><button type="button" class="label underline underline-offset-2" disabled={busy} onclick={forgetPin}>Remove M-Pin from this device</button></div>
+   {:else if mode==='login'}
     <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password.</p></div>
     <form class="grid gap-4" onsubmit={login}>
      <label class="grid gap-1.5"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocapitalize="none" autocomplete="username" autofocus/></label>
      <label class="grid gap-1.5"><span class="flex justify-between"><span class="label">Password</span><a href="/forgot-password" class="label underline underline-offset-2">Forgot password?</a></span><Input name="password" type="password" required maxlength={72} autocomplete="current-password"/></label>
+     <label class="flex items-start gap-2.5 rounded-md border p-3"><input type="checkbox" class="mt-0.5" bind:checked={saveDevice}/><span><span class="flex items-center gap-1.5 font-medium"><KeyRound class="size-4"/>Save this device with an M-Pin</span><span class="label block">Next time, sign in here with a 4–6 digit M-Pin. It works on this device only.</span></span></label>
+     {#if saveDevice}<div class="grid grid-cols-2 gap-3">
+      <label class="grid gap-1.5"><span class="label">New M-Pin</span><Input type="password" bind:value={newPin.pin} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
+      <label class="grid gap-1.5"><span class="label">Confirm M-Pin</span><Input type="password" bind:value={newPin.confirm} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
+     </div>{/if}
      {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><input type="checkbox" bind:checked={keep}/>Keep my account: stop its deletion</label>{/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" size="lg" disabled={busy}>{busy?'Signing in…':'Sign in'}<ArrowRight data-icon="inline-end"/></Button>
     </form>
+    {#if device?.set}<button type="button" class="label justify-self-start underline underline-offset-2" onclick={()=>{usePassword=false;error=''}}>Sign in with the M-Pin of {device.name}</button>{/if}
     <p class="label text-sm">New to AnnexPrime? <a href="/register" class="font-medium text-black underline underline-offset-2">Register your business</a></p>
    {:else if mode==='register'}
     <div><h2 class="text-2xl font-semibold tracking-tight">Register your business</h2><p class="label mt-1 text-sm">Step {step} of 3 · {['Business details','Owner account','Verify email'][step-1]}</p>

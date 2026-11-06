@@ -354,9 +354,15 @@ func (a *App) login(c *gin.Context) {
 		Login    string `json:"login"`
 		Password string `json:"password"`
 		Keep     bool   `json:"keep"` // stop the deletion of an account in its lock-in (see account.go)
+		Pin      string `json:"mpin"` // save this device with a new M-Pin as it signs in (see mpin.go)
 	}
 	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || strings.TrimSpace(in.Login) == "" || len(in.Login) > 254 {
 		fail(c, 400, "Enter your email or username, and your password")
+		return
+	}
+	// A weak M-Pin is refused before the password is tried, so fixing it costs no wrong-password count.
+	if words := pinProblem(in.Pin); in.Pin != "" && words != "" {
+		fail(c, 400, words)
 		return
 	}
 	fails := failKey(c.ClientIP(), strings.ToLower(strings.TrimSpace(in.Login)))
@@ -379,6 +385,13 @@ func (a *App) login(c *gin.Context) {
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
 	if !a.lockIn(c, &u, &company, in.Keep) {
 		return
+	}
+	if in.Pin != "" {
+		asUser(c, u)
+		if err = a.savePin(c.Request.Context(), c, u, a.deviceID(c), in.Pin); err != nil {
+			dbError(c, err)
+			return
+		}
 	}
 	if old, e := c.Cookie("annexprime_session"); e == nil {
 		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
@@ -430,6 +443,9 @@ func (a *App) resetPassword(c *gin.Context) {
 	if err = a.endSessions(c.Request.Context(), u.ID, ""); err != nil {
 		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
 	}
+	if err = a.dropPins(c.Request.Context(), u.ID, ""); err != nil {
+		log.Printf("password reset: could not remove the M-Pins of %s: %v", u.ID, err)
+	}
 	a.changed(u.TenantID, "devices", "")
 	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username)).Err()
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
@@ -474,6 +490,10 @@ func (a *App) changePassword(c *gin.Context) {
 	}
 	if err = a.endSessions(c.Request.Context(), u.ID, c.GetString("sessionKey")); err != nil {
 		log.Printf("password change: could not end the old sessions of %s: %v", u.ID, err)
+	}
+	// The other devices' M-Pins go with their sessions; this device keeps its own.
+	if err = a.dropPins(c.Request.Context(), u.ID, c.MustGet("session").(Session).Device); err != nil {
+		log.Printf("password change: could not remove the M-Pins of %s: %v", u.ID, err)
 	}
 	a.changed(u.TenantID, "devices", "")
 	ok(c, 200, "Password changed. Your other devices are signed out.", nil)

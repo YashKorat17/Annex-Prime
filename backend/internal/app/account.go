@@ -210,6 +210,7 @@ func (a *App) deleteDueAccounts() {
 			}
 		} else {
 			_ = a.endSessions(ctx, u.ID, "")
+			_ = a.dropPins(ctx, u.ID, "")
 			if _, err = a.db.Collection("users").DeleteOne(ctx, merge(bson.M{"_id": u.ID}, due)); err == nil {
 				_, err = a.db.Collection("audit").InsertOne(ctx, Audit{ID: uuid.NewString(), TenantID: u.TenantID, Actor: "Automatic", Action: "deleted account", Entity: "users", RecordID: u.ID, Detail: u.Name + "'s account was deleted, as they asked 15 days before", At: time.Now().UTC()})
 				a.changed(u.TenantID, "team", "")

@@ -84,6 +84,8 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: key("action", 1, "at", -1, "_id", -1)},
 		},
 		"notices": {{Keys: key("at", -1, "_id", 1)}},
+		// M-Pins open by their device (_id); a person's devices list, password changes and removing one read by uid.
+		"mpins": {{Keys: key("uid", 1, "ref", 1)}},
 		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
 		"links": {
 			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},

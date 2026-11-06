@@ -30,6 +30,13 @@ export const apps = (user: User): MenuSection[] => {
   { title: 'Workspace', items: [{ href: '/files', label: 'Files', icon: FolderOpen, about: 'Documents in folders' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, ...(user.root ? [{ href: '/backups', label: 'Backups', icon: DatabaseBackup, about: 'Copies of every company' }] : []), { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
  ]);
 };
+// Phones and tablets: the tab bar at the bottom holds the everyday pages; its Menu button opens the sidebar with the rest.
+export const tabBar = (user: User): MenuItem[] => [
+ { href: '/', label: 'Home', icon: LayoutDashboard },
+ { href: '/invoices', label: 'Invoices', icon: ReceiptText },
+ { href: '/customers', label: 'Customers', icon: Users },
+ { href: '/products', label: 'Products', icon: Gem },
+].filter(i => i.href === '/' || canRead(user.role, i.href.slice(1)));
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.
