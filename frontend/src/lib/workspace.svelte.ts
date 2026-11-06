@@ -38,8 +38,18 @@ export class WorkspaceStore {
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
  firms = $state<Firm[]>([]);
  settings = $derived(settingsOf(this.company));
- async init() { try { await this.authenticate(await api<AuthResponse>('/auth/me')); } catch { this.user = null; } }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.setCompany(auth.company); this.listen(); await this.refresh(); }
+ // Why the workspace last failed to load; blank once a load works. A list that fails (a server older than this
+ // page, a busy or restarting server) keeps the person signed in: the page says so and loads again later.
+ loadError = $state('');
+ // Opening the app: only the API's "not signed in" (401) shows the sign-in page. Any other failure is thrown,
+ // so the page can say the server is not answering and offer to try again.
+ async init() {
+  let auth: AuthResponse;
+  try { auth = await api<AuthResponse>('/auth/me'); }
+  catch (e) { if ((e as { status?: number }).status === 401) return; throw e; }
+  await this.authenticate(auth);
+ }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.setCompany(auth.company); this.listen(); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the firm: its own records, metals, live updates and lists.
  async switchFirm(id: string) { await api<AuthResponse>(`/firms/${id}/switch`, 'POST'); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } location.assign('/'); }
  async addFirm(input: Partial<Company>) { const reply = await api<Reply<Company>>('/firms', 'POST', input); this.firms = (await api<Reply<Firm[]>>('/firms')).data; return reply; }
@@ -94,12 +104,14 @@ export class WorkspaceStore {
    this.again = false;
    if (!this.user) return;
    this.loadedAt = Date.now();
-   const { company, firms, ...data } = await loadWorkspace(this.user.role);
-   if (!this.user) return;
-   this.data = data; this.firms = firms; this.setCompany(company);
+   try {
+    const { company, firms, ...data } = await loadWorkspace(this.user.role);
+    if (!this.user) return;
+    this.data = data; this.firms = firms; this.setCompany(company); this.loadError = '';
+   } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
- signedOut() { this.root = false; this.firms = []; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.

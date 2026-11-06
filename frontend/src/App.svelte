@@ -34,7 +34,10 @@
  import Scanner from '$lib/components/Scanner.svelte';
  import MarginerPage from '$lib/components/MarginerPage.svelte';
  const store=new WorkspaceStore();
- let ready=$state(false);let busy=$state(false);let loadError=$state('');
+ let ready=$state(false);let busy=$state(false);
+ // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
+ let startError=$state('');
+ function start(){startError='';ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
  let menu=$state(false);let collapsed=$state(false);
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
@@ -57,7 +60,7 @@
  const authPaths:Record<string,'login'|'register'|'forgot'>={'/login':'login','/register':'register','/forgot-password':'forgot'};
  let authMode=$derived(authPaths[route.path]);
  // Signed-out people see only the sign-in pages; signed-in people skip them.
- $effect(()=>{if(!ready)return;if(!user&&!authMode)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
+ $effect(()=>{if(!ready)return;if(!user&&!authMode&&!startError)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];
   if('kind' in view){const k=kindLabels[view.kind];c.push({label:k.many,href:`/${kindPath(view.kind)}`});if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
@@ -67,7 +70,7 @@
  $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
  onMount(()=>{
   onSignedOut(()=>{if(store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}});
-  store.init().catch(e=>loadError=(e as Error).message).finally(()=>ready=true);
+  start();
   const key=(e:KeyboardEvent)=>{
    if(!store.user)return;
    if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();searchOpen=true;return}
@@ -112,8 +115,9 @@
 
 <Toaster position="bottom-right" closeButton/>
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexPrime…</span></div></div>
+{:else if !user&&startError&&!authMode}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexPrime could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
- {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
+ {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
 {:else}
 <Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false}/>
 <div class={['flex min-h-dvh flex-col transition-[padding] duration-200',collapsed?'md:pl-16':'md:pl-64']}>
@@ -144,7 +148,7 @@
  </header>
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
  {#key store.weightFormat}<main class="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
-  {#if loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description>{loadError}</Alert.Description></Alert.Root>{/if}
+  {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
   {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
   {:else if view.page==='form'}

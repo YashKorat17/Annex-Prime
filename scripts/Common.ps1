@@ -227,6 +227,31 @@ function Get-Certificate([string]$hostIp) {
     return @{ Cert = $cert; Key = $key }
 }
 
+# A running API serves frontend\dist straight from disk, so a build while it runs hands its pages a frontend newer
+# than its own code (lists then fail to load: every refresh and company switch ends on the sign-in page), and the
+# new API cannot take the port anyway and exits. So an AnnexPrime already on the port stops first, after asking;
+# anything else there is an error.
+function Stop-RunningApi([int]$Port, [bool]$MemorySessions) {
+    $listener = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $listener) { return }
+    $old = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+    if (-not $old -or $old.ProcessName -ne 'annexprime') {
+        $name = 'another program'
+        if ($old) { $name = $old.ProcessName }
+        throw "Port $Port is in use by $name (process $($listener.OwningProcess)). Stop it, or set PROD_PORT in .env."
+    }
+    $since = 'earlier'
+    if ($old.StartTime) { $since = 'since ' + $old.StartTime.ToString('d MMM yyyy HH:mm') }
+    if ((Ask "AnnexPrime is already running on port $Port ($since, process $($old.Id)). It has to stop before a build or a new start." @('Stop it, then continue', 'Leave it running and stop here') 0) -ne 0) {
+        throw 'AnnexPrime is still running; nothing was built or started.'
+    }
+    try { Stop-Process -Id $old.Id -Force -ErrorAction Stop }
+    catch { throw "Could not stop process $($old.Id): it was started as administrator. Close its window, or in an administrator PowerShell run: Stop-Process -Id $($old.Id) -Force" }
+    Wait-Process -Id $old.Id -Timeout 15 -ErrorAction SilentlyContinue
+    if ($MemorySessions) { Write-Host 'Stopped it. Its sessions lived in its memory (USE_REDIS is off), so everyone signs in again.' -ForegroundColor Yellow }
+    else { Write-Host 'Stopped it.' }
+}
+
 # Production on this PC: the API serves the built app and its data over HTTPS on PROD_PORT, to this PC and to
 # phones and PCs on the Wi-Fi. MongoDB is the Windows service or the WSL container ($Mongo 'Windows' or 'Docker');
 # Redis and Qdrant are the existing WSL containers, started only with USE_REDIS / USE_QDRANT=yes in .env (otherwise
@@ -238,6 +263,7 @@ function Start-Production([string]$Mongo, [switch]$NoBuild) {
     }
     $port = 443
     if ($settings.PROD_PORT) { $port = [int]$settings.PROD_PORT }
+    Stop-RunningApi $port ($settings.USE_REDIS -notin 'yes', 'true')
 
     # Asked first, so the rest runs unattended. -NoBuild answers no; with no build yet, it always builds.
     $exe = Join-Path $root 'backend\bin\annexprime.exe'

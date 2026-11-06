@@ -35,6 +35,10 @@ const (
 // outlive its window; one left without an end (by a crash between two separate calls, before) gets one now.
 var limitScript = redis.NewScript(`local n=redis.call('INCR',KEYS[1]); if redis.call('TTL',KEYS[1])<0 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n`)
 
+// swapScript replaces a value only while it is still the one read, keeping its expiry: a session's last-seen update,
+// written from an earlier read, never brings back the company a switch moved that session out of meanwhile.
+var swapScript = redis.NewScript(`if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL') end return false`)
+
 // bump counts one more on a counter that ends window after its first count (a day's codes, a link's orders today).
 func (a *App) bump(ctx context.Context, key string, window time.Duration) (int64, error) {
 	return limitScript.Run(ctx, a.redis, []string{key}, int(window.Seconds())).Int64()
@@ -116,11 +120,12 @@ func (a *App) authenticate(c *gin.Context) {
 		fail(c, 401, "Session expired. Please sign in.")
 		return
 	}
-	// Last seen, for the devices list: once a minute is close enough and spares Redis a write per request.
+	// Last seen, for the devices list: once a minute is close enough and spares Redis a write per request. Only
+	// over the session as read: requests running alongside a company switch would otherwise switch it back.
 	if time.Since(s.Seen) > time.Minute {
 		s.Seen, s.IP = time.Now().UTC(), c.ClientIP()
-		if data, err = json.Marshal(s); err == nil {
-			_ = a.redis.SetArgs(c.Request.Context(), key, data, redis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
+		if seen, e := json.Marshal(s); e == nil {
+			_ = swapScript.Run(c.Request.Context(), a.redis, []string{key}, data, seen).Err()
 		}
 	}
 	// The session works in the account's own company or one of its firms (see firms.go).
