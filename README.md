@@ -48,6 +48,24 @@ Two scripts run the finished app: built once, served by the API itself over HTTP
 
 Both first ask whether to build: Enter builds the frontend (`frontend/dist`) and the API (`backend/bin/annexprime.exe`), the other choice runs the last build, and `-NoBuild` runs it without asking. They then start MongoDB, and Redis and Qdrant when `USE_REDIS` / `USE_QDRANT` are `yes` (keeping WSL awake only when a WSL container is used), build if chosen, wait until the databases answer on their ports, start the API and print the addresses. Production emails sign-up and password-reset codes, so fill `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` in `.env` first (for Gmail, an app password); the scripts stop and say so otherwise. MongoDB without a password is accepted only on 127.0.0.1. The HTTPS certificate is the same self-signed one as development, so each browser warns once. Allow `annexprime.exe` through Windows Firewall on Private networks, or run the `New-NetFirewallRule` command the script prints.
 
+### In the background, like docker compose: `Production.ps1`
+
+`scripts\Production.ps1` runs the same production hidden in a window of its own, so it keeps running after you close PowerShell, and manages it with commands like `docker compose`:
+
+```powershell
+.\scripts\Production.ps1 up          # start the newest release; builds the first one when there is none
+.\scripts\Production.ps1 up -Build   # build a release from this folder's code, then switch production to it
+.\scripts\Production.ps1 status      # running or not, release, health, addresses, newer code waiting (also: ps)
+.\scripts\Production.ps1 logs -f     # the API's log, printing new lines as they come (-n 300 for more)
+.\scripts\Production.ps1 stop        # Ctrl+C first, so it finishes what it is doing; forced after 30 seconds
+.\scripts\Production.ps1 restart     # stop, then start the same release
+.\scripts\Production.ps1 update      # git pull, build when the code changed, switch production to it
+.\scripts\Production.ps1 rollback    # back to the release before
+.\scripts\Production.ps1 help        # every command: start, down, build, releases, pull, config
+```
+
+A release is the frontend and the API built together from one commit into `.local\production\releases` (the newest three and the one that ran last are kept). Building one never touches the running API, which serves the pages of its own release, so pages and API always match; `up` switches. Logs are in `.local\production\logs`. It uses the same `.env`, databases, uploads and backups as the scripts above; `-Mongo Docker` picks the WSL container instead of the Windows service, and the choice is remembered. With `USE_REDIS=no`, sessions live in the API's memory, so everyone signs in again after a restart.
+
 ## Run on a real server with Docker
 
 `Dockerfile` builds one small image with the API and the built app; `compose.production.yaml` runs it with MongoDB (a replica set with a password), Redis, Qdrant and Caddy, which gets and renews a free HTTPS certificate for your domain. On a Linux server with Docker: point the domain's DNS at the server, open ports 80 and 443, copy the project with its `.env` (which already holds `MONGO_PASSWORD`, `MONGO_KEY`, `REDIS_PASSWORD`, `QDRANT_API_KEY` and `SMTP_*`), set `DOMAIN` in it to your domain, then run `docker compose -f compose.production.yaml up -d --build`. Only Caddy is published; uploaded files and backups live in the `app_data` volume. Bring data across by restoring a backup .zip from the app's **Backups** page, or with `mongodump`/`mongorestore`.
