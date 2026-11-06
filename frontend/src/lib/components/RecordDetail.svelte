@@ -14,13 +14,14 @@
  import SettleDialog from './SettleDialog.svelte';
  import Settlements from './Settlements.svelte';
  import CreditScore from './CreditScore.svelte';
+ import ProductProcesses from './ProductProcesses.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, usedFields, unitOf, modeOf, processStatuses, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -65,6 +66,8 @@
  // A customer's credit score, over the working metal's bills; a product's cost estimates (marginer), its primary version first.
  let credit=$derived(r.kind==='customers'?creditScore(r.id,records,undefined,metal):creditScore('',[]));
  let primaryCost=$derived(r.marginers?.find(m=>m.primary)??r.marginers?.[0]);
+ // A work's product, when the work is linked to one of its processes.
+ let workProduct=$derived(r.kind==='works'&&r.processProductId?records.find(x=>x.kind==='products'&&x.id===r.processProductId):undefined);
  const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:records.filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt.localeCompare(b.createdAt));
  let works=$derived(ofEmployee('works'));let wages=$derived(ofEmployee('wages'));
  const sum=(rows:ERPRecord[])=>rows.reduce((s,x)=>s+x.amountPaise,0);
@@ -148,8 +151,10 @@
    {@render settledTab()}
   </Tabs.Root>
  {:else if r.kind==='works'}
-  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
-   {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
+  {@const step=workProduct?.processes?.find(p=>p.id===r.processId)}
+  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}{workTypeOf(r)?.enterprise?' · Annex Enterprise':''}</dd></div>
+   {#each workTypeOf(r)?usedFields(workTypeOf(r)!,[r]):[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}{unitOf(f,modeOf(r))&&f.type==='rupees'&&f.key!=='amountPaise'?` (${unitOf(f,modeOf(r))})`:''}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
+   {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''}{:else}A process no longer on its product{/if}</dd></div>{/if}
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
  {:else if r.kind==='wages'}
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
@@ -183,6 +188,7 @@
     {#each r.stockGroups as g (g.id)}{@const held=groupStock(r,g)}<tr><td>{g.name}</td><td class="tabular-nums">{percent(g.minTouchBps)} – {percent(g.maxTouchBps)}</td><td class="num">{g.minStockMg?grams(g.minStockMg):'No alert'}</td><td class="num">{grams(held)}</td><td><Status value={g.minStockMg>0&&held<=g.minStockMg?'low':'ok'}/></td></tr>{:else}<tr><td colspan="5" class="label">No stock groups. Edit the product to add touch ranges with their own minimum stock.</td></tr>{/each}
    </tbody></table></div></section>{/if}
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+  <ProductProcesses product={r} {store} {writable}/>
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Counts</dt><dd>{rackQtyLabels[rackQtyOf(r,imit)]}{r.box?' · Box, sold whole':''}</dd></div><div><dt>Total {holds.pieces?'stock':'weight'}</dt><dd>{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>

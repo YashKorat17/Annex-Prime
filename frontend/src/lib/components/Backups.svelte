@@ -13,7 +13,7 @@
  let busy=$state(false);let loading=$state(true);let restoring=$state<Backup|null>(null);let confirm=$state('');let deleting=$state<Backup|null>(null);
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
  // Each kind of record is counted apart (customers, invoices…); backups listed from before that hold one records count.
- const counted=(b:Backup)=>({...b.counts,records:[...kinds,'settlements','records'].reduce((n,k)=>n+(b.counts?.[k]??0),0)});
+ const counted=(b:Backup):Record<string,number>=>({...b.counts,records:[...kinds,'settlements','records'].reduce((n,k)=>n+(b.counts?.[k]??0),0)});
  const contents=(b:Backup)=>{const counts=counted(b);return [['records','records'],['files','files'],['images','images'],['users','team members'],['audit','log entries']].filter(([k])=>counts[k]).map(([k,l])=>`${counts[k]} ${l}`).join(' · ')||'—'};
  let running=$derived(store.backups.some(b=>b.status==='running'));
  onMount(()=>{store.loadBackups().catch(e=>toast.error((e as Error).message)).finally(()=>loading=false)});

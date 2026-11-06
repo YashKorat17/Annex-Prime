@@ -11,8 +11,112 @@ import (
 )
 
 // workTypes work out an entry from what was typed in. A company names its own templates (Company.WorkTemplates),
-// each on one of these; the frontend's workTypes says which fields each form and table shows.
-var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "diff": diffWork, "multi": multiWork}
+// each on one of these; the frontend's workTypes says which fields each form and table shows. The first four are
+// AnnexPrime's own; the rest are the works of Annex Enterprise, with its fields and billing.
+var workTypes = map[string]func(r *Record) error{
+	"weight": weightWork, "piece": pieceWork, "diff": diffWork, "multi": multiWork,
+	"wax": waxWork, "diamond": diamondWork, "filing": filingWork, "tree": treeWork, "melting": meltingWork,
+	"goldplating": platingWork, "solder": solderWork, "nachak": nachakWork, "other": otherWork,
+}
+
+// workModes are the ways the types that have a choice bill: the first is the default.
+var workModes = map[string][]string{"wax": {"dies", "weight"}, "solder": {"weight", "piece", "point"}, "nachak": {"kg", "piece"}, "other": {"qty", "piece", "taka"}}
+
+// workKeeps are the figures each type holds besides date, name, rate, amount and comment. priceWork clears the
+// rest, so a work moved to another type keeps nothing of the old one.
+var workKeeps = map[string][]string{
+	"weight":      {"weight", "return", "net"},
+	"piece":       {"weight", "return", "net", "rows"},
+	"diff":        {"weight", "return", "fine"},
+	"multi":       {"weight", "return", "net", "items"},
+	"wax":         {"weight", "rows", "waxRate", "mode"},
+	"diamond":     {"pieces", "rows", "qty", "returnQty"},
+	"filing":      {"weight", "return", "pieces", "returnPieces"},
+	"tree":        {"pieces"},
+	"melting":     {"weight"},
+	"goldplating": {"weight", "return", "plating"},
+	"solder":      {"weight", "return", "net", "pieces", "points", "mode"},
+	"nachak":      {"weight", "return", "net", "pieces", "mode"},
+	"other":       {"qty", "unit", "pieces", "perPiece", "mode"},
+}
+
+// keepWorkFields clears what the work's type does not hold and gives a type with modes a valid one.
+func keepWorkFields(r *Record) {
+	keep := workKeeps[r.Type]
+	for field, clear := range map[string]func(){
+		"weight": func() { r.WeightMg = 0 }, "return": func() { r.ReturnMg = 0 }, "net": func() { r.NetMg = 0 }, "fine": func() { r.FineMg = 0 },
+		"rows": func() { r.PieceRows = nil }, "items": func() { r.WorkItems = nil }, "pieces": func() { r.Pieces = 0 }, "returnPieces": func() { r.ReturnPieces = 0 },
+		"qty": func() { r.Qty = 0 }, "returnQty": func() { r.ReturnQty = 0 }, "points": func() { r.Points = 0 }, "perPiece": func() { r.PerPiece = 0 },
+		"unit": func() { r.Unit = "" }, "plating": func() { r.Plating = "" }, "waxRate": func() { r.WaxRatePaise = 0 }, "mode": func() { r.Mode = "" },
+	} {
+		if !slices.Contains(keep, field) {
+			clear()
+		}
+	}
+	if modes := workModes[r.Type]; modes != nil && !slices.Contains(modes, r.Mode) {
+		r.Mode = modes[0]
+	}
+}
+
+// counted checks the counts a work holds: weights, pieces, quantities (thousandths), points and the wax price.
+func counted(r *Record) error {
+	if r.WeightMg < 0 || r.WeightMg > maxWeight || r.ReturnMg < 0 || r.ReturnMg > maxWeight || r.NetMg < 0 || r.NetMg > maxWeight {
+		return businessError("Weights are outside the supported range")
+	}
+	for _, n := range []int64{r.Pieces, r.ReturnPieces, r.Points, r.PerPiece} {
+		if n < 0 || n > 10000000 {
+			return businessError("Pieces, points and taka per piece are 0–10,000,000")
+		}
+	}
+	if r.Qty < 0 || r.Qty > 10000000000 || r.ReturnQty < 0 || r.ReturnQty > 10000000000 {
+		return businessError("Quantities are 0–10,000,000")
+	}
+	if r.WaxRatePaise < 0 || r.WaxRatePaise > maxMoney {
+		return businessError("Rates are outside the supported range")
+	}
+	r.Unit, r.Plating = strings.Join(strings.Fields(r.Unit), " "), strings.Join(strings.Fields(r.Plating), " ")
+	if len(r.Unit) > 20 || len(r.Plating) > 40 {
+		return businessError("The unit is up to 20 characters and the plating up to 40")
+	}
+	return nil
+}
+
+// times is a count × a rate, in paise, rounded; per is what the count is counted in: 1 for whole numbers, 1,000
+// for thousandths or milligrams by the gram, 1,000,000 for milligrams by the kilogram.
+func times(n, rate, per int64) (int64, error) {
+	if rate < 0 || rate > maxMoney {
+		return 0, businessError("Rates are outside the supported range")
+	}
+	if n < 0 || (rate > 0 && n > maxMoney*per/rate) {
+		return 0, businessError("The amount is outside the supported range")
+	}
+	return (n*rate + per/2) / per, nil
+}
+
+// rowAmounts checks rows of pieces × rate (a pieces work's pieces, a wax work's dies) and totals them. A die's
+// number is kept as typed; a piece's name takes capitals.
+func rowAmounts(rows []WorkPiece, what string, title bool) (int64, error) {
+	if len(rows) < 1 || len(rows) > 50 {
+		return 0, businessError("Add between 1 and 50 rows of " + what)
+	}
+	var sum int64
+	for i := range rows {
+		p := &rows[i]
+		if title {
+			p.Name = titleWords(p.Name)
+		} else {
+			p.Name = strings.Join(strings.Fields(p.Name), " ")
+		}
+		if len(p.Name) > 80 || p.Pieces < 1 || p.Pieces > 1000000 || p.RatePaise < 0 || p.RatePaise > maxMoney || (p.RatePaise > 0 && p.Pieces > maxMoney/p.RatePaise) {
+			return 0, businessError("Each row needs 1–1,000,000 pieces and a rate in range")
+		}
+		p.AmountPaise = p.Pieces * p.RatePaise
+		if sum += p.AmountPaise; sum > maxMoney {
+			return 0, businessError("The amount is outside the supported range")
+		}
+	}
+	return sum, nil
+}
 
 // weighed checks weight and return weight.
 func weighed(r *Record, need bool) error {
@@ -63,22 +167,10 @@ func pieceWork(r *Record) error {
 	if err := returned(r, false); err != nil {
 		return err
 	}
-	if len(r.PieceRows) < 1 || len(r.PieceRows) > 50 {
-		return businessError("Add between 1 and 50 rows of pieces × rate")
-	}
-	r.AmountPaise, r.RatePaise = 0, 0
-	for i := range r.PieceRows {
-		p := &r.PieceRows[i]
-		p.Name = titleWords(p.Name)
-		if len(p.Name) > 80 || p.Pieces < 1 || p.Pieces > 1000000 || p.RatePaise < 0 || p.RatePaise > maxMoney || (p.RatePaise > 0 && p.Pieces > maxMoney/p.RatePaise) {
-			return businessError("Each row needs 1–1,000,000 pieces and a rate in range")
-		}
-		p.AmountPaise = p.Pieces * p.RatePaise
-		if r.AmountPaise += p.AmountPaise; r.AmountPaise > maxMoney {
-			return businessError("The amount is outside the supported range")
-		}
-	}
-	return nil
+	r.RatePaise = 0
+	var err error
+	r.AmountPaise, err = rowAmounts(r.PieceRows, "pieces × rate", true)
+	return err
 }
 
 // diffWork: difference + rate. fine = weight − return weight; amount = weight × rate per gram.
@@ -111,6 +203,156 @@ func multiWork(r *Record) error {
 	return weightWork(r)
 }
 
+// The works of Annex Enterprise. Weights given out and received back are WeightMg and ReturnMg; what is billed
+// differs by type, as in Enterprise's Work.ComputeTotal.
+
+// waxWork: wax. By dies, Σ each die's pieces × its rate; by weight, weight × rate per gram. The wax itself is
+// charged on top, by weight × its price per gram.
+func waxWork(r *Record) (err error) {
+	var labour int64
+	if r.Mode == "dies" {
+		r.RatePaise = 0
+		labour, err = rowAmounts(r.PieceRows, "dies (die, pieces, rate)", false)
+	} else {
+		r.PieceRows = nil
+		if r.WeightMg < 1 {
+			return businessError("Enter the wax weight")
+		}
+		labour, err = perGram(r.WeightMg, r.RatePaise)
+	}
+	if err != nil {
+		return err
+	}
+	wax, err := perGram(r.WeightMg, r.WaxRatePaise)
+	if err != nil {
+		return err
+	}
+	if r.AmountPaise = labour + wax; r.AmountPaise > maxMoney {
+		return businessError("The amount is outside the supported range")
+	}
+	return nil
+}
+
+// diamondWork: diamond sitting. Pieces given, the sizes set (size and pieces), ADs set and ADs returned;
+// amount = ADs set × rate per AD.
+func diamondWork(r *Record) (err error) {
+	if len(r.PieceRows) > 50 {
+		return businessError("Add up to 50 sizes")
+	}
+	for i := range r.PieceRows {
+		p := &r.PieceRows[i]
+		p.Name, p.RatePaise, p.AmountPaise = strings.Join(strings.Fields(p.Name), " "), 0, 0
+		if p.Name == "" || len(p.Name) > 40 || p.Pieces < 0 || p.Pieces > 10000000 {
+			return businessError("Each size needs a name and 0–10,000,000 pieces")
+		}
+	}
+	if r.Qty < 1 {
+		return businessError("Enter the total ADs set")
+	}
+	r.AmountPaise, err = times(r.Qty, r.RatePaise, 1000)
+	return err
+}
+
+// filingWork: filing and buff. Weight and pieces given, weight and pieces returned; amount = pieces returned × rate.
+func filingWork(r *Record) (err error) {
+	if r.ReturnPieces < 1 {
+		return businessError("Enter the pieces returned")
+	}
+	r.AmountPaise, err = times(r.ReturnPieces, r.RatePaise, 1)
+	return err
+}
+
+// treeWork: trees made × price per tree.
+func treeWork(r *Record) (err error) {
+	if r.Pieces < 1 {
+		return businessError("Enter the number of trees")
+	}
+	r.AmountPaise, err = times(r.Pieces, r.RatePaise, 1)
+	return err
+}
+
+// meltingWork: weight melted × rate per gram.
+func meltingWork(r *Record) (err error) {
+	if r.WeightMg < 1 {
+		return businessError("Enter the weight melted")
+	}
+	r.AmountPaise, err = perGram(r.WeightMg, r.RatePaise)
+	return err
+}
+
+// platingWork: gold plating of a kind (Gold, Rose Gold, PVD…). Weight given and received; plating adds weight,
+// so the difference is received − given. Amount = weight received × rate per gram.
+func platingWork(r *Record) (err error) {
+	if r.ReturnMg < 1 {
+		return businessError("Enter the weight received")
+	}
+	r.AmountPaise, err = perGram(r.ReturnMg, r.RatePaise)
+	return err
+}
+
+// solderWork: solder. Weight given and received, then billed by net weight, pieces or solder points × rate.
+func solderWork(r *Record) (err error) {
+	switch r.Mode {
+	case "piece":
+		if r.NetMg, r.Points = 0, 0; r.Pieces < 1 {
+			return businessError("Enter the pieces")
+		}
+		r.AmountPaise, err = times(r.Pieces, r.RatePaise, 1)
+	case "point":
+		if r.NetMg, r.Pieces = 0, 0; r.Points < 1 {
+			return businessError("Enter the solder points")
+		}
+		r.AmountPaise, err = times(r.Points, r.RatePaise, 1)
+	default:
+		if r.Pieces, r.Points = 0, 0; r.NetMg < 1 {
+			return businessError("Enter the net weight")
+		}
+		r.AmountPaise, err = perGram(r.NetMg, r.RatePaise)
+	}
+	return err
+}
+
+// nachakWork: nachak cutting. Weight given and received, then billed by kilograms (NetMg, rate per kg) or
+// pieces × rate.
+func nachakWork(r *Record) (err error) {
+	if r.Mode == "piece" {
+		if r.NetMg = 0; r.Pieces < 1 {
+			return businessError("Enter the pieces")
+		}
+		r.AmountPaise, err = times(r.Pieces, r.RatePaise, 1)
+		return err
+	}
+	if r.Pieces = 0; r.NetMg < 1 {
+		return businessError("Enter the kilograms")
+	}
+	r.AmountPaise, err = times(r.NetMg, r.RatePaise, 1000000)
+	return err
+}
+
+// otherWork: any other work, named by the work's name. Billed by a quantity in its own unit × rate, pieces ×
+// rate, or pieces × taka (kadi) per piece × rate.
+func otherWork(r *Record) (err error) {
+	switch r.Mode {
+	case "piece", "taka":
+		r.Qty, r.Unit = 0, ""
+		if r.Pieces < 1 || (r.Mode == "taka" && r.PerPiece < 1) {
+			return businessError(map[bool]string{false: "Enter the pieces", true: "Enter the pieces and the taka per piece"}[r.Mode == "taka"])
+		}
+		if r.Mode == "piece" {
+			r.PerPiece = 0
+			r.AmountPaise, err = times(r.Pieces, r.RatePaise, 1)
+			return err
+		}
+		r.AmountPaise, err = times(r.Pieces*r.PerPiece, r.RatePaise, 1000)
+	default:
+		if r.Pieces, r.PerPiece = 0, 0; r.Qty < 1 {
+			return businessError("Enter the quantity")
+		}
+		r.AmountPaise, err = times(r.Qty, r.RatePaise, 1000)
+	}
+	return err
+}
+
 // priceWork fills a work entry from its template's type; the API always works out net weight, fine and
 // amount itself. Entries saved before templates name only their type ("weight").
 func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
@@ -129,14 +371,9 @@ func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 	if !ok {
 		return businessError("Choose a work template")
 	}
-	if r.Type != "piece" {
-		r.PieceRows = nil
-	}
-	if r.Type != "multi" {
-		r.WorkItems = nil
-	}
-	if r.Type != "diff" {
-		r.FineMg = 0
+	keepWorkFields(r)
+	if err := counted(r); err != nil {
+		return err
 	}
 	return price(r)
 }

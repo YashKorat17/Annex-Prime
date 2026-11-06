@@ -129,8 +129,9 @@ func indexModels() map[string][]mongo.IndexModel {
 		"expenses":    {partyIfAny},
 		"commodities": {partyIfAny, {Keys: key("pay_id", 1), Options: filled("pay_id")}, {Keys: key("c", 1, "date", 1)}},
 		"employees":   {partyIfAny, names},
-		"works":       {party, settled},
-		"wages":       {party, settled},
+		// A product's step counts the works that name it (see releaseProcess).
+		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}},
+		"wages": {party, settled},
 		// A settlement's party is in cus_id, the first field after the company here.
 		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},
 	} {

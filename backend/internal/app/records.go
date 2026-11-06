@@ -605,6 +605,10 @@ func (a *App) createRecord(c *gin.Context) {
 	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg, r.ClosingFine, r.ClosingAmounts = 0, 0, 0, nil, nil
 	r.Username, r.AESNo = strings.ToLower(strings.TrimSpace(r.Username)), ""
 	r.Marginers = nil // saved only by saveMarginers
+	r.Processes = nil // changed only through process.go
+	if kind != "works" {
+		r.ProcessID, r.ProcessProduct = "", ""
+	}
 	if kind != "customers" {
 		r.OpeningAmounts = nil
 	} else {
@@ -781,6 +785,9 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.priceWork(ctx, tenant(c), &r); e != nil {
 				return e
 			}
+			if e := a.linkWork(ctx, c, nil, &r); e != nil {
+				return e
+			}
 		}
 		if kind == "works" || kind == "wages" {
 			balance, e := a.postWork(ctx, c, r, 1)
@@ -925,7 +932,13 @@ func (a *App) updateRecord(c *gin.Context) {
 			if kind == "works" {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
 				r.TemplateID, r.PieceRows, r.WorkItems = in.TemplateID, in.PieceRows, in.WorkItems
+				r.Mode, r.Pieces, r.ReturnPieces, r.Qty, r.ReturnQty, r.Points, r.PerPiece = in.Mode, in.Pieces, in.ReturnPieces, in.Qty, in.ReturnQty, in.Points, in.PerPiece
+				r.Unit, r.Plating, r.WaxRatePaise = in.Unit, in.Plating, in.WaxRatePaise
+				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
+					return e
+				}
+				if e = a.linkWork(ctx, c, &before, &r); e != nil {
 					return e
 				}
 			} else {
@@ -1280,6 +1293,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 			message = ". Everything it posted (balance, invoice, metal stock) is reversed."
 		case kind == "works" || kind == "wages":
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
+				return e
+			}
+			if e = a.linkWork(ctx, c, &r, nil); e != nil {
 				return e
 			}
 			message = ". The employee's balance is reversed."
