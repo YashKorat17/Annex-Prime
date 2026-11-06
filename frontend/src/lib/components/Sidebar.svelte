@@ -4,6 +4,7 @@
  import { route } from '$lib/router.svelte';
  import { menu, apps, moreApps } from '$lib/menu';
  import { maxFirms, type Company, type Firm, type User } from '$lib/types';
+ import { outside, closeOnTabOut } from '$lib/outside';
  // firms: the companies an owner's account runs (empty for team members); the company at the top switches between them. logout signs out.
  let {user, company, firms, choose, collapsed, open, close, logout}:{user:User;company:Company;firms:Firm[];choose:(id:string)=>void;collapsed:boolean;open:boolean;close:()=>void;logout:()=>void}=$props();
  let sections=$derived(menu(user));
@@ -30,20 +31,22 @@
   <button class="ml-auto grid size-9 place-items-center rounded-md hover:bg-muted active:bg-muted lg:hidden" aria-label="Close menu" onclick={close}><X class="size-5"/></button>
  </div>
  {#if user.role==='owner'&&firms.length}
-  <!-- An owner switches company here; Settings → Companies registers another. -->
-  <details bind:this={picker} class={cn('relative mx-3 mt-3',collapsed&&'lg:mx-2')} onfocusout={e=>{const d=e.currentTarget;if(!d.contains(e.relatedTarget as Node))d.open=false}}>
+  <!-- An owner switches company here; Settings → Companies registers another. It closes on a press outside, not on focusout: iOS
+       Safari does not focus a tapped button, so closing on focusout hid the list before the tap on a company landed. In the phone
+       drawer the list opens in place, below the card; on wide screens it floats over the menu. -->
+  <details bind:this={picker} class={cn('relative mx-3 mt-3',collapsed&&'lg:mx-2')} use:outside={shut} onfocusout={closeOnTabOut}>
    <summary class={cn('flex cursor-pointer list-none items-center gap-2.5 rounded-md border px-2.5 py-2 hover:bg-muted [&::-webkit-details-marker]:hidden',collapsed&&'lg:justify-center lg:px-0')} title={`${company.name} · switch company`} aria-label={`Company: ${company.name}. Switch company`}>{@render card()}<ChevronsUpDown class={cn('text-muted-foreground size-4 shrink-0',collapsed&&'lg:hidden')}/></summary>
-   <div class="absolute left-0 z-50 mt-1 w-60 rounded-md border bg-white p-1 shadow-lg" role="group" aria-label="Companies">
+   <div class="mt-1 rounded-md border bg-white p-1 shadow-sm lg:absolute lg:left-0 lg:z-50 lg:w-60 lg:shadow-lg" role="group" aria-label="Companies">
     <div class="label px-2.5 py-1">Companies · {firms.length} of {maxFirms}</div>
-    {#each firms as f (f.id)}<button type="button" class="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-muted" aria-current={f.id===company.id} onclick={()=>pick(f.id)}>{#if f.id===company.id}<Check class="size-4 shrink-0"/>{:else}<Building2 class="text-muted-foreground size-4 shrink-0"/>{/if}<span class="min-w-0 flex-1"><span class="block truncate">{f.name}</span><span class="label block truncate">{f.gstin||'No GSTIN'}{f.main?' · registered first':''}</span></span></button>{/each}
+    {#each firms as f (f.id)}<button type="button" class="flex w-full touch-manipulation items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-muted active:bg-muted pointer-coarse:py-2.5" aria-current={f.id===company.id} onclick={()=>pick(f.id)}>{#if f.id===company.id}<Check class="size-4 shrink-0"/>{:else}<Building2 class="text-muted-foreground size-4 shrink-0"/>{/if}<span class="min-w-0 flex-1"><span class="block truncate">{f.name}</span><span class="label block truncate">{f.gstin||'No GSTIN'}{f.main?' · registered first':''}</span></span></button>{/each}
     <div class="mt-1 border-t pt-1">
-     {#if firms.length<maxFirms}<a href="/settings?tab=companies" onclick={()=>{shut();close()}} class="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-muted"><Plus class="size-4 shrink-0"/>Register another company</a>{/if}
-     <a href="/settings" onclick={()=>{shut();close()}} class="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-muted"><Settings class="size-4 shrink-0"/>Company settings</a>
+     {#if firms.length<maxFirms}<a href="/settings?tab=companies" onclick={()=>{shut();close()}} class="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-muted pointer-coarse:py-2.5"><Plus class="size-4 shrink-0"/>Register another company</a>{/if}
+     <a href="/settings?tab=business" onclick={()=>{shut();close()}} class="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-muted pointer-coarse:py-2.5"><Settings class="size-4 shrink-0"/>Company settings</a>
     </div>
    </div>
   </details>
  {:else}
-  <a href="/settings" onclick={close} class={cn('mx-3 mt-3 flex items-center gap-2.5 rounded-md border px-2.5 py-2 hover:bg-muted',collapsed&&'lg:mx-2 lg:justify-center lg:px-0')} title={company.name}>{@render card()}</a>
+  <a href="/settings?tab=business" onclick={close} class={cn('mx-3 mt-3 flex items-center gap-2.5 rounded-md border px-2.5 py-2 hover:bg-muted',collapsed&&'lg:mx-2 lg:justify-center lg:px-0')} title={company.name}>{@render card()}</a>
  {/if}
  <nav class="flex-1 overflow-y-auto overscroll-contain px-3 py-2" aria-label="Main">
   {#each sections as s}
@@ -51,11 +54,15 @@
    {#each s.items as item}<a href={item.href} onclick={close} title={collapsed?item.label:undefined} aria-current={active(item.href)?'page':undefined} class={cn('flex items-center gap-2.5 rounded-md px-2.5 py-2 hover:bg-muted pointer-coarse:py-2.5 pointer-coarse:text-[15px]',active(item.href)&&'bg-black text-white hover:bg-black',collapsed&&'lg:justify-center lg:px-0')}><item.icon class="size-4 shrink-0"/><span class={cn(collapsed&&'lg:hidden')}>{item.label}</span></a>{/each}
   {/each}
  </nav>
- <div class={cn('grid gap-1 border-t px-3 py-3',collapsed&&'lg:px-2')}>
-  <div class={cn('flex items-center gap-2.5 px-1',collapsed&&'lg:justify-center lg:px-0')}>
-   <span class="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold">{initials(user.name)}</span>
-   <span class={cn('min-w-0',collapsed&&'lg:hidden')}><span class="block truncate font-medium">{user.name}</span><span class="label block capitalize">{user.role}{user.root?' · root':''}</span></span>
+ <!-- Who is signed in, in one row: their initials and name (opening Your account) and a Log out button at the end. A collapsed
+      sidebar stacks the two. -->
+ <div class={cn('shrink-0 border-t p-3',collapsed&&'lg:px-2')}>
+  <div class={cn('flex items-center gap-1 rounded-lg border bg-muted/40 p-1.5',collapsed&&'lg:flex-col lg:border-0 lg:bg-transparent lg:p-0')}>
+   <a href="/settings?tab=account" onclick={close} title={`${user.name} · your account`} class={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-md p-1 hover:bg-white',collapsed&&'lg:flex-none lg:p-0')}>
+    <span class="grid size-8 shrink-0 place-items-center rounded-full bg-black text-xs font-semibold text-white">{initials(user.name)||'?'}</span>
+    <span class={cn('min-w-0 leading-tight',collapsed&&'lg:hidden')}><span class="block truncate text-sm font-medium">{user.name}</span><span class="label block truncate capitalize">{user.role}{user.root?' · root':''}</span></span>
+   </a>
+   <button type="button" onclick={()=>{close();logout()}} title="Log out" aria-label="Log out" class="grid size-9 shrink-0 touch-manipulation place-items-center rounded-md text-muted-foreground hover:bg-white hover:text-destructive active:bg-white pointer-coarse:size-11"><LogOut class="size-4"/></button>
   </div>
-  <button type="button" onclick={()=>{close();logout()}} title={collapsed?'Log out':undefined} aria-label="Log out" class={cn('flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-muted pointer-coarse:py-2.5 pointer-coarse:text-[15px]',collapsed&&'lg:justify-center lg:px-0')}><LogOut class="size-4 shrink-0"/><span class={cn(collapsed&&'lg:hidden')}>Log out</span></button>
  </div>
 </aside>

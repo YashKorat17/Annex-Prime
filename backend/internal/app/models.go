@@ -54,19 +54,22 @@ type WorkTemplate struct {
 
 // ProcessType is one step of making a product the company does, from Annex Enterprise: Wax, Diamond Sitting,
 // Filing & Buff… TemplateID optionally links it to the work template that does it (Wax on net weight × rate), and
-// RatePaise is its usual price. A process put on a product copies them, so editing the catalogue leaves products as
-// they are.
+// RatePaise is its usual price to the customer and EmployeeRatePaise what the company usually pays the employee
+// for it. A process put on a product copies them, so editing the catalogue leaves products as they are.
 type ProcessType struct {
-	ID         string `bson:"id,omitempty" json:"id"`
-	Name       string `bson:"name,omitempty" json:"name"`
-	TemplateID string `bson:"tpl,omitempty" json:"templateId"`
-	RatePaise  int64  `bson:"rate,omitempty" json:"ratePaise"`
+	ID                string `bson:"id,omitempty" json:"id"`
+	Name              string `bson:"name,omitempty" json:"name"`
+	TemplateID        string `bson:"tpl,omitempty" json:"templateId"`
+	RatePaise         int64  `bson:"rate,omitempty" json:"ratePaise"`
+	EmployeeRatePaise int64  `bson:"e_rate,omitempty" json:"employeeRatePaise"`
 }
 
 // Process is one step on a product's making, in order. It is pending, in process (a work is linked to it, or it
-// was started by hand) or done (finished by hand, or by the work in WorkID). EmployeeID is who did the latest
-// work linked to it. Code is the product's code and the step's number: PRD-1A2B3C4D-P3. As Annex Enterprise's
-// jobs, a step can be made for a customer (CustomerID) at a price (RatePaise); the customer's page lists them.
+// was started by hand) or done (finished by hand, or by the work in WorkID). EmployeeID is the employee it is given
+// to, and becomes who did the latest work linked to it. Code is the product's code and the step's number:
+// PRD-1A2B3C4D-P3. As Annex Enterprise's jobs, a step can be made for a customer (CustomerID) at the customer's
+// rate (RatePaise), or for the company itself (CustomerID "self", selfCustomer); the customer's page lists them.
+// EmployeeRatePaise is what the company pays the employee for it: the customer's rate less it is the company's profit.
 type Process struct {
 	ID          string     `bson:"id,omitempty" json:"id"`
 	Code        string     `bson:"code,omitempty" json:"code"`
@@ -76,6 +79,7 @@ type Process struct {
 	RatePaise   int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
 	Status      string     `bson:"status,omitempty" json:"status"`
 	EmployeeID  string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
+	EmpRate     int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
 	WorkID      string     `bson:"w_id,omitempty" json:"workId,omitempty"`
 	CreatedAt   time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
 	CompletedAt *time.Time `bson:"done_at,omitempty" json:"completedAt,omitzero"`
@@ -483,12 +487,14 @@ type Record struct {
 	// fields below hold their totals: cash (amount, methods), fine, and fine cut (fine and amount).
 	Parts []PayPart `bson:"parts,omitempty" json:"parts,omitempty"`
 	// Cash counter: the notes taken over the counter and the change handed back; they pay the Cash rows exactly.
-	Cash        []NoteCount   `bson:"cash,omitempty" json:"cash,omitempty"`
-	ReturnPaise int64         `bson:"ret,omitempty" json:"returnPaise,omitempty"`
-	FineMg      int64         `bson:"fine,omitempty" json:"fineMg,omitempty"`
-	CutFineMg   int64         `bson:"cut_fine,omitempty" json:"cutFineMg,omitempty"`
-	CutPaise    int64         `bson:"cut_amt,omitempty" json:"cutPaise,omitempty"`
-	Comments    []Comment     `bson:"cmts,omitempty" json:"comments,omitempty"`
+	Cash        []NoteCount `bson:"cash,omitempty" json:"cash,omitempty"`
+	ReturnPaise int64       `bson:"ret,omitempty" json:"returnPaise,omitempty"`
+	FineMg      int64       `bson:"fine,omitempty" json:"fineMg,omitempty"`
+	CutFineMg   int64       `bson:"cut_fine,omitempty" json:"cutFineMg,omitempty"`
+	CutPaise    int64       `bson:"cut_amt,omitempty" json:"cutPaise,omitempty"`
+	Comments    []Comment   `bson:"cmts,omitempty" json:"comments,omitempty"`
+	// Retail bills: the payments taken on the bill itself, at the counter or later (see retail.go).
+	Pays        []RetailPay   `bson:"pays,omitempty" json:"pays,omitempty"`
 	ConvertedID string        `bson:"conv_id,omitempty" json:"convertedId,omitempty"`
 	Method      string        `bson:"method,omitempty" json:"method,omitempty"`
 	Status      string        `bson:"status,omitempty" json:"status,omitempty"`

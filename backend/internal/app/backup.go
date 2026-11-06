@@ -35,14 +35,14 @@ const (
 	maxBackupBytes = 8 << 30
 )
 
-// backupCollections are the company's documents, by the field that holds its ID. Links, web orders and
-// care tickets are copied for safekeeping; a restore leaves them as they are, as it does the team.
+// backupCollections are the company's documents, by the field that holds its ID. Links, web orders, care
+// tickets and reminders are copied for safekeeping; a restore leaves them as they are, as it does the team.
 var backupCollections = func() []struct{ name, key string } {
 	out := []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}}
 	for _, kind := range recordKinds {
 		out = append(out, struct{ name, key string }{kind, "tid"})
 	}
-	for _, name := range []string{"images", "files", "folders", "audit", "links", "web_orders", "tickets"} {
+	for _, name := range []string{"images", "files", "folders", "audit", "links", "web_orders", "tickets", "reminders"} {
 		out = append(out, struct{ name, key string }{name, "tid"})
 	}
 	return out

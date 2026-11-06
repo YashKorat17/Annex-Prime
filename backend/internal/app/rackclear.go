@@ -65,9 +65,14 @@ func splitIdle(rack Record, s Settings, since time.Time, billed map[stockKey]boo
 // billedSince lists the products and touches on issued invoices dated since then. A bill counts
 // whichever rack, if any, it took the weight from: that stock is in use.
 func (a *App) billedSince(ctx context.Context, tid string, since time.Time) (map[stockKey]bool, error) {
-	bills, e := a.findRecords(ctx, "invoices", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "status": bson.M{"$ne": "draft"}, "date": bson.M{"$gte": since.Format(time.DateOnly)}}, options.Find().SetProjection(bson.M{"lines.pro_id": 1, "lines.touch": 1, "lines.s_touch": 1}))
-	if e != nil {
-		return nil, e
+	// Retail bills, in their own table, sell from stock too.
+	var bills []Record
+	for _, kind := range []string{"invoices", "retail"} {
+		some, e := a.findRecords(ctx, kind, bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "status": bson.M{"$ne": "draft"}, "date": bson.M{"$gte": since.Format(time.DateOnly)}}, options.Find().SetProjection(bson.M{"lines.pro_id": 1, "lines.touch": 1, "lines.s_touch": 1}))
+		if e != nil {
+			return nil, e
+		}
+		bills = append(bills, some...)
 	}
 	billed := map[stockKey]bool{}
 	for _, b := range bills {

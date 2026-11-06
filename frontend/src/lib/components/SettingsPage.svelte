@@ -1,6 +1,7 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Building, Check, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
+ import { ArrowLeft, Building, Check, ChevronRight, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
+ import { cn } from '$lib/utils';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -16,6 +17,12 @@
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked.
  let tabs=$derived(settingsTabsFor(store.user));
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'business');
+ // Phones (below md): /settings lists the sections like a phone's own settings, and a section opens on its own page with a way back.
+ // Wide screens keep the menu on the left beside the open section.
+ let chosen=$derived(tabs.some(([v])=>v===route.query.get('tab')));
+ // From the list a section opens as a new page (Back returns to the list); between sections it replaces the address.
+ function open(v:string){go(`/settings?tab=${v}`,chosen);if(!chosen)scrollTo({top:0})}
+ let tabLabel=$derived(tabs.find(([v])=>v===tab)?.[1]??'Settings');
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
  const testLabel=(use:LabelUse)=>use==='rack'?printRackSheets([{...blankRecord('racks'),name:'A-01',code:'RAC-TEST'}],[],labelSizes.rack):printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSizes.product.w} × ${labelSizes.product.h} mm`,'AnnexPrime']}],labelSizes.product);
@@ -95,13 +102,16 @@
  <label class="grid gap-1.5"><span class="label">Margin (mm)</span><Input type="number" min="0" max="20" step="0.5" value={s.m} onchange={e=>{const m=Number(e.currentTarget.value);if(m>=0&&m<=20)setSize(use,{...s,m})}}/></label>
  <div class="grid content-end"><Button variant="outline" onclick={()=>testLabel(use)}><Printer data-icon="inline-start"/>Print test label</Button></div>
 </section>{/snippet}
-<!-- Tabs are a menu on the left on wide screens, and a row that slides sideways (no scrollbar) on phones. -->
-<Tabs.Root value={tab} onValueChange={v=>go(`/settings?tab=${v}`,true)} class="grid max-w-5xl items-start gap-4 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-6">
- <Tabs.List class="no-print no-scrollbar flex gap-1 overflow-x-auto border-b pb-2 md:sticky md:top-20 md:flex-col md:overflow-visible md:border-b-0 md:pb-0" aria-label="Settings">
-  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black data-[state=active]:bg-black data-[state=active]:text-white"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+<!-- Wide screens: the sections are a menu on the left. Phones: /settings is the list of sections, each opening on its own page with
+     "All settings" to go back; grid-cols-1 keeps a wide table inside its card instead of widening the page. -->
+<Tabs.Root value={tab} onValueChange={open} class="grid max-w-5xl grid-cols-1 items-start gap-4 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-6">
+ <Tabs.List class={cn('no-print flex flex-col gap-1 md:sticky md:top-20',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-lg max-md:border max-md:bg-white')} aria-label="Settings">
+  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} onclick={()=>{if(!chosen&&value===tab)open(value)}} class="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-[state=active]:bg-black md:data-[state=active]:text-white"><Icon class="size-4 max-md:size-5 max-md:text-muted-foreground"/>{label}<ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
  </Tabs.List>
+ <div class={cn('grid min-w-0 gap-3',!chosen&&'max-md:hidden')}>
+ <a href="/settings" class="no-print label flex items-center gap-1.5 justify-self-start py-1 text-sm hover:text-black md:hidden" aria-label={`All settings (now ${tabLabel})`}><ArrowLeft class="size-4"/>All settings</a>
 
- <Tabs.Content value="business" class="rounded-lg border p-5">
+ <Tabs.Content value="business" class="min-w-0 rounded-lg border p-4 sm:p-5">
   <h2 class="font-semibold">Business details</h2><p class="label mb-4">Printed on statements and record printouts. Company ID: <strong>{c.slug}</strong> · Fine in metal stock: {store.settings.metals.map(m=>`${m.name} ${grams(metalStock(c,m.name))}`).join(' · ')}</p>
   <form class="grid gap-4" onsubmit={save}>
    <fieldset class="grid gap-4 sm:grid-cols-2" disabled={!canEdit||busy}>
@@ -117,11 +127,11 @@
     <label class="grid gap-1.5"><span class="label">State</span><Input name="state" value={c.state} required minlength={2} maxlength={80} oninput={title}/></label>
    </fieldset>
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
-   {#if canEdit}<Button type="submit" class="justify-self-start" disabled={busy}><Save data-icon="inline-start"/>{busy?'Saving…':'Save business details'}</Button>{:else}{@render onlyAdmins('business details')}{/if}
+   {#if canEdit}<Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={busy}><Save data-icon="inline-start"/>{busy?'Saving…':'Save business details'}</Button>{:else}{@render onlyAdmins('business details')}{/if}
   </form>
  </Tabs.Content>
 
- <Tabs.Content value="companies" class="grid gap-5 rounded-lg border p-5">
+ <Tabs.Content value="companies" class="grid min-w-0 gap-5 rounded-lg border p-4 sm:p-5">
   <div><h2 class="font-semibold">Companies</h2><p class="label">Your account runs up to {maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. You sign in once and switch company from the top of the sidebar.</p></div>
   <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label truncate">{[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</div></div>{#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}>Switch</Button>{/if}</li>{/each}</ul>
   {#if store.firms.length<maxFirms}<form class="grid gap-4 border-t pt-4" onsubmit={register}>
@@ -139,15 +149,26 @@
     <label class="grid gap-1.5"><span class="label">State</span><Input name="state" required minlength={2} maxlength={80} oninput={title} value={c.state??''}/></label>
    </fieldset>
    {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
-   <Button type="submit" class="justify-self-start" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>
+   <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>
   </form>{:else}<p class="label border-t pt-4">Your account runs {maxFirms} companies, the most it can.</p>{/if}
  </Tabs.Content>
 
- <Tabs.Content value="working" class="grid gap-5 rounded-lg border p-5">
+ <Tabs.Content value="working" class="grid min-w-0 gap-5 rounded-lg border p-4 sm:p-5">
   <div><h2 class="font-semibold">Metal and weights</h2><p class="label">For everyone in the business.</p></div>
   <fieldset class="grid gap-5" disabled={!canEdit||setBusy}>
    <div class="grid gap-2"><div><span class="font-medium">Metals</span><p class="label">Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no touch: no fine, no stock per touch and no stock groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.</p></div>
-    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Show weights in</th><th>Metal stock</th><th></th></tr></thead><tbody>
+    <div class="grid gap-2 xl:hidden">{#each metalRows as m,i (i)}{@const used=inUse(m.name)}
+     <div class="grid gap-3 rounded-md border p-3">
+      <div class="flex items-center gap-2"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-0 flex-1" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}<span class="label ml-auto shrink-0 tabular-nums">{m.type==='imitation'?'No fine':`Stock ${grams(metalStock(c,m.name))}`}</span></div>
+      <div class="grid grid-cols-2 gap-2">
+       <div class="grid gap-1"><span class="label">Type</span>{#if builtIn(m)}<span class="py-1.5">Precious</span>{:else if used}<span class="py-1.5 capitalize">{m.type}</span>{:else}<select class="select" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</div>
+       <label class="grid gap-1"><span class="label">Show weights in</span><select class="select" bind:value={m.unit}><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option></select></label>
+       <label class="col-span-2 grid gap-1"><span class="label">Decimals (precision)</span><select class="select" bind:value={m.decimals}>{#each [0,1,2,3] as n}<option value={n}>{n} · {sample(n)}</option>{/each}</select></label>
+      </div>
+      {#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use: it cannot be renamed or removed</span>{:else}<Button type="button" size="sm" variant="outline" class="justify-self-start" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>metalRows.splice(i,1)}>Remove {m.name||'metal'}</Button>{/if}
+     </div>
+    {/each}</div>
+    <div class="hidden overflow-x-auto rounded-md border px-2 xl:block"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Show weights in</th><th>Metal stock</th><th></th></tr></thead><tbody>
      {#each metalRows as m,i (i)}{@const used=inUse(m.name)}<tr>
       <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
       <td>{#if builtIn(m)}Precious{:else if used}<span class="capitalize">{m.type}</span>{:else}<select class="select min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</td>
@@ -169,20 +190,20 @@
    </div>{/if}
   </fieldset>
   {#if setError&&tab==='working'}<p class="text-destructive" role="alert">{setError}</p>{/if}
-  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
+  {#if canEdit}<Button class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
  </Tabs.Content>
 
- <Tabs.Content value="notifications" class="grid gap-5 rounded-lg border p-5">
+ <Tabs.Content value="notifications" class="grid min-w-0 gap-5 rounded-lg border p-4 sm:p-5">
   <div><h2 class="font-semibold">Notifications</h2><p class="label">Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock (the product's own, or one of its stock groups'), or a rack at or under its low weight. Each one is emailed once each time it goes low.</p></div>
   <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={lowMail}/>Email when stock or a rack is low</label>
    <label class="grid gap-1.5"><span class="label">Send to (up to 5, separated by commas; blank sends to the business email{c.email?`, ${c.email}`:''})</span><Input type="text" inputmode="email" maxlength={1300} disabled={!lowMail} bind:value={mailTo} placeholder={c.email||'owner@example.com'}/></label>
   </fieldset>
   {#if setError&&tab==='notifications'}<p class="text-destructive" role="alert">{setError}</p>{/if}
-  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('notifications')}{/if}
+  {#if canEdit}<Button class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('notifications')}{/if}
  </Tabs.Content>
 
- <Tabs.Content value="aes" class="grid gap-5 rounded-lg border p-5">
+ <Tabs.Content value="aes" class="grid min-w-0 gap-5 rounded-lg border p-4 sm:p-5">
   <div><h2 class="font-semibold">Annex Ecosystem</h2><p class="label">An invoice you save for a customer who is on AnnexPrime reaches them under AES invoices with a notification and an email to the addresses under Notifications. A customer with a username, or added with Find, gets theirs at once. A customer who only has a GSTIN gets theirs after you confirm the business under AES invoices, because a GSTIN is not proved. Invoices others made for you show there too, also those made before you joined, the same way.</p></div>
   <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesSend}/>Send my invoices to customers on AnnexPrime</label>
@@ -191,10 +212,10 @@
    <p class="rounded-md bg-muted px-3 py-2">Others find you by {store.user?.username?`the username ${store.user.username}`:'a username'}{c.gstin?` or the GSTIN ${c.gstin}`:''}.{store.user?.username?'':' Set yours under Your account.'}</p>
   </fieldset>
   {#if setError&&tab==='aes'}<p class="text-destructive" role="alert">{setError}</p>{/if}
-  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
+  {#if canEdit}<Button class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}
  </Tabs.Content>
 
- <Tabs.Content value="racks" class="grid gap-5 rounded-lg border p-5">
+ <Tabs.Content value="racks" class="grid min-w-0 gap-5 rounded-lg border p-4 sm:p-5">
   <div><h2 class="font-semibold">Low rack alert</h2><p class="label">When a rack's weight falls to this weight or less, the app asks whether to fill the rack or remove it. Low racks show at the top of every page and first in the rack list, and an email goes to the addresses under Notifications.</p></div>
   <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
    <label class="grid max-w-56 gap-1.5"><span class="label">Default low weight (g), blank for no alert</span><Input type="number" min="0" step="0.001" bind:value={rackLow} placeholder="500"/></label>
@@ -211,10 +232,10 @@
    <span class="label">Saving applies this at once, then it is checked every hour. Each removal is in the activity log.</span>
   </fieldset>
   {#if setError&&tab==='racks'}<p class="text-destructive" role="alert">{setError}</p>{/if}
-  {#if canEdit}<Button class="justify-self-start" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('rack settings')}{/if}
+  {#if canEdit}<Button class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('rack settings')}{/if}
  </Tabs.Content>
 
- <Tabs.Content value="printing" class="rounded-lg border p-5"><h2 class="font-semibold">Printing</h2><p class="label mb-4">Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business.</p>
+ <Tabs.Content value="printing" class="min-w-0 rounded-lg border p-4 sm:p-5"><h2 class="font-semibold">Printing</h2><p class="label mb-4">Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business.</p>
   <fieldset class="grid gap-5" disabled={!canEdit||printBusy}>
    <div class="grid gap-4 sm:grid-cols-2">
     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
@@ -241,20 +262,20 @@
    {#if padOpen}<SignaturePad save={drawnSign} cancel={()=>padOpen=false}/>{/if}
   </fieldset>
   {#if printError}<p class="mt-3 text-destructive" role="alert">{printError}</p>{/if}
-  <div class="mt-4">{#if canEdit}<Button onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{:else}{@render onlyAdmins('print settings')}{/if}</div>
+  <div class="mt-4">{#if canEdit}<Button class="max-sm:w-full" onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{:else}{@render onlyAdmins('print settings')}{/if}</div>
  </Tabs.Content>
 
- <Tabs.Content value="labels" class="grid gap-6 rounded-lg border p-5"><div><h2 class="mb-1 font-semibold">Label printing</h2><p class="label">Labels print one per page at these sizes, saved for this computer and its label printer.</p></div>
+ <Tabs.Content value="labels" class="grid min-w-0 gap-6 rounded-lg border p-4 sm:p-5"><div><h2 class="mb-1 font-semibold">Label printing</h2><p class="label">Labels print one per page at these sizes, saved for this computer and its label printer.</p></div>
   {@render labelFields('rack','Rack labels','From 90 × 130 mm up, the label also lists what is on the rack. Smaller labels hold the QR code and the rack name side by side, or one above the other on a tall label, with the name as large as it fits.')}
   {@render labelFields('product','Product labels','The QR code, product name, code, metal and stock.')}
  </Tabs.Content>
 
- <Tabs.Content value="account" class="rounded-lg border p-5">
+ <Tabs.Content value="account" class="min-w-0 rounded-lg border p-4 sm:p-5">
   {#if store.user}<h2 class="mb-4 font-semibold">Your account</h2><dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
    {#if !store.user.username}<form class="mt-4 grid max-w-sm gap-2" onsubmit={saveUsername}>
     <label class="grid gap-1.5"><span class="label">Username: sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.</span><Input bind:value={username} required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
     {#if nameError}<p class="text-destructive" role="alert">{nameError}</p>{/if}
-    <Button type="submit" class="justify-self-start" disabled={nameBusy}><Save data-icon="inline-start"/>{nameBusy?'Saving…':'Save username'}</Button>
+    <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={nameBusy}><Save data-icon="inline-start"/>{nameBusy?'Saving…':'Save username'}</Button>
    </form>{/if}
    <form class="mt-6 grid max-w-sm gap-2 border-t pt-4" onsubmit={changePassword}>
     <h3 class="font-medium">Change password</h3>
@@ -263,7 +284,7 @@
     <label class="grid gap-1.5"><span class="label">New password (8–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
     <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
     {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
-    <Button type="submit" variant="outline" class="justify-self-start" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
+    <Button type="submit" variant="outline" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
    </form>
    <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Log out</Button></div>
    <section class="border-destructive/40 mt-6 grid max-w-xl gap-2 rounded-lg border p-4">
@@ -280,5 +301,6 @@
    </section>{/if}
  </Tabs.Content>
 
- <Tabs.Content value="devices" class="rounded-lg border p-5"><Devices {store} {logout}/></Tabs.Content>
+ <Tabs.Content value="devices" class="min-w-0 rounded-lg border p-4 sm:p-5"><Devices {store} {logout}/></Tabs.Content>
+ </div>
 </Tabs.Root>

@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -179,18 +179,18 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   const settings = printOf(company);
   const show = new Set(settings.show);
   const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
-  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY', works: 'WORK ENTRY', wages: 'WORK PAYMENT VOUCHER' };
+  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], retail: invoiceTitles.retail, estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY', works: 'WORK ENTRY', wages: 'WORK PAYMENT VOUCHER' };
   const customer = records.find(row => ['customers', 'employees'].includes(row.kind) && row.id === record.customerId);
   const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);
   const vendor = (record.kind === 'invoices' && (record.type || '').startsWith('purchase')) || (record.kind === 'payments' && record.direction === 'paid');
-  const customerLabel = record.kind === 'payments' ? (vendor ? 'PAID TO' : 'RECEIVED FROM') : record.kind === 'works' ? 'EMPLOYEE' : record.kind === 'wages' ? 'PAID TO' : record.kind === 'estimates' ? 'PREPARED FOR' : vendor ? 'SUPPLIER' : 'CUSTOMER';
+  const customerLabel = record.kind === 'retail' ? 'BUYER' : record.kind === 'payments' ? (vendor ? 'PAID TO' : 'RECEIVED FROM') : record.kind === 'works' ? 'EMPLOYEE' : record.kind === 'wages' ? 'PAID TO' : record.kind === 'estimates' ? 'PREPARED FOR' : vendor ? 'SUPPLIER' : 'CUSTOMER';
   // Original, Duplicate and Triplicate are copies of documents given to a party.
-  const copies = ['invoices', 'estimates', 'orders', 'payments'].includes(record.kind) ? settings.copies : [''];
+  const copies = ['invoices', 'retail', 'estimates', 'orders', 'payments'].includes(record.kind) ? settings.copies : [''];
   const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ table, top, left, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
-      body: [[record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
+      body: [[record.kind === 'retail' ? safeText([record.name, record.businessName, record.phones.join(', '), record.city].filter(Boolean).join('\n')) : record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
         [`Reference: ${record.code}`, `Date: ${date(record.date)}`, record.dueDate ? `${record.kind === 'estimates' ? 'Valid until' : 'Due date'}: ${date(record.dueDate)}` : '', linkedInvoice ? `Invoice: ${linkedInvoice.code}` : '',
-          record.kind === 'invoices' ? `Bill: ${record.noTax ? 'Without tax' : 'With tax'}` : '', record.metal ? `Metal: ${record.metal}` : ''].filter(Boolean).join('\n')]],
+          record.kind === 'invoices' || record.kind === 'retail' ? `Bill: ${record.noTax ? 'Without tax' : 'With tax'}` : '', record.metal ? `Metal: ${record.metal}` : ''].filter(Boolean).join('\n')]],
       columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } },
     });
 
@@ -200,7 +200,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
     const balanceTable = (r: ERPRecord, startY: number) => !r.balance || !show.has('balance') ? startY : table({ startY: startY + gap(5), head: [['PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
       body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], ...(imitation ? [] : [[`Fine ${r.metal.toLowerCase()} (g)`, owedText(r.balance.beforeFineMg, weight), owedText(r.balance.afterFineMg, weight)]])],
       columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
-    if (record.kind === 'invoices' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
+    if (record.kind === 'invoices' || record.kind === 'retail' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
       type Column = [string, number, (l: ERPRecord['lines'][number]) => string];
       const style = lineStyle(record);
@@ -228,8 +228,8 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       const fine = Object.entries(fineByMetal(record.lines || [])).filter(([, mg]) => mg);
       const totals = [...fine.map(([m, mg]) => [`Fine ${m.toLowerCase()} (g)`, weight(mg)]),
         ['Subtotal', amount(subtotal)], ...(record.discountPaise ? [['Discount', `- ${amount(record.discountPaise)}`]] : []), ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
-      if (record.kind === 'invoices') {
-        const paid = billPaid(record, records);
+      if (record.kind === 'invoices' || record.kind === 'retail') {
+        const paid = record.kind === 'retail' ? retailPaid(record) : billPaid(record, records);
         totals.push(...(paid.methods.length ? paid.methods.map(([method, paise]) => [`Paid by ${safeText(method)}`, amount(paise)]) : [['Paid', amount(record.paidPaise)]]), ...(paid.returned ? [['Change returned', amount(paid.returned)]] : []), ['Balance due', amount(record.amountPaise - record.paidPaise)]);
       }
       y = table({ startY: y + gap(6), body: totals, tableWidth: w(86), margin: { left: left + w(90) }, pageBreak: 'avoid',

@@ -651,6 +651,9 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 			return nil, e
 		}
 	}
+	if r.Kind == "retail" { // its own table: no customer, so no balance; what it still owes stays on the bill
+		return nil, nil
+	}
 	return a.postBalance(ctx, c, r.CustomerID, r.Code+label+strings.ReplaceAll(typeOf(r.Type), "_", " "), r.Metal, sign*r.AmountPaise, sign*fine)
 }
 

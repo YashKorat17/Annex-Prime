@@ -125,7 +125,7 @@
  <div class="no-scrollbar -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 sm:contents">
  <select class="select w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'With tax',notax:'Without tax'} as Record<string,string>)[f]||f}</option>{/each}</select>
  {#if grouped&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>{kindLabels[kind].one} group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
- {#if kind==='invoices'&&writable&&!imit}<Button variant="outline" href="/invoices/new?retail"><Store data-icon="inline-start"/>Retail invoice</Button>{/if}
+ {#if kind==='invoices'&&!imit}<Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
  {#if kind==='racks'}
   <!-- Racks print and export only as labels, at the size in Settings: the ticked racks, or all listed. -->

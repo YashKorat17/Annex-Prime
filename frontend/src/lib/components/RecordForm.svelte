@@ -30,7 +30,7 @@
  // its payments are cash only and it has no retail bills. The form opens afresh when the metal changes, so this is fixed while it is open.
  const imit=(()=>isImitation(settingsOf(company),(editing&&start.metal?start.metal:metal) as Metal))();
  let hasMetal=$derived(metalKinds.includes(kind));
- let isDocument=$derived(kind==='invoices'||kind==='estimates'||kind==='orders');
+ let isDocument=$derived(kind==='invoices'||kind==='retail'||kind==='estimates'||kind==='orders');
  let lines=$state<Line[]>(start.lines.map(l=>({...l,bags:[...l.bags]})));let stockRows=$state<{touch?:number;weight?:number;pieces?:number}[]>(start.id&&start.stocks.length?start.stocks.map(s=>({touch:s.touchBps/100,weight:s.weightMg/1000,pieces:s.pieces||undefined})):[{}]);let images=$state<string[]>([...start.images]);
  // Saved product: the stock rows' difference from what it held when the form opened, as signed weights per touch.
  let stockReason=$state('');
@@ -52,12 +52,13 @@
  const startInvoice=(()=>records.find(x=>x.kind==='invoices'&&x.id===start.invoiceId))();
  // Add work and Pay money on an employee's page name the employee in the address.
  let invoiceId=$state(start.invoiceId);let customerId=$state(startInvoice?.customerId||start.customerId||route.query.get('employee')||'');
- const startType=(()=>!start.id&&kind==='invoices'&&route.query.has('retail')&&!imit?'retail':start.type||'sales')();
+ // Retail bills have their own table (kind retail); an invoice of type retail is one made before it, still editable.
+ const startType=(()=>kind==='retail'?'retail':!start.id&&kind==='invoices'&&route.query.has('retail')&&!imit?'retail':start.type||'sales')();
  let invType=$state(startType);let noTax=$state(start.noTax);let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
  const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??''});
  const startCustomer=(()=>records.find(x=>x.id===start.customerId))();
- let shopper=$state(fromCustomer(startCustomer));let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
+ let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city}:fromCustomer(startCustomer))());let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
  // A payment is rows of cash, fine and fine cut, any number of each. Inputs show rupees and grams.
  // Editing a payment starts from its rows (start.id is set only when a saved record is edited);
  // "Record payment" from an invoice starts with a cash row of the amount due.
@@ -108,7 +109,7 @@
  let payable=$derived(records.filter(x=>x.kind==='invoices'&&x.customerId===customerId&&x.metal===recordMetal&&due(x)>0&&['issued','partial','paid'].includes(x.status)&&(direction==='paid'?['purchase']:['sales','retail']).includes(x.type||'sales')));
  let invoice=$derived(payable.find(x=>x.id===invoiceId));
  let product=$derived(metalProducts.find(x=>x.id===lineProduct));
- let isRetail=$derived(kind==='invoices'&&invType==='retail');
+ let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
  // What the line entry asks for: retail, With Tax (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag entry.
  // A tax bill saved with full lines keeps the full entry.
  let entry=$derived<'retail'|'tax'|'full'>(isRetail?'retail':kind==='invoices'&&!noTax&&lines.every(l=>l.rateType==='qty')?'tax':'full');
@@ -220,7 +221,7 @@
  let workRates=$derived(firstFew(earlierWorks.filter(x=>x.ratePaise&&(templateId?x.templateId===templateId:x.type===workType)).map(x=>x.ratePaise/100)));
  let pieceRates=$derived(firstFew(earlierWorks.flatMap(x=>x.pieceRows??[]).filter(p=>p.ratePaise).map(p=>p.ratePaise/100)));
  let workNames=$derived(kind==='works'?firstFew([...metalProducts.map(p=>p.name),...earlierWorks.flatMap(x=>[...(x.workItems??[]),...(x.pieceRows??[])].map(p=>p.name))].filter(Boolean),200):[]);
- let lineRates=$derived(isDocument&&lineProduct?firstFew(recent(records.filter(x=>(x.kind==='invoices'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.ratePaise/100)):[]);
+ let lineRates=$derived(isDocument&&lineProduct?firstFew(recent(records.filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.ratePaise/100)):[]);
  // Employees: the templates they work on; their work offers only these (none ticked: all).
  let employeeTpl=$state<string[]>([...(start.templateIds??[])]);
  let wageAmount=$state<number|undefined>(start.amountPaise?start.amountPaise/100:undefined);
@@ -246,7 +247,7 @@
  let boxes=$derived(sellsBox?racks.filter(r=>r.box&&r.rackItems.length):[]);
  let boxOptions=$derived(boxes.map(b=>({value:`box:${b.id}`,label:`${b.name} · box`,hint:`${b.code} · ${b.rackItems.length} line${b.rackItems.length===1?'':'s'} · ${qtyLabel(b.weightMg,piecesOf(b.rackItems))}`,text:`${b.name} ${b.code} ${b.qrCode} box`,exact:[b.qrCode,b.code]})));
  let boxNote=$state('');
- const lastRate=(productId:string,rateType:string)=>recent(records.filter(x=>(x.kind==='invoices'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).find(l=>l.productId===productId&&l.ratePaise&&l.rateType===rateType)?.ratePaise??0;
+ const lastRate=(productId:string,rateType:string)=>recent(records.filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).find(l=>l.productId===productId&&l.ratePaise&&l.rateType===rateType)?.ratePaise??0;
  function addBox(box:ERPRecord){
   formError='';
   if(lines.some(l=>l.rackId===box.id)){formError=`Box ${box.name} is already on this bill.`;return}
@@ -350,7 +351,9 @@
   for(const key of ['name','businessName','category','city','state'] as const)r[key]=titleWords(r[key]);
   // A retail bill's new customer is saved last, so a bill that cannot save leaves no customer behind.
   const phones=shopper.phones.split(',').map(x=>x.trim()).filter(Boolean);
-  if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||phones.some(p=>!validPhone(p)))){formError='Enter the customer name. Each phone number needs 7–15 digits; separate numbers with commas.';return}
+  if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name. Each phone number needs 7–15 digits; separate numbers with commas.`;return}
+  // A retail bill (its own table) keeps its buyer on the bill: no customer record is made or needed.
+  if(kind==='retail'){r.customerId='';r.name=titleWords(shopper.name);r.businessName=titleWords(shopper.businessName);r.phones=phones;r.city=titleWords(shopper.city)}
   if(r.phones.some(p=>!validPhone(p))){formError='Each phone number needs 7–15 digits, using only digits, spaces, +, - and brackets. Separate numbers with commas.';return}
   if(r.email&&!validEmail(r.email)){formError='Enter a valid email.';return}
   if(['invoices','estimates','payments','orders'].includes(kind)){if(!customerId&&!isRetail){formError=`Choose a ${isVendor?'vendor':'customer'} from the list.`;return}r.customerId=customerId}
@@ -365,7 +368,7 @@
    if(workType==='piece'&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
    if(workType==='multi'&&(!r.workItems.length||r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000))){formError='Each product needs a name, a weight and a touch of 0–100%.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;}
-  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='estimates'?'sales':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
+  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='retail'?'retail':kind==='estimates'?'sales':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;if(!isCheck&&r.weightMg<1){formError='Enter a weight above zero.';return}}
   if(r.dueDate&&r.date&&r.dueDate<r.date){formError='The due date cannot be before the date.';return}
   if(kind==='payments'){
@@ -380,7 +383,7 @@
   }
   if(Object.values(r).some(v=>typeof v==='number'&&!Number.isSafeInteger(v))){formError='Check the numbers you entered.';return}
   try{
-   if(isRetail&&!customerId){
+   if(kind==='invoices'&&isRetail&&!customerId){
     // Someone who has bought before, same name and phone, is not a new customer.
     const name=titleWords(shopper.name),known=customers.find(c=>c.name===name&&c.phones.some(p=>phones.includes(p)));
     customerId=known?.id??(await addCustomer({...blankRecord('customers'),name,businessName:titleWords(shopper.businessName),phones,city:titleWords(shopper.city),metals:[recordMetal]})).id;
@@ -577,18 +580,18 @@
  {:else if isDocument}
   <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_19rem] lg:items-start">
    <div class="grid min-w-0 gap-4">
-    <section class="form-card">{@render head(ReceiptText,kind==='invoices'?'Bill':kind==='orders'?'Order':'Estimate')}
+    <section class="form-card">{@render head(ReceiptText,kind==='invoices'||kind==='retail'?'Bill':kind==='orders'?'Order':'Estimate')}
      {#if kind==='invoices'}
       <div class="grid gap-3 sm:grid-cols-[1fr_auto]">
-       <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>!imit||v!=='retail') as [value,label]}<label class={['choice',lines.length&&(value==='retail')!==isRetail&&'opacity-40']} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&(value==='retail')!==isRetail} bind:group={invType}/>{label}</label>{/each}</div></div>
+       <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>v!=='retail'||(start.type==='retail'&&!imit)) as [value,label]}<label class={['choice',lines.length&&(value==='retail')!==isRetail&&'opacity-40']} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&(value==='retail')!==isRetail} bind:group={invType}/>{label}</label>{/each}</div></div>
        <div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class={['choice',lines.length&&!isRetail&&value!==noTax&&'opacity-40']} title={lines.length&&!isRetail&&value!==noTax?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&!isRetail&&value!==noTax} bind:group={noTax}/>{label}</label>{/each}</div></div>
       </div>
      {/if}
      {#if kind==='orders'}<label class="field"><span class="label">Order title (optional)</span><Input name="name" minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Wedding Set For Priya"/></label>{/if}
-     <div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>
+     {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-       <label class="field"><span class="label">Name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/></label>
+       <label class="field"><span class="label">{kind==='retail'?'Buyer name':'Name'}</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/></label>
        <label class="field"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName}/></label>
        <label class="field"><span class="label">Phone numbers</span><Input type="tel" maxlength={300} readonly={!!customer} placeholder="Separate with commas" bind:value={shopper.phones}/></label>
        <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city}/></label>

@@ -2,6 +2,7 @@
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
  import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import Status from './Status.svelte';
@@ -22,14 +23,17 @@
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
  // A retail bill's save lands here with ?pay=1 to take its payment.
  let payOpen=$state(false);
  $effect(()=>{if(route.query.has('pay')){payOpen=r.amountPaise>r.paidPaise;go(route.path,true)}});
- let paid=$derived(r.kind==='invoices'?billPaid(r,records):undefined);
+ let paid=$derived(r.kind==='invoices'?billPaid(r,records):r.kind==='retail'?retailPaid(r):undefined);
+ // A retail bill's payments are on the bill; one entered by mistake is taken back here, and the bill owes it again.
+ let unpaying=$state('');
+ async function unpay(id:string){unpaying=id;try{toast.success((await store.unpayRetail(r,id)).message)}catch(e){toast.error((e as Error).message)}finally{unpaying=''}}
  // Rack "Add stock": pick the product by name search, a typed or scanned barcode, or the camera; then touch and weight.
  let addOpen=$state(false);let pickId=$state('');let scanTouch=$state<number|undefined>();let scanWeight=$state<number|undefined>();let scanPieces=$state<number|undefined>();let scanDone=$state('');let placeOnly=$state(false);
  // The low rack alert's Fill lands here with ?fill=1.
@@ -57,7 +61,7 @@
  let balance=$derived(r.kind==='customers'?amountOf(r,metal):0);
  let overLimit=$derived((r.creditLimitPaise>0&&balance>r.creditLimitPaise)||(r.debitLimitPaise>0&&-balance>r.debitLimitPaise));
  let subtotal=$derived(r.lines.reduce((s,x)=>s+x.amountPaise,0));
- let hasLines=$derived(['invoices','estimates','orders'].includes(r.kind)&&r.lines.length>0);
+ let hasLines=$derived(['invoices','retail','estimates','orders'].includes(r.kind)&&r.lines.length>0);
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
  let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
  // A customer's latest bills and payments in the metal the app works in.
@@ -69,6 +73,8 @@
  let primaryCost=$derived(r.marginers?.find(m=>m.primary)??r.marginers?.[0]);
  // A customer's processes in this metal: the products being made for them (Annex Enterprise's jobs).
  let customerSteps=$derived(r.kind==='customers'?processRows(records).filter(x=>x.step.customerId===r.id&&x.product.metal===metal):[]);
+ // An employee's page lists the process steps given to them (or that their works did), with each job's rates and profit.
+ let employeeSteps=$derived(r.kind==='employees'?processRows(records).filter(x=>x.step.employeeId===r.id&&x.product.metal===metal):[]);
  // A work's product, when the work is linked to one of its processes.
  let workProduct=$derived(r.kind==='works'&&r.processProductId?records.find(x=>x.kind==='products'&&x.id===r.processProductId):undefined);
  const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:records.filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt.localeCompare(b.createdAt));
@@ -112,7 +118,7 @@
 {#snippet settledTab()}<Tabs.Content value="settled">{#if partyView==='settled'}{#key r.updatedAt}<Settlements {store} type={r.kind==='employees'?'employees':'customers'} party={r} writable={settleable}/>{/key}{/if}</Tabs.Content>{/snippet}
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.name||r.code}</h2><div class="label">{r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
+  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='retail'?`Retail invoice · ${taxLabel(r)}`:r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.kind==='retail'?r.code:r.name||r.code}</h2><div class="label">{r.kind==='retail'?r.name:r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
   <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):isLowRack(r,settings)?'low':r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
  </div>
 
@@ -147,8 +153,9 @@
   </div>
   <dl class="facts"><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div><div><dt>Address</dt><dd>{r.address||'—'}</dd></div></dl>
   <Tabs.Root bind:value={partyView} class="grid gap-3">
-   {@render partyTabs([['open',`Works (${works.length})`],['paid',`Work payments (${wages.length})`],['settled','Settled data']])}
+   {@render partyTabs([['open',`Works (${works.length})`],['paid',`Work payments (${wages.length})`],['processes',`Processes (${employeeSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><WorkTable rows={works}/></Tabs.Content>
+   <Tabs.Content value="processes"><ProcessJobs {store} rows={employeeSteps} writable={canWrite(store.user?.role??'','products')}/></Tabs.Content>
    <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead><tbody>
     {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}</td><td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan="4" class="label">No payments since the last settlement.</td></tr>{/each}
    </tbody></table></div></Tabs.Content>
@@ -235,8 +242,8 @@
    {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups come from each product: edit a product to add its stock groups.</p>{/if}</Tabs.Content>
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
- {:else if r.kind==='invoices'||r.kind==='estimates'||r.kind==='orders'}
-  <dl class="facts"><div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
+ {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
+  <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)}/></div>
@@ -246,8 +253,13 @@
    {#if r.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(r.discountPaise)}</dd></div>{/if}
    {#if r.noTax}<div class="flex justify-between"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(r.lines,r.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
    <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(r.amountPaise)}</dd></div>
-   {#if r.kind==='invoices'}{#each paid?.methods??[] as [method,paise]}<div class="flex justify-between"><dt>Paid · {method}</dt><dd>{money(paise)}</dd></div>{:else}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div>{/each}{#if paid?.returned}<div class="label flex justify-between"><dt>Change returned</dt><dd>{money(paid.returned)}</dd></div>{/if}<div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
+   {#if r.kind==='invoices'||r.kind==='retail'}{#each paid?.methods??[] as [method,paise]}<div class="flex justify-between"><dt>Paid · {method}</dt><dd>{money(paise)}</dd></div>{:else}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div>{/each}{#if paid?.returned}<div class="label flex justify-between"><dt>Change returned</dt><dd>{money(paid.returned)}</dd></div>{/if}<div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
   </dl>
+  {#if r.kind==='retail'&&r.pays?.length}<section class="grid gap-2"><h3 class="font-medium">Payments on this bill</h3>
+   <ul class="divide-y rounded-md border">{#each r.pays as p (p.id)}<li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+    <span class="min-w-0 flex-1"><span class="block font-medium tabular-nums">{money(p.amountPaise)}</span><span class="label block">{dateLabel(p.date)} · {p.parts.map(x=>`${x.method} ${money(x.amountPaise)}`).join(' + ')}{p.returnPaise?` · change ${money(p.returnPaise)}`:''}{p.by?` · by ${p.by}`:''}</span></span>
+    {#if writable}<Button size="sm" variant="ghost" class="no-print" disabled={!!unpaying} onclick={()=>unpay(p.id)}>{unpaying===p.id?'Taking back…':'Take back'}</Button>{/if}
+   </li>{/each}</ul></section>{/if}
   {#if r.balance}{@render balanceFacts()}{/if}
   {:else}<p class="label">{r.kind==='orders'?`Estimated amount ${money(r.amountPaise)}. This order was saved before orders had product lines.`:'No lines.'}</p>{/if}
  {:else if r.direction==='check'}
@@ -279,7 +291,7 @@
   <dl class="facts"><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Category</dt><dd>{r.category}</dd></div>{#if r.method}<div><dt>Method</dt><dd>{r.method}</dd></div>{/if}</dl>
  {/if}
  {#if r.notes&&!['customers','products','racks'].includes(r.kind)}<div><div class="label">Notes</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
- {#if r.kind==='invoices'||r.kind==='estimates'}<section class="grid gap-2"><h3 class="flex items-center gap-2 font-medium"><MessageSquare class="size-4"/>Comments ({r.comments.length})</h3>
+ {#if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'}<section class="grid gap-2"><h3 class="flex items-center gap-2 font-medium"><MessageSquare class="size-4"/>Comments ({r.comments.length})</h3>
   {#each r.comments as c (c.id)}<div class="rounded-md border px-3 py-2"><p class="whitespace-pre-wrap">{c.text}</p><div class="label">{c.by} · {when(c.at)}</div></div>{/each}
   {#if writable}<form class="no-print flex gap-2" onsubmit={addComment}><Input aria-label="Add a comment" placeholder="Add a comment" maxlength={1000} required bind:value={commentText}/><Button type="submit" variant="outline" disabled={busy||!commentText.trim()}>Comment</Button></form>{/if}
  </section>{/if}
@@ -301,7 +313,7 @@
    {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
     {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=r.rackItems[0].weightMg/1000;shiftPieces=r.rackItems[0].pieces||undefined;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
    {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('issue')}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
-   {#if r.kind==='invoices'&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
+   {#if (r.kind==='invoices'||r.kind==='retail')&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.status==='ready'&&r.lines.length}<Button disabled={busy} onclick={()=>run('convert')}>Invoice this order<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}

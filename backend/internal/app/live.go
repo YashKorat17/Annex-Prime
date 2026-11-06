@@ -146,7 +146,7 @@ func (a *App) announce(c *gin.Context) {
 		return
 	}
 	// Stock, web orders and links are what a shop shows.
-	if area == "all" || area == "links" || area == "web-orders" || (area == "records" && slices.Contains([]string{"products", "invoices", "racks"}, c.Param("kind"))) {
+	if area == "all" || area == "links" || area == "web-orders" || (area == "records" && slices.Contains([]string{"products", "invoices", "retail", "racks"}, c.Param("kind"))) {
 		a.shopChanged(tenant(c))
 	}
 	tab := c.GetHeader("X-Tab")

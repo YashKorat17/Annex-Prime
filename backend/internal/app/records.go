@@ -18,15 +18,15 @@ import (
 	"time"
 )
 
-var kinds = map[string]string{"customers": "CUS", "products": "PRD", "racks": "RAC", "invoices": "INV", "estimates": "EST", "payments": "PAY", "orders": "ORD", "expenses": "EXP", "commodities": "COM", "employees": "EMP", "works": "WRK", "wages": "WGE"}
+var kinds = map[string]string{"retail": "RTL", "customers": "CUS", "products": "PRD", "racks": "RAC", "invoices": "INV", "estimates": "EST", "payments": "PAY", "orders": "ORD", "expenses": "EXP", "commodities": "COM", "employees": "EMP", "works": "WRK", "wages": "WGE"}
 
 // metalKinds belong to one metal (Gold, Silver, Brass…), so one metal's data never shows in another: each
 // metal is a book of its own, and a new one starts empty. A rack holds products of its own metal only.
 // Customers belong to every metal in their Metals list instead (see partyIn).
-var metalKinds = []string{"products", "racks", "invoices", "estimates", "orders", "payments", "commodities", "expenses", "employees", "works", "wages"}
+var metalKinds = []string{"products", "racks", "invoices", "retail", "estimates", "orders", "payments", "commodities", "expenses", "employees", "works", "wages"}
 
 // lineKinds are the documents with product lines; no other kind keeps lines (createRecord drops them).
-var lineKinds = []string{"invoices", "estimates", "orders"}
+var lineKinds = []string{"invoices", "retail", "estimates", "orders"}
 
 // sameBook holds a document to its party's metal: an employee works in one metal only; a customer joins the
 // document's metal (partyIn).
@@ -51,7 +51,7 @@ func (a *App) partyIn(ctx context.Context, tid, id string, m Metal) error {
 }
 
 // singular names a kind in messages: "Customer saved".
-var singular = map[string]string{"customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry", "employees": "Employee", "works": "Work", "wages": "Work payment"}
+var singular = map[string]string{"retail": "Retail invoice", "customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry", "employees": "Employee", "works": "Work", "wages": "Work payment"}
 
 // partyOf is the kind of party a record belongs to: work and work payments to employees, the rest to customers.
 func partyOf(kind string) string {
@@ -388,11 +388,15 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
 		return err
 	}
-	party, err := a.getRecord(ctx, tid, "customers", r.CustomerID)
-	if err != nil {
-		return businessError("Select a customer from this company")
+	// A retail bill (its own table) has no customer: a counter sale, taxed within the state (CGST + SGST).
+	var party Record
+	if r.Kind != "retail" {
+		var err error
+		if party, err = a.getRecord(ctx, tid, "customers", r.CustomerID); err != nil {
+			return businessError("Select a customer from this company")
+		}
 	}
-	r.IGST = !r.NoTax && interState(company, party)
+	r.IGST = !r.NoTax && r.Kind != "retail" && interState(company, party)
 	imitation := isImitation(settingsOf(company), r.Metal)
 	if imitation && r.Type == "retail" {
 		return businessError(string(r.Metal) + " has no touch, so it has no retail invoices; use a sales invoice")
@@ -598,6 +602,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.PaidPaise = 0
 	r.ConvertedID = ""
 	r.Comments = nil
+	r.Pays = nil // a retail bill's payments come only through payRetail
 	r.Balance = nil
 	r.IGST, r.BookMg = false, 0
 	r.AESTo, r.AESName, r.AESAt = "", "", time.Time{}
@@ -639,6 +644,12 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 	} else if kind == "estimates" {
 		r.Type = "sales"
+	} else if kind == "retail" {
+		r.Type = "retail"
+		if e := cleanRetail(&r); e != nil {
+			operationError(c, e)
+			return
+		}
 	} else if kind != "works" {
 		r.Type = ""
 	}
@@ -646,7 +657,10 @@ func (a *App) createRecord(c *gin.Context) {
 		r.ReturnMg, r.NetMg = 0, 0
 	}
 	if kind != "invoices" {
-		r.NoTax, r.DiscountPaise = false, 0
+		r.NoTax = false
+		if kind != "retail" {
+			r.DiscountPaise = 0
+		}
 	}
 	// A new form starts with every field's default (GST 3%, Bank transfer); only the kinds that use them keep them.
 	if kind != "products" {
@@ -659,7 +673,10 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Metal = ""
 	}
 	if kind != "customers" {
-		r.City, r.Metals = "", nil
+		r.Metals = nil
+		if kind != "retail" { // a retail bill keeps its buyer's city
+			r.City = ""
+		}
 	} else {
 		r.Metals = slices.Compact(slices.Sorted(slices.Values(r.Metals))) // the metal the form is in
 	}
@@ -709,9 +726,9 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Date = time.Now().In(time.FixedZone("IST", 19800)).Format("2006-01-02")
 	}
 	switch kind {
-	case "invoices":
+	case "invoices", "retail":
 		// Saving an invoice issues it: stock and the party balance post at once. Drafts remain only
-		// from earlier versions; saving or issuing one posts it.
+		// from earlier versions; saving or issuing one posts it. A retail bill posts stock only.
 		r.Status = "issued"
 	case "estimates":
 		r.Status = "draft"
@@ -757,8 +774,13 @@ func (a *App) createRecord(c *gin.Context) {
 		} else if kind == "invoices" || kind == "estimates" || kind == "orders" || kind == "payments" || kind == "works" || kind == "wages" {
 			return businessError("Select " + partyWords[partyOf(kind)])
 		}
-		if kind == "invoices" || kind == "estimates" || kind == "orders" {
+		if kind == "invoices" || kind == "retail" || kind == "estimates" || kind == "orders" {
 			if e := a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+		}
+		if kind == "retail" {
+			if _, e := a.postInvoice(ctx, c, r); e != nil {
 				return e
 			}
 		}
@@ -839,6 +861,8 @@ func (a *App) createRecord(c *gin.Context) {
 	message := singular[kind] + " " + r.Code + " saved"
 	if kind == "invoices" {
 		message += ". Stock and the party balance are posted."
+	} else if kind == "retail" {
+		message += ". Stock is posted."
 	}
 	ok(c, 201, message, a.named(c.Request.Context(), r))
 }
@@ -1062,6 +1086,24 @@ func (a *App) updateRecord(c *gin.Context) {
 			if e = a.shareInvoice(ctx, tenant(c), &r); e != nil {
 				return e
 			}
+		case "retail":
+			if len(r.Pays) > 0 {
+				return businessError("Payments are taken on " + r.Code + ": take them back first to change the bill")
+			}
+			if e = a.unpostInvoice(ctx, c, r); e != nil {
+				return e
+			}
+			in.Type = "retail"
+			if e = cleanRetail(&in); e != nil {
+				return e
+			}
+			r.Name, r.BusinessName, r.Phones, r.City, r.Lines, r.Date, r.Notes, r.DiscountPaise = in.Name, in.BusinessName, in.Phones, in.City, in.Lines, in.Date, in.Notes, in.DiscountPaise
+			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if _, e = a.postInvoice(ctx, c, r); e != nil {
+				return e
+			}
 		case "orders", "invoices", "estimates":
 			if kind == "orders" && in.Status != "" && in.Status != r.Status {
 				allowed := map[string][]string{"open": {"in_progress", "cancelled"}, "in_progress": {"ready", "cancelled"}, "ready": {"completed", "cancelled"}}
@@ -1269,6 +1311,14 @@ func (a *App) archiveRecord(c *gin.Context) {
 			if e = a.moveMetal(ctx, tenant(c), r.Metal, -signedMetal(r)); e != nil {
 				return businessError("Deleting this entry would put " + r.Metal + " metal stock below zero")
 			}
+		case kind == "retail":
+			if len(r.Pays) > 0 {
+				return businessError("Payments are taken on " + r.Code + ": take them back first")
+			}
+			if e = a.unpostInvoice(ctx, c, r); e != nil {
+				return e
+			}
+			message = ". Its stock is back."
 		case kind == "invoices" && r.Status != "draft":
 			if e = a.unpostInvoice(ctx, c, r); e != nil {
 				return e
@@ -1313,6 +1363,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 				}
 				if kind == "customers" { // process steps made for them; products' own party is cus_id too
 					uses["products"] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}}
+				}
+				if kind == "employees" { // process steps given to them
+					uses["products"] = bson.M{"prc.emp_id": r.ID}
 				}
 			}
 			for k, used := range uses {

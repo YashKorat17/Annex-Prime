@@ -774,7 +774,7 @@ func canWrite(role, kind string) bool {
 		return kind != "team"
 	}
 	if role == "accountant" {
-		return kind == "invoices" || kind == "estimates" || kind == "payments" || kind == "expenses" || kind == "customers" || kind == "employees" || kind == "works" || kind == "wages" || kind == "files"
+		return kind == "invoices" || kind == "retail" || kind == "estimates" || kind == "payments" || kind == "expenses" || kind == "customers" || kind == "employees" || kind == "works" || kind == "wages" || kind == "files"
 	}
 	if role == "staff" {
 		return kind == "customers" || kind == "orders" || kind == "estimates" || kind == "files"

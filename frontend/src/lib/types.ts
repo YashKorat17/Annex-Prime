@@ -1,4 +1,4 @@
-export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
+export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
 export type Page = 'overview' | Kind | 'files' | 'backups' | 'team' | 'activity' | 'settings';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
 // A line's bag rows are a number of bags of one bag weight; bag count and bag weight are their totals.
@@ -24,7 +24,9 @@ export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexPrime username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
  // aesTo and aesName: the company an invoice reached.
- username: string; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAt?: string; aesAdded?: string;
+ username: string;
+ // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
+ pays?: RetailPay[]; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAt?: string; aesAdded?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
@@ -118,14 +120,21 @@ export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>st
 export const workDetail = (r: ERPRecord) => (workTypeOf(r)?.fields??[]).filter(f=>!['date','name','amountPaise','notes'].includes(f.key)).map(f=>[f.label,workCell(r,f,{date:dateLabel,grams,rupees:money})]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
 // The templates offered on an employee's work: the ones linked to them, else all.
 export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const all = c.workTemplates ?? [], own = all.filter(t => employee?.templateIds?.includes(t.id)); return own.length ? own : all; };
-// Processes, as in Annex Enterprise: the company's catalogue of making steps (each optionally on a work template, with a usual price), and a
-// product's steps in order, each pending, in process or done, and each optionally made for a customer at a price (Enterprise's jobs). A work
-// naming a step (processId) finishes it, or leaves it in process when markDone is false. Mirrors the API's process.go.
-export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number }
+// Processes, as in Annex Enterprise: the company's catalogue of making steps (each optionally on a work template, with usual rates), and a
+// product's steps in order, each pending, in process or done, each optionally made for a customer at the customer's rate (Enterprise's
+// jobs) or for the company itself (selfCustomer), and given to an employee at the employee's rate: the difference is the company's profit
+// (customer pays ₹0.12, employee gets ₹0.10, the company keeps ₹0.02). A work naming a step (processId) finishes it, or leaves it in process
+// when markDone is false, and makes its employee the step's. Mirrors the API's process.go.
+export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number; employeeRatePaise?: number }
 export type ProcessStatus = 'pending'|'in-process'|'done';
-export interface Process { id: string; code: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; status: ProcessStatus; employeeId?: string; workId?: string; createdAt?: string; completedAt?: string }
-// A step to add: its process type's name; a template or price left out comes from the process type.
-export type ProcessStep = { name: string; templateId?: string; customerId?: string; ratePaise?: number };
+export interface Process { id: string; code: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; status: ProcessStatus; employeeId?: string; employeeRatePaise?: number; workId?: string; createdAt?: string; completedAt?: string }
+// A step to add: its process type's name; a template or rate left out comes from the process type.
+export type ProcessStep = { name: string; templateId?: string; customerId?: string; ratePaise?: number; employeeId?: string; employeeRatePaise?: number };
+// The customer of a step the company makes for itself (its own work); the API's selfCustomer.
+export const selfCustomer = 'self';
+export const selfLabel = 'Self (company)';
+// What a step earns the company: the customer's rate less the employee's. A step for the company itself earns nothing, it costs the employee's rate.
+export const processProfit = (p: Pick<Process,'customerId'|'ratePaise'|'employeeRatePaise'>) => (p.customerId === selfCustomer ? 0 : p.ratePaise ?? 0) - (p.employeeRatePaise ?? 0);
 export const processStatuses: Record<ProcessStatus,string> = { pending:'Pending', 'in-process':'In process', done:'Done' };
 export const processProgress = (p: Pick<ERPRecord,'processes'>) => { const all = p.processes ?? []; const done = all.filter(x => x.status === 'done').length; return { total: all.length, done, running: all.filter(x => x.status === 'in-process').length, percent: all.length ? Math.round(done / all.length * 100) : 0 }; };
 // A step's work template while it exists: its name and type.
@@ -134,17 +143,19 @@ export const processTemplateLabel = (c: Company, p: Pick<Process,'templateId'>) 
 // Every product's steps as rows, for the Processes page and a customer's page: the product, the step and its place in the chain.
 export interface ProcessRow { product: ERPRecord; step: Process; index: number }
 export const processRows = (records: ERPRecord[]): ProcessRow[] => records.filter(r => r.kind === 'products').flatMap(product => (product.processes ?? []).map((step, index) => ({ product, step, index })));
-// Steps grouped as Annex Enterprise's jobs: one product made for one customer (or, with none, for stock). A job is done when every step is,
-// in process once one has started, else pending; its total is its steps' prices. Unfinished jobs first, the newest step first within.
-export interface ProcessJob { key: string; product: ERPRecord; customerId: string; steps: Process[]; done: number; running: number; totalPaise: number; donePaise: number; status: ProcessStatus; latest: string }
+// Steps grouped as Annex Enterprise's jobs: one product made for one customer (or for the company itself, or with none, for stock). A job is
+// done when every step is, in process once one has started, else pending; its total is its steps' customer rates (none for the company
+// itself), its cost their employee rates and its profit the difference. Unfinished jobs first, the newest step first within.
+export interface ProcessJob { key: string; product: ERPRecord; customerId: string; steps: Process[]; done: number; running: number; totalPaise: number; donePaise: number; costPaise: number; profitPaise: number; status: ProcessStatus; latest: string }
 export const processJobs = (rows: ProcessRow[]): ProcessJob[] => {
  const jobs = new Map<string, ProcessJob>();
  for (const { product, step } of rows) {
   const key = `${product.id}|${step.customerId ?? ''}`;
   let j = jobs.get(key);
-  if (!j) jobs.set(key, j = { key, product, customerId: step.customerId ?? '', steps: [], done: 0, running: 0, totalPaise: 0, donePaise: 0, status: 'pending', latest: '' });
-  j.steps.push(step); j.totalPaise += step.ratePaise ?? 0;
-  if (step.status === 'done') { j.done++; j.donePaise += step.ratePaise ?? 0; } else if (step.status === 'in-process') j.running++;
+  if (!j) jobs.set(key, j = { key, product, customerId: step.customerId ?? '', steps: [], done: 0, running: 0, totalPaise: 0, donePaise: 0, costPaise: 0, profitPaise: 0, status: 'pending', latest: '' });
+  const earns = step.customerId === selfCustomer ? 0 : step.ratePaise ?? 0;
+  j.steps.push(step); j.totalPaise += earns; j.costPaise += step.employeeRatePaise ?? 0; j.profitPaise += processProfit(step);
+  if (step.status === 'done') { j.done++; j.donePaise += earns; } else if (step.status === 'in-process') j.running++;
   if ((step.createdAt ?? '') > j.latest) j.latest = step.createdAt ?? '';
  }
  for (const j of jobs.values()) j.status = j.done === j.steps.length ? 'done' : j.done || j.running ? 'in-process' : 'pending';
@@ -244,7 +255,7 @@ export const printParts: [group: string, parts: [key: string, label: string][]][
 ];
 export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'' });
 // Documents print as their PDF; customers, products and racks print their own page or label.
-export const printsPDF = (r: ERPRecord) => ['invoices','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
+export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
 export interface FileMeta { id: string; name: string; type: string; size: number; createdAt: string; createdBy: string; createdByName: string; folder: string }
 // A folder on the Files page; parent is blank at the top.
@@ -261,7 +272,7 @@ export interface Audit { id: string; actor: string; actorId?: string; actorEmail
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
 export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
-export const kinds: Kind[] = ['customers','products','racks','invoices','estimates','payments','orders','expenses','commodities','employees','works','wages'];
+export const kinds: Kind[] = ['customers','products','racks','invoices','retail','estimates','payments','orders','expenses','commodities','employees','works','wages'];
 export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
 // Weights show the decimals and unit of the metal the app works in (Settings.metals), set by setWeightFormat when the company or metal changes.
 // weightNumber is always grams (inputs and PDFs); grams() shows the metal's unit, g or kg.
@@ -278,11 +289,11 @@ export const dateLabel = (date: string) => date ? new Intl.DateTimeFormat('en-IN
 // crypto.randomUUID only exists on HTTPS or localhost; phones on the LAN use plain HTTP.
 export const uid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
 export const imageSrc = (image: string) => image.startsWith('data:') ? image : `/api/images/${image}`;
-export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',city:'',state:'',gstin:'',username:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':kind==='works'?'weight':'',noTax:false,igst:false,discountPaise:0,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
+export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',city:'',state:'',gstin:'',username:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':kind==='retail'?'retail':kind==='works'?'weight':'',noTax:false,igst:false,discountPaise:0,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
 // API rows leave out every empty field (zero, blank, false, empty list); give every row the full shape, with zeros where a
 // field is missing, not the defaults a new form starts with (GST 3%, today, Bank transfer).
 const zeroRecord = (kind: Kind): ERPRecord => ({ ...blankRecord(kind), taxBps:0, method:'', status:'', date:'', direction:'', type:'' });
-export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r) });
+export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}) });
 // Payments saved before rows held one total of each.
 const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.amountPaise ? [{ mode:'cash' as const, amountPaise:r.amountPaise, method:r.method||'Cash', fineMg:0, ratePaise:0 }] : []),
@@ -292,7 +303,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
 export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 export const canRead = (role: string, kind: string) => (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind);
-export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','estimates','payments','expenses','employees','works','wages','files'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders','files'].includes(kind));
+export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages','files'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders','files'].includes(kind));
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
 // Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
 export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);
@@ -371,13 +382,20 @@ export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
  for (const p of payments.flatMap(partsOf)) if (p.mode === 'cash') methods.set(p.method, (methods.get(p.method) ?? 0) + p.amountPaise);
  return { methods: [...methods], returned: payments.reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
 }
+// A retail bill (its own table) keeps its payments on itself: cash, UPI or card rows, the cash counter and the change, who took it.
+export interface RetailPay { id: string; date: string; parts: PayPart[]; amountPaise: number; cash?: NoteCount[]; returnPaise?: number; by?: string; at: string }
+export function retailPaid(bill: ERPRecord) {
+ const methods = new Map<string, number>();
+ for (const p of (bill.pays ?? []).flatMap(x => x.parts)) methods.set(p.method, (methods.get(p.method) ?? 0) + p.amountPaise);
+ return { methods: [...methods], returned: (bill.pays ?? []).reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
+}
 export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));
 // The app works in one metal at a time (the header switch); each metal is a book of its own, so a new metal starts empty.
 // These kinds belong to one metal; a customer belongs to each metal in its metals (made in one, joining another with a bill of it),
 // and its amount and fine are kept per metal.
 // Gold, Silver, or a metal the company added in Settings (Brass…).
 export type Metal = string;
-export const metalKinds: Kind[] = ['products','racks','invoices','estimates','orders','payments','commodities','expenses','employees','works','wages'];
+export const metalKinds: Kind[] = ['products','racks','invoices','retail','estimates','orders','payments','commodities','expenses','employees','works','wages'];
 export const metalsOfRecord = (r: ERPRecord): Metal[] => r.kind === 'customers' ? r.metals ?? [] : metalKinds.includes(r.kind) && r.metal ? [r.metal] : [];
 export const inMetal = (r: ERPRecord, metal: Metal) => r.kind === 'customers' ? !!r.metals?.includes(metal) : !metalKinds.includes(r.kind) || r.metal === metal;
 // A customer's opening or closing fine in one metal.
@@ -435,14 +453,14 @@ export const fineLabel = (lines: Line[]) => Object.entries(fineByMetal(lines)).f
 export const docFine = (r: ERPRecord) => fineByMetal(r.lines)[r.metal] ?? 0;
 // Every record can be edited and deleted; the API reverses what a posted one (an issued invoice, a payment)
 // changed and posts the corrected one. These say why not, or '' when it can.
-export const editLock = (r: ERPRecord) => r.kind === 'invoices' && r.paidPaise > 0 ? 'Payments are set against this invoice: edit or delete those payments first' : '';
+export const editLock = (r: ERPRecord) => r.kind === 'invoices' && r.paidPaise > 0 ? 'Payments are set against this invoice: edit or delete those payments first' : r.kind === 'retail' && r.pays?.length ? 'Payments are taken on this bill: take them back first' : '';
 // Mirrors the API's canSoftDelete; customers and products used by documents are kept too (the API says so).
 export const deleteLock = (r: ERPRecord) => editLock(r) || (r.kind === 'commodities' && r.paymentId ? 'Made by a fine payment: edit or delete that payment instead' : '');
 export const canEdit = (r: ERPRecord) => !editLock(r);
 export const canDelete = (r: ERPRecord) => !deleteLock(r);
 // Issued invoices and payments changed stock and balances, which editing or deleting reverses.
 export const isPosted = (r: ERPRecord) => (r.kind === 'invoices' && r.status !== 'draft') || r.kind === 'payments';
-export const kindLabels: Record<Kind,{one:string;many:string}> = { customers:{one:'Customer',many:'Customers'}, products:{one:'Product',many:'Products'}, racks:{one:'Rack',many:'Racks'}, invoices:{one:'Invoice',many:'Invoices'}, estimates:{one:'Estimate',many:'Estimates'}, payments:{one:'Payment',many:'Payments'}, orders:{one:'Order',many:'Orders'}, expenses:{one:'Expense',many:'Expenses'}, commodities:{one:'Metal stock entry',many:'Metal stock'}, employees:{one:'Employee',many:'Employees'}, works:{one:'Work',many:'Works'}, wages:{one:'Work payment',many:'Work payments'} };
+export const kindLabels: Record<Kind,{one:string;many:string}> = { retail:{one:'Retail invoice',many:'Retail invoices'}, customers:{one:'Customer',many:'Customers'}, products:{one:'Product',many:'Products'}, racks:{one:'Rack',many:'Racks'}, invoices:{one:'Invoice',many:'Invoices'}, estimates:{one:'Estimate',many:'Estimates'}, payments:{one:'Payment',many:'Payments'}, orders:{one:'Order',many:'Orders'}, expenses:{one:'Expense',many:'Expenses'}, commodities:{one:'Metal stock entry',many:'Metal stock'}, employees:{one:'Employee',many:'Employees'}, works:{one:'Work',many:'Works'}, wages:{one:'Work payment',many:'Work payments'} };
 // URL path of each module; metal stock reads better than its stored kind.
 export const kindPath = (k: Kind) => k === 'commodities' ? 'metal-stock' : k;
 export const pathKind = (p: string): Kind | undefined => p === 'metal-stock' ? 'commodities' : (kinds as string[]).includes(p) && p !== 'commodities' ? p as Kind : undefined;
@@ -543,3 +561,23 @@ export function creditScore(customerId: string, records: ERPRecord[], on = today
  const tone = avgDays === null && !open.length ? 'none' : worst <= creditDays.green ? 'green' : worst <= creditDays.black ? 'black' : 'red';
  return { avgDays, paid: took.length, open: open.length, oldestOpenDays, lastInvoiceDays: lastSale ? dayCount(lastSale, on) : null, tone };
 }
+// Annex Reminder (More apps, reminders.go): a payment to remember — salary, a vendor or purchase bill, rent, a loan instalment, tax, a
+// utility bill — due on a date, once or again every week, month, quarter or year, optionally for an employee or a customer/supplier. Marking
+// it paid keeps the payment in its history and moves a repeating one to its next date; a one-time one closes. Reminders post nothing to a
+// balance: the payment itself is still entered under Payments or Work payments. remindDays: how many days before it starts reminding.
+export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utility'|'other';
+export type ReminderRepeat = 'once'|'weekly'|'monthly'|'quarterly'|'yearly';
+export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string }
+export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; done: boolean; paid?: ReminderPaid[]; createdAt: string; updatedAt: string }
+export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'partyKind'|'partyId'|'notes'|'remindDays'> & { done?: boolean };
+export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other' };
+export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', weekly:'Every week', monthly:'Every month', quarterly:'Every 3 months', yearly:'Every year' };
+// Whom a type is usually for: salaries an employee, bills a supplier (a customer record).
+export const reminderParty: Record<ReminderType,''|'customers'|'employees'> = { salary:'employees', bill:'customers', purchase:'customers', rent:'', loan:'', tax:'', utility:'', other:'' };
+// Days from one date to another (negative: already past).
+export const daysUntil = (date: string, from = today()) => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
+// overdue (past its date), today, soon (within its remind days), later, or done (a one-time reminder paid). The first three are "due".
+export type ReminderState = 'overdue'|'today'|'soon'|'later'|'done';
+export const reminderState = (r: Reminder, from = today()): ReminderState => { if (r.done) return 'done'; const d = daysUntil(r.dueDate, from); return d < 0 ? 'overdue' : d === 0 ? 'today' : d <= r.remindDays ? 'soon' : 'later'; };
+export const reminderDue = (r: Reminder) => ['overdue','today','soon'].includes(reminderState(r));
+export const reminderWhen = (r: Reminder, from = today()) => { if (r.done) return 'Closed'; const d = daysUntil(r.dueDate, from); return d < 0 ? `${-d} day${d === -1 ? '' : 's'} overdue` : d === 0 ? 'Due today' : d === 1 ? 'Due tomorrow' : `Due in ${d} days`; };

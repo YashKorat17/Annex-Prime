@@ -94,6 +94,8 @@ func indexModels() map[string][]mongo.IndexModel {
 		// Every shop page reads the stock its products' waiting web orders hold.
 		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}},
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
+		// Annex Reminder lists a company's reminders soonest first.
+		"reminders": {{Keys: key("due", 1, "_id", 1)}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are
@@ -122,10 +124,12 @@ func indexModels() map[string][]mongo.IndexModel {
 		"customers": {partyIfAny, names, {Keys: one("gstin"), Options: filled("gstin")}, {Keys: one("uname"), Options: filled("uname")}, {Keys: key("gstin", 1), Options: filled("gstin")}, {Keys: key("phones", 1)}},
 		// A shop lists one metal's products by group and name, and shows a photo only of a product it lists.
 		// Deleting a customer counts the process steps made for them (see process.go).
-		"products": {partyIfAny, names, qr, qrFind, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}},
+		"products": {partyIfAny, names, qr, qrFind, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}},
 		"racks":    {partyIfAny, names, qr, qrFind, {Keys: key("r_items.pro_id", 1)}, minimum},
 		// A shop's top sellers count the bills of its products over the last year.
 		"invoices":    {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, {Keys: key("date", 1)}},
+		// Retail bills (their own table) have no customer; the Retail page reads them by date.
+		"retail": {partyIfAny, {Keys: key("lines.pro_id", 1, "date", 1)}, {Keys: key("date", 1)}},
 		"estimates":   {party, lines, converted},
 		"orders":      {party, lines, converted},
 		"payments":    {party, settled, reached},

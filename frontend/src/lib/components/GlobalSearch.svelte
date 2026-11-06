@@ -24,7 +24,7 @@
   ...settingsTabsFor(user).map(([v,label,icon])=>({key:`tab-${v}`,group:'Settings',title:label,sub:'Settings',href:`/settings?tab=${v}`,icon})),
   ...kinds.filter(k=>canWrite(user.role,k)&&icons[`/${kindPath(k)}`]).map(k=>({key:`new-${k}`,group:'New',title:`New ${kindLabels[k].one.toLowerCase()}`,sub:kindLabels[k].many,href:`/${kindPath(k)}/new`,icon:Plus})),
  ]);
- const documents=['invoices','estimates','orders','payments','expenses','commodities','works','wages'];
+ const documents=['invoices','retail','estimates','orders','payments','expenses','commodities','works','wages'];
  const words=(r:ERPRecord)=>[r.name,r.code,r.qrCode,r.businessName,r.customerName,r.gstin,r.email,r.username,r.city,r.group,r.category,r.purity,...r.phones].join(' ').toLowerCase();
  // Labels printed before QR codes were editable hold "annexprime:v1:<company>:<record id>".
  const oldLabel=(text:string)=>/^annexprime:v1:[^:]+:(.+)$/.exec(text)?.[1];

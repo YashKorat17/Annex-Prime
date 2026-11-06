@@ -10,13 +10,17 @@
  const periods=[['30','30 days'],['90','90 days'],['365','12 months'],['all','All time']] as const;
  const measures=[['amount','Amount'],['weight','Weight']] as const;
  let period=$state<string>('90');let measure=$state<Measure>('amount');let hover=$state(-1);
+ // Each list shows its first 5; Show all opens the rest in place.
+ const few=5;
+ let all=$state<Record<string,boolean>>({});
+ const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);
  const shift=(date:string,days:number)=>{const d=new Date(date+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10)};
  const addMonths=(ym:string,n:number)=>{const [y,m]=ym.split('-').map(Number);return new Date(Date.UTC(y,m-1+n,1)).toISOString().slice(0,7)};
  const day=today(),thisMonth=day.slice(0,7);
  // Sales and retail bills count up and sales returns down; drafts moved nothing, so they do not count.
  const sign:Record<string,number>={sales:1,retail:1,sales_return:-1};
  const s=(x:ERPRecord)=>sign[x.type||'sales']??0;
- let bills=$derived(records.filter(x=>x.kind==='invoices'&&x.status!=='draft'&&s(x)));
+ let bills=$derived(records.filter(x=>(x.kind==='invoices'||x.kind==='retail')&&x.status!=='draft'&&s(x)));
  let products=$derived(records.filter(x=>x.kind==='products'));
  let byId=$derived(new Map(records.map(x=>[x.id,x])));
  const weightOf=(x:ERPRecord)=>x.lines.reduce((t,l)=>t+l.netWeightMg,0);
@@ -53,18 +57,18 @@
  type Who=Pick<Row,'id'|'name'|'sub'|'href'>;
  function ranked(parts:(x:ERPRecord)=>{who:Who;weight:number;amount:number}[]){const rows=new Map<string,Row>();
   for(const x of inPeriod)for(const {who,weight,amount} of parts(x)){const r=rows.get(who.id)??{...who,weight:0,amount:0,docs:new Set<string>()};r.weight+=s(x)*weight;r.amount+=s(x)*amount;r.docs.add(x.id);rows.set(who.id,r)}
-  return [...rows.values()].sort((a,b)=>b[measure]-a[measure]).slice(0,10)}
+  return [...rows.values()].sort((a,b)=>b[measure]-a[measure])}
  const productOf=(id:string,name:string):Who=>{const p=byId.get(id);return {id,name:p?.name||name,sub:p?.code||'',href:p?`/products/${id}`:''}};
  const customerOf=(x:ERPRecord):Who=>{const c=byId.get(x.customerId);return {id:x.customerId,name:c?.name||x.customerName,sub:[c?.code,c?.phones[0]].filter(Boolean).join(' · '),href:`/customers/${x.customerId}`}};
  let topProducts=$derived(ranked(x=>x.lines.filter(l=>l.productId).map(l=>({who:productOf(l.productId,l.description),weight:l.netWeightMg,amount:l.amountPaise}))));
  let topCustomers=$derived(ranked(x=>x.customerId?[{who:customerOf(x),weight:weightOf(x),amount:x.amountPaise}]:[]));
- let byGroup=$derived.by(()=>{const sums=new Map<string,number>();for(const x of inPeriod)for(const l of x.lines){const g=byId.get(l.productId)?.group||'No group';sums.set(g,(sums.get(g)??0)+s(x)*(measure==='amount'?l.amountPaise:l.netWeightMg))}return [...sums].filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]).slice(0,8)});
+ let byGroup=$derived.by(()=>{const sums=new Map<string,number>();for(const x of inPeriod)for(const l of x.lines){const g=byId.get(l.productId)?.group||'No group';sums.set(g,(sums.get(g)??0)+s(x)*(measure==='amount'?l.amountPaise:l.netWeightMg))}return [...sums].filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1])});
 
  // Stock forecast: each product's daily sale over the last 90 days, and how long its stock lasts at that pace.
  let pace=$derived.by(()=>{const since=shift(day,-89),out=new Map<string,number>();for(const x of bills)if(x.date>=since)for(const l of x.lines)out.set(l.productId,(out.get(l.productId)??0)+s(x)*l.netWeightMg);
   return products.map(p=>{const perDay=Math.max(0,out.get(p.id)??0)/90,stock=stockTotal(p);return {p,perDay,stock,days:perDay?stock/perDay:Infinity,need:Math.max(0,Math.round(perDay*30-stock))}})});
- let runningOut=$derived(pace.filter(x=>x.perDay>0).sort((a,b)=>a.days-b.days).slice(0,10));
- let slow=$derived(pace.filter(x=>x.stock>0&&!x.perDay).sort((a,b)=>b.stock-a.stock).slice(0,10));
+ let runningOut=$derived(pace.filter(x=>x.perDay>0).sort((a,b)=>a.days-b.days));
+ let slow=$derived(pace.filter(x=>x.stock>0&&!x.perDay).sort((a,b)=>b.stock-a.stock));
  const lasts=(days:number,stock:number)=>stock<=0?'Out of stock':days<1?'Under a day':`${Math.floor(days)} day${Math.floor(days)===1?'':'s'}`;
  let low=$derived(lowStock(products));
  let settings=$derived(settingsOf(company));
@@ -76,13 +80,15 @@
  <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label={label}>{#each options as [v,text] (v)}<button type="button" role="radio" aria-checked={value===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',value===v?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>pick(v)}>{text}</button>{/each}</div>
 {/snippet}
 {#snippet head(Icon:typeof Users,title:string,note:string)}<div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0"/><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
-{#snippet ranking(rows:Row[],empty:string)}{@const max=Math.max(1,...rows.map(r=>r[measure]))}
+{#snippet more(key:string,total:number)}{#if total>few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</button>{/if}{/snippet}
+{#snippet ranking(key:string,list:Row[],empty:string)}{@const rows=cap(key,list)}{@const max=Math.max(1,...rows.map(r=>r[measure]))}
  <ol>{#each rows as r,i (r.id)}<li class="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b px-4 py-2.5 last:border-0">
   <span class="label tabular-nums">{i+1}</span>
   <span class="min-w-0">{#if r.href}<a href={r.href} class="block truncate font-medium hover:underline">{r.name}</a>{:else}<span class="block truncate font-medium">{r.name}</span>{/if}{#if r.sub}<span class="label block truncate">{r.sub}</span>{/if}
    <span class="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${Math.max(0,r[measure])/max*100}%`}></span></span></span>
   <span class="text-right"><span class="block font-medium tabular-nums">{show(r[measure])}</span><span class="label block tabular-nums">{measure==='amount'?grams(r.weight):money(r.amount)} · {r.docs.size} bill{r.docs.size===1?'':'s'}</span></span>
  </li>{:else}<li class="label px-4 py-3">{empty}</li>{/each}</ol>
+ {@render more(key,list.length)}
 {/snippet}
 
 <div class="grid gap-6">
@@ -132,34 +138,38 @@
  </section>
 
  <div class="grid gap-6 lg:grid-cols-2">
-  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Trophy,'Top selling products',`Ten best in the period by ${measure}${measure==='amount'?', before tax':''}.`)}</div>{@render ranking(topProducts,'No sales in this period.')}</section>
-  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Users,'Top customers',`Ten biggest buyers in the period by ${measure}.`)}</div>{@render ranking(topCustomers,'No sales in this period.')}</section>
+  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Trophy,'Top selling products',`Best in the period by ${measure}${measure==='amount'?', before tax':''}.`)}</div>{@render ranking('products',topProducts,'No sales in this period.')}</section>
+  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Users,'Top customers',`Biggest buyers in the period by ${measure}.`)}</div>{@render ranking('customers',topCustomers,'No sales in this period.')}</section>
  </div>
 
  <div class="grid gap-6 lg:grid-cols-2">
   <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Clock,'Stock running out','At the pace of the last 90 days of sales. To order covers the next 30 days.')}</div>
    <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Product</th><th class="num">Sells a day</th><th class="num">Stock</th><th class="num">Lasts</th><th class="num pr-4">To order</th></tr></thead><tbody>
-    {#each runningOut as x (x.p.id)}<tr><td class="pl-4"><a href={`/products/${x.p.id}`} class="font-medium hover:underline">{x.p.name}</a><div class="label">{x.p.code}</div></td><td class="num">{grams(Math.round(x.perDay))}</td><td class="num">{grams(x.stock)}</td><td class={['num',x.days<15&&'font-semibold']}>{lasts(x.days,x.stock)}</td><td class="num pr-4">{x.need?grams(x.need):'—'}</td></tr>
+    {#each cap('running',runningOut) as x (x.p.id)}<tr><td class="pl-4"><a href={`/products/${x.p.id}`} class="font-medium hover:underline">{x.p.name}</a><div class="label">{x.p.code}</div></td><td class="num">{grams(Math.round(x.perDay))}</td><td class="num">{grams(x.stock)}</td><td class={['num',x.days<15&&'font-semibold']}>{lasts(x.days,x.stock)}</td><td class="num pr-4">{x.need?grams(x.need):'—'}</td></tr>
     {:else}<tr><td colspan="5" class="label pl-4">No product sold in the last 90 days.</td></tr>{/each}
    </tbody></table></div>
+   {@render more('running',runningOut.length)}
   </section>
   <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(PackageX,'Not selling','In stock, but no sales in the last 90 days. Heaviest first.')}</div>
-   <ul>{#each slow as x (x.p.id)}<li class="border-b last:border-0"><a href={`/products/${x.p.id}`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{x.p.name}</span><span class="label">{x.p.code}{x.p.group?` · ${x.p.group}`:''}</span></span><span class="num text-xs">{grams(x.stock)}</span></a></li>{:else}<li class="label px-4 py-3">Every product in stock sold in the last 90 days.</li>{/each}</ul>
+   <ul>{#each cap('slow',slow) as x (x.p.id)}<li class="border-b last:border-0"><a href={`/products/${x.p.id}`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{x.p.name}</span><span class="label">{x.p.code}{x.p.group?` · ${x.p.group}`:''}</span></span><span class="num text-xs">{grams(x.stock)}</span></a></li>{:else}<li class="label px-4 py-3">Every product in stock sold in the last 90 days.</li>{/each}</ul>
+   {@render more('slow',slow.length)}
   </section>
  </div>
 
  <div class="grid gap-6 lg:grid-cols-3">
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-start justify-between gap-2 border-b px-4 py-3">{@render head(PackageX,'Low stock','Products and stock groups at or below their minimum.')}<Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
-   <ul>{#each low as r (r.key)}<li class="border-b last:border-0"><a href={`/products/${r.product.id}`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.product.name}</span><span class="label">{r.label}</span></span><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
+   <ul>{#each cap('low',low) as r (r.key)}<li class="border-b last:border-0"><a href={`/products/${r.product.id}`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.product.name}</span><span class="label">{r.label}</span></span><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
+   {@render more('low',low.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Warehouse,'Low racks','Racks at or below their low weight. Lightest first.')}</div>
-   <ul>{#each lowRacks as r (r.id)}<li class="border-b last:border-0"><a href={`/racks/${r.id}?fill=1`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.code}{r.group?` · ${r.group}`:''}</span></span><span class="num text-xs">{grams(r.weightMg)} of {grams(rackLimit(r,settings))}</span></a></li>{:else}<li class="label px-4 py-3">{settings.rackLowMg||records.some(r=>r.kind==='racks'&&r.minStockMg)?'No rack is low.':'Set a low rack weight in Settings, Racks.'}</li>{/each}</ul>
+   <ul>{#each cap('racks',lowRacks) as r (r.id)}<li class="border-b last:border-0"><a href={`/racks/${r.id}?fill=1`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.code}{r.group?` · ${r.group}`:''}</span></span><span class="num text-xs">{grams(r.weightMg)} of {grams(rackLimit(r,settings))}</span></a></li>{:else}<li class="label px-4 py-3">{settings.rackLowMg||records.some(r=>r.kind==='racks'&&r.minStockMg)?'No rack is low.':'Set a low rack weight in Settings, Racks.'}</li>{/each}</ul>
+   {@render more('racks',lowRacks.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(TrendingUp,'Sales by product group',`In the period by ${measure}${measure==='amount'?', before tax':''}.`)}</div>
-   {#if byGroup.length}{@const max=byGroup[0][1]}<ul class="grid gap-3 p-4">{#each byGroup as [g,v] (g)}<li class="grid gap-1"><div class="flex justify-between gap-3"><span class="truncate">{g}</span><span class="tabular-nums">{show(v)}</span></div><span class="block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${v/max*100}%`}></span></span></li>{/each}</ul>
+   {#if byGroup.length}{@const max=byGroup[0][1]}<ul class="grid gap-3 p-4">{#each cap('groups',byGroup) as [g,v] (g)}<li class="grid gap-1"><div class="flex justify-between gap-3"><span class="truncate">{g}</span><span class="tabular-nums">{show(v)}</span></div><span class="block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${v/max*100}%`}></span></span></li>{/each}</ul>{@render more('groups',byGroup.length)}
    {:else}<p class="label px-4 py-3">No sales in this period.</p>{/if}
   </section>
  </div>

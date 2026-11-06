@@ -1,5 +1,5 @@
 <script lang="ts">
- import { processProgress, processStatuses, processTemplate, type Company, type ERPRecord, type Metal } from '$lib/types';
+ import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, type Company, type ERPRecord, type Metal } from '$lib/types';
  // A work's optional link to a product's process, as in Annex Enterprise. Saving the work finishes the process, unless "Mark this process
  // as finished" is unticked: a process split among workers (two employees each doing part of a wax job's pieces) stays in process for
  // the next worker's work. Only products of the work's metal with a step still open are offered, and only their open steps, those on the
@@ -16,7 +16,8 @@
  let step = $derived(product?.processes?.find(p => p.id === processId));
  let others = $derived(step ? records.filter(r => r.kind === 'works' && r.processId === step.id && r.id !== workId).length : 0);
  const templateName = (id?: string) => processTemplate(company, { templateId: id })?.name ?? '';
- const customerName = (id?: string) => id ? records.find(r => r.kind === 'customers' && r.id === id)?.name ?? '' : '';
+ const customerName = (id?: string) => id === selfCustomer ? selfLabel : id ? records.find(r => r.kind === 'customers' && r.id === id)?.name ?? '' : '';
+ const employeeName = (id?: string) => id ? records.find(r => r.kind === 'employees' && r.id === id)?.name ?? '' : '';
  // Linked to a step on another template than this work's: worth a second look.
  let mismatch = $derived(!!step?.templateId && !!templateId && step.templateId !== templateId);
  function pickProduct(id: string) { productId = id; processId = ''; }
@@ -40,6 +41,8 @@
     {#if templateName(step.templateId)}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">{templateName(step.templateId)}</span>{/if}
     {#if customerName(step.customerId)}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">For {customerName(step.customerId)}</span>{/if}
     <span class={['rounded-full border px-2 py-0.5 text-xs font-medium', step.status === 'done' ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700' : 'bg-white']}>{processStatuses[step.status]}</span>
+    {#if employeeName(step.employeeId)}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">Given to {employeeName(step.employeeId)}</span>{/if}
+    {#if step.employeeRatePaise}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium" title="What the company pays the employee for this step">Employee rate {money(step.employeeRatePaise)}</span>{/if}
     {#if others}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">{others} other work {others === 1 ? 'entry' : 'entries'} so far</span>{/if}
    </div>
    {#if mismatch}<p class="text-xs font-medium text-amber-700">⚠ This process is on the “{templateName(step.templateId)}” template, not this work's. Check it is the right one.</p>{/if}
