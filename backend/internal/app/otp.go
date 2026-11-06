@@ -106,11 +106,9 @@ func (a *App) mailCode(c *gin.Context, purpose, email string) {
 		fail(c, 429, "Wait a minute before asking for another code")
 		return
 	}
-	if used, err := a.redis.Incr(ctx, key+":day").Result(); err != nil {
+	if used, err := a.bump(ctx, key+":day", 24*time.Hour); err != nil {
 		fail(c, 503, "Verification service unavailable; try again")
 		return
-	} else if used == 1 {
-		a.redis.Expire(ctx, key+":day", 24*time.Hour)
 	} else if used > otpDaily {
 		fail(c, 429, "Too many codes for this email today. Try again tomorrow.")
 		return

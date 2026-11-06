@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -29,6 +30,8 @@ type Config struct {
 	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
 	Domain string
 }
+
+var collectionName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -88,7 +91,11 @@ func LoadConfig() (Config, error) {
 	if production && (!c.SecureCookies || (!strings.Contains(c.MongoURI, "@") && !loopbackURI(c.MongoURI)) || (c.Redis && c.RedisPassword == "")) {
 		return c, fmt.Errorf("production requires HTTPS, secure cookies, authenticated MongoDB (or one on 127.0.0.1) and a Redis password")
 	}
-	// Qdrant holds record names and codes, so one reachable from elsewhere must ask for a key.
+	// The collection's name is part of every Qdrant address the API calls, so it must be a plain name.
+	if c.Qdrant && (!collectionName.MatchString(c.QdrantCollection) || strings.Contains(c.QdrantCollection, "..")) {
+		return c, fmt.Errorf("QDRANT_COLLECTION must be 1–64 letters, numbers, dots, hyphens or underscores")
+	}
+	// Qdrant holds every record's words, so one reachable from elsewhere must ask for a key.
 	if c.Qdrant && c.QdrantKey == "" && !loopbackURI(c.QdrantURL) {
 		return c, fmt.Errorf("production requires QDRANT_API_KEY for a Qdrant that is not on 127.0.0.1")
 	}

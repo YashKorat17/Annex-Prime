@@ -1,0 +1,216 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// Indexes. Every query names its company (tid), so nearly every index starts with it; the fields after it are
+// the query's equality fields, then its sort or range. Each relationship (a field holding another document's ID:
+// cus_id, lines.pro_id, r_items.pro_id, stl_id, conv_id, pay_id, aes_to, imgs, fld, par, firms, rec_id, act_id)
+// is indexed in every collection where something looks it up. A field that is only sometimes filled is indexed
+// only where it is filled (partial), so an index on a field the app does not use in that collection stays empty
+// and costs nothing.
+//
+// Not indexed on purpose, as nothing looks them up by these: payments' inv_id, lines.rac_id, racks' sold (read by
+// _id), web orders' lnk_id and ord_id, files' c_by, links' cus_id.
+
+// retiredIndexes are indexes of earlier versions that a newer one starts with, so it serves their queries too,
+// by collection. They are dropped once every index of that collection is in place.
+var retiredIndexes = map[string][]string{
+	"audit":    {"tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"}, // now with _id, the list's whole sort
+	"invoices": {"tid_1_lines.pro_id_1"},                         // now with date, for a shop's top sellers
+}
+
+// indexModels lists every index by collection.
+func indexModels() map[string][]mongo.IndexModel {
+	// key builds an index on the company and the given fields (1 ascending, -1 descending).
+	key := func(fields ...any) bson.D {
+		d := bson.D{{Key: "tid", Value: 1}}
+		for i := 0; i+1 < len(fields); i += 2 {
+			d = append(d, bson.E{Key: fields[i].(string), Value: fields[i+1]})
+		}
+		return d
+	}
+	one := func(field string) bson.D { return bson.D{{Key: field, Value: 1}} }
+	unique := func() *options.IndexOptionsBuilder { return options.Index().SetUnique(true) }
+	// filled keeps only the documents where the field holds text, so blanks never collide or take room.
+	filled := func(field string) *options.IndexOptionsBuilder {
+		return options.Index().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})
+	}
+	// once allows a value on one document across all companies; blanks do not count.
+	once := func(field string) mongo.IndexModel {
+		return mongo.IndexModel{Keys: one(field), Options: unique().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})}
+	}
+	indexes := map[string][]mongo.IndexModel{
+		// A business email is one account's: registered companies' are unique here, and a firm may share its owner's
+		// (see emailFree), so firms (own set) are left out. A registered company stores no owner, which null matches.
+		// email_1_own_1 finds an email on any company or firm, which the unique one (registered only) cannot.
+		// set.rc_on: the hourly rack auto-remove reads only the companies that turned it on.
+		"companies": {
+			{Keys: one("slug"), Options: unique()},
+			{Keys: one("email"), Options: unique().SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": nil})},
+			once("gstin"),
+			{Keys: bson.D{{Key: "email", Value: 1}, {Key: "own", Value: 1}}},
+			{Keys: one("set.rc_on"), Options: options.Index().SetPartialFilterExpression(bson.M{"set.rc_on": true})},
+		},
+		// One user at most carries root (see claimRoot). firms: the team of a firm includes the owner who runs it.
+		// del_at: the hourly account deletion reads the accounts whose lock-in is over.
+		"users": {
+			{Keys: key("email", 1), Options: unique()}, once("email"), once("uname"),
+			{Keys: one("root"), Options: unique().SetPartialFilterExpression(bson.M{"root": true})},
+			{Keys: one("firms")},
+			{Keys: one("del_at")},
+		},
+		// Files and folders: deleting a folder moves its files (fld) and folders (par) up a level.
+		"files":   {{Keys: key("c_at", -1)}, {Keys: key("fld", 1), Options: filled("fld")}},
+		"folders": {{Keys: key("name", 1)}, {Keys: key("par", 1), Options: filled("par")}},
+		"images":  {{Keys: key("use", 1, "c_at", -1)}},
+		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
+		// The activity log lists newest first by at, then _id; each filter (record, kind of record, person,
+		// action) has an index holding that whole sort, so a page never sorts the log in memory.
+		"audit": {
+			{Keys: key("at", -1, "_id", -1)},
+			{Keys: key("rec_id", 1, "at", -1, "_id", -1)},
+			{Keys: key("entity", 1, "at", -1, "_id", -1)},
+			{Keys: key("act_id", 1, "at", -1, "_id", -1)},
+			{Keys: key("action", 1, "at", -1, "_id", -1)},
+		},
+		"notices": {{Keys: key("at", -1, "_id", 1)}},
+		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
+		"links": {
+			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
+			{Keys: key("login", 1), Options: unique().SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})},
+		},
+		// Every shop page reads the stock its products' waiting web orders hold.
+		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}},
+		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
+	}
+	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
+	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are
+	// unique within a company.
+	for _, kind := range recordKinds {
+		indexes[kind] = []mongo.IndexModel{{Keys: key("code", 1), Options: unique()}, {Keys: key("c_at", -1, "_id", 1)}}
+	}
+	// party: the documents that always have a party (customer or employee). Any other record may carry one too,
+	// and deleting a customer or employee counts every record that points at it, so those index it where filled.
+	party, partyIfAny := mongo.IndexModel{Keys: key("cus_id", 1)}, mongo.IndexModel{Keys: key("cus_id", 1), Options: filled("cus_id")}
+	// Product and rack QR codes are unique among live ones, so a scan opens one record; a deleted one stores
+	// is_delete, and a live one stores no is_delete, which null matches. qrFind serves search's exact match,
+	// which asks for any record that is not deleted.
+	qr := mongo.IndexModel{Keys: key("qr", 1), Options: unique().SetPartialFilterExpression(bson.M{"qr": bson.M{"$gt": ""}, "is_delete": nil})}
+	qrFind := mongo.IndexModel{Keys: key("qr", 1, "is_delete", 1)}
+	// names: search and lists find customers, employees, products and racks by name, and the records that point at them.
+	names := mongo.IndexModel{Keys: key("name", 1)}
+	lines, settled := mongo.IndexModel{Keys: key("lines.pro_id", 1)}, mongo.IndexModel{Keys: key("stl_id", 1), Options: filled("stl_id")}
+	converted := mongo.IndexModel{Keys: key("conv_id", 1), Options: filled("conv_id")}
+	// AES looks across companies: invoices and payments that reached one, and customers holding its GSTIN or a username.
+	reached := mongo.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: filled("aes_to")}
+	// The low stock and low rack checks read only what has a minimum.
+	minimum := mongo.IndexModel{Keys: key("min_wt", 1)}
+	for kind, more := range map[string][]mongo.IndexModel{
+		// A buyer on a shop is matched to a customer by GSTIN or phone.
+		"customers": {partyIfAny, names, {Keys: one("gstin"), Options: filled("gstin")}, {Keys: one("uname"), Options: filled("uname")}, {Keys: key("gstin", 1), Options: filled("gstin")}, {Keys: key("phones", 1)}},
+		// A shop lists one metal's products by group and name, and shows a photo only of a product it lists.
+		"products": {partyIfAny, names, qr, qrFind, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}},
+		"racks":    {partyIfAny, names, qr, qrFind, {Keys: key("r_items.pro_id", 1)}, minimum},
+		// A shop's top sellers count the bills of its products over the last year.
+		"invoices":    {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, {Keys: key("date", 1)}},
+		"estimates":   {party, lines, converted},
+		"orders":      {party, lines, converted},
+		"payments":    {party, settled, reached},
+		"expenses":    {partyIfAny},
+		"commodities": {partyIfAny, {Keys: key("pay_id", 1), Options: filled("pay_id")}, {Keys: key("c", 1, "date", 1)}},
+		"employees":   {partyIfAny, names},
+		"works":       {party, settled},
+		"wages":       {party, settled},
+		// A settlement's party is in cus_id, the first field after the company here.
+		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},
+	} {
+		indexes[kind] = append(indexes[kind], more...)
+	}
+	return indexes
+}
+
+// uniqueIndex reports whether an index keeps its values unique.
+func uniqueIndex(m mongo.IndexModel) bool {
+	if m.Options == nil {
+		return false
+	}
+	var o options.IndexOptions
+	for _, set := range m.Options.List() {
+		_ = set(&o)
+	}
+	return o.Unique != nil && *o.Unique
+}
+
+// ensureIndexes builds the unique indexes before the API serves, as they keep codes, emails, QR codes and
+// tokens from being taken twice (on a database that has them, as every one made before does, this is quick),
+// and the rest in the background: a new index on a large collection can take minutes, and meanwhile queries
+// only run slower. An index the database refuses (one an older version left with the same name or fields and
+// other options, say) is logged and the rest go on; only a database that cannot be reached stops the start.
+func (a *App) ensureIndexes(ctx context.Context) error {
+	later := map[string][]mongo.IndexModel{}
+	for name, models := range indexModels() {
+		for _, m := range models {
+			if !uniqueIndex(m) {
+				later[name] = append(later[name], m)
+				continue
+			}
+			if _, err := a.db.Collection(name).Indexes().CreateOne(ctx, m); err != nil {
+				var answered mongo.ServerError
+				if !errors.As(err, &answered) || mongo.IsTimeout(err) || mongo.IsNetworkError(err) {
+					return fmt.Errorf("index on %s: %w", name, err)
+				}
+				log.Printf("index on %s %v was not built: %v", name, m.Keys, err)
+			}
+		}
+	}
+	go safely("indexes", func() { a.buildIndexes(later) })
+	return nil
+}
+
+// buildIndexes builds the other indexes, then drops the retired ones of each collection that got all of its own.
+// MongoDB keeps taking reads and writes while it builds.
+func (a *App) buildIndexes(later map[string][]mongo.IndexModel) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	refused, built := map[string]bool{}, 0
+	for name, models := range later {
+		for _, m := range models {
+			select {
+			case <-a.quit:
+				return // the API is stopping; the next start finishes the job
+			default:
+			}
+			if _, err := a.db.Collection(name).Indexes().CreateOne(ctx, m); err != nil {
+				log.Printf("index on %s %v was not built: %v", name, m.Keys, err)
+				refused[name] = true
+				continue
+			}
+			built++
+		}
+	}
+	for name, old := range retiredIndexes {
+		if refused[name] {
+			continue // its replacement may be missing, so the old one stays
+		}
+		for _, index := range old {
+			var answered mongo.ServerError
+			// 26: no such collection yet, 27: no such index (dropped before).
+			if err := a.db.Collection(name).Indexes().DropOne(ctx, index); err != nil && !(errors.As(err, &answered) && (answered.HasErrorCode(26) || answered.HasErrorCode(27))) {
+				log.Printf("dropping the old index %s on %s failed: %v", index, name, err)
+			}
+		}
+	}
+	if len(refused) > 0 {
+		log.Printf("indexes: %d in place; some were not built (see above)", built)
+	}
+}

@@ -25,6 +25,9 @@ var kinds = map[string]string{"customers": "CUS", "products": "PRD", "racks": "R
 // Customers belong to every metal in their Metals list instead (see partyIn).
 var metalKinds = []string{"products", "racks", "invoices", "estimates", "orders", "payments", "commodities", "expenses", "employees", "works", "wages"}
 
+// lineKinds are the documents with product lines; no other kind keeps lines (createRecord drops them).
+var lineKinds = []string{"invoices", "estimates", "orders"}
+
 // sameBook holds a document to its party's metal: an employee works in one metal only; a customer joins the
 // document's metal (partyIn).
 func (a *App) sameBook(ctx context.Context, tid string, party Record, m Metal) error {
@@ -104,11 +107,27 @@ func (a *App) listRecords(c *gin.Context) {
 	}
 	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
 	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
+	kind := c.Param("kind")
+	// after: where the page before ended (its reply's next), blank for the first. The app loads whole lists so:
+	// a page starts where the last one ended, never stepping over the records before it, and needs no count.
+	if after, keyset := c.GetQuery("after"); keyset {
+		if limit < 1 || limit > 500 {
+			fail(c, 400, "Limit must be 1–500")
+			return
+		}
+		rows, next, err := a.pageAfter(c.Request.Context(), kind, filter, after, limit)
+		if err != nil {
+			operationError(c, err)
+			return
+		}
+		a.withNames(c.Request.Context(), rows)
+		c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", len(rows), kind), "data": rows, "next": next, "limit": limit})
+		return
+	}
 	if page < 1 || page > 500 || limit < 1 || limit > 200 {
 		fail(c, 400, "Page must be 1–500 and limit 1–200")
 		return
 	}
-	kind := c.Param("kind")
 	rows, err := a.findRecords(c.Request.Context(), kind, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
@@ -652,6 +671,9 @@ func (a *App) createRecord(c *gin.Context) {
 	}
 	if kind != "racks" {
 		r.RackItems, r.RackQty, r.Box = nil, "", false
+	}
+	if !slices.Contains(lineKinds, kind) {
+		r.Lines = nil
 	}
 	r.SoldIn = "" // set only when a sale empties a box
 	if kind != "products" && kind != "racks" {
@@ -1263,16 +1285,27 @@ func (a *App) archiveRecord(c *gin.Context) {
 			message = ". The employee's balance is reversed."
 		}
 		if kind == "customers" || kind == "products" || kind == "employees" {
-			used := bson.A{bson.M{"cus_id": r.ID}}
+			// What may point at it, each by an index: a party (cus_id) from any kind of record, a product from the
+			// lines of bills, estimates and orders (the only kinds that keep lines) and from racks. One match is enough.
+			uses := map[string]bson.M{}
 			if kind == "products" {
-				used = bson.A{bson.M{"lines.pro_id": r.ID}, bson.M{"r_items.pro_id": r.ID}}
+				for _, doc := range lineKinds {
+					uses[doc] = bson.M{"lines.pro_id": r.ID}
+				}
+				uses["racks"] = bson.M{"r_items.pro_id": r.ID}
+			} else {
+				for _, k := range recordKinds {
+					uses[k] = bson.M{"cus_id": r.ID}
+				}
 			}
-			n, e := a.countIn(ctx, recordKinds, bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "$or": used})
-			if e != nil {
-				return e
-			}
-			if n > 0 {
-				return businessError("This record is used by business documents and must be retained")
+			for k, used := range uses {
+				n, e := a.col(k).CountDocuments(ctx, merge(bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, used), options.Count().SetLimit(1))
+				if e != nil {
+					return e
+				}
+				if n > 0 {
+					return businessError("This record is used by business documents and must be retained")
+				}
 			}
 		}
 		before := r

@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -155,9 +155,13 @@ func (a *App) lowRacks(ctx context.Context, tid string, set Settings, weight fun
 	return low, nil
 }
 
+// lowKeep is how long Redis remembers what is low without a check: each check renews it, so only a company
+// that changed nothing for that long is forgotten (and may get one email again), and a deleted one goes.
+const lowKeep = 30 * 24 * time.Hour
+
 // mailLow emails the company (Settings.MailTo, or its business email) about the listed records that have
 // just gone low. Redis remembers which are low, so each one is emailed once each time it drops, and again
-// only after it was back above its limit.
+// only after it was back above its limit. The check is one round trip, however many records it covers.
 func (a *App) mailLow(ctx context.Context, company Company, set Settings, n lowNotice, items []lowItem) {
 	key := "annexprime:" + a.cfg.Database + ":" + n.name + ":" + company.ID
 	known, err := a.redis.SMembers(ctx, key).Result()
@@ -165,18 +169,29 @@ func (a *App) mailLow(ctx context.Context, company Company, set Settings, n lowN
 		log.Printf("%s: %v", n.name, err)
 		return
 	}
-	low, fresh, lines := []string{}, []string{}, []string{}
-	for _, x := range items {
-		low = append(low, x.id)
-		if added, e := a.redis.SAdd(ctx, key, x.id).Result(); e == nil && added == 1 {
-			fresh = append(fresh, x.id)
-			lines = append(lines, x.line)
-		}
+	low := map[string]bool{}
+	pipe := a.redis.Pipeline()
+	added := make([]*redis.IntCmd, len(items))
+	for i, x := range items {
+		low[x.id] = true
+		added[i] = pipe.SAdd(ctx, key, x.id)
 	}
 	// Records back above their limit (or deleted) can be emailed again when they next go low.
 	for _, id := range known {
-		if !slices.Contains(low, id) {
-			a.redis.SRem(ctx, key, id)
+		if !low[id] {
+			pipe.SRem(ctx, key, id)
+		}
+	}
+	pipe.Expire(ctx, key, lowKeep)
+	if _, err = pipe.Exec(ctx); err != nil {
+		log.Printf("%s: %v", n.name, err)
+		return
+	}
+	fresh, lines := []string{}, []string{}
+	for i, x := range items {
+		if added[i].Val() == 1 {
+			fresh = append(fresh, x.id)
+			lines = append(lines, x.line)
 		}
 	}
 	if len(fresh) == 0 {
@@ -192,9 +207,7 @@ func (a *App) mailLow(ctx context.Context, company Company, set Settings, n lowN
 		if err = a.mail(addr, subject, body); err != nil {
 			log.Printf("%s email to %s failed: %v", n.name, addr, err)
 			// Not emailed: the next change tries again.
-			for _, id := range fresh {
-				a.redis.SRem(ctx, key, id)
-			}
+			_ = a.redis.SRem(ctx, key, fresh).Err()
 		}
 	}
 }

@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -47,6 +49,62 @@ func (a *App) findRecord(ctx context.Context, kind string, filter any, opts ...o
 	err := a.col(kind).FindOne(ctx, filter, opts...).Decode(&r)
 	r.Kind = kind
 	return r, err
+}
+
+// pageCursor is where a page of a list ends, for the next page to start after: the last record's creation time
+// in milliseconds ("-" when it has none: those list last) and its ID.
+func pageCursor(r Record) string {
+	if r.CreatedAt.IsZero() {
+		return "-." + r.ID
+	}
+	return strconv.FormatInt(r.CreatedAt.UnixMilli(), 10) + "." + r.ID
+}
+
+var errBadCursor = businessError("This list position is not valid; reload the page")
+
+// pageAfter reads a page of a list newest first (c_at, then _id: the order of the list index) after the cursor,
+// or the first page when after is blank, and the cursor for the next page ("" at the end). Each step reads one
+// range of that index, so a page costs the same however far down the list it is: the rest of the cursor's own
+// millisecond, then older records, then those without a time.
+func (a *App) pageAfter(ctx context.Context, kind string, filter bson.M, after string, limit int64) ([]Record, string, error) {
+	type step struct {
+		where bson.M
+		order bson.D
+	}
+	newest, byID := bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}, bson.D{{Key: "_id", Value: 1}}
+	steps := []step{{bson.M{}, newest}}
+	if after != "" {
+		at, id, found := strings.Cut(after, ".")
+		if !found || id == "" || len(id) > 64 {
+			return nil, "", errBadCursor
+		}
+		if at == "-" {
+			steps = []step{{bson.M{"c_at": nil, "_id": bson.M{"$gt": id}}, byID}}
+		} else {
+			ms, err := strconv.ParseInt(at, 10, 64)
+			if err != nil {
+				return nil, "", errBadCursor
+			}
+			t := time.UnixMilli(ms).UTC()
+			steps = []step{{bson.M{"c_at": t, "_id": bson.M{"$gt": id}}, byID}, {bson.M{"c_at": bson.M{"$lt": t}}, newest}, {bson.M{"c_at": nil}, byID}}
+		}
+	}
+	rows := []Record{}
+	for _, s := range steps {
+		if int64(len(rows)) >= limit {
+			break
+		}
+		found, err := a.findRecords(ctx, kind, merge(filter, s.where), options.Find().SetSort(s.order).SetLimit(limit-int64(len(rows))))
+		if err != nil {
+			return nil, "", err
+		}
+		rows = append(rows, found...)
+	}
+	next := ""
+	if int64(len(rows)) == limit {
+		next = pageCursor(rows[len(rows)-1])
+	}
+	return rows, next, nil
 }
 
 // countIn counts the documents matching filter across several kinds.

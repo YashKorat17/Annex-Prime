@@ -13,7 +13,8 @@ services:
     restart: unless-stopped
   redis:
     image: redis:8-alpine
-    command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --requirepass, "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"]
+    # Capped like production (compose.production.yaml): past 256 MB the least used expiring keys go first.
+    command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"]
     environment:
       REDISCLI_AUTH: "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"
     ports: ["127.0.0.1:6379:6379"]

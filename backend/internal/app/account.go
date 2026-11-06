@@ -258,7 +258,14 @@ func (a *App) deleteCompany(ctx context.Context, tid string) error {
 		}
 	}
 	log.Printf("account deletion: company %s deleted", tid)
-	a.spawn("search resync", a.syncSearchIndex)
+	// Its searchable copy goes too; Qdrant down meanwhile, the next resync removes it.
+	a.spawn("search cleanup", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := a.index.dropCompany(ctx, tid); err != nil && !errors.Is(err, errSearchDown) {
+			log.Printf("search: removing company %s failed; the next resync does: %v", tid, err)
+		}
+	})
 	return nil
 }
 

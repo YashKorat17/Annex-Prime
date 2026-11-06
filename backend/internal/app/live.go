@@ -8,10 +8,11 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 // Live updates: every change a company makes is announced on a Redis channel, and each signed-in page
@@ -24,6 +25,76 @@ func (a *App) liveKey(tid string) string { return "annexprime:" + a.cfg.Database
 // shopKey is where a company's shopping links hear that what they show may have changed: stock, an order
 // placed or answered, a link edited. Visitors get only {"area":"shop"} and read the page again.
 func (a *App) shopKey(tid string) string { return "annexprime:" + a.cfg.Database + ":shop:" + tid }
+
+// liveHub shares one Redis subscription among every live, shop and scan stream this API serves: a channel is
+// subscribed while at least one page listens on it, and each message goes to that channel's pages. Before it,
+// each open tab held a Redis connection (and its reader) of its own, so connections grew with the tabs.
+// go-redis reconnects the subscription by itself and subscribes its channels again after Redis comes back.
+type liveHub struct {
+	mu    sync.Mutex
+	sub   *redis.PubSub
+	pages map[string]map[chan string]struct{} // Redis channel → the pages listening on it
+}
+
+// pageBuffer is how many messages a page may fall behind before it misses one: a page that is that far behind
+// (a stalled phone) reloads at the next one anyway.
+const pageBuffer = 64
+
+func newLiveHub(r *redis.Client) *liveHub {
+	h := &liveHub{sub: r.Subscribe(context.Background()), pages: map[string]map[chan string]struct{}{}}
+	go safely("live updates", h.run)
+	return h
+}
+
+// run hands each message to the pages of its channel, never waiting for a slow one.
+func (h *liveHub) run() {
+	for m := range h.sub.Channel() {
+		h.mu.Lock()
+		for page := range h.pages[m.Channel] {
+			select {
+			case page <- m.Payload:
+			default:
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+// join starts listening on a channel for one page; leave ends it, and the channel's subscription goes with
+// its last page.
+func (h *liveHub) join(ctx context.Context, key string) (<-chan string, func(), error) {
+	page := make(chan string, pageBuffer)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.pages[key]) == 0 {
+		if err := h.sub.Subscribe(ctx, key); err != nil {
+			// go-redis keeps the channel to subscribe again after a reconnect; no page waits for it now.
+			done, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = h.sub.Unsubscribe(done, key)
+			return nil, nil, err
+		}
+		h.pages[key] = map[chan string]struct{}{}
+	}
+	h.pages[key][page] = struct{}{}
+	return page, func() { h.leave(key, page) }, nil
+}
+
+func (h *liveHub) leave(key string, page chan string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.pages[key], page)
+	if len(h.pages[key]) > 0 {
+		return
+	}
+	delete(h.pages, key)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// A failure leaves nothing behind: go-redis forgets the channel first, and a reconnect does not bring it back.
+	_ = h.sub.Unsubscribe(ctx, key)
+}
+
+func (h *liveHub) close() { _ = h.sub.Close() }
 
 // shopChanged tells every open shop page of a company to read its products again.
 func (a *App) shopChanged(tid string) {
@@ -104,26 +175,46 @@ func (a *App) liveEvents(c *gin.Context) {
 
 // maxStreams is how many live and scan streams one person (or one address, for shop visitors) may hold open
 // on this server at once: a few per open tab is normal, and the cap keeps one account from tying up
-// connections and Redis subscriptions. ponytail: a mobile network shares one address among many visitors;
-// raise it for shops if their pages report live stock unavailable.
+// connections. ponytail: a mobile network shares one address among many visitors; raise it for shops if their
+// pages report live stock unavailable.
 const maxStreams = 30
+
+// openStream counts one more stream for who, unless they hold maxStreams already; closeStream counts it off.
+// Someone with none open leaves the count, so it holds only who is streaming now.
+func (a *App) openStream(who string) bool {
+	a.streamMu.Lock()
+	defer a.streamMu.Unlock()
+	if a.streamN[who] >= maxStreams {
+		return false
+	}
+	a.streamN[who]++
+	return true
+}
+
+func (a *App) closeStream(who string) {
+	a.streamMu.Lock()
+	defer a.streamMu.Unlock()
+	if a.streamN[who] <= 1 {
+		delete(a.streamN, who)
+	} else {
+		a.streamN[who]--
+	}
+}
 
 // stream sends what is published on key to the page as server-sent events until the page closes. ended,
 // when given, runs after each message and every 25 seconds (payload blank), and stops the stream on true.
 func (a *App) stream(c *gin.Context, who, key, unavailable string, ended func(payload string) bool) {
-	counter, _ := a.streams.LoadOrStore(who, new(atomic.Int32))
-	open := counter.(*atomic.Int32)
-	defer open.Add(-1)
-	if open.Add(1) > maxStreams {
+	if !a.openStream(who) {
 		fail(c, 429, "Too many open pages; close some tabs and try again")
 		return
 	}
-	sub := a.redis.Subscribe(c.Request.Context(), key)
-	defer sub.Close()
-	if _, err := sub.Receive(c.Request.Context()); err != nil {
+	defer a.closeStream(who)
+	messages, leave, err := a.live.join(c.Request.Context(), key)
+	if err != nil {
 		fail(c, 503, unavailable)
 		return
 	}
+	defer leave()
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
@@ -132,17 +223,12 @@ func (a *App) stream(c *gin.Context, who, key, unavailable string, ended func(pa
 	// Comments keep proxies and the browser from closing an idle stream.
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
-	messages := sub.Channel()
 	for {
 		payload := ""
 		select {
 		case <-c.Request.Context().Done():
 			return
-		case m, open := <-messages:
-			if !open {
-				return
-			}
-			payload = m.Payload
+		case payload = <-messages:
 			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
 		case <-ping.C:
 			_, _ = c.Writer.WriteString(": ping\n\n")

@@ -31,7 +31,14 @@ const (
 	failWindow = 15 * time.Minute
 )
 
-var limitScript = redis.NewScript(`local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n`)
+// limitScript counts one more in a window and gives the counter its end in the same step, so no counter can
+// outlive its window; one left without an end (by a crash between two separate calls, before) gets one now.
+var limitScript = redis.NewScript(`local n=redis.call('INCR',KEYS[1]); if redis.call('TTL',KEYS[1])<0 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n`)
+
+// bump counts one more on a counter that ends window after its first count (a day's codes, a link's orders today).
+func (a *App) bump(ctx context.Context, key string, window time.Duration) (int64, error) {
+	return limitScript.Run(ctx, a.redis, []string{key}, int(window.Seconds())).Int64()
+}
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 

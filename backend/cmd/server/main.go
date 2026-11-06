@@ -24,7 +24,8 @@ func main() {
 		log.Fatal(err)
 	}
 	defer a.Close()
-	srv := &http.Server{Addr: cfg.Addr, Handler: a.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	// Headers are a session cookie and a few short values: 64 KB is ample, and caps what each connection can make the server hold.
+	srv := &http.Server{Addr: cfg.Addr, Handler: a.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10}
 	go func() {
 		serve, scheme := srv.ListenAndServe, "http"
 		if cfg.TLSCert != "" {

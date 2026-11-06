@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
-	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"io"
@@ -27,17 +26,21 @@ import (
 )
 
 type App struct {
-	cfg     Config
-	mongo   *mongo.Client
-	db      *mongo.Database
-	redis   *redis.Client
-	memory  *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
-	index   *searchIndex
-	indexQ  chan []Record                        // records waiting to reach the search copy
-	mail    func(to, subject, body string) error // sends one plain-text email
-	jobs    sync.WaitGroup                       // work running after its request ended
-	lowWait sync.Map                             // companies with a low stock check waiting to run
-	streams sync.Map                             // user ID → *atomic.Int32, their open live and scan streams
+	cfg      Config
+	mongo    *mongo.Client
+	db       *mongo.Database
+	redis    *redis.Client
+	memory   *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
+	live     *liveHub             // the one Redis subscription every live, shop and scan stream shares
+	index    *searchIndex
+	indexQ   chan []Record                        // records waiting to reach the search copy
+	mail     func(to, subject, body string) error // sends one plain-text email
+	jobs     sync.WaitGroup                       // work running after its request ended
+	lowWait  sync.Map                             // companies with a low stock check waiting to run
+	streamMu sync.Mutex
+	streamN  map[string]int // user ID (or a shop visitor's address) → their open live and scan streams
+	quit     chan struct{}  // closed by Close: background loops stop
+	shut     sync.Once
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -61,7 +64,9 @@ func (a *App) spawn(name string, fn func()) {
 }
 
 func New(ctx context.Context, cfg Config) (*App, error) {
-	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second).SetConnectTimeout(5 * time.Second).SetMinPoolSize(4))
+	// Idle connections close after a while instead of being held for good; AppName tells this API's connections
+	// apart in MongoDB's own logs and currentOp.
+	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second).SetConnectTimeout(5 * time.Second).SetMinPoolSize(4).SetMaxConnIdleTime(5 * time.Minute).SetAppName("annexprime"))
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +74,12 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		_ = m.Disconnect(context.Background())
 		return nil, err
 	}
-	opts := &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DialTimeout: 5 * time.Second}
+	// Every Redis call is one small read or write on this machine or the private network, so a slow one means
+	// Redis is in trouble: the request hears so in seconds instead of piling up behind it. A request's own
+	// deadline counts too. Pub/sub waits for messages without a read timeout of its own (see liveHub).
+	opts := &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DialTimeout: 5 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second,
+		ContextTimeoutEnabled: true, PoolTimeout: 4 * time.Second, MinIdleConns: 2, ConnMaxIdleTime: 5 * time.Minute}
+	quit := make(chan struct{})
 	var memory *miniredis.Miniredis
 	if !cfg.Redis {
 		// ponytail: Redis inside this process, on 127.0.0.1 behind a random password; sessions, codes and rate
@@ -82,15 +92,23 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 			return nil, err
 		}
 		opts.Addr = memory.Addr()
-		// It expires keys only when told that time passed.
+		// It expires keys only when told that time passed; the clock stops with the API.
 		go func() {
-			for range time.Tick(time.Second) {
-				memory.FastForward(time.Second)
+			tick := time.NewTicker(time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-quit:
+					return
+				case <-tick.C:
+					memory.FastForward(time.Second)
+				}
 			}
 		}()
 	}
 	r := redis.NewClient(opts)
 	if err = r.Ping(ctx).Err(); err != nil {
+		close(quit)
 		_ = m.Disconnect(context.Background())
 		_ = r.Close()
 		if memory != nil {
@@ -98,76 +116,16 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, index: newSearchIndex(cfg), indexQ: make(chan []Record, 256)}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit}
 	a.mail = a.sendMail
-	// key builds an index on the company and the given fields (1 ascending, -1 descending).
-	key := func(fields ...any) bson.D {
-		d := bson.D{{Key: "tid", Value: 1}}
-		for i := 0; i < len(fields); i += 2 {
-			d = append(d, bson.E{Key: fields[i].(string), Value: fields[i+1]})
-		}
-		return d
-	}
-	// once allows a value on one document across all companies; blanks do not count.
-	once := func(field string) mongo.IndexModel {
-		return mongo.IndexModel{Keys: bson.D{{Key: field, Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})}
-	}
-	indexes := map[string][]mongo.IndexModel{
-		// A business email is one account's: registered companies' are unique here, and a firm may share its owner's
-		// (see emailFree), so firms (own set) are left out. A registered company stores no owner, which null matches.
-		"companies": {{Keys: bson.D{{Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": nil})}, once("gstin")},
-		// One user at most carries root (see claimRoot).
-		"users":   {{Keys: key("email", 1), Options: options.Index().SetUnique(true)}, once("email"), once("uname"), {Keys: bson.D{{Key: "root", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"root": true})}},
-		"files":   {{Keys: key("c_at", -1)}},
-		"folders": {{Keys: key("name", 1)}},
-		"images":  {{Keys: key("use", 1, "c_at", -1)}},
-		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
-		"audit":   {{Keys: key("at", -1, "_id", -1)}, {Keys: key("rec_id", 1, "at", -1)}, {Keys: key("entity", 1, "at", -1)}},
-		"notices": {{Keys: key("at", -1, "_id", 1)}},
-		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
-		"links":      {{Keys: bson.D{{Key: "tok", Value: 1}}, Options: options.Index().SetUnique(true)}, once("site"), {Keys: key("c_at", -1)}, {Keys: key("login", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})}},
-		"web_orders": {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
-		"tickets":    {{Keys: bson.D{{Key: "trk", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1)}},
-	}
-	// Each kind of record has its own collection. Lists and search read one company's records newest first;
-	// the index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes
-	// are unique within a company. The rest find what points at a customer, product, rack or payment.
-	partial := func(field string) *options.IndexOptionsBuilder {
-		return options.Index().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})
-	}
-	for _, kind := range recordKinds {
-		indexes[kind] = []mongo.IndexModel{{Keys: key("code", 1), Options: options.Index().SetUnique(true)}, {Keys: key("c_at", -1, "_id", 1)}}
-	}
-	// Product and rack QR codes are unique among live ones, so a scan opens one record; a deleted one stores
-	// is_delete, and a live one stores no is_delete, which null matches.
-	qr := mongo.IndexModel{Keys: key("qr", 1), Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"qr": bson.M{"$gt": ""}, "is_delete": nil})}
-	party, lines, settled := mongo.IndexModel{Keys: key("cus_id", 1)}, mongo.IndexModel{Keys: key("lines.pro_id", 1)}, mongo.IndexModel{Keys: key("stl_id", 1), Options: partial("stl_id")}
-	// AES looks across companies: invoices and payments that reached one, and customers holding its GSTIN or a username.
-	reached := mongo.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: partial("aes_to")}
-	for kind, more := range map[string][]mongo.IndexModel{
-		"customers":   {{Keys: bson.D{{Key: "gstin", Value: 1}}, Options: partial("gstin")}, {Keys: bson.D{{Key: "uname", Value: 1}}, Options: partial("uname")}},
-		"products":    {qr},
-		"racks":       {qr, {Keys: key("r_items.pro_id", 1)}},
-		"invoices":    {party, lines, settled, reached, {Keys: key("date", 1)}},
-		"estimates":   {party, lines, {Keys: key("conv_id", 1), Options: partial("conv_id")}},
-		"orders":      {party, lines, {Keys: key("conv_id", 1), Options: partial("conv_id")}},
-		"payments":    {party, settled, reached},
-		"commodities": {{Keys: key("pay_id", 1), Options: partial("pay_id")}, {Keys: key("c", 1, "date", 1)}},
-		"works":       {party, settled},
-		"wages":       {party, settled},
-		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},
-	} {
-		indexes[kind] = append(indexes[kind], more...)
-	}
-	for name, models := range indexes {
-		if _, err = a.db.Collection(name).Indexes().CreateMany(ctx, models); err != nil {
-			a.Close()
-			return nil, err
-		}
+	if err = a.ensureIndexes(ctx); err != nil {
+		a.Close()
+		return nil, err
 	}
 	a.claimRoot(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
+	go safely("search heal", a.healSearchIndex)
 	go a.autoBackups()
 	go a.autoClearRacks()
 	go a.autoDeleteAccounts()
@@ -175,22 +133,26 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	return a, nil
 }
 func (a *App) Close() {
-	done := make(chan struct{})
-	go func() {
-		a.jobs.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = a.mongo.Disconnect(ctx)
-	_ = a.redis.Close()
-	if a.memory != nil {
-		a.memory.Close()
-	}
+	a.shut.Do(func() {
+		close(a.quit)
+		done := make(chan struct{})
+		go func() {
+			a.jobs.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = a.mongo.Disconnect(ctx)
+		a.live.close()
+		_ = a.redis.Close()
+		if a.memory != nil {
+			a.memory.Close()
+		}
+	})
 }
 
 // logSlow leaves a line for requests that failed or took long, by their route so a link's token stays out of
@@ -223,6 +185,9 @@ func (a *App) Router() *gin.Engine {
 		c.Header("Cache-Control", "no-store")
 		c.Header("X-Request-ID", uuid.NewString())
 		c.Header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		// Photos, files and replies load only into this site's own pages (a shop's <slug>.DOMAIN is the same site),
+		// never as an <img> or script on another site's page.
+		c.Header("Cross-Origin-Resource-Policy", "same-site")
 		if a.cfg.SecureCookies {
 			c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
@@ -388,6 +353,8 @@ func (a *App) static(c *gin.Context) {
 	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images.
 	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	c.Header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()")
+	// A page another site opens in a window cannot reach back into the app through window.opener, and the other way round.
+	c.Header("Cross-Origin-Opener-Policy", "same-origin")
 	c.Header("Cache-Control", "no-cache")
 	clean := path.Clean("/" + p)
 	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(clean))

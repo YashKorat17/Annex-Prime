@@ -6,7 +6,7 @@ let firm = '';
 let signedOut = () => {};
 export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[] }
 // Every API reply carries a message for the person; data holds the record or rows.
-export interface Reply<T = unknown> { message: string; data: T; total?: number }
+export interface Reply<T = unknown> { message: string; data: T; total?: number; next?: string }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.
 export const onSignedOut = (fn: () => void) => { signedOut = fn; };
 export const sessionEnded = () => signedOut();
@@ -57,7 +57,9 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
 }
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; }
 export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[] }> {
- const lists = await Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { let page = 1; const rows = []; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=200&page=${page}`); rows.push(...result.data); if(rows.length>=(result.total??0) || !result.data.length) break; page++; } return rows; }));
+ // Each list comes in pages of 500, each starting where the one before ended (after/next): no page re-reads the
+ // records before it and none needs a count, so a long list loads in a few quick requests.
+ const lists = await Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = ''; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=500&after=${encodeURIComponent(after)}`); rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return rows; }));
  const admin = ['owner','admin'].includes(role);
  const [team, audit, me] = await Promise.all([admin ? api<Reply<User[]>>('/team') : Promise.resolve({data:[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[]}), api<AuthResponse>('/auth/me')]);
  return { records:lists.flat().map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [] };

@@ -19,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -507,16 +508,25 @@ func freeStock(p Record, held map[string][]Stock) []Stock {
 	return stocks
 }
 
+// unlockScript frees a lock only for the holder that took it.
+var unlockScript = redis.NewScript(`if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0`)
+
 // shopLock lets one order at a time through a company's shops, so two visitors cannot both take the last of a product.
+// Each lock holds its own random value: an order that ran past the lock's 10 seconds frees only its own lock, never
+// the next order's.
 func (a *App) shopLock(ctx context.Context, tid string) (func(), error) {
-	key := "annexprime:" + a.cfg.Database + ":shop-order:" + tid
+	key, mine := "annexprime:"+a.cfg.Database+":shop-order:"+tid, randomToken()
 	for range 50 {
-		got, err := a.redis.SetNX(ctx, key, 1, 10*time.Second).Result()
+		got, err := a.redis.SetNX(ctx, key, mine, 10*time.Second).Result()
 		if err != nil {
 			return nil, err
 		}
 		if got {
-			return func() { a.redis.Del(context.Background(), key) }, nil
+			return func() {
+				done, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = unlockScript.Run(done, a.redis, []string{key}, mine).Err()
+			}, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -1173,11 +1183,9 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		lines = append(lines, line)
 	}
 	today := "annexprime:web-orders:" + link.ID + ":" + time.Now().UTC().Format(time.DateOnly)
-	if n, e := a.redis.Incr(ctx, today).Result(); e != nil {
+	if n, e := a.bump(ctx, today, 24*time.Hour); e != nil {
 		fail(c, 503, "Orders cannot be taken right now; try again")
 		return
-	} else if n == 1 {
-		a.redis.Expire(ctx, today, 24*time.Hour)
 	} else if n > maxWebOrders {
 		fail(c, 429, "This link has taken all the orders it can today. Contact the business directly.")
 		return

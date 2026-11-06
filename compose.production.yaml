@@ -53,10 +53,14 @@ services:
       retries: 30
     volumes: [mongo_data:/data/db]
     networks: [internal]
+  # Everything the app keeps in Redis ends by itself (sessions, codes, counters, locks), so memory follows use.
+  # maxmemory caps it all the same: past 256 MB Redis drops the least used of those expiring keys (an idle
+  # session signs out) instead of growing until the server runs out of memory. mem_limit caps the container.
   redis:
     image: redis:8-alpine
     restart: unless-stopped
-    command: [redis-server, --appendonly, "yes", --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    command: [redis-server, --appendonly, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    mem_limit: 512m
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     healthcheck:
@@ -66,11 +70,15 @@ services:
       retries: 10
     volumes: [redis_data:/data]
     networks: [internal]
+  # The app keeps Qdrant's search index on disk (memory-mapped), so it needs little memory; mem_limit makes sure.
+  # Qdrant would otherwise send usage reports to its makers; this server keeps to itself.
   qdrant:
     image: qdrant/qdrant:v1.19.1
     restart: unless-stopped
+    mem_limit: 1g
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
+      QDRANT__TELEMETRY_DISABLED: "true"
     volumes: [qdrant_data:/qdrant/storage]
     networks: [internal]
   caddy:

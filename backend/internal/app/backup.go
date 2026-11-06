@@ -374,7 +374,8 @@ func (a *App) restoreBackup(c *gin.Context) {
 	if err = a.auditChange(ctx, c, "restored backup", "backups", b.ID, fmt.Sprintf("Restored the backup of %s; safety backup %s", m.CreatedAt.Format(time.DateTime), safety.ID), nil, counts); err != nil {
 		log.Printf("restore audit failed: %v", err)
 	}
-	a.spawn("search resync", a.syncSearchIndex)
+	tid := tenant(c)
+	a.spawn("search resync", func() { a.resyncCompany(tid) })
 	ok(c, 200, "Backup restored. A safety backup of the earlier data was saved first.", counts)
 }
 
