@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessType,type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm } from './types';
+import { canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
@@ -174,9 +174,11 @@ export class WorkspaceStore {
  async saveWorkTemplates(templates: WorkTemplate[]) { const reply = await api<Reply<Company>>('/company/work-templates', 'PUT', { templates }); this.setCompany(reply.data); return reply; }
  // Process types: the company's catalogue of making steps, saved all at once; whoever changes products can change them.
  async saveProcessTypes(processTypes: ProcessType[]) { const reply = await api<Reply<Company>>('/company/process-types', 'PUT', { processTypes }); this.setCompany(reply.data); return reply; }
- // A product's steps: added at the end, set pending, in process or done, or removed. Works linked to a step change it on the API.
- addProcess(product: ERPRecord, input: Pick<Process,'name'|'workType'>) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'POST', input), r => this.put(r)); }
- setProcess(product: ERPRecord, id: string, status: ProcessStatus) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'PATCH', { status }), r => this.put(r)); }
+ // A product's steps: added at the end (several at once, a customer's job), set pending, in process or done, given to a customer at a
+ // price, or removed. Works linked to a step change it on the API. A step's template and price left out come from its process type.
+ addProcesses(product: ERPRecord, steps: ProcessStep[]) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'POST', { steps }), r => this.put(r)); }
+ setProcess(product: ERPRecord, id: string, status: ProcessStatus) { return this.changeProcess(product, id, { status }); }
+ changeProcess(product: ERPRecord, id: string, change: Partial<Pick<Process,'status'|'customerId'|'ratePaise'|'templateId'>>) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'PATCH', change), r => this.put(r)); }
  removeProcess(product: ERPRecord, id: string) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'DELETE'), r => this.put(r)); }
  // A product's cost estimates (marginer versions) are saved apart from the product, all of them at once.
  // A new version has no saved time yet, and a blank one cannot be read as a time.

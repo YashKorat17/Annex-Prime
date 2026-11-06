@@ -7,17 +7,18 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { titleWords } from '$lib/validate';
  import { workTypes, enterpriseWorks, type WorkTemplate, type WorkType } from '$lib/types';
- // The company's work templates: a name of its own (Wax Sitting, Ring Polish) on one of the work types: AnnexPrime's own ways of
- // working a work out, or one of Annex Enterprise's works with its fields and billing. Employees link to the ones they do.
- // A removed template leaves its works as they were.
+ // The company's work templates: a name of its own (Wax, Ring Polish) on one of AnnexPrime's four work types, which says how a work on it
+ // is worked out. Annex Enterprise's works come in as templates on those types (Wax on net weight × rate…). Employees link to the ones they do.
+ // A removed template leaves its works as they were; a process type on it loses the link.
  let { store, open = $bindable(false), writable }: { store: WorkspaceStore; open?: boolean; writable: boolean } = $props();
  let rows = $state<WorkTemplate[]>([]);
  let busy = $state(false); let error = $state('');
- $effect(() => { if (open) { rows = (store.company.workTemplates ?? []).map(t => ({ ...t })); error = ''; } });
+ // A template on a type that is no longer one (Annex Enterprise's, from before they became templates) opens on the type its work maps to.
+ const known = (t: WorkTemplate): WorkType => t.type in workTypes ? t.type : enterpriseWorks.find(w => w.name.toLowerCase() === t.name.toLowerCase())?.type ?? 'weight';
+ $effect(() => { if (open) { rows = (store.company.workTemplates ?? []).map(t => ({ ...t, type: known(t) })); error = ''; } });
  const used = (id: string) => store.records.filter(r => r.kind === 'employees' && r.templateIds?.includes(id)).length;
- const groups = [['AnnexPrime', (Object.keys(workTypes) as WorkType[]).filter(k => !workTypes[k].enterprise)], ['Annex Enterprise works', (Object.keys(workTypes) as WorkType[]).filter(k => workTypes[k].enterprise)]] as const;
- // One template for each Annex Enterprise work not yet here (by type or by name), named as in Enterprise.
- let missing = $derived(enterpriseWorks.filter(w => !rows.some(t => t.type === w.type || t.name.trim().toLowerCase() === w.name.toLowerCase())));
+ // One template for each Annex Enterprise work not yet here by name, named as in Enterprise, on the type that works it out.
+ let missing = $derived(enterpriseWorks.filter(w => !rows.some(t => t.name.trim().toLowerCase() === w.name.toLowerCase())));
  function addEnterprise() { rows.push(...missing.map(w => ({ id: '', name: w.name, type: w.type }))); }
  async function save() {
   const list = rows.map(t => ({ ...t, name: titleWords(t.name) }));
@@ -28,16 +29,16 @@
  }
 </script>
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
- <Dialog.Header><Dialog.Title>Work templates</Dialog.Title><Dialog.Description>Name the kinds of work you give out and link each to a work type: AnnexPrime's net weight × rate, pieces × rate, difference + rate or many products, or one of Annex Enterprise's works (Wax, Diamond Sitting, Filing & Buff, Tree Work, Melting, Gold Plating, Solder, Nachak Cutting, Other Work), each with its own fields and billing. Link employees to their templates on the employee's form: picking the employee on a work then picks their template and fills in their last rates.</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title>Work templates</Dialog.Title><Dialog.Description>Name the kinds of work you give out and give each one of the four work types: net weight × rate, pieces × rate, difference + rate, or net weight × rate over many products. For example, Wax on net weight × rate. “Add Annex Enterprise works” adds Wax, Diamond Sitting, Filing & Buff, Tree Work, Melting, Gold Plating, Solder, Nachak Cutting and Other Work, each on a type you can change. Link employees to their templates on the employee's form: picking the employee on a work then picks their template and fills in their last rates.</Dialog.Description></Dialog.Header>
  <fieldset class="grid gap-2" disabled={!writable || busy}>
   {#each rows as t, i (t.id || i)}<div class="grid grid-cols-[1fr_15rem_auto] items-center gap-2">
-   <Input aria-label="Template name" maxlength={60} bind:value={t.name} placeholder="e.g. Wax Sitting"/>
-   <select class="select" aria-label="Work type" bind:value={t.type}>{#each groups as [label, types] (label)}<optgroup {label}>{#each types as value (value)}<option {value}>{workTypes[value].label}</option>{/each}</optgroup>{/each}</select>
+   <Input aria-label="Template name" maxlength={60} bind:value={t.name} placeholder="e.g. Wax"/>
+   <select class="select" aria-label="Work type" bind:value={t.type}>{#each Object.entries(workTypes) as [value, w] (value)}<option {value}>{w.label}</option>{/each}</select>
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${t.name || 'template'}`} title={t.id && used(t.id) ? `${used(t.id)} employee(s) are linked to it` : undefined} onclick={() => rows.splice(i, 1)}><Trash2/></Button>
   </div>{:else}<p class="label">No templates yet.</p>{/each}
   <div class="flex flex-wrap gap-2">
    <Button type="button" variant="outline" onclick={() => rows.push({ id: '', name: '', type: 'weight' as WorkType })}><Plus data-icon="inline-start"/>Add template</Button>
-   <Button type="button" variant="outline" disabled={!missing.length} title={missing.length ? `Adds ${missing.map(w => w.name).join(', ')}` : 'Every Annex Enterprise work has a template'} onclick={addEnterprise}><Factory data-icon="inline-start"/>Add Annex Enterprise works{missing.length ? ` (${missing.length})` : ''}</Button>
+   <Button type="button" variant="outline" disabled={!missing.length} title={missing.length ? `Adds ${missing.map(w => `${w.name} (${workTypes[w.type].label})`).join(', ')}` : 'Every Annex Enterprise work has a template'} onclick={addEnterprise}><Factory data-icon="inline-start"/>Add Annex Enterprise works{missing.length ? ` (${missing.length})` : ''}</Button>
   </div>
  </fieldset>
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}

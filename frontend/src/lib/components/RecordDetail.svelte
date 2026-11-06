@@ -15,13 +15,14 @@
  import Settlements from './Settlements.svelte';
  import CreditScore from './CreditScore.svelte';
  import ProductProcesses from './ProductProcesses.svelte';
+ import ProcessJobs from './ProcessJobs.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, usedFields, unitOf, modeOf, processStatuses, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -66,6 +67,8 @@
  // A customer's credit score, over the working metal's bills; a product's cost estimates (marginer), its primary version first.
  let credit=$derived(r.kind==='customers'?creditScore(r.id,records,undefined,metal):creditScore('',[]));
  let primaryCost=$derived(r.marginers?.find(m=>m.primary)??r.marginers?.[0]);
+ // A customer's processes in this metal: the products being made for them (Annex Enterprise's jobs).
+ let customerSteps=$derived(r.kind==='customers'?processRows(records).filter(x=>x.step.customerId===r.id&&x.product.metal===metal):[]);
  // A work's product, when the work is linked to one of its processes.
  let workProduct=$derived(r.kind==='works'&&r.processProductId?records.find(x=>x.kind==='products'&&x.id===r.processProductId):undefined);
  const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:records.filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt.localeCompare(b.createdAt));
@@ -129,10 +132,11 @@
   </dl>
   {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
   <Tabs.Root bind:value={partyView} class="grid gap-3">
-   {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills and payments`],['settled','Settled data']])}
+   {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills and payments`],['processes',`Processes (${customerSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
     {#each activity as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/${kindPath(x.kind)}/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`}</td><td class="num">{x.kind==='invoices'?money(x.amountPaise):paymentParts(x).map(p=>p.short).join(' + ')}</td><td><Status value={x.status}/></td></tr>{:else}<tr><td colspan="5" class="label">No issued {metal.toLowerCase()} bills or payments yet.</td></tr>{/each}
    </tbody></table></div></Tabs.Content>
+   <Tabs.Content value="processes"><ProcessJobs {store} rows={customerSteps} writable={canWrite(store.user?.role??'','products')} customer={r.id}/></Tabs.Content>
    {@render settledTab()}
   </Tabs.Root>
  {:else if r.kind==='employees'}
@@ -152,8 +156,8 @@
   </Tabs.Root>
  {:else if r.kind==='works'}
   {@const step=workProduct?.processes?.find(p=>p.id===r.processId)}
-  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}{workTypeOf(r)?.enterprise?' · Annex Enterprise':''}</dd></div>
-   {#each workTypeOf(r)?usedFields(workTypeOf(r)!,[r]):[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}{unitOf(f,modeOf(r))&&f.type==='rupees'&&f.key!=='amountPaise'?` (${unitOf(f,modeOf(r))})`:''}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
+  <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
+   {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
    {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''}{:else}A process no longer on its product{/if}</dd></div>{/if}
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
  {:else if r.kind==='wages'}

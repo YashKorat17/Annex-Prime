@@ -33,6 +33,8 @@
  import CareDesk from '$lib/components/CareDesk.svelte';
  import Scanner from '$lib/components/Scanner.svelte';
  import MarginerPage from '$lib/components/MarginerPage.svelte';
+ import ProcessesPage from '$lib/components/ProcessesPage.svelte';
+ import AppsPage from '$lib/components/AppsPage.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
@@ -43,8 +45,8 @@
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
- const pages=['scanner','statistics','files','backups','team','activity','settings','links','care','marginer'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer'};
+ const pages=['scanner','statistics','files','backups','team','activity','settings','links','care','marginer','processes','apps'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps'};
  type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string};
  // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
  let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};const kind=pathKind(a);
@@ -102,7 +104,7 @@
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
- async function logout(){try{await store.logout();toast.success('Signed out')}catch(e){toast.error((e as Error).message)}go('/login')}
+ async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error((e as Error).message)}go('/login')}
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  const shortcuts:[string,[string,string][]][]=[
   ['Anywhere',[['Ctrl+K','Search'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
@@ -119,7 +121,7 @@
 {:else if !user}
  {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
 {:else}
-<Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false}/>
+<Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false} {logout}/>
 <div class={['flex min-h-dvh flex-col transition-[padding] duration-200',collapsed?'md:pl-16':'md:pl-64']}>
  <header class="no-print sticky top-0 z-20 flex h-14 items-center gap-2 border-b bg-white/95 px-4 backdrop-blur md:px-6">
   <Button variant="ghost" size="icon" class="md:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
@@ -141,7 +143,7 @@
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div></div>
      <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
-     <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={logout}><LogOut class="size-4"/>Sign out</button>
+     <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={logout}><LogOut class="size-4"/>Log out</button>
     </div>
    </details>
   </div>
@@ -169,6 +171,8 @@
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
+  {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>
+  {:else if view.page==='apps'}<AppsPage {user}/>
   {:else if view.page==='files'}<Files {store} writable={canWrite(user.role,'files')}/>
   {:else if view.page==='backups'}{#if user.root}<Backups {store}/>{:else}<p>Only the root account of AnnexPrime can use backups.</p>{/if}
   {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}

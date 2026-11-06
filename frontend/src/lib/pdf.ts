@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, usedFields, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { billPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -267,7 +267,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Entry', safeText(record.name)], ['Metal / purity', safeText(`${record.metal} / ${record.purity || '-'}`)], [record.direction === 'out' ? 'Removed (g)' : 'Added (g)', weight(record.weightMg)],
         ['Source', safeText(record.paymentId ? `Fine payment from ${record.customerName}` : 'Entered by hand')], ['Date', date(record.date)],
       ] : record.kind === 'works' ? [
-        ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record) ? usedFields(workTypeOf(record)!, [record]) : []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
+        ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
         ['Paid (INR)', amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)]] : []),
       ] : [['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [['Payment method', safeText(record.method || '-')]] : [])];
@@ -433,21 +433,16 @@ export async function buildWorkStatementPDF(employee: ERPRecord, company: Compan
     for (const [key, template] of Object.entries(workTypes)) {
       const own = works.filter(r => r.type === key);
       if (!own.length) continue;
-      // An Annex Enterprise type prints only the columns its works fill.
-      const fields = usedFields(template, own);
-      const figure = (x: WorkField) => ['grams', 'rupees', 'count', 'qty', 'kg'].includes(x.type);
+      const fields = template.fields;
+      const figure = (x: WorkField) => x.type === 'grams' || x.type === 'rupees';
       const wide = (x: WorkField) => !figure(x) && x.type !== 'date';
-      // The last row totals the weights, counts and the amount; a rate has no total.
-      const added = (x: WorkField) => own.reduce((s, r) => s + Number(workValue(r, x.key) ?? 0), 0);
-      const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(added(x)) : x.type === 'count' ? added(x).toLocaleString('en-IN') : x.type === 'kg' ? `${(added(x) / 1000000).toLocaleString('en-IN', { maximumFractionDigits: 3 })} kg` : x.key === 'amountPaise' ? amount(total(own)) : '';
-      // Figure and date columns are 22 mm; on an Annex Enterprise type, narrower when there are many, so text columns keep 30 mm each.
-      const narrow = fields.filter(x => !wide(x)).length, wides = fields.filter(wide).length;
-      const cell = template.enterprise ? Math.min(22, (176 - 30 * wides) / Math.max(narrow, 1)) : 22;
+      // The last row totals the weights and the amount; a rate has no total.
+      const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(own.reduce((s, r) => s + Number(workValue(r, x.key) ?? 0), 0)) : x.key === 'amountPaise' ? amount(total(own)) : '';
       y = table({ startY: y + gap(10), head: [[{ content: safeText(template.label.toUpperCase()), colSpan: fields.length, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], fields.map(workHead)],
         body: [...own.map(r => fields.map(x => safeText(workCell(r, x, workShow)))), fields.map(sum)],
         // The text column takes what the others leave.
         // Text columns (name, pieces, products, comment) share what the 22 mm figure and date columns leave.
-        columnStyles: Object.fromEntries(fields.map((x, i) => [i, { cellWidth: w(wide(x) ? (176 - cell * narrow) / wides : cell), halign: figure(x) ? 'right' : 'left' }])),
+        columnStyles: Object.fromEntries(fields.map((x, i) => [i, { cellWidth: w(wide(x) ? (176 - 22 * fields.filter(y => !wide(y)).length) / fields.filter(wide).length : 22), halign: figure(x) ? 'right' : 'left' }])),
         styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
         didParseCell: ({ section, row, column, cell }) => { if (section === 'head' && row.index === 1 && figure(fields[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === own.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
       });

@@ -1,9 +1,9 @@
 <script lang="ts">
  import { User, ArrowRight } from '@lucide/svelte';
- import { processStatuses, workTypeLabel, type Process } from '$lib/types';
- // Process tree, as in Annex Enterprise: a product's steps left to right in order, each with its code, name, work type, status and who
- // worked on it last. The strip scrolls when the chain is long. employee: the name of an employee by ID.
- let { processes = [], employee = () => '', emptyText = 'No processes yet.' }: { processes?: Process[]; employee?: (id: string) => string; emptyText?: string } = $props();
+ import { processStatuses, type Process } from '$lib/types';
+ // Process tree, as in Annex Enterprise: a product's steps left to right in order, each with its code, name, work template (detail), status
+ // and who worked on it last. The strip scrolls when the chain is long. employee: the name of an employee by ID.
+ let { processes = [], employee = () => '', detail = () => '', emptyText = 'No processes yet.' }: { processes?: Process[]; employee?: (id: string) => string; detail?: (p: Process) => string; emptyText?: string } = $props();
  // Whole class names, so Tailwind finds them.
  const meta: Record<string, { dot: string; ring: string; pill: string }> = {
   pending: { dot: 'bg-muted-foreground/40', ring: 'border-border', pill: 'bg-muted text-muted-foreground' },
@@ -27,7 +27,7 @@
       <div class={['flex w-44 shrink-0 flex-col rounded-lg border-2 bg-card p-3 shadow-sm', look(p.status).ring]}>
        <div class="flex items-center gap-1.5"><span class={['size-2 shrink-0 rounded-full', look(p.status).dot]}></span><span class="truncate font-mono text-[11px] text-muted-foreground">{p.code || `P${i + 1}`}</span></div>
        <p class="mt-1 truncate text-sm font-semibold" title={p.name}>{p.name}</p>
-       <p class="truncate text-xs text-muted-foreground">{workTypeLabel(p.workType) || 'Other'}</p>
+       <p class="truncate text-xs text-muted-foreground" title={detail(p)}>{detail(p) || 'No template'}</p>
        <span class={['mt-2 w-fit rounded px-1.5 py-0.5 text-[10px] font-medium', look(p.status).pill]}>{processStatuses[p.status] ?? p.status}</span>
        {#if p.employeeId && employee(p.employeeId)}<div class="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground"><User class="size-3 shrink-0"/><span class="truncate">{employee(p.employeeId)}</span></div>{/if}
       </div>

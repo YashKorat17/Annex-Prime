@@ -265,7 +265,7 @@
     {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
     <Button type="submit" variant="outline" class="justify-self-start" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
    </form>
-   <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button></div>
+   <div class="mt-4"><Button variant="outline" onclick={logout}><LogOut data-icon="inline-start"/>Log out</Button></div>
    <section class="border-destructive/40 mt-6 grid max-w-xl gap-2 rounded-lg border p-4">
     <h3 class="text-destructive font-medium">Delete account</h3>
     <p class="label">{store.user.role==='owner'?(store.firms.length>1?`Your account runs ${store.firms.length} companies (${store.firms.map(f=>f.name).join(', ')}): deleting it deletes every one of them with every record, file, backup and team account.`:`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`):'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p>

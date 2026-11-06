@@ -44,9 +44,6 @@ export interface ERPRecord {
  // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems; a difference work keeps weight − return in fineMg.
  // Employees: templateIds, the templates they work on (none: all of them).
  returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[];
- // Works on Annex Enterprise's types: billing mode, pieces given (or trees), pieces returned, a quantity and its return in thousandths
- // (ADs, or any measured quantity), solder points, taka per piece in thousandths, the quantity's unit, the plating and the wax's price per gram.
- mode?: string; pieces?: number; returnPieces?: number; qty?: number; returnQty?: number; points?: number; perPiece?: number; unit?: string; plating?: string; waxRatePaise?: number;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
  processId?: string; processProductId?: string; markDone?: boolean; processes?: Process[];
@@ -71,115 +68,90 @@ export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'custome
 export const normalizeSettlement = (s: Settlement): Settlement => ({ ...s, customerName: s.customerName ?? '', openingPaise: s.openingPaise ?? 0, openingFineGoldMg: s.openingFineGoldMg ?? 0, openingFineSilverMg: s.openingFineSilverMg ?? 0, closingPaise: s.closingPaise ?? 0, closingFineGoldMg: s.closingFineGoldMg ?? 0, closingFineSilverMg: s.closingFineSilverMg ?? 0, settledDocs: s.settledDocs ?? 0 });
 export const settleKinds: Partial<Record<Kind,Kind[]>> = { customers:['invoices','payments'], employees:['works','wages'] };
 export const canSettle = (role: string, kind: Kind) => !!settleKinds[kind] && [kind, ...settleKinds[kind]!].every(k => canWrite(role, k));
-// A work type: how a work is worked out. fields are what its form asks for and its tables show, in order; worked ones come from price.
-// Mirrors the API's workTypes. A company names its own templates (Company.workTemplates), each on one type; employees link to theirs.
-// The first four are AnnexPrime's own; the enterprise ones are the works of Annex Enterprise, with its fields and billing. modes: the ways
-// a type can bill, the first the default; a field with when shows only in those modes, need says when it must be filled, units its rate's
-// unit by mode. Pieces rows name their rows by row (a wax work's dies, a diamond work's sizes, which carry no rate: noRate).
-export type WorkType = 'weight'|'piece'|'diff'|'multi'|'wax'|'diamond'|'filing'|'tree'|'melting'|'goldplating'|'solder'|'nachak'|'other';
+// A work type: how a work is worked out. fields are what its form asks for and its tables show, in order; worked ones come from price;
+// need ones must be filled. Mirrors the API's workTypes: AnnexPrime's four. A company names its own templates (Company.workTemplates),
+// each on one type (Wax on net weight × rate, Diamond Sitting on pieces × rate…); employees link to theirs.
+export type WorkType = 'weight'|'piece'|'diff'|'multi';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
 export interface WorkItem { name: string; weightMg: number; touchBps: number }
 export interface WorkTemplate { id: string; name: string; type: WorkType }
-export type WorkKey = 'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'gainMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes'|'mode'|'pieces'|'returnPieces'|'qty'|'returnQty'|'points'|'perPiece'|'unit'|'plating'|'waxRatePaise';
-// Field types: grams and kg hold milligrams, rupees paise, count whole numbers, qty thousandths; word is short text, mode the billing mode.
-export interface WorkField { key:WorkKey; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'|'count'|'qty'|'kg'|'mode'|'word'; unit?:string; units?:Record<string,string>; worked?:boolean; when?:string[]; need?:true|string[]; row?:string; noRate?:boolean; options?:string[] }
-export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & Partial<Pick<ERPRecord,'mode'|'pieces'|'returnPieces'|'qty'|'returnQty'|'points'|'perPiece'|'waxRatePaise'>> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
-export type WorkOut = { weightMg: number; netMg: number; diffMg: number; gainMg: number; fineMg: number; amountPaise: number };
-export interface WorkTypeDef { label:string; enterprise?:boolean; modes?:[string,string][]; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }
-// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back). The difference is weight − return weight;
-// on plating, solder and nachak, which add weight, the difference is received − given.
+export type WorkKey = 'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes';
+export interface WorkField { key:WorkKey; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean; need?:boolean }
+export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
+export type WorkOut = { weightMg: number; netMg: number; diffMg: number; fineMg: number; amountPaise: number };
+export interface WorkTypeDef { label:string; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }
+// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back). The difference is weight − return weight.
 const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'>) => weightMg - (w.returnMg ?? 0);
 const wf = { date:{key:'date',label:'Date',type:'date'}, name:{key:'name',label:'Name',type:'text'}, weight:{key:'weightMg',label:'Weight',type:'grams',unit:'g'}, ret:{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},
- net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference (weight − return)',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'},
- mode:{key:'mode',label:'Billing mode',type:'mode'}, pieces:{key:'pieces',label:'Pieces',type:'count'}, give:{key:'weightMg',label:'Give weight (out)',type:'grams',unit:'g'}, receive:{key:'returnMg',label:'Receive weight (in)',type:'grams',unit:'g'},
- gain:{key:'gainMg',label:'Difference (receive − give)',type:'grams',unit:'g',worked:true} } satisfies Record<string,WorkField>;
+ net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference (weight − return)',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
 const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1000);
-// A count × a rate; by: what it is counted in (1000 for thousandths, 1,000,000 for milligrams by the kg). Mirrors the API's times.
-const times = (n: number, ratePaise: number, by = 1) => Math.round(n * ratePaise / by);
-const rowsAmount = (w: WorkInput) => w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0);
-const worked = (w: WorkInput, o: Partial<WorkOut>): WorkOut => ({ weightMg:w.weightMg, netMg:w.netMg??0, diffMg:diffOf(w.weightMg,w), gainMg:(w.returnMg??0)-w.weightMg, fineMg:0, amountPaise:0, ...o });
-export const platingTypes = ['Gold','Rose Gold','PVD','Silver','Black Rhodium'];
+const worked = (w: WorkInput, o: Partial<WorkOut>): WorkOut => ({ weightMg:w.weightMg, netMg:w.netMg??0, diffMg:diffOf(w.weightMg,w), fineMg:0, amountPaise:0, ...o });
 export const workTypes: Record<WorkType,WorkTypeDef> = {
  weight: { label:'Net weight × rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,{...wf.net,need:true},wf.diff,wf.rate,wf.amount,wf.comment],
   price:w=>worked(w,{amountPaise:perGram(w.netMg??0,w.ratePaise)}) },
- piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces',row:'Piece'},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:rowsAmount(w)}) },
+ piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
+  price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
  diff: { label:'Difference + rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
   price:w=>worked(w,{netMg:0,diffMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
  multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,{...wf.net,need:true},wf.diff,wf.rate,wf.amount,wf.comment],
   price:w=>{const weightMg=w.workItems.reduce((s,p)=>s+p.weightMg,0);return worked({...w,weightMg},{amountPaise:perGram(w.netMg??0,w.ratePaise)})} },
- // Annex Enterprise's works, billed as its Work.ComputeTotal.
- wax: { label:'Wax', enterprise:true, modes:[['dies','Dies: pieces × rate'],['weight','Weight × rate']],
-  fields:[wf.date,wf.name,wf.mode,{...wf.weight,need:['weight']},{key:'pieceRows',label:'Dies',type:'pieces',row:'Die number',when:['dies']},{...wf.rate,when:['weight']},{key:'waxRatePaise',label:'Wax cost (per weight)',type:'rupees',unit:'₹ / g'},{...wf.amount,label:'Total (work + wax)'},wf.comment],
-  price:w=>worked(w,{amountPaise:(w.mode==='weight'?perGram(w.weightMg,w.ratePaise):rowsAmount(w))+perGram(w.weightMg,w.waxRatePaise??0)}) },
- diamond: { label:'Diamond Sitting', enterprise:true,
-  fields:[wf.date,wf.name,{...wf.pieces,label:'Piece'},{key:'pieceRows',label:'Diamond types (size & piece)',type:'pieces',row:'Size',noRate:true},{key:'qty',label:'Total AD',type:'qty',need:true},{key:'returnQty',label:'Return ADs',type:'qty'},{...wf.rate,unit:'₹ / AD'},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:times(w.qty??0,w.ratePaise,1000)}) },
- filing: { label:'Filing & Buff', enterprise:true,
-  fields:[wf.date,wf.name,wf.weight,{...wf.pieces,label:'Piece'},wf.ret,{key:'returnPieces',label:'Return piece',type:'count',need:true},wf.diff,{...wf.rate,unit:'₹ / piece'},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:times(w.returnPieces??0,w.ratePaise)}) },
- tree: { label:'Tree Work', enterprise:true, fields:[wf.date,wf.name,{...wf.pieces,label:'Number of trees',need:true},{...wf.rate,label:'Price per tree',unit:'₹ / tree'},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:times(w.pieces??0,w.ratePaise)}) },
- melting: { label:'Melting', enterprise:true, fields:[wf.date,wf.name,{...wf.weight,need:true},wf.rate,wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:perGram(w.weightMg,w.ratePaise)}) },
- goldplating: { label:'Gold Plating', enterprise:true,
-  fields:[wf.date,wf.name,{key:'plating',label:'Plating type',type:'word',options:platingTypes},wf.give,{...wf.receive,need:true},wf.gain,wf.rate,wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:perGram(w.returnMg??0,w.ratePaise)}) },
- solder: { label:'Solder', enterprise:true, modes:[['weight','Net weight × rate'],['piece','Piece × rate'],['point','Solder point × rate']],
-  fields:[wf.date,wf.name,wf.mode,wf.give,wf.receive,wf.gain,{...wf.net,when:['weight'],need:['weight']},{...wf.pieces,when:['piece'],need:['piece']},{key:'points',label:'Solder points',type:'count',when:['point'],need:['point']},{...wf.rate,unit:undefined,units:{weight:'₹ / g',piece:'₹ / piece',point:'₹ / point'}},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:w.mode==='piece'?times(w.pieces??0,w.ratePaise):w.mode==='point'?times(w.points??0,w.ratePaise):perGram(w.netMg??0,w.ratePaise)}) },
- nachak: { label:'Nachak Cutting', enterprise:true, modes:[['kg','Kg × rate'],['piece','Piece × rate']],
-  fields:[wf.date,wf.name,wf.mode,wf.give,wf.receive,wf.gain,{key:'netMg',label:'Kg',type:'kg',unit:'kg',when:['kg'],need:['kg']},{...wf.pieces,when:['piece'],need:['piece']},{...wf.rate,unit:undefined,units:{kg:'₹ / kg',piece:'₹ / piece'}},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:w.mode==='piece'?times(w.pieces??0,w.ratePaise):times(w.netMg??0,w.ratePaise,1000000)}) },
- other: { label:'Other Work', enterprise:true, modes:[['qty','Qty × rate'],['piece','Pieces × rate'],['taka','(Pieces × taka / kadi) × rate']],
-  fields:[wf.date,{...wf.name,label:'Work name'},wf.mode,{key:'qty',label:'Qty',type:'qty',when:['qty'],need:['qty']},{key:'unit',label:'Unit',type:'word',when:['qty'],options:['g','kg','pcs','m','ft','set']},{...wf.pieces,when:['piece','taka'],need:['piece','taka']},{key:'perPiece',label:'Taka / kadi per piece',type:'qty',when:['taka'],need:['taka']},{...wf.rate,unit:undefined,units:{qty:'₹ / unit',piece:'₹ / piece',taka:'₹ / taka'}},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:w.mode==='piece'?times(w.pieces??0,w.ratePaise):w.mode==='taka'?times((w.pieces??0)*(w.perPiece??0),w.ratePaise,1000):times(w.qty??0,w.ratePaise,1000)}) },
 };
 export const workTypeOf = (r: Pick<ERPRecord,'type'>) => workTypes[r.type as WorkType];
 export const workTypeLabel = (type?: string) => type ? workTypes[type as WorkType]?.label ?? type : '';
-// Annex Enterprise's works as templates, one of each type under its Enterprise name (Wax, Diamond Sitting…), added together from Work templates.
-export const enterpriseWorks = (Object.entries(workTypes) as [WorkType,WorkTypeDef][]).filter(([,t])=>t.enterprise).map(([type,t])=>({ name:t.label, type }));
-// The billing mode a work is in: its own, else its type's first (none for types without modes).
-export const modeOf = (r: Pick<ERPRecord,'type'|'mode'>) => r.mode || workTypeOf(r)?.modes?.[0]?.[0] || '';
-// Whether a field shows in a mode, and must be filled there; the rate's unit in that mode.
-export const shows = (f: WorkField, mode: string) => !f.when || f.when.includes(mode);
-export const needs = (f: WorkField, mode: string) => f.need === true || (!!f.need && f.need.includes(mode));
-export const unitOf = (f: WorkField, mode: string) => f.units?.[mode] ?? f.unit;
+// Annex Enterprise's works as templates on AnnexPrime's four types, added together from Work templates: Wax by weight, Diamond Sitting,
+// Filing & Buff and Tree Work by pieces, Melting by difference (the loss) + rate on the weight given, plating, solder and nachak by net weight.
+export const enterpriseWorks: { name: string; type: WorkType }[] = [
+ { name:'Wax', type:'weight' }, { name:'Diamond Sitting', type:'piece' }, { name:'Filing & Buff', type:'piece' }, { name:'Tree Work', type:'piece' }, { name:'Melting', type:'diff' },
+ { name:'Gold Plating', type:'weight' }, { name:'Solder', type:'weight' }, { name:'Nachak Cutting', type:'weight' }, { name:'Other Work', type:'piece' },
+];
 // A work's template name for lists, while that template exists; else its type.
 export const workLabel = (r: ERPRecord, c: Company) => c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
-// One figure of a saved work entry; the differences are worked out, as they are not stored.
-export const workValue = (r: ERPRecord, key: WorkKey) => key === 'diffMg' ? diffOf(r.weightMg, r) : key === 'gainMg' ? (r.returnMg ?? 0) - r.weightMg : r[key];
-const decimals = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
-// One field of a work entry as text, in the screen's or the PDF's formats; blank when the work's billing mode does not use it.
-export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }): string => {
- if (!shows(f, modeOf(r))) return '';
- const v = workValue(r, f.key);
- switch (f.type) {
-  case 'text': case 'comment': case 'word': return String(v ?? '');
-  case 'date': return show.date(String(v ?? ''));
-  case 'mode': return workTypeOf(r)?.modes?.find(([m]) => m === modeOf(r))?.[1] ?? '';
-  case 'pieces': return (r.pieceRows ?? []).map(p => f.noRate ? `${p.name} × ${p.pieces}` : `${p.name ? `${p.name} ` : ''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ');
-  case 'items': return (r.workItems ?? []).map(p => `${p.name} ${show.grams(p.weightMg)}${p.touchBps ? ` @ ${percent(p.touchBps)}` : ''}`).join(' · ');
-  case 'count': return Number(v ?? 0).toLocaleString('en-IN');
-  case 'qty': return `${decimals(Number(v ?? 0) / 1000)}${f.key === 'qty' && r.unit ? ` ${r.unit}` : ''}`;
-  case 'kg': return `${decimals(Number(v ?? 0) / 1000000)} kg`;
-  default: return show[f.type](Number(v ?? 0));
- }
-};
-// The columns a table of one type's works shows: an Enterprise type leaves out the figures none of its rows has.
-export const usedFields = (type: WorkTypeDef, rows: ERPRecord[]) => !type.enterprise ? type.fields : type.fields.filter(f => ['date','name','amountPaise'].includes(f.key) || rows.some(r => { const v = workValue(r, f.key); return shows(f, modeOf(r)) && (Array.isArray(v) ? v.length > 0 : !!v); }));
+// One figure of a saved work entry; the difference is worked out, as it is not stored.
+export const workValue = (r: ERPRecord, key: WorkKey) => key === 'diffMg' ? diffOf(r.weightMg, r) : r[key];
+// One field of a work entry as text, in the screen's or the PDF's formats.
+export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }) =>
+ f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
+ : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
+ : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
+ : show[f.type](Number(workValue(r,f.key)??0));
 // A work entry's figures in one line, for lists holding several types.
-export const workDetail = (r: ERPRecord) => (workTypeOf(r)?.fields??[]).filter(f=>!['date','name','amountPaise','notes'].includes(f.key)).map(f=>[f.label,workCell(r,f,{date:dateLabel,grams,rupees:money})]).filter(([,v])=>v&&v!=='0'&&v!=='0 kg').map(([l,v])=>`${l} ${v}`).join(' · ');
+export const workDetail = (r: ERPRecord) => (workTypeOf(r)?.fields??[]).filter(f=>!['date','name','amountPaise','notes'].includes(f.key)).map(f=>[f.label,workCell(r,f,{date:dateLabel,grams,rupees:money})]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
 // The templates offered on an employee's work: the ones linked to them, else all.
 export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const all = c.workTemplates ?? [], own = all.filter(t => employee?.templateIds?.includes(t.id)); return own.length ? own : all; };
-// Processes, as in Annex Enterprise: the company's catalogue of making steps (each optionally on a work type, with a usual price), and a
-// product's steps in order, each pending, in process or done. A work naming a step (processId) finishes it, or leaves it in process
-// when markDone is false. Mirrors the API's process.go.
-export interface ProcessType { id: string; name: string; workType: WorkType | ''; ratePaise: number }
+// Processes, as in Annex Enterprise: the company's catalogue of making steps (each optionally on a work template, with a usual price), and a
+// product's steps in order, each pending, in process or done, and each optionally made for a customer at a price (Enterprise's jobs). A work
+// naming a step (processId) finishes it, or leaves it in process when markDone is false. Mirrors the API's process.go.
+export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number }
 export type ProcessStatus = 'pending'|'in-process'|'done';
-export interface Process { id: string; code: string; name: string; workType: WorkType | ''; ratePaise?: number; status: ProcessStatus; employeeId?: string; workId?: string; createdAt?: string; completedAt?: string }
+export interface Process { id: string; code: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; status: ProcessStatus; employeeId?: string; workId?: string; createdAt?: string; completedAt?: string }
+// A step to add: its process type's name; a template or price left out comes from the process type.
+export type ProcessStep = { name: string; templateId?: string; customerId?: string; ratePaise?: number };
 export const processStatuses: Record<ProcessStatus,string> = { pending:'Pending', 'in-process':'In process', done:'Done' };
 export const processProgress = (p: Pick<ERPRecord,'processes'>) => { const all = p.processes ?? []; const done = all.filter(x => x.status === 'done').length; return { total: all.length, done, running: all.filter(x => x.status === 'in-process').length, percent: all.length ? Math.round(done / all.length * 100) : 0 }; };
+// A step's work template while it exists: its name and type.
+export const processTemplate = (c: Company, p: Pick<Process,'templateId'>) => p.templateId ? c.workTemplates?.find(t => t.id === p.templateId) : undefined;
+export const processTemplateLabel = (c: Company, p: Pick<Process,'templateId'>) => { const t = processTemplate(c, p); return t ? `${t.name} · ${workTypes[t.type]?.label ?? t.type}` : ''; };
+// Every product's steps as rows, for the Processes page and a customer's page: the product, the step and its place in the chain.
+export interface ProcessRow { product: ERPRecord; step: Process; index: number }
+export const processRows = (records: ERPRecord[]): ProcessRow[] => records.filter(r => r.kind === 'products').flatMap(product => (product.processes ?? []).map((step, index) => ({ product, step, index })));
+// Steps grouped as Annex Enterprise's jobs: one product made for one customer (or, with none, for stock). A job is done when every step is,
+// in process once one has started, else pending; its total is its steps' prices. Unfinished jobs first, the newest step first within.
+export interface ProcessJob { key: string; product: ERPRecord; customerId: string; steps: Process[]; done: number; running: number; totalPaise: number; donePaise: number; status: ProcessStatus; latest: string }
+export const processJobs = (rows: ProcessRow[]): ProcessJob[] => {
+ const jobs = new Map<string, ProcessJob>();
+ for (const { product, step } of rows) {
+  const key = `${product.id}|${step.customerId ?? ''}`;
+  let j = jobs.get(key);
+  if (!j) jobs.set(key, j = { key, product, customerId: step.customerId ?? '', steps: [], done: 0, running: 0, totalPaise: 0, donePaise: 0, status: 'pending', latest: '' });
+  j.steps.push(step); j.totalPaise += step.ratePaise ?? 0;
+  if (step.status === 'done') { j.done++; j.donePaise += step.ratePaise ?? 0; } else if (step.status === 'in-process') j.running++;
+  if ((step.createdAt ?? '') > j.latest) j.latest = step.createdAt ?? '';
+ }
+ for (const j of jobs.values()) j.status = j.done === j.steps.length ? 'done' : j.done || j.running ? 'in-process' : 'pending';
+ return [...jobs.values()].sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done') || b.latest.localeCompare(a.latest));
+};
+// A customer or employee as a searchable picker option.
+export const partyOption = (c: ERPRecord) => ({ value: c.id, label: c.name + (c.businessName ? ` · ${c.businessName}` : ''), hint: [c.phones?.[0], c.code].filter(Boolean).join(' · '), text: `${c.name} ${c.businessName ?? ''} ${(c.phones ?? []).join(' ')} ${c.code} ${c.gstin ?? ''} ${c.city ?? ''}`, exact: [c.code] });
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
 export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];

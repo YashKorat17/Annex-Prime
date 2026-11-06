@@ -6,7 +6,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import QrScanner from './QrScanner.svelte';
  import { go } from '$lib/router.svelte';
- import { menu, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
+ import { menu, apps, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
  import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, type ERPRecord, type User } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Search everything: pages, settings tabs, "New …" shortcuts, and every record of both metals. Records the app holds match at
@@ -14,7 +14,8 @@
  let {store,user,open=$bindable(false)}:{store:WorkspaceStore;user:User;open?:boolean}=$props();
  type Hit={key:string;group:string;title:string;sub:string;href:string;icon:MenuItem['icon'];metal?:string};
  let q=$state('');let found=$state<ERPRecord[]>([]);let scanning=$state(false);let active=$state(0);
- let sections=$derived(menu(user));
+ // The sidebar's pages and those on More apps.
+ let sections=$derived([...menu(user),...apps(user)]);
  let icons=$derived(Object.fromEntries(sections.flatMap(s=>s.items).map(i=>[i.href,i.icon])) as Record<string,MenuItem['icon']>);
  // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out.
  let pages=$derived<Hit[]>([

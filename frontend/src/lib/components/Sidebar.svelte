@@ -1,13 +1,16 @@
 <script lang="ts">
- import { X, Check, Building2, ChevronsUpDown, Plus, Settings } from '@lucide/svelte';
+ import { X, Check, Building2, ChevronsUpDown, Plus, Settings, LogOut } from '@lucide/svelte';
  import { cn } from '$lib/utils';
  import { route } from '$lib/router.svelte';
- import { menu } from '$lib/menu';
+ import { menu, apps, moreApps } from '$lib/menu';
  import { maxFirms, type Company, type Firm, type User } from '$lib/types';
- // firms: the companies an owner's account runs (empty for team members); the company at the top switches between them.
- let {user, company, firms, choose, collapsed, open, close}:{user:User;company:Company;firms:Firm[];choose:(id:string)=>void;collapsed:boolean;open:boolean;close:()=>void}=$props();
+ // firms: the companies an owner's account runs (empty for team members); the company at the top switches between them. logout signs out.
+ let {user, company, firms, choose, collapsed, open, close, logout}:{user:User;company:Company;firms:Firm[];choose:(id:string)=>void;collapsed:boolean;open:boolean;close:()=>void;logout:()=>void}=$props();
  let sections=$derived(menu(user));
- const active=(href:string)=>href==='/'?route.path==='/':route.path===href||route.path.startsWith(href+'/');
+ let appLinks=$derived(apps(user).flatMap(s=>s.items.map(i=>i.href)));
+ const under=(href:string)=>route.path===href||route.path.startsWith(href+'/');
+ // More apps stays marked on the pages it opens.
+ const active=(href:string)=>href==='/'?route.path==='/':href===moreApps.href?under(href)||appLinks.some(under):under(href);
  const initials=(s:string)=>s.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase();
  let picker=$state<HTMLDetailsElement>();
  const shut=()=>{if(picker)picker.open=false};
@@ -46,8 +49,11 @@
    {#each s.items as item}<a href={item.href} onclick={close} title={collapsed?item.label:undefined} aria-current={active(item.href)?'page':undefined} class={cn('flex items-center gap-2.5 rounded-md px-2.5 py-2 hover:bg-muted',active(item.href)&&'bg-black text-white hover:bg-black',collapsed&&'md:justify-center md:px-0')}><item.icon class="size-4 shrink-0"/><span class={cn(collapsed&&'md:hidden')}>{item.label}</span></a>{/each}
   {/each}
  </nav>
- <div class={cn('flex items-center gap-2.5 border-t px-4 py-3',collapsed&&'md:justify-center md:px-0')}>
-  <span class="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold">{initials(user.name)}</span>
-  <span class={cn('min-w-0',collapsed&&'md:hidden')}><span class="block truncate font-medium">{user.name}</span><span class="label block capitalize">{user.role}{user.root?' · root':''}</span></span>
+ <div class={cn('grid gap-1 border-t px-3 py-3',collapsed&&'md:px-2')}>
+  <div class={cn('flex items-center gap-2.5 px-1',collapsed&&'md:justify-center md:px-0')}>
+   <span class="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold">{initials(user.name)}</span>
+   <span class={cn('min-w-0',collapsed&&'md:hidden')}><span class="block truncate font-medium">{user.name}</span><span class="label block capitalize">{user.role}{user.root?' · root':''}</span></span>
+  </div>
+  <button type="button" onclick={()=>{close();logout()}} title={collapsed?'Log out':undefined} aria-label="Log out" class={cn('flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-muted',collapsed&&'md:justify-center md:px-0')}><LogOut class="size-4 shrink-0"/><span class={cn(collapsed&&'md:hidden')}>Log out</span></button>
  </div>
 </aside>

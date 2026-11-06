@@ -932,8 +932,6 @@ func (a *App) updateRecord(c *gin.Context) {
 			if kind == "works" {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
 				r.TemplateID, r.PieceRows, r.WorkItems = in.TemplateID, in.PieceRows, in.WorkItems
-				r.Mode, r.Pieces, r.ReturnPieces, r.Qty, r.ReturnQty, r.Points, r.PerPiece = in.Mode, in.Pieces, in.ReturnPieces, in.Qty, in.ReturnQty, in.Points, in.PerPiece
-				r.Unit, r.Plating, r.WaxRatePaise = in.Unit, in.Plating, in.WaxRatePaise
 				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
 					return e
@@ -1312,6 +1310,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 			} else {
 				for _, k := range recordKinds {
 					uses[k] = bson.M{"cus_id": r.ID}
+				}
+				if kind == "customers" { // process steps made for them; products' own party is cus_id too
+					uses["products"] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}}
 				}
 			}
 			for k, used := range uses {

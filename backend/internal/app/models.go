@@ -53,23 +53,26 @@ type WorkTemplate struct {
 }
 
 // ProcessType is one step of making a product the company does, from Annex Enterprise: Wax, Diamond Sitting,
-// Filing & Buff… WorkType optionally links it to the work type that does it, and RatePaise is its usual price.
-// A process put on a product copies its name and work type, so editing the catalogue leaves products as they are.
+// Filing & Buff… TemplateID optionally links it to the work template that does it (Wax on net weight × rate), and
+// RatePaise is its usual price. A process put on a product copies them, so editing the catalogue leaves products as
+// they are.
 type ProcessType struct {
-	ID        string `bson:"id,omitempty" json:"id"`
-	Name      string `bson:"name,omitempty" json:"name"`
-	WorkType  string `bson:"w_type,omitempty" json:"workType"`
-	RatePaise int64  `bson:"rate,omitempty" json:"ratePaise"`
+	ID         string `bson:"id,omitempty" json:"id"`
+	Name       string `bson:"name,omitempty" json:"name"`
+	TemplateID string `bson:"tpl,omitempty" json:"templateId"`
+	RatePaise  int64  `bson:"rate,omitempty" json:"ratePaise"`
 }
 
 // Process is one step on a product's making, in order. It is pending, in process (a work is linked to it, or it
 // was started by hand) or done (finished by hand, or by the work in WorkID). EmployeeID is who did the latest
-// work linked to it. Code is the product's code and the step's number: PRD-1A2B3C4D-P3.
+// work linked to it. Code is the product's code and the step's number: PRD-1A2B3C4D-P3. As Annex Enterprise's
+// jobs, a step can be made for a customer (CustomerID) at a price (RatePaise); the customer's page lists them.
 type Process struct {
 	ID          string     `bson:"id,omitempty" json:"id"`
 	Code        string     `bson:"code,omitempty" json:"code"`
 	Name        string     `bson:"name,omitempty" json:"name"`
-	WorkType    string     `bson:"w_type,omitempty" json:"workType"`
+	TemplateID  string     `bson:"tpl,omitempty" json:"templateId,omitempty"`
+	CustomerID  string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
 	RatePaise   int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
 	Status      string     `bson:"status,omitempty" json:"status"`
 	EmployeeID  string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
@@ -445,20 +448,6 @@ type Record struct {
 	TemplateIDs []string    `bson:"tpl_ids,omitempty" json:"templateIds,omitempty"`
 	PieceRows   []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
 	WorkItems   []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
-	// Works on the Annex Enterprise types (see work.go): the billing mode; pieces given, or trees made; pieces
-	// returned; a quantity and what came back of it, in thousandths (ADs set, or any measured quantity); solder
-	// points; taka (kadi) per piece in thousandths; the quantity's unit; the plating; the wax's own price per gram.
-	// A wax work's dies and a diamond work's sizes are its PieceRows.
-	Mode         string `bson:"w_mode,omitempty" json:"mode,omitempty"`
-	Pieces       int64  `bson:"w_pc,omitempty" json:"pieces,omitempty"`
-	ReturnPieces int64  `bson:"w_rpc,omitempty" json:"returnPieces,omitempty"`
-	Qty          int64  `bson:"w_qty,omitempty" json:"qty,omitempty"`
-	ReturnQty    int64  `bson:"w_rqty,omitempty" json:"returnQty,omitempty"`
-	Points       int64  `bson:"w_pts,omitempty" json:"points,omitempty"`
-	PerPiece     int64  `bson:"w_pp,omitempty" json:"perPiece,omitempty"`
-	Unit         string `bson:"w_unit,omitempty" json:"unit,omitempty"`
-	Plating      string `bson:"w_plt,omitempty" json:"plating,omitempty"`
-	WaxRatePaise int64  `bson:"wax_rate,omitempty" json:"waxRatePaise,omitempty"`
 	// Works: the product process the work does and that product (see process.go). MarkDone is sent, never
 	// stored: whether saving finishes the process (the default) or leaves it in process for another work.
 	ProcessID      string `bson:"prc_id,omitempty" json:"processId,omitempty"`

@@ -16,9 +16,10 @@ import (
 )
 
 // Processes, as in Annex Enterprise: the company keeps a catalogue of making steps (process types, each
-// optionally on a work type, with a usual price); a product gets steps from it, in order, each pending, in
-// process or done. A work that names a product's step (Record.ProcessID) finishes it, or, when the step is
-// split among workers, leaves it in process for the next work. Steps live on the product (Record.Processes).
+// optionally on a work template, with a usual price); a product gets steps from it, in order, each pending, in
+// process or done, and each optionally made for a customer at a price (Enterprise's jobs). A work that names a
+// product's step (Record.ProcessID) finishes it, or, when the step is split among workers, leaves it in process
+// for the next work. Steps live on the product (Record.Processes).
 
 var processStatuses = []string{"pending", "in-process", "done"}
 
@@ -46,10 +47,6 @@ func (a *App) saveProcessTypes(c *gin.Context) {
 			fail(c, 400, "A process type's name is 2–60 characters")
 			return
 		}
-		if _, ok := workTypes[t.WorkType]; t.WorkType != "" && !ok {
-			fail(c, 400, "Choose a work type for "+t.Name)
-			return
-		}
 		if t.RatePaise < 0 || t.RatePaise > maxMoney {
 			fail(c, 400, "The price of "+t.Name+" is outside the supported range")
 			return
@@ -67,6 +64,11 @@ func (a *App) saveProcessTypes(c *gin.Context) {
 		var before Company
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
 			return e
+		}
+		for _, t := range in.ProcessTypes {
+			if e := templateOf(before, t.TemplateID, t.Name); e != nil {
+				return e
+			}
 		}
 		after = before
 		after.ProcessTypes = in.ProcessTypes
@@ -134,48 +136,122 @@ func (a *App) saveProcesses(ctx context.Context, c *gin.Context, before Record, 
 	return a.auditChange(ctx, c, "updated processes", "products", after.ID, after.Code, before, after)
 }
 
-// addProcess puts a step at the end of a product: POST /records/products/:id/processes {name, workType}, from
-// the catalogue or typed. The process type's usual price comes with it when it is from the catalogue.
+// templateOf checks that a process names a work template the company still has (or none).
+func templateOf(company Company, id, name string) error {
+	if id != "" && !slices.ContainsFunc(company.WorkTemplates, func(t WorkTemplate) bool { return t.ID == id }) {
+		return businessError("The work template of " + name + " was removed; choose another")
+	}
+	return nil
+}
+
+// processCustomer checks the customer a step is made for and puts them in the product's metal book, as a
+// document of that metal does.
+func (a *App) processCustomer(ctx context.Context, c *gin.Context, product Record, id string) error {
+	if id == "" {
+		return nil
+	}
+	customer, err := a.getRecord(ctx, tenant(c), "customers", id)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return businessError("This customer was removed; choose another")
+	} else if err != nil {
+		return err
+	}
+	return a.sameBook(ctx, tenant(c), customer, product.Metal)
+}
+
+// processInput is what adding or changing a step sends. On a change, a field left out stays as it was.
+type processInput struct {
+	Name       string  `json:"name"`
+	TemplateID *string `json:"templateId"`
+	CustomerID *string `json:"customerId"`
+	RatePaise  *int64  `json:"ratePaise"`
+	Status     string  `json:"status"`
+}
+
+// addProcess puts steps at the end of a product, in order: POST /records/products/:id/processes {steps: [{name,
+// templateId, customerId, ratePaise}]}, from the catalogue or typed; a job of several steps for a customer goes in
+// at once. A process type's template and usual price come with a step from the catalogue that sends none;
+// customerId makes the step for that customer.
 func (a *App) addProcess(c *gin.Context) {
-	var in Process
+	var in struct {
+		Steps []processInput `json:"steps"`
+	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid process", err)
 		return
 	}
-	in.Name = titleWords(in.Name)
-	if len(in.Name) < 2 || len(in.Name) > 60 {
+	if len(in.Steps) < 1 || len(in.Steps) > 50 {
 		fail(c, 400, "Pick a process type to add")
 		return
 	}
-	if _, ok := workTypes[in.WorkType]; in.WorkType != "" && !ok {
-		fail(c, 400, "Choose a work type for "+in.Name)
-		return
+	for i := range in.Steps {
+		s := &in.Steps[i]
+		if s.Name = titleWords(s.Name); len(s.Name) < 2 || len(s.Name) > 60 {
+			fail(c, 400, "Pick a process type for each step")
+			return
+		}
+		if s.RatePaise != nil && (*s.RatePaise < 0 || *s.RatePaise > maxMoney) {
+			fail(c, 400, "The price of "+s.Name+" is outside the supported range")
+			return
+		}
 	}
-	a.changeProcesses(c, "Process "+in.Name+" added", func(ctx context.Context, product *Record) error {
-		if len(product.Processes) >= 50 {
+	message := "Process " + in.Steps[0].Name + " added"
+	if len(in.Steps) > 1 {
+		message = strconv.Itoa(len(in.Steps)) + " processes added"
+	}
+	a.changeProcesses(c, message, func(ctx context.Context, product *Record) error {
+		if len(product.Processes)+len(in.Steps) > 50 {
 			return businessError("A product holds up to 50 processes")
 		}
 		var company Company
 		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
 			return e
 		}
-		rate := int64(0)
-		if i := slices.IndexFunc(company.ProcessTypes, func(t ProcessType) bool { return strings.EqualFold(t.Name, in.Name) }); i >= 0 {
-			rate = company.ProcessTypes[i].RatePaise
+		checked := map[string]bool{}
+		for _, s := range in.Steps {
+			p := Process{ID: uuid.NewString(), Code: processCode(*product), Name: s.Name, Status: "pending", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
+			if i := slices.IndexFunc(company.ProcessTypes, func(t ProcessType) bool { return strings.EqualFold(t.Name, s.Name) }); i >= 0 {
+				p.TemplateID, p.RatePaise = company.ProcessTypes[i].TemplateID, company.ProcessTypes[i].RatePaise
+			}
+			if s.TemplateID != nil {
+				p.TemplateID = *s.TemplateID
+			}
+			if s.RatePaise != nil {
+				p.RatePaise = *s.RatePaise
+			}
+			if s.CustomerID != nil {
+				p.CustomerID = *s.CustomerID
+			}
+			if e := templateOf(company, p.TemplateID, p.Name); e != nil {
+				return e
+			}
+			if !checked[p.CustomerID] {
+				if e := a.processCustomer(ctx, c, *product, p.CustomerID); e != nil {
+					return e
+				}
+				checked[p.CustomerID] = true
+			}
+			product.Processes = append(product.Processes, p)
 		}
-		product.Processes = append(product.Processes, Process{ID: uuid.NewString(), Code: processCode(*product), Name: in.Name, WorkType: in.WorkType, RatePaise: rate, Status: "pending", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)})
 		return nil
 	})
 }
 
-// updateProcess sets a step's status: PATCH /records/products/:id/processes/:pid {status}. Done stamps when;
-// pending or in process reopens it, so the work that finished it no longer does.
+// updateProcess changes a step: PATCH /records/products/:id/processes/:pid {status, customerId, ratePaise,
+// templateId}, each optional. Done stamps when; pending or in process reopens it, so the work that finished it no
+// longer does.
 func (a *App) updateProcess(c *gin.Context) {
-	var in struct {
-		Status string `json:"status"`
-	}
-	if err := c.ShouldBindJSON(&in); err != nil || !slices.Contains(processStatuses, in.Status) {
+	var in processInput
+	if err := c.ShouldBindJSON(&in); err != nil || (in.Status != "" && !slices.Contains(processStatuses, in.Status)) {
 		fail(c, 400, "Choose pending, in process or done")
+		return
+	}
+	if in.Status == "" && in.CustomerID == nil && in.RatePaise == nil && in.TemplateID == nil {
+		fail(c, 400, "Nothing to change")
+		return
+	}
+	if in.RatePaise != nil && (*in.RatePaise < 0 || *in.RatePaise > maxMoney) {
+		fail(c, 400, "The price is outside the supported range")
 		return
 	}
 	a.changeProcesses(c, "Process updated", func(ctx context.Context, product *Record) error {
@@ -184,6 +260,28 @@ func (a *App) updateProcess(c *gin.Context) {
 			return businessError("This process was removed; open the product again")
 		}
 		p := &product.Processes[i]
+		if in.CustomerID != nil && *in.CustomerID != p.CustomerID {
+			if e := a.processCustomer(ctx, c, *product, *in.CustomerID); e != nil {
+				return e
+			}
+			p.CustomerID = *in.CustomerID
+		}
+		if in.TemplateID != nil && *in.TemplateID != p.TemplateID {
+			var company Company
+			if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
+				return e
+			}
+			if e := templateOf(company, *in.TemplateID, p.Name); e != nil {
+				return e
+			}
+			p.TemplateID = *in.TemplateID
+		}
+		if in.RatePaise != nil {
+			p.RatePaise = *in.RatePaise
+		}
+		if in.Status == "" {
+			return nil
+		}
 		if p.Status = in.Status; in.Status == "done" {
 			if p.CompletedAt == nil {
 				now := time.Now().UTC().Truncate(time.Millisecond)

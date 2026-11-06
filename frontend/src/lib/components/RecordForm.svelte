@@ -14,7 +14,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, shows, needs, unitOf, type WorkField, type WorkTypeDef, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -161,59 +161,39 @@
  let afterPaise=$derived(customer?basePaise-sign*cashPaise+sign*cutPaise:0);
  let afterFine=$derived(customer?baseFine-sign*(fineMg+cutMg):0);
  // A work entry: inputs show grams and rupees, by field; its type works out the rest, as the API does. The company's templates name
- // the types (Polish on net weight × rate); the employee's own templates are offered. Entries from before templates name only a type.
+ // the types (Wax on net weight × rate); the employee's own templates are offered. Entries from before templates name only a type.
  let workType=$state<WorkType>((start.type as WorkType)||'weight');let templateId=$state(start.templateId??'');let workName=$state(start.name);
  let template=$derived(workTypes[workType]);
  let templates=$derived(employeeTemplates(company,customer));
- // The billing mode of the Enterprise types that have one (wax by dies or weight, solder, nachak, other); the fields shown in it.
- let workMode=$state(start.mode??'');
- let mode=$derived(template?.modes?.some(([m])=>m===workMode)?workMode:template?.modes?.[0]?.[0]??'');
- let shown=$derived((template?.fields??[]).filter(f=>shows(f,mode)));
- // Each number field's input shows grams, kg, rupees, a count or a quantity; the record keeps milligrams, paise, the count, thousandths.
- // Kg (nachak) is the net weight shown in kg, so it has its own input.
- const scaleOf:Record<string,number>={grams:1000,kg:1000000,rupees:100,count:1,qty:1000};
- const slot=(f:WorkField)=>f.type==='kg'?'netKg':f.key;
- const typed=(t?:WorkTypeDef)=>(t?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]);
- let workIn=$state<Record<string,number|undefined>>(Object.fromEntries(typed(workTypes[(start.type as WorkType)||'weight']).map(f=>{const v=Number(start[f.key as keyof ERPRecord]??0);return [slot(f),v?v/scaleOf[f.type]:undefined]})));
- let workText=$state({plating:start.plating??'',unit:start.unit??''});
- // What the shown inputs hold, in the record's units; a field the type or mode does not show counts as nothing.
- let workNum=$derived(Object.fromEntries(typed(template).filter(f=>shows(f,mode)).map(f=>[f.key,Math.round((workIn[slot(f)]||0)*scaleOf[f.type])])) as Partial<Record<WorkField['key'],number>>);
- // Rows of pieces × rate: a pieces work's pieces, a wax work's dies, a diamond work's sizes (no rate).
- let rowsField=$derived(shown.find(f=>f.type==='pieces'));
+ // Each number field's input shows grams or rupees; the record keeps milligrams and paise.
+ const scaleOf:Record<string,number>={grams:1000,rupees:100};
+ let workIn=$state<Record<string,number|undefined>>({weightMg:start.weightMg?start.weightMg/1000:undefined,returnMg:start.returnMg?start.returnMg/1000:undefined,netMg:start.netMg?start.netMg/1000:undefined,ratePaise:start.ratePaise?start.ratePaise/100:undefined});
+ // What the type's inputs hold, in the record's units; a field the type does not show counts as nothing.
+ let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
  function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastWorks(employee).find(w=>w.templateId===t.id))}
  let pieceRows=$state((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces as number|undefined,rate:p.ratePaise/100 as number|undefined})));
  let itemRows=$state((start.workItems??[]).map(p=>({name:p.name,weight:p.weightMg/1000 as number|undefined,touch:(p.touchBps?p.touchBps/100:undefined) as number|undefined})));
- $effect(()=>{if(rowsField&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({name:'',weight:undefined,touch:undefined})});
- // Sizes count only with a size; other rows with anything in them. Pieces' names take capitals; dies and sizes stay as typed.
- const pieceOut=()=>pieceRows.filter(p=>rowsField?.noRate?p.name.trim():p.pieces||p.rate||p.name.trim()).map(p=>{const ratePaise=rowsField?.noRate?0:Math.round((p.rate||0)*100);return {name:workType==='piece'?titleWords(p.name):p.name.trim().replace(/\s+/g,' '),pieces:Math.round(p.pieces||0),ratePaise,amountPaise:Math.round(p.pieces||0)*ratePaise}});
+ $effect(()=>{if(workType==='piece'&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({name:'',weight:undefined,touch:undefined})});
+ const pieceOut=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim()).map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100)}));
  const itemOut=()=>itemRows.filter(p=>p.weight||p.name.trim()).map(p=>({name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:Math.round((p.touch||0)*100)}));
- let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,mode,pieces:workNum.pieces??0,returnPieces:workNum.returnPieces??0,qty:workNum.qty??0,returnQty:workNum.returnQty??0,points:workNum.points??0,perPiece:workNum.perPiece??0,waxRatePaise:workNum.waxRatePaise??0,pieceRows:rowsField?pieceOut():[],workItems:itemOut()}));
+ let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:workType==='piece'?pieceOut():[],workItems:itemOut()}));
  // An employee's works in this metal, newest first: their last figures fill a new work (see pickEmployee).
  const lastWorks=(employee:string)=>!employee?[]:records.filter(x=>x.kind==='works'&&x.customerId===employee&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt.localeCompare(a.createdAt));
- // A new work takes what the employee's last work of the template had that stays the same from work to work: the billing mode, rates,
- // the wax price, plating, unit, taka per piece, the work's name and its rows' names and rates (their pieces are typed new). Weights and
- // counts are never copied, and nothing already typed is replaced. An edit keeps what was saved.
- // What the last fill put in, so picking another employee takes it out again where it was not changed since.
- let auto:{slots:Record<string,number>;plating?:string;unit?:string;name?:string;rows?:boolean}={slots:{}};
+ // A new work takes what the employee's last work of the template had that stays the same from work to work: the rate, the work's name
+ // and its rows' names and rates (their pieces are typed new). Weights are never copied, and nothing already typed is replaced. An edit
+ // keeps what was saved. auto: what the last fill put in, so picking another employee takes it out again where it was not changed since.
+ let auto:{rate?:number;name?:string;rows?:boolean}={};
  function fillFrom(w?:ERPRecord){
   if(!w||start.id)return;
-  const def=workTypes[w.type as WorkType];
-  if(w.mode)workMode=w.mode;
-  const put=(key:string,value:number)=>{workIn[key]=value;auto.slots[key]=value};
-  for(const f of def?.fields??[])if(f.type==='rupees'&&!f.worked&&workIn[slot(f)]===undefined&&w[f.key as 'ratePaise'|'waxRatePaise'])put(slot(f),Number(w[f.key as 'ratePaise'|'waxRatePaise'])/100);
-  if(w.perPiece&&workIn.perPiece===undefined)put('perPiece',w.perPiece/1000);
-  if(w.plating&&!workText.plating.trim())workText.plating=auto.plating=w.plating;
-  if(w.unit&&!workText.unit.trim())workText.unit=auto.unit=w.unit;
+  if(w.ratePaise&&workIn.ratePaise===undefined)workIn.ratePaise=auto.rate=w.ratePaise/100;
   if(w.name&&(!workName.trim()||(company.workTemplates??[]).some(t=>t.name===workName)))workName=auto.name=w.name;
   if(w.pieceRows?.length&&!pieceRows.some(p=>p.pieces||p.rate||p.name.trim())){pieceRows=w.pieceRows.map(p=>({name:p.name,pieces:undefined,rate:p.ratePaise?p.ratePaise/100:undefined}));auto.rows=true}
  }
  function unfill(){
-  for(const [key,value] of Object.entries(auto.slots))if(workIn[key]===value)workIn[key]=undefined;
-  if(auto.plating&&workText.plating===auto.plating)workText.plating='';
-  if(auto.unit&&workText.unit===auto.unit)workText.unit='';
+  if(auto.rate!==undefined&&workIn.ratePaise===auto.rate)workIn.ratePaise=undefined;
   if(auto.name&&workName===auto.name)workName='';
   if(auto.rows&&!pieceRows.some(p=>p.pieces))pieceRows=[];
-  auto={slots:{}};
+  auto={};
  }
  // Picking the employee on a new work picks their template, as set on the employee: among those linked to them, the one of their latest
  // work, else the first; with none linked, their latest work's template (or the company's only one). Its last figures fill in.
@@ -302,8 +282,8 @@
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
-  if(kind==='works'&&(rowsField||workType==='multi')){
-   const rows=rowsField?pieceRows:itemRows;
+  if(kind==='works'&&(workType==='piece'||workType==='multi')){
+   const rows=workType==='piece'?pieceRows:itemRows;
    if(e.code==='KeyA'&&hit(true,()=>void addWorkRow()))return;
    if(e.code==='KeyD'&&hit(rows.length>0,()=>{rows.pop()}))return;
   }
@@ -335,7 +315,7 @@
  function editLine(i:number){const l=lines[i];editIndex=i;lineProduct=l.productId;lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // A new piece or product row on work, with its name ready to type in.
- async function addWorkRow(){if(rowsField)pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>('input[aria-label="Piece name"],input[aria-label="Product name"]');names?.[names.length-1]?.focus()}
+ async function addWorkRow(){if(workType==='piece')pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>('input[aria-label="Piece name"],input[aria-label="Product name"]');names?.[names.length-1]?.focus()}
  // A new payment row, with its first field ready to type in.
  async function addRow(mode:PayPart['mode']){payRows.push({mode,method:'Cash'});await tick();formEl?.querySelector<HTMLInputElement>(`[data-pay-row="${payRows.length-1}"] input`)?.focus()}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;uploading=true;formError='';try{for(const file of [...input.files||[]].slice(0,8-images.length))images.push(await addImage(file))}catch(err){formError=(err as Error).message}finally{uploading=false;input.value=''}}
@@ -377,16 +357,12 @@
   if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
   if(kind==='works'){
    const returnMg=workNum.returnMg??0;
-   // AnnexPrime's own types take back no more than was given; Enterprise's plating and solder add weight.
-   if(!template?.enterprise){
-    if((workOut?.weightMg??0)<returnMg){formError='The return weight cannot be more than the weight.';return}
-    if(template?.fields.some(f=>f.key==='netMg')&&(workOut?.netMg??0)>(returnMg||(workOut?.weightMg??0))){formError='The net weight cannot be more than the return weight (the weight, when nothing came back).';return}}
-   r.type=workType;r.templateId=templateId;r.name=titleWords(workName);r.mode=template?.modes?mode:'';
-   r.pieceRows=rowsField?pieceOut():[];r.workItems=workType==='multi'?itemOut():[];
+   if((workOut?.weightMg??0)<returnMg){formError='The return weight cannot be more than the weight.';return}
+   if(template?.fields.some(f=>f.key==='netMg')&&(workOut?.netMg??0)>(returnMg||(workOut?.weightMg??0))){formError='The net weight cannot be more than the return weight (the weight, when nothing came back).';return}
+   r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
+   r.pieceRows=workType==='piece'?pieceOut():[];r.workItems=workType==='multi'?itemOut():[];
    r.weightMg=workType==='multi'?workOut?.weightMg??0:workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
-   r.pieces=workNum.pieces??0;r.returnPieces=workNum.returnPieces??0;r.qty=workNum.qty??0;r.returnQty=workNum.returnQty??0;r.points=workNum.points??0;r.perPiece=workNum.perPiece??0;r.waxRatePaise=workNum.waxRatePaise??0;
-   r.plating=shown.some(f=>f.key==='plating')?workText.plating.trim():'';r.unit=shown.some(f=>f.key==='unit')?workText.unit.trim():'';
-   if(rowsField&&!rowsField.noRate&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError=`Each ${rowsField.row?.toLowerCase()??'row'} row needs a number of pieces.`;return}
+   if(workType==='piece'&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
    if(workType==='multi'&&(!r.workItems.length||r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000))){formError='Each product needs a name, a weight and a touch of 0–100%.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;}
   if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='estimates'?'sales':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
@@ -783,25 +759,23 @@
      <span class="label">{templates.length?'Or choose a type without a template.':'No templates yet: choose a type, or make templates on the Works page.'}</span>{/if}
    </div>
    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-    {#each shown as f (f.key)}
-     {#if f.worked}{@const out=workOut?.[f.key as 'netMg'|'diffMg'|'gainMg'|'fineMg'|'amountPaise'|'weightMg']??0}{@const label=f.label}{@render worked(f.unit?`${label} (${f.unit})`:label,f.key==='gainMg'?signedGrams(out):f.type==='grams'?grams(out):money(out))}
+    {#each template?.fields??[] as f (f.key)}
+     {#if f.worked}{@const out=workOut?.[f.key as 'netMg'|'diffMg'|'fineMg'|'amountPaise'|'weightMg']??0}{@const label=f.label}{@render worked(f.unit?`${label} (${f.unit})`:label,f.type==='grams'?grams(out):money(out))}
      {:else if f.type==='date'}<label class="field"><span class="label">{f.label}</span><Input name={f.key} type="date" value={start.date} required/></label>
      {:else if f.type==='text'}<label class="field col-span-2 sm:col-span-3"><span class="label">{f.label}</span><Input name={f.key} required minlength={2} maxlength={160} bind:value={workName} placeholder="e.g. Ring Polish"/></label>
      {:else if f.type==='comment'}<label class="field col-span-full"><span class="label">{f.label}</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes} placeholder="Anything to remember about this work"/></label>
-     {:else if f.type==='mode'}<div class="field col-span-full"><span class="label">{f.label}</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label={f.label}>{#each template?.modes??[] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="work-mode" {value} checked={mode===value} onchange={()=>workMode=value}/>{label}</label>{/each}</div></div>
-     {:else if f.type==='word'}{@const key=f.key as 'plating'|'unit'}<label class="field"><span class="label">{f.label}</span><Input maxlength={key==='plating'?40:20} list={`work-${key}`} bind:value={workText[key]} placeholder={f.options?.[0]}/></label><datalist id={`work-${key}`}>{#each f.options??[] as o (o)}<option value={o}></option>{/each}</datalist>
-     {:else if f.type==='pieces'}{@const row=f.row??'Piece'}<div class="field col-span-full"><span class="label">{f.label}</span>
-      {#each pieceRows as p,i (i)}<div class={['grid items-end gap-2',f.noRate?'grid-cols-[1fr_7rem_auto]':'grid-cols-[1fr_6rem_7rem_7rem_auto]']}><Input aria-label={`${row} name`} maxlength={f.noRate?40:80} list={workType==='piece'?'work-names':undefined} bind:value={p.name} placeholder={workType==='wax'?'e.g. D-101':workType==='diamond'?'e.g. 2 mm':'e.g. Ring'}/><Input aria-label="Pieces" type="number" min={f.noRate?0:1} step="1" bind:value={p.pieces} placeholder="Pieces"/>{#if !f.noRate}<Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div>{/if}<Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
-      <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add {row.toLowerCase()}</Button></div>
+     {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
+      {#each pieceRows as p,i (i)}<div class="grid grid-cols-[1fr_6rem_7rem_7rem_auto] items-end gap-2"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="1" step="1" bind:value={p.pieces} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
+      <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
      {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label}</span>
       {#each itemRows as p,i (i)}<div class="grid grid-cols-[1fr_7rem_6rem_auto] items-end gap-2"><Input aria-label="Product name" maxlength={80} list="work-names" bind:value={p.name} placeholder="Product name"/><Input aria-label="Weight (g)" type="number" min="0.001" step="0.001" bind:value={p.weight} placeholder="Weight g"/><Input aria-label="Touch (%)" type="number" min="0" max="100" step="0.01" bind:value={p.touch} placeholder="Touch %"/><Button type="button" size="icon" variant="ghost" aria-label="Remove product" onclick={()=>itemRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add product</Button></div>
-     {:else}{@const must=needs(f,mode)}{@const step=f.type==='rupees'?0.01:f.type==='count'?1:0.001}{@const unit=unitOf(f,mode)}<label class="field"><span class="label">{f.label}{unit?` (${unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[slot(f)]}/></label>{/if}
+     {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]}/></label>{/if}
     {/each}
    </div>
   </section>
   <section class="form-card">{@render head(Workflow,'Product process','Optional. Link the work to a step on a product’s processes; saving it finishes that step, or keeps it in process when the work is split among workers.')}
-   <ProcessLink {records} metal={recordMetal} {workType} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone/>
+   <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone/>
   </section>
  {:else if kind==='wages'}
   <section class="form-card">{@render head(HandCoins,'Pay money','The payment takes off what you owe the employee. Paying more leaves it as their advance.')}
