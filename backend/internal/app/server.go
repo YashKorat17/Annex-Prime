@@ -131,7 +131,9 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoDeleteAccounts()
 	go a.autoRemindAES()
 	go a.autoMailReminders()
-	go a.autoEndCalls()
+	if !callsLocked {
+		go a.autoEndCalls()
+	}
 	return a, nil
 }
 func (a *App) Close() {
@@ -253,14 +255,14 @@ func (a *App) Router() *gin.Engine {
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
 	// Calls: a customer rings from a shopping link or a live show invite; both sides of every call (team members
-	// too) listen and signal here with their call's key (calls.go).
-	open.POST("/links/:token/calls", a.rateLimit("call-new", 6, 10*time.Minute), a.publicLink, a.callShop)
-	open.GET("/calls/:id", a.invitePage)
-	open.GET("/calls/:id/images/:img", a.inviteImage)
-	open.POST("/calls/:id/ring", a.rateLimit("call-new", 6, 10*time.Minute), a.ringInvite)
-	open.GET("/calls/:id/events", a.callEvents)
-	open.POST("/calls/:id/signal", a.callSignal)
-	open.POST("/calls/:id/end", a.callEnd)
+	// too) listen and signal here with their call's key (calls.go). Locked for now: each answers 423 (callsLocked).
+	open.POST("/links/:token/calls", callRoute(a.rateLimit("call-new", 6, 10*time.Minute), a.publicLink, a.callShop)...)
+	open.GET("/calls/:id", callRoute(a.invitePage)...)
+	open.GET("/calls/:id/images/:img", callRoute(a.inviteImage)...)
+	open.POST("/calls/:id/ring", callRoute(a.rateLimit("call-new", 6, 10*time.Minute), a.ringInvite)...)
+	open.GET("/calls/:id/events", callRoute(a.callEvents)...)
+	open.POST("/calls/:id/signal", callRoute(a.callSignal)...)
+	open.POST("/calls/:id/end", callRoute(a.callEnd)...)
 	open.GET("/orders/:track", a.trackWebOrder)
 	open.GET("/shop-host", a.shopHost)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
@@ -309,16 +311,20 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/settlements", a.listSettlements)
 	api.GET("/settlements/:id", a.getSettlement)
 	api.DELETE("/settlements/:id", a.undoSettlement)
-	api.GET("/calls", a.listCalls)
-	api.POST("/calls", a.rateLimit("calls", 30, 10*time.Minute), a.startCall)
-	api.POST("/calls/invites", a.rateLimit("calls", 30, 10*time.Minute), a.createInvite)
-	api.DELETE("/calls/invites/:id", a.endInvite)
-	api.POST("/calls/:id/answer", a.answerCall)
-	api.POST("/calls/:id/decline", a.declineCall)
+	api.GET("/calls", callRoute(a.listCalls)...)
+	api.POST("/calls", callRoute(a.rateLimit("calls", 30, 10*time.Minute), a.startCall)...)
+	api.POST("/calls/invites", callRoute(a.rateLimit("calls", 30, 10*time.Minute), a.createInvite)...)
+	api.DELETE("/calls/invites/:id", callRoute(a.endInvite)...)
+	api.POST("/calls/:id/answer", callRoute(a.answerCall)...)
+	api.POST("/calls/:id/decline", callRoute(a.declineCall)...)
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
 	api.POST("/records/:kind/:id/comments", a.addComment)
 	api.GET("/search", a.searchRecords)
+	// AnnexPrime AI (ai.go): worked out here from the company's bills; reorders become purchase orders.
+	api.GET("/ai", a.rateLimit("ai", 30, time.Minute), a.aiInsights)
+	api.GET("/ai/reorder", a.rateLimit("ai", 30, time.Minute), a.aiReorder)
+	api.POST("/ai/reorder", a.rateLimit("ai-send", 20, 10*time.Minute), a.aiSendReorder)
 	api.GET("/products/search", func(c *gin.Context) { c.Request.URL.RawQuery += "&kind=products"; a.searchRecords(c) })
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)

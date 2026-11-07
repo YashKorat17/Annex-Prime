@@ -7,7 +7,7 @@
  import { Badge } from '$lib/components/ui/badge';
  import ProcessEdit from './ProcessEdit.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, dateLabel, processStatuses, processTemplate, processProfit, selfCustomer, selfLabel, type ERPRecord, type Process, type ProcessStatus } from '$lib/types';
+ import { oldestFirst, money, dateLabel, processStatuses, processTemplate, processProfit, selfCustomer, selfLabel, type ERPRecord, type Process, type ProcessStatus } from '$lib/types';
  // Some of one product's steps as a table, as on Annex Enterprise's product page: each step's place in the chain, its template, the customer
  // it is made for and its price, the works that did it and its status. A status changes from its list, the shortcut buttons or a right
  // click; Edit changes the customer, price and template. customer: whether to show the customer (a customer's own page does not).
@@ -16,7 +16,7 @@
  const employee = (id: string) => store.records.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
  const customerOf = (id?: string) => id ? store.records.find(r => r.kind === 'customers' && r.id === id) : undefined;
  // The works that name a step, oldest first.
- const worksOf = (p: Process) => store.records.filter(r => r.kind === 'works' && r.processId === p.id).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+ const worksOf = (p: Process) => oldestFirst(store.records).filter(r => r.kind === 'works' && r.processId === p.id).sort((a, b) => a.date.localeCompare(b.date));
  const place = (p: Process) => (product.processes ?? []).findIndex(x => x.id === p.id) + 1;
  const dot: Record<string, string> = { pending: 'bg-muted-foreground/40', 'in-process': 'bg-amber-500', done: 'bg-emerald-500' };
  async function run(call: Promise<{ message: string }>) { busy = true; try { toast.success((await call).message); } catch (e) { toast.error((e as Error).message); } finally { busy = false; } }

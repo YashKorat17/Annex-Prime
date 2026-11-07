@@ -37,6 +37,32 @@ import (
 // A live show invite (status "invite") is not a call: it is a page for one customer, with the products to show,
 // from which they ring the company; each ring is a call of its own.
 
+// callsLocked switches calls off for now: every call route answers 423 Locked, nothing rings or is swept, the
+// presence the calls page reads is not kept, and shopping links show no call button. Set it to false (and
+// callsOn in the frontend's site.ts to true) to bring calls back as they were.
+const callsLocked = true
+
+// lockedCall stands in for every call route while calls are locked.
+func lockedCall(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusLocked, gin.H{"error": "Calls are switched off for now."})
+}
+
+// callRoute is what a call route runs: its own handlers, or lockedCall alone while calls are locked.
+func callRoute(handlers ...gin.HandlerFunc) []gin.HandlerFunc {
+	if callsLocked {
+		return []gin.HandlerFunc{lockedCall}
+	}
+	return handlers
+}
+
+// shownFields is a shopping link's Show list as visitors get it: without "calls" while calls are locked.
+func shownFields(show []string) []string {
+	if !callsLocked || !slices.Contains(show, "calls") {
+		return show
+	}
+	return slices.DeleteFunc(slices.Clone(show), func(f string) bool { return f == "calls" })
+}
+
 const (
 	ringFor           = 60 * time.Second // a call nobody answers in this long is missed
 	maxSignal         = 32 << 10         // an offer or answer with its candidates is a few kilobytes
@@ -109,6 +135,9 @@ func (a *App) hereKey(tid, uid string) string {
 }
 
 func (a *App) markHere(tid, uid string) {
+	if callsLocked {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = a.redis.Set(ctx, a.hereKey(tid, uid), "1", 70*time.Second).Err()

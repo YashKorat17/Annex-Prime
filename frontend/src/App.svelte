@@ -43,6 +43,7 @@
  import AiInsights from '$lib/components/AiInsights.svelte';
  import CallsPage from '$lib/components/CallsPage.svelte';
  import CallCenter from '$lib/components/CallCenter.svelte';
+ import { callsOn } from '$lib/site';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
@@ -102,9 +103,10 @@
    const fresh='kind' in view&&canWrite(store.user.role,view.kind)?view.kind:newKind;
    if(to){e.preventDefault();go(to)}else if(e.code==='KeyN'&&fresh){e.preventDefault();go(`/${kindPath(fresh)}/new`)}
   };
-  const sync=()=>{if(document.visibilityState==='visible')store.sync()};
-  addEventListener('keydown',key);addEventListener('focus',sync);document.addEventListener('visibilitychange',sync);
-  return()=>{removeEventListener('keydown',key);removeEventListener('focus',sync);document.removeEventListener('visibilitychange',sync)};
+  // Nothing loads on focus, on the tab coming into view or on a hover (a browser's tab preview shows the page without a
+  // click): live updates keep the lists current, and a dropped stream reloads once when it comes back.
+  addEventListener('keydown',key);
+  return()=>removeEventListener('keydown',key);
  });
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});
@@ -186,7 +188,7 @@
   {:else if view.page==='care'}{#if canWrite(user.role,'customers')}<CareDesk {store}/>{:else}<p>Your role does not allow this.</p>{/if}
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
-  {:else if view.page==='calls'}<CallsPage {store}/>
+  {:else if view.page==='calls'}{#if callsOn}<CallsPage {store}/>{:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">Calls are switched off for now.</p><Button variant="outline" href="/">Go to overview</Button></div>{/if}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
   {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>
@@ -220,6 +222,6 @@
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
-<!-- Calls ring on every page; the call on screen covers the page. -->
-<CallCenter {store}/>
+<!-- Calls ring on every page; the call on screen covers the page. Locked for now (callsOn). -->
+{#if callsOn}<CallCenter {store}/>{/if}
 {/if}

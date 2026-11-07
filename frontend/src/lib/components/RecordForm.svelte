@@ -54,7 +54,8 @@
  // Add work and Pay money on an employee's page name the employee in the address.
  let invoiceId=$state(start.invoiceId);let customerId=$state(startInvoice?.customerId||start.customerId||route.query.get('employee')||'');
  // Retail bills have their own table (kind retail); an invoice of type retail is one made before it, still editable.
- const startType=(()=>kind==='retail'?'retail':!start.id&&kind==='invoices'&&route.query.has('retail')&&!imit?'retail':start.type||'sales')();
+ // Orders are a customer's order (sales) or a purchase order to a supplier (purchase; ?type=purchase opens one).
+ const startType=(()=>kind==='retail'?'retail':!start.id&&kind==='invoices'&&route.query.has('retail')&&!imit?'retail':!start.id&&kind==='orders'&&route.query.get('type')==='purchase'?'purchase':start.type||'sales')();
  let invType=$state(startType);let noTax=$state(start.noTax);let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
  const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??''});
@@ -131,7 +132,7 @@
   if(credit>0&&projected>credit)return `Credit limit exceeded by ${money(projected-credit)}: ${customer.name} would owe ${money(projected)}; the limit is ${money(credit)}.`;
   if(debit>0&&-projected>debit)return `Debit limit exceeded by ${money(-projected-debit)}: you would owe ${customer.name} ${money(-projected)}; the limit is ${money(debit)}.`;
   return ''});
- let isVendor=$derived((kind==='invoices'&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'));
+ let isVendor=$derived(((kind==='invoices'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'));
  // Purchases and sales returns bring stock in, so their lines are stored on a rack; the rest take it off one.
  let stockIn=$derived(docSign<0);
  // Racks holding the chosen product are listed first, with how much of it they hold.
@@ -181,7 +182,7 @@
  const itemOut=()=>itemRows.filter(p=>p.weight||p.name.trim()).map(p=>({name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:Math.round((p.touch||0)*100)}));
  let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:workType==='piece'?pieceOut():[],workItems:itemOut()}));
  // An employee's works in this metal, newest first: their last figures fill a new work (see pickEmployee).
- const lastWorks=(employee:string)=>!employee?[]:records.filter(x=>x.kind==='works'&&x.customerId===employee&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt.localeCompare(a.createdAt));
+ const lastWorks=(employee:string)=>!employee?[]:records.filter(x=>x.kind==='works'&&x.customerId===employee&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date));
  // A new work takes what the employee's last work of the template had that stays the same from work to work: the rate, the work's name
  // and its rows' names and rates (their pieces are typed new). Weights are never copied, and nothing already typed is replaced. An edit
  // keeps what was saved. auto: what the last fill put in, so picking another employee takes it out again where it was not changed since.
@@ -217,7 +218,7 @@
  (()=>{if(kind==='works'&&!start.id&&customerId)pickEmployee(customerId)})();
  // Suggestions from earlier entries, newest first and this party's own first: rates of the same template (or type) and piece rates
  // on work, product names for its rows, and a bill line's rate for the same product and kind of rate.
- const recent=(rows:ERPRecord[])=>rows.sort((a,b)=>Number(b.customerId===customerId)-Number(a.customerId===customerId)||b.createdAt.localeCompare(a.createdAt));
+ const recent=(rows:ERPRecord[])=>rows.sort((a,b)=>Number(b.customerId===customerId)-Number(a.customerId===customerId));
  const firstFew=<T,>(values:T[],n=8)=>[...new Set(values)].slice(0,n);
  let earlierWorks=$derived(kind==='works'?recent(records.filter(x=>x.kind==='works'&&x.id!==start.id&&inMetal(x,recordMetal))):[]);
  let workRates=$derived(firstFew(earlierWorks.filter(x=>x.ratePaise&&(templateId?x.templateId===templateId:x.type===workType)).map(x=>x.ratePaise/100)));
@@ -349,7 +350,7 @@
    r.rackItems=rackRows.filter(x=>x.productId||x.weight||x.pieces).map(x=>({productId:x.productId,productName:products.find(p=>p.id===x.productId)?.name||'',touchBps:imit?0:Math.round((x.touch||0)*100),weightMg:counts.weight?Math.round((x.weight||0)*1000):0,...(counts.pieces?{pieces:Math.round(x.pieces||0)}:{})}));
    const need=counts.weight&&counts.pieces?'a weight or pieces':counts.weight?'a weight':'a number of pieces';
    if(r.rackItems.some(x=>!x.productId||(!imit&&(x.touchBps<1||x.touchBps>10000))||x.weightMg<0||(x.pieces??0)<0||x.weightMg+(x.pieces??0)<1||(counts.weight&&!counts.pieces&&x.weightMg<1)||(counts.pieces&&!counts.weight&&(x.pieces??0)<1))){formError=`Each rack line needs a product${imit?'':', a touch of 0.01–100%'} and ${need}.`;return}
-   r.keepStock=keepStock;if(editing)r.baseAt=start.updatedAt}
+   r.keepStock=keepStock;if(editing)r.rev=start.rev}
   for(const key of ['name','businessName','category','city','state'] as const)r[key]=titleWords(r[key]);
   // A retail bill's new customer is saved last, so a bill that cannot save leaves no customer behind.
   const phones=shopper.phones.split(',').map(x=>x.trim()).filter(Boolean);
@@ -370,7 +371,7 @@
    if(workType==='piece'&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
    if(workType==='multi'&&(!r.workItems.length||r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000))){formError='Each product needs a name, a weight and a touch of 0–100%.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;}
-  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='retail'?'retail':kind==='estimates'?'sales':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
+  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='retail'?'retail':kind==='estimates'?'sales':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;if(!isCheck&&r.weightMg<1){formError='Enter a weight above zero.';return}}
   if(r.dueDate&&r.date&&r.dueDate<r.date){formError='The due date cannot be before the date.';return}
   if(kind==='payments'){
@@ -584,6 +585,10 @@
   <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_19rem] lg:items-start">
    <div class="grid min-w-0 gap-4">
     <section class="form-card">{@render head(ReceiptText,kind==='invoices'||kind==='retail'?'Bill':kind==='orders'?'Order':'Estimate')}
+     {#if kind==='orders'}
+      <!-- A purchase order goes to a supplier; one on AnnexPrime gets it on its AES page. Invoicing it makes a purchase invoice. -->
+      <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Order type">{#each [['sales','Customer order'],['purchase','Purchase order']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={invType}/>{label}</label>{/each}</div></div>
+     {/if}
      {#if kind==='invoices'}
       <div class="grid gap-3 sm:grid-cols-[1fr_auto]">
        <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>v!=='retail'||(start.type==='retail'&&!imit)) as [value,label]}<label class={['choice',lines.length&&(value==='retail')!==isRetail&&'opacity-40']} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&(value==='retail')!==isRetail} bind:group={invType}/>{label}</label>{/each}</div></div>

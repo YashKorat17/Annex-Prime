@@ -15,7 +15,6 @@
  import SettleDialog from './SettleDialog.svelte';
  import Settlements from './Settlements.svelte';
  import CreditScore from './CreditScore.svelte';
- import ProductProcesses from './ProductProcesses.svelte';
  import ProcessJobs from './ProcessJobs.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
@@ -23,7 +22,7 @@
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { oldestFirst, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -65,7 +64,7 @@
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
  let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
  // A customer's latest bills and payments in the metal the app works in.
- let activity=$derived(r.kind==='customers'?records.filter(x=>(x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.metal===metal&&x.status!=='draft').sort((a,b)=>(b.date||'').localeCompare(a.date||'')||b.createdAt.localeCompare(a.createdAt)).slice(0,8):[]);
+ let activity=$derived(r.kind==='customers'?records.filter(x=>(x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.metal===metal&&x.status!=='draft').sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,8):[]);
  // A party's page: what is open now, or what Settlement closed. An employee's open work and payments, oldest first.
  let partyView=$state('open');let settleOpen=$state(false);
  // A customer's credit score, over the working metal's bills; a product's cost estimates (marginer), its primary version first.
@@ -77,7 +76,7 @@
  let employeeSteps=$derived(r.kind==='employees'?processRows(records).filter(x=>x.step.employeeId===r.id&&x.product.metal===metal):[]);
  // A work's product, when the work is linked to one of its processes.
  let workProduct=$derived(r.kind==='works'&&r.processProductId?records.find(x=>x.kind==='products'&&x.id===r.processProductId):undefined);
- const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:records.filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt.localeCompare(b.createdAt));
+ const ofEmployee=(kind:string)=>r.kind!=='employees'?[]:oldestFirst(records).filter(x=>x.kind===kind&&x.customerId===r.id).sort((a,b)=>a.date.localeCompare(b.date));
  let works=$derived(ofEmployee('works'));let wages=$derived(ofEmployee('wages'));
  const sum=(rows:ERPRecord[])=>rows.reduce((s,x)=>s+x.amountPaise,0);
  // A rack takes products of its own metal only.
@@ -115,10 +114,10 @@
 {#snippet partyTabs(tabs:string[][])}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: open and settled data`}>
  {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
 </Tabs.List>{/snippet}
-{#snippet settledTab()}<Tabs.Content value="settled">{#if partyView==='settled'}{#key r.updatedAt}<Settlements {store} type={r.kind==='employees'?'employees':'customers'} party={r} writable={settleable}/>{/key}{/if}</Tabs.Content>{/snippet}
+{#snippet settledTab()}<Tabs.Content value="settled">{#if partyView==='settled'}{#key r.rev}<Settlements {store} type={r.kind==='employees'?'employees':'customers'} party={r} writable={settleable}/>{/key}{/if}</Tabs.Content>{/snippet}
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='retail'?`Retail invoice · ${taxLabel(r)}`:r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.kind==='retail'?r.code:r.name||r.code}</h2><div class="label">{r.kind==='retail'?r.name:r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
+  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='retail'?`Retail invoice · ${taxLabel(r)}`:r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='orders'&&r.type==='purchase'?`Purchase order${r.aesTo?` · sent to ${r.aesName||'the supplier'} on AES`:''}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.kind==='retail'?r.code:r.name||r.code}</h2><div class="label">{r.kind==='retail'?r.name:r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
   <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):isLowRack(r,settings)?'low':r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
  </div>
 
@@ -199,7 +198,6 @@
     {#each r.stockGroups as g (g.id)}{@const held=groupStock(r,g)}<tr><td>{g.name}</td><td class="tabular-nums">{percent(g.minTouchBps)} – {percent(g.maxTouchBps)}</td><td class="num">{g.minStockMg?grams(g.minStockMg):'No alert'}</td><td class="num">{grams(held)}</td><td><Status value={g.minStockMg>0&&held<=g.minStockMg?'low':'ok'}/></td></tr>{:else}<tr><td colspan="5" class="label">No stock groups. Edit the product to add touch ranges with their own minimum stock.</td></tr>{/each}
    </tbody></table></div></section>{/if}
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
-  <ProductProcesses product={r} {store} {writable}/>
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Counts</dt><dd>{rackQtyLabels[rackQtyOf(r,imit)]}{r.box?' · Box, sold whole':''}</dd></div><div><dt>Total {holds.pieces?'stock':'weight'}</dt><dd>{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>

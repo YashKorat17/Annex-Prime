@@ -7,7 +7,7 @@
  import Combobox from './Combobox.svelte';
  import { imageSrc, linkFields, type Link, type LinkInput, type Metal } from '$lib/types';
  import { lower, patterns, title } from '$lib/validate';
- import { domain } from '$lib/site';
+ import { callsOn, domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Makes or edits a shopping link or a customer link. done gets the saved link and, for the one message that can show it, the password typed here.
  let {store,type,link,done}:{store:WorkspaceStore;type:'shop'|'customer';link?:Link;done:(saved:Link,password:string)=>void}=$props();
@@ -65,8 +65,8 @@
    <div class="field"><span class="label">What customers can see of each product. The name always shows; purchase rates and racks never do.</span>
     <div class="grid grid-cols-2 gap-1 sm:grid-cols-3">{#each linkFields as [key,label] (key)}<label class="flex cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-muted"><input type="checkbox" checked={show.includes(key)} onchange={e=>toggleShow(key,e.currentTarget.checked)}/>{label}</label>{/each}</div>
    </div>
-   <!-- Calls: visitors ring everyone in the team who has AnnexPrime open (Calls), and see products live on camera. -->
-   <label class="flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 hover:bg-muted"><input type="checkbox" class="mt-1" checked={show.includes('calls')} onchange={e=>toggleShow('calls',e.currentTarget.checked)}/><span><span class="font-medium">Video and voice calls</span><span class="label block">Customers can call you from this shop and see products live on your camera. Calls ring whoever has AnnexPrime open.</span></span></label>
+   <!-- Calls: visitors ring everyone in the team who has AnnexPrime open (Calls), and see products live on camera. Locked for now (callsOn). -->
+   {#if callsOn}<label class="flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 hover:bg-muted"><input type="checkbox" class="mt-1" checked={show.includes('calls')} onchange={e=>toggleShow('calls',e.currentTarget.checked)}/><span><span class="font-medium">Video and voice calls</span><span class="label block">Customers can call you from this shop and see products live on your camera. Calls ring whoever has AnnexPrime open.</span></span></label>{/if}
   </div>
  {/if}
 

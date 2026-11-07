@@ -72,9 +72,9 @@ type Reminder struct {
 	MailedAt    *time.Time     `bson:"ml_at,omitempty" json:"mailedAt,omitempty"`
 	Done        bool           `bson:"done,omitempty" json:"done"`
 	Paid        []ReminderPaid `bson:"paid,omitempty" json:"paid,omitempty"`
-	CreatedAt   time.Time      `bson:"c_at" json:"createdAt"`
+	CreatedAt   time.Time      `bson:"c_at" json:"-"`
 	CreatedBy   string         `bson:"c_by,omitempty" json:"-"`
-	UpdatedAt   time.Time      `bson:"u_at" json:"updatedAt"`
+	UpdatedAt   time.Time      `bson:"u_at" json:"-"`
 }
 
 // ReminderPaid is one time a reminder was marked paid: the due date it settled, when it was paid, how much and by whom.

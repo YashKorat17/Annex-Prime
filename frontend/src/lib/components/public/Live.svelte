@@ -6,13 +6,14 @@
  import { whenLabel, type CallJoin, type InvitePage } from '$lib/types';
  import Closed from './Closed.svelte';
  import VisitorCall from './VisitorCall.svelte';
+ import { callsOn } from '$lib/site';
  // A live show invite: /live/<id>#<key>, sent by a business to one customer. It shows the pieces the business chose and a button
  // to call them; whoever in the business is in AnnexPrime answers and shows the pieces on camera. The key after # never reaches
  // a server's logs; the page sends it with each request.
  let {id}:{id:string}=$props();
  const key=location.hash.slice(1);
  let page=$state<InvitePage|null>(null);let closed=$state('');let calling=$state<boolean|null>(null);
- onMount(()=>{if(!/^[0-9a-f]{32}$/.test(key)){closed='This invite link is incomplete. Open the whole link the business sent you.';return}
+ onMount(()=>{if(!callsOn){closed='Live shows are switched off for now.';return}if(!/^[0-9a-f]{32}$/.test(key)){closed='This invite link is incomplete. Open the whole link the business sent you.';return}
   pub<InvitePage>(`/calls/${id}?key=${key}`).then(r=>page=r.data).catch(e=>closed=(e as Error).message)});
  const image=(img:string)=>`/api/public/calls/${id}/images/${img}?key=${key}`;
  const start=async(who:{name:string;phone:string;video:boolean}):Promise<Omit<CallJoin,'side'>>=>(await pub<Omit<CallJoin,'side'>>(`/calls/${id}/ring`,'POST',{...who,key})).data;

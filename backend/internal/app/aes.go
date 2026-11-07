@@ -67,8 +67,35 @@ func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company,
 	return to, named || party.AESOk == to.ID, nil
 }
 
-// aesKinds are what reaches the company a customer is: invoices, and payments made with it.
-var aesKinds = []string{"invoices", "payments"}
+// aesKinds are what reaches the company a customer is: invoices, payments made with it, and purchase orders
+// to it as a supplier (only orders of type purchase are ever stamped; see shareOrder and aesOnly).
+var aesKinds = []string{"invoices", "payments", "orders"}
+
+// aesOnly narrows a filter to what of a kind may reach another company: of orders, purchase orders alone.
+func aesOnly(kind string, filter bson.M) bson.M {
+	if kind == "orders" {
+		filter["type"] = "purchase"
+	}
+	return filter
+}
+
+// orderType is an order's type: purchase (to a supplier), or blank for a customer's order.
+func orderType(t string) string {
+	if t == "purchase" {
+		return "purchase"
+	}
+	return ""
+}
+
+// shareOrder sends a purchase order to its supplier when the supplier is on AnnexPrime (as shareInvoice does
+// an invoice); a customer's order goes nowhere, so its stamp is cleared.
+func (a *App) shareOrder(ctx context.Context, tid string, r *Record) error {
+	if r.Type != "purchase" {
+		r.AESTo, r.AESName, r.AESAt, r.AESAdded, r.AESRemind = "", "", time.Time{}, nil, nil
+		return nil
+	}
+	return a.shareInvoice(ctx, tid, r)
+}
 
 // shareInvoice stamps an invoice or payment being saved with the company it reaches, or clears the stamp. It
 // runs on every save, so a changed customer or a setting turned off takes effect with the save.
@@ -100,10 +127,10 @@ func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
 
 // shareNotice tells the company a saved invoice reached, and any company it left, what happened to it.
 func (a *App) shareNotice(was string, r Record) {
-	if (r.Kind != "invoices" && r.Kind != "payments") || (was == "" && r.AESTo == "") {
+	if (r.Kind != "invoices" && r.Kind != "payments" && r.Kind != "orders") || (was == "" && r.AESTo == "") {
 		return
 	}
-	what := map[string]string{"invoices": "invoice", "payments": "payment"}[r.Kind]
+	what := map[string]string{"invoices": "invoice", "payments": "payment", "orders": "purchase order"}[r.Kind]
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var from Company
@@ -164,7 +191,7 @@ func (a *App) deliver(ctx context.Context, tid string, customers []string, to Co
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	var sent int64
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}, bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}})
+		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}})
 		if err != nil {
 			return sent, err
 		}
@@ -461,7 +488,7 @@ func (a *App) remindAES() {
 				names = append(names, r.Code+" from "+from.Name)
 			}
 		}
-		text := fmt.Sprintf("%d invoices and payments businesses recorded with you are not in your books yet: %s", len(rows), strings.Join(names, ", "))
+		text := fmt.Sprintf("%d invoices, payments and purchase orders businesses recorded with you are not in your books yet: %s", len(rows), strings.Join(names, ", "))
 		if len(rows) > len(names) {
 			text += " and more"
 		}
@@ -505,6 +532,7 @@ func (a *App) findAES(c *gin.Context) {
 type aesMatch struct {
 	Customer Record  `json:"customer"`
 	Company  Company `json:"company"`
+	Joined   string  `json:"joined"` // the day that company registered, which helps tell a look-alike
 	State    string  `json:"state"`
 	Invoices int64   `json:"invoices"`
 }
@@ -556,7 +584,7 @@ func (a *App) listMatches(c *gin.Context) {
 			dbError(c, e)
 			return
 		}
-		rows = append(rows, aesMatch{Record{ID: p.ID, Kind: p.Kind, Code: p.Code, Name: p.Name, GSTIN: p.GSTIN}, Company{ID: to.ID, Name: to.Name, Email: to.Email, Phone: to.Phone, City: to.City, State: to.State, GSTIN: to.GSTIN, CreatedAt: to.CreatedAt}, state, n})
+		rows = append(rows, aesMatch{Record{ID: p.ID, Kind: p.Kind, Code: p.Code, Name: p.Name, GSTIN: p.GSTIN}, Company{ID: to.ID, Name: to.Name, Email: to.Email, Phone: to.Phone, City: to.City, State: to.State, GSTIN: to.GSTIN}, to.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), state, n})
 	}
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d GSTIN matches", len(rows)), "data": rows})
 }

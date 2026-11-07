@@ -20,14 +20,15 @@
  let text=$derived(query.trim().toLowerCase());
  const matches=(...values:string[])=>values.join(' ').toLowerCase().includes(text);
  let received=$derived(store.aes.filter(r=>matches(r.code,r.from.name,r.from.gstin||'')));
- let sent=$derived(store.records.filter(r=>(r.kind==='invoices'||r.kind==='payments')&&r.aesTo&&matches(r.code,r.customerName,r.aesName||'')).sort((a,b)=>(b.aesAt||'').localeCompare(a.aesAt||'')));
+ let sent=$derived(store.records.filter(r=>(r.kind==='invoices'||r.kind==='payments'||r.kind==='orders')&&r.aesTo&&matches(r.code,r.customerName,r.aesName||'')).sort((a,b)=>b.date.localeCompare(a.date)));
  // Those still waiting for an answer come first.
  let gstinRows=$derived(store.aesMatches.filter(m=>matches(m.customer.name,m.customer.gstin,m.company.name)).sort((a,b)=>Number(b.state==='ask')-Number(a.state==='ask')));
  let waiting=$derived(store.aesMatches.filter(m=>m.state==='ask').length);
  const answers:Record<AesMatch['state'],string>={ask:'Waiting for you',yes:'Invoices go to them',no:'Not sent'};
  async function decide(m:AesMatch,send:boolean){deciding=m.customer.id;try{toast.success((await store.decideAes(m,send)).message)}catch(e){toast.error((e as Error).message)}finally{deciding=''}}
  // Payments reach the other business too. The seller recorded the direction: money it received is a payment this business made.
- const kindLabel=(r:ERPRecord,mine:boolean)=>r.kind==='payments'?(r.direction==='received')===mine?'Payment received':'Payment made':`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}`;
+ // A purchase order reaches its supplier: the buyer sent it (mine), the supplier received an order to fill.
+ const kindLabel=(r:ERPRecord,mine:boolean)=>r.kind==='orders'?(mine?'Purchase order sent':'Purchase order to you'):r.kind==='payments'?(r.direction==='received')===mine?'Payment received':'Payment made':`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}`;
  const notAdded=(r:AesInvoice)=>!r.aesAdded;
  let toAdd=$derived(store.aes.filter(notAdded).length);
  let marking=$state('');
@@ -45,7 +46,7 @@
   <Button variant="ghost" size="sm" class="no-print justify-self-start" href="/aes"><ArrowLeft data-icon="inline-start"/>AES invoices</Button>
   {#if bill}<section class="grid gap-5 rounded-lg border bg-white p-4 md:p-6">
    <div class="flex flex-wrap items-start justify-between gap-3">
-    <div class="min-w-0"><div class="label flex items-center gap-1.5"><span class={['metal-dot',bill.metal.toLowerCase()]}></span>{bill.metal} · {bill.kind==='payments'?kindLabel(bill,false):`${invoiceTypes[bill.type]||'Sales'} invoice · ${taxLabel(bill)}`}</div><h2 class="text-2xl font-semibold break-words">{bill.code}</h2><div class="label">{dateLabel(bill.date)}{bill.dueDate?` · due ${dateLabel(bill.dueDate)}`:''}</div></div>
+    <div class="min-w-0"><div class="label flex items-center gap-1.5"><span class={['metal-dot',bill.metal.toLowerCase()]}></span>{bill.metal} · {bill.kind==='payments'||bill.kind==='orders'?kindLabel(bill,false):`${invoiceTypes[bill.type]||'Sales'} invoice · ${taxLabel(bill)}`}</div><h2 class="text-2xl font-semibold break-words">{bill.code}</h2><div class="label">{dateLabel(bill.date)}{bill.dueDate?` · due ${dateLabel(bill.dueDate)}`:''}</div></div>
     <Status value={bill.status}/>
    </div>
    <dl class="facts"><div><dt>From</dt><dd>{bill.from.name}</dd></div><div><dt>GSTIN</dt><dd>{bill.from.gstin||'—'}</dd></div><div><dt>Phone</dt><dd>{bill.from.phone||'—'}</dd></div><div><dt>Address</dt><dd>{[bill.from.address,place(bill)].filter(Boolean).join(', ')||'—'}</dd></div></dl>
@@ -87,7 +88,7 @@
    <Tabs.Content value="matches" class="grid gap-3">
     <p class="label">These businesses on AnnexPrime hold the GSTIN of one of your customers. A GSTIN is typed in when a business registers and is not proved, so anyone could use another business's. Check the name, email and phone, and nothing goes to them until you say it is them.</p>
     <div class="overflow-x-auto rounded-lg border px-2">{#if gstinRows.length}<table class="data-table w-full"><thead><tr><th>Your customer</th><th>Business on AnnexPrime</th><th class="num">Invoices</th><th>Answer</th>{#if writable}<th class="text-right">Is it them?</th>{/if}</tr></thead><tbody>
-     {#each gstinRows as m (`${m.customer.id}/${m.company.id}`)}<tr><td><a class="font-medium hover:underline" href={`/customers/${m.customer.id}`}>{m.customer.name}</a><div class="label">{m.customer.gstin}</div></td><td><div class="font-medium">{m.company.name}</div><div class="label">{[m.company.city,m.company.state].filter(Boolean).join(', ')}</div><div class="label">{[m.company.email,m.company.phone].filter(Boolean).join(' · ')}</div><div class="label">Joined {dateLabel(m.company.createdAt)}</div></td><td class="num">{m.invoices}</td><td class={m.state==='ask'?'font-medium':''}>{answers[m.state]}</td>
+     {#each gstinRows as m (`${m.customer.id}/${m.company.id}`)}<tr><td><a class="font-medium hover:underline" href={`/customers/${m.customer.id}`}>{m.customer.name}</a><div class="label">{m.customer.gstin}</div></td><td><div class="font-medium">{m.company.name}</div><div class="label">{[m.company.city,m.company.state].filter(Boolean).join(', ')}</div><div class="label">{[m.company.email,m.company.phone].filter(Boolean).join(' · ')}</div><div class="label">Joined {dateLabel(m.joined)}</div></td><td class="num">{m.invoices}</td><td class={m.state==='ask'?'font-medium':''}>{answers[m.state]}</td>
       {#if writable}<td><div class="flex justify-end gap-2">{#if m.state!=='yes'}<Button size="sm" disabled={!!deciding} onclick={()=>decide(m,true)}>Yes, send</Button>{/if}{#if m.state!=='no'}<Button size="sm" variant="outline" disabled={!!deciding} onclick={()=>decide(m,false)}>Not them</Button>{/if}</div></td>{/if}</tr>{/each}
     </tbody></table>{:else}{@render empty('No business on AnnexPrime holds the GSTIN of a customer you have not added with Find.')}{/if}</div>
    </Tabs.Content>

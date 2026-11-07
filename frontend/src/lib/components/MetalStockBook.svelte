@@ -11,9 +11,9 @@
  let from=$state('');let to=$state('');
  const step=25;
  let showIn=$state(step);let showOut=$state(step);
- const dayOf=(r:ERPRecord)=>r.date||r.createdAt.slice(0,10);
+ const dayOf=(r:ERPRecord)=>r.date;
  // Newest first, as entered on the same day.
- let ranged=$derived(rows.filter(r=>(!from||dayOf(r)>=from)&&(!to||dayOf(r)<=to)).sort((a,b)=>dayOf(b).localeCompare(dayOf(a))||b.createdAt.localeCompare(a.createdAt)));
+ let ranged=$derived(rows.filter(r=>(!from||dayOf(r)>=from)&&(!to||dayOf(r)<=to)).sort((a,b)=>dayOf(b).localeCompare(dayOf(a))));
  let added=$derived(ranged.filter(r=>r.direction==='in'));
  let deducted=$derived(ranged.filter(r=>r.direction==='out'));
  let checks=$derived(ranged.filter(r=>r.direction==='check'));

@@ -1,4 +1,4 @@
-import { amountOf, docFine, fineOf, grams, invoiceSign, invoiceTypes, paymentParts, signedGrams, type ERPRecord } from './types.ts';
+import { amountOf, docFine, fineOf, grams, invoiceSign, invoiceTypes, oldestFirst, paymentParts, signedGrams, type ERPRecord } from './types.ts';
 
 export interface StatementRange { from?: string; to?: string }
 export interface StatementEntry {
@@ -28,7 +28,7 @@ export interface CustomerStatement {
 
 const postedInvoiceStates = new Set(['issued', 'partial', 'paid']);
 const isDeleted = (record: ERPRecord) => Boolean((record as ERPRecord & { is_delete?: boolean }).is_delete);
-const businessDate = (record: ERPRecord) => record.date || record.createdAt.slice(0, 10);
+const businessDate = (record: ERPRecord) => record.date;
 
 function validateDate(value: string, label: string) {
   const parsed = new Date(`${value}T12:00:00Z`);
@@ -47,7 +47,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
 
   const invoices = records.filter(record => record.kind === 'invoices' && record.metal === metal && record.customerId === customerId && postedInvoiceStates.has(record.status) && !isDeleted(record));
   const invoiceIds = new Set(invoices.map(record => record.id));
-  const candidates = records.filter(record => !isDeleted(record) && (
+  const candidates = oldestFirst(records).filter(record => !isDeleted(record) && (
     (record.kind === 'invoices' && invoiceIds.has(record.id)) ||
     (record.kind === 'payments' && record.metal === metal && record.status === 'completed' && (record.customerId === customerId || invoiceIds.has(record.invoiceId)))
   ));
@@ -61,8 +61,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
     return true;
   }).sort((a, b) => businessDate(a).localeCompare(businessDate(b)) ||
     // Invoices precede payments on the same business date, including backdated entries.
-    (a.kind === b.kind ? 0 : a.kind === 'invoices' ? -1 : 1) ||
-    a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    (a.kind === b.kind ? 0 : a.kind === 'invoices' ? -1 : 1));
 
   // The customer's opening amount and fine are the balance before their first invoice or payment.
   const customer = records.find(record => record.kind === 'customers' && record.id === customerId);
@@ -137,8 +136,8 @@ export function buildMetalStatement(records: ERPRecord[], metal: string, range: 
   if (from) validateDate(from, 'Start date');
   if (to) validateDate(to, 'End date');
   if (from && to && from > to) throw new Error('Start date must be on or before the end date.');
-  const rows = records.filter(r => r.kind === 'commodities' && r.metal === metal && !isDeleted(r))
-    .sort((a, b) => businessDate(a).localeCompare(businessDate(b)) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  const rows = oldestFirst(records).filter(r => r.kind === 'commodities' && r.metal === metal && !isDeleted(r))
+    .sort((a, b) => businessDate(a).localeCompare(businessDate(b)));
   let balance = 0, openingMg = 0, inMg = 0, outMg = 0;
   const entries: MetalEntry[] = [];
   for (const r of rows) {

@@ -29,7 +29,7 @@ type Company struct {
 	SilverMg     int64  `bson:"fs,omitempty" json:"silverMg"`
 	// MetalsMg is the metal stock of the metals the company made itself (Settings.Metals), by name.
 	MetalsMg  map[string]int64 `bson:"fx,omitempty" json:"metalsMg,omitempty"`
-	CreatedAt time.Time        `bson:"c_at,omitempty" json:"createdAt"`
+	CreatedAt time.Time        `bson:"c_at,omitempty" json:"-"`
 	// Print is how documents print; nil until first saved, when the app uses its defaults.
 	Print *PrintSettings `bson:"print,omitempty" json:"print,omitempty"`
 	// Settings is how the company works; nil until first saved (see settingsOf).
@@ -39,7 +39,7 @@ type Company struct {
 	// ProcessTypes are the company's catalogue of making steps (Wax, Diamond Sitting…) put on products (see process.go).
 	ProcessTypes []ProcessType `bson:"prc_t,omitempty" json:"processTypes"`
 	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
-	DeleteAt *time.Time `bson:"del_at,omitempty" json:"deleteAt,omitempty"`
+	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
 	// own; the unique business email index covers those only (own: null).
 	Owner string `bson:"own,omitempty" json:"-"`
@@ -140,14 +140,14 @@ type User struct {
 	PasswordHash string    `bson:"pwd_h,omitempty" json:"-"`
 	Role         string    `bson:"role,omitempty" json:"role"`
 	Active       bool      `bson:"active,omitempty" json:"active"`
-	CreatedAt    time.Time `bson:"c_at,omitempty" json:"createdAt"`
+	CreatedAt    time.Time `bson:"c_at,omitempty" json:"-"`
 	MainDevice   string    `bson:"main_dev,omitempty" json:"-"` // hash of the device cookie of the browser that signs out the others
 	// Root: the one root account of the whole server, for its whole life (see claimRoot). It alone uses backups.
 	Root bool `bson:"root,omitempty" json:"root,omitempty"`
 	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).
 	Firms []string `bson:"firms,omitempty" json:"-"`
 	// When the person asked to delete their account, it is locked and goes for good at DeleteAt (see account.go).
-	DeleteAt *time.Time `bson:"del_at,omitempty" json:"deleteAt,omitempty"`
+	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 }
 
 // Session is one sign-in, kept in Redis. Device is the hash of the browser's device cookie; Agent, IP,
@@ -389,8 +389,8 @@ type RackItem struct {
 	WeightMg    int64  `bson:"wt,omitempty" json:"weightMg"`
 	Pieces      int64  `bson:"pcs,omitempty" json:"pieces,omitempty"`
 	// AddedAt is when weight last came onto the rack; UsedAt when its weight last changed either way.
-	AddedAt time.Time `bson:"at,omitempty" json:"addedAt,omitzero"`
-	UsedAt  time.Time `bson:"u_at,omitempty" json:"usedAt,omitzero"`
+	AddedAt time.Time `bson:"at,omitempty" json:"-"`
+	UsedAt  time.Time `bson:"u_at,omitempty" json:"-"`
 }
 type Record struct {
 	ID           string   `bson:"_id,omitempty" json:"id"`
@@ -509,27 +509,29 @@ type Record struct {
 	// Invoices: the company on AnnexPrime this one reached, its name, and when it first did (see aes.go).
 	AESTo   string    `bson:"aes_to,omitempty" json:"aesTo,omitempty"`
 	AESName string    `bson:"-" json:"aesName,omitempty"` // read by withNames from aes_to, never stored
-	AESAt   time.Time `bson:"aes_at,omitempty" json:"aesAt,omitzero"`
+	AESAt   time.Time `bson:"aes_at,omitempty" json:"-"`
 	// When the company it reached said it is in its own books (see markAdded), and when it was reminded it is not
 	// (see remindAES). Every save by the seller clears both, as the copy in the books may need changing.
 	AESAdded  *time.Time `bson:"aes_add,omitempty" json:"aesAdded,omitzero"`
 	AESRemind *time.Time `bson:"aes_rem,omitempty" json:"-"`
-	CreatedAt time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
-	UpdatedAt time.Time  `bson:"u_at,omitempty" json:"updatedAt,omitzero"`
-	IsDelete  bool       `bson:"is_delete,omitempty" json:"is_delete,omitempty"`
-	DeletedAt *time.Time `bson:"d_at,omitempty" json:"deletedAt,omitzero"`
-	DeletedBy string     `bson:"d_by,omitempty" json:"deletedBy,omitempty"`
+	// When it was made and last saved, and its deletion, stay on the server: replies carry only Rev, a tag that
+	// changes with every save (see revOf), so a form can tell the record changed while it was open.
+	CreatedAt time.Time  `bson:"c_at,omitempty" json:"-"`
+	UpdatedAt time.Time  `bson:"u_at,omitempty" json:"-"`
+	Rev       string     `bson:"-" json:"rev,omitempty"`
+	IsDelete  bool       `bson:"is_delete,omitempty" json:"-"`
+	DeletedAt *time.Time `bson:"d_at,omitempty" json:"-"`
+	DeletedBy string     `bson:"d_by,omitempty" json:"-"`
 	// Settlement (see settle.go): a settled document is left out of every list, search and edit. SettleID is
 	// the settlements record that closed it, and SettledDocs how many that record closed.
-	IsSettle    bool   `bson:"is_settle,omitempty" json:"is_settle,omitempty"`
-	SettleID    string `bson:"stl_id,omitempty" json:"settleId,omitempty"`
+	IsSettle    bool   `bson:"is_settle,omitempty" json:"-"`
+	SettleID    string `bson:"stl_id,omitempty" json:"-"`
 	SettledDocs int64  `bson:"stl_n,omitempty" json:"settledDocs,omitempty"`
 	// Sent with an edit, never stored. Product form: stock changes as signed weights per touch, with
-	// their reason. Rack form: KeepStock leaves product stock alone; BaseAt is the rack the form opened.
-	StockMoves  []Stock    `bson:"-" json:"stockMoves,omitempty"`
-	StockReason string     `bson:"-" json:"stockReason,omitempty"`
-	KeepStock   bool       `bson:"-" json:"keepStock,omitempty"`
-	BaseAt      *time.Time `bson:"-" json:"baseAt,omitzero"`
+	// their reason. Rack form: KeepStock leaves product stock alone; Rev (above) is the rack the form opened.
+	StockMoves  []Stock `bson:"-" json:"stockMoves,omitempty"`
+	StockReason string  `bson:"-" json:"stockReason,omitempty"`
+	KeepStock   bool    `bson:"-" json:"keepStock,omitempty"`
 }
 
 // WorkPiece is one row of a pieces work: pieces × rate per piece.
@@ -597,7 +599,7 @@ type Image struct {
 	Type      string    `bson:"type,omitempty" json:"type"`
 	Size      int64     `bson:"size,omitempty" json:"size"`
 	Path      string    `bson:"path,omitempty" json:"-"`
-	CreatedAt time.Time `bson:"c_at,omitempty" json:"createdAt"`
+	CreatedAt time.Time `bson:"c_at,omitempty" json:"-"`
 	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 }
 
@@ -645,8 +647,8 @@ type Link struct {
 	Views        int64     `bson:"views,omitempty" json:"views"`
 	Orders       int64     `bson:"orders,omitempty" json:"orders"`
 	CreatedAt    time.Time `bson:"c_at,omitempty" json:"createdAt"`
-	UpdatedAt    time.Time `bson:"u_at,omitempty" json:"updatedAt"`
-	CreatedBy    string    `bson:"c_by,omitempty" json:"createdBy"`
+	UpdatedAt    time.Time `bson:"u_at,omitempty" json:"-"`
+	CreatedBy    string    `bson:"c_by,omitempty" json:"-"`
 }
 
 // WebBuyer is who placed a web order, as they gave it.
@@ -696,7 +698,7 @@ type WebOrder struct {
 	OrderCode    string    `bson:"-" json:"orderCode"`
 	Reason       string    `bson:"why,omitempty" json:"reason"` // why it was rejected
 	CreatedAt    time.Time `bson:"c_at,omitempty" json:"createdAt"`
-	UpdatedAt    time.Time `bson:"u_at,omitempty" json:"updatedAt"`
+	UpdatedAt    time.Time `bson:"u_at,omitempty" json:"-"`
 	// Never stored: how far the accepted order has got.
 	OrderStatus string `bson:"-" json:"orderStatus,omitempty"`
 }
@@ -724,7 +726,7 @@ type Ticket struct {
 	LinkName  string          `bson:"lnk_n,omitempty" json:"linkName"`
 	Messages  []TicketMessage `bson:"msgs,omitempty" json:"messages"`
 	CreatedAt time.Time       `bson:"c_at,omitempty" json:"createdAt"`
-	UpdatedAt time.Time       `bson:"u_at,omitempty" json:"updatedAt"`
+	UpdatedAt time.Time       `bson:"u_at,omitempty" json:"-"`
 }
 type AuditChange struct {
 	Field  string `bson:"field,omitempty" json:"field"`
@@ -733,7 +735,7 @@ type AuditChange struct {
 }
 type Audit struct {
 	ID         string         `bson:"_id,omitempty" json:"id"`
-	TenantID   string         `bson:"tid,omitempty" json:"companyId"`
+	TenantID   string         `bson:"tid,omitempty" json:"-"`
 	Actor      string         `bson:"actor,omitempty" json:"actor"`
 	ActorID    string         `bson:"act_id,omitempty" json:"actorId"`
 	ActorEmail string         `bson:"act_em,omitempty" json:"actorEmail"`
@@ -743,13 +745,15 @@ type Audit struct {
 	RecordID   string         `bson:"rec_id,omitempty" json:"recordId"`
 	Detail     string         `bson:"detail,omitempty" json:"detail"`
 	At         time.Time      `bson:"at,omitempty" json:"at"`
-	RequestID  string         `bson:"req_id,omitempty" json:"requestId"`
+	// Kept on the server, never sent: the request, the browser and the whole record before and after (its
+	// changes are sent). Owners and administrators see who, when, from which address and what changed.
+	RequestID  string         `bson:"req_id,omitempty" json:"-"`
 	IP         string         `bson:"ip,omitempty" json:"ip"`
-	UserAgent  string         `bson:"ua,omitempty" json:"userAgent"`
-	Method     string         `bson:"method,omitempty" json:"method"`
-	Path       string         `bson:"path,omitempty" json:"path"`
-	Before     map[string]any `bson:"before,omitempty" json:"before,omitempty"`
-	After      map[string]any `bson:"after,omitempty" json:"after,omitempty"`
+	UserAgent  string         `bson:"ua,omitempty" json:"-"`
+	Method     string         `bson:"method,omitempty" json:"-"`
+	Path       string         `bson:"path,omitempty" json:"-"`
+	Before     map[string]any `bson:"before,omitempty" json:"-"`
+	After      map[string]any `bson:"after,omitempty" json:"-"`
 	Changes    []AuditChange  `bson:"changes,omitempty" json:"changes"`
 }
 
@@ -762,11 +766,11 @@ type File struct {
 	Size      int64      `bson:"size,omitempty" json:"size"`
 	Path      string     `bson:"path,omitempty" json:"-"`
 	CreatedAt time.Time  `bson:"c_at,omitempty" json:"createdAt"`
-	CreatedBy string     `bson:"c_by,omitempty" json:"createdBy"`
+	CreatedBy string     `bson:"c_by,omitempty" json:"-"`
 	ByName    string     `bson:"-" json:"createdByName"`
 	Folder    string     `bson:"fld,omitempty" json:"folder"` // the folder it is in; blank at the top of Files
-	IsDelete  bool       `bson:"is_delete,omitempty" json:"is_delete"`
-	DeletedAt *time.Time `bson:"d_at,omitempty" json:"deletedAt,omitempty"`
+	IsDelete  bool       `bson:"is_delete,omitempty" json:"-"`
+	DeletedAt *time.Time `bson:"d_at,omitempty" json:"-"`
 }
 
 // Folder holds files and other folders on the Files page; Parent is blank at the top.
@@ -776,7 +780,7 @@ type Folder struct {
 	Name      string    `bson:"name,omitempty" json:"name"`
 	Parent    string    `bson:"par,omitempty" json:"parent"`
 	CreatedAt time.Time `bson:"c_at,omitempty" json:"createdAt"`
-	CreatedBy string    `bson:"c_by,omitempty" json:"createdBy"`
+	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 }
 
 // Backup is a zip of one company's data and files under BACKUP_DIR/<company>/<id>.zip.
@@ -789,6 +793,6 @@ type Backup struct {
 	Counts    bson.M    `bson:"counts,omitempty" json:"counts"`
 	Error     string    `bson:"err,omitempty" json:"error,omitempty"`
 	CreatedAt time.Time `bson:"c_at,omitempty" json:"createdAt"`
-	CreatedBy string    `bson:"c_by,omitempty" json:"createdBy"`
+	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 	ByName    string    `bson:"by_n,omitempty" json:"createdByName"`
 }

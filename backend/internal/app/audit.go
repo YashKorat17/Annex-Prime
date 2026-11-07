@@ -34,6 +34,17 @@ func auditSnapshot(value any) (map[string]any, error) {
 	if result == nil {
 		result = map[string]any{}
 	}
+	// Replies leave out a record's deletion and settlement (see Record); the log keeps them as changes.
+	r, isRecord := value.(Record)
+	if p, isPointer := value.(*Record); isPointer && p != nil {
+		r, isRecord = *p, true
+	}
+	if isRecord && r.IsDelete {
+		result["is_delete"] = true
+	}
+	if isRecord && r.IsSettle {
+		result["is_settle"] = true
+	}
 	sanitizeAuditMap(result)
 	return result, nil
 }

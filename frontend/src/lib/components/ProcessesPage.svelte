@@ -5,7 +5,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { processRows } from '$lib/types';
  // /processes: the processes of this metal's products as Annex Enterprise's jobs (a product made for a customer through steps), and the
- // process catalogue they come from. A customer's page lists their own jobs; a product's page, its steps.
+ // process catalogue they come from. A customer's and an employee's page list their own jobs; product pages show no processes.
  let { store, writable }: { store: WorkspaceStore; writable: boolean } = $props();
  let tab = $state('jobs');
  let rows = $derived(processRows(store.view));

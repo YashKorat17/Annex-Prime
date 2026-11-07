@@ -644,6 +644,8 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 	} else if kind == "estimates" {
 		r.Type = "sales"
+	} else if kind == "orders" {
+		r.Type = orderType(r.Type)
 	} else if kind == "retail" {
 		r.Type = "retail"
 		if e := cleanRetail(&r); e != nil {
@@ -781,6 +783,11 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 		if kind == "retail" {
 			if _, e := a.postInvoice(ctx, c, r); e != nil {
+				return e
+			}
+		}
+		if kind == "orders" {
+			if e := a.shareOrder(ctx, tenant(c), &r); e != nil {
 				return e
 			}
 		}
@@ -1006,7 +1013,7 @@ func (a *App) updateRecord(c *gin.Context) {
 		case "racks":
 			// Stock moves by the difference from what the rack holds now, so a form opened before a sale
 			// or a shift would undo it.
-			if in.BaseAt != nil && !in.BaseAt.Truncate(time.Millisecond).Equal(r.UpdatedAt.Truncate(time.Millisecond)) {
+			if in.Rev != "" && in.Rev != revOf(r) {
 				return businessError("This rack changed while you were editing it; open it again")
 			}
 			if in.RackQty != r.RackQty {
@@ -1133,9 +1140,17 @@ func (a *App) updateRecord(c *gin.Context) {
 				}
 				r.Type, r.NoTax, r.DiscountPaise = typeOf(in.Type), in.NoTax, in.DiscountPaise
 			}
+			if kind == "orders" {
+				r.Type = orderType(in.Type)
+			}
 			r.Name, r.CustomerID, r.CustomerName, r.Lines, r.Date, r.DueDate, r.Notes = in.Name, customer.ID, customer.Name, in.Lines, in.Date, in.DueDate, in.Notes
 			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
 				return e
+			}
+			if kind == "orders" {
+				if e = a.shareOrder(ctx, tenant(c), &r); e != nil {
+					return e
+				}
 			}
 			if kind == "invoices" {
 				if r.Balance, e = a.postInvoice(ctx, c, r); e != nil {
@@ -1482,7 +1497,13 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		}
 		result = r
 		result.ID = uuid.NewString()
-		result.Kind, result.Type, result.Status, result.Name, result.Comments, result.CustomerName = "invoices", "sales", "issued", "", nil, customer.Name
+		// A purchase order becomes a purchase invoice (stock in, owed to the supplier); any other order or estimate a sale.
+		billType := "sales"
+		if kind == "orders" && r.Type == "purchase" {
+			billType = "purchase"
+		}
+		result.Kind, result.Type, result.Status, result.Name, result.Comments, result.CustomerName = "invoices", billType, "issued", "", nil, customer.Name
+		result.AESAdded, result.AESRemind = nil, nil
 		result.Code = "INV-" + strings.ToUpper(result.ID[:8])
 		result.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
 		result.UpdatedAt = result.CreatedAt
@@ -1518,6 +1539,10 @@ func (a *App) convertToInvoice(c *gin.Context) {
 	}
 	a.indexRecords(result)
 	a.spawn("invoice notice", func() { a.shareNotice("", result) })
+	if result.Type == "purchase" {
+		ok(c, 201, "Purchase invoice "+result.Code+" issued. Stock and the supplier balance are posted.", result)
+		return
+	}
 	ok(c, 201, "Invoice "+result.Code+" issued. Stock and the customer balance are posted.", result)
 }
 

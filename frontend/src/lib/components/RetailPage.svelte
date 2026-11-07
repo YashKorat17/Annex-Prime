@@ -17,7 +17,7 @@
  const tabs: [Paid, string][] = [['all', 'All'], ['unpaid', 'Not paid'], ['part', 'Part paid'], ['paid', 'Paid']];
  let view = $state('bills'); let tab = $state<Paid>('all'); let q = $state(''); let limit = $state(50);
  // This metal's retail bills, newest first.
- let bills = $derived(store.view.filter(r => r.kind === 'retail').sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)));
+ let bills = $derived(store.view.filter(r => r.kind === 'retail').sort((a, b) => b.date.localeCompare(a.date)));
  const words = () => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
  const billText = (r: ERPRecord) => `${r.code} ${r.name} ${r.businessName} ${r.phones.join(' ')} ${r.city} ${r.lines.map(l => l.description).join(' ')}`.toLowerCase();
  let found = $derived(bills.filter(r => words().every(w => billText(r).includes(w))));

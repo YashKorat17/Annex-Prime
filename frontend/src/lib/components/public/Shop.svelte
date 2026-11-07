@@ -12,6 +12,7 @@
  import Frame from './Frame.svelte';
  import Closed from './Closed.svelte';
  import VisitorCall from './VisitorCall.svelte';
+ import { callsOn } from '$lib/site';
  // A shopping link, as the business's own small website, under base (/s/<token>, or '' on its own web address): the products with
  // search and filters, /p/<id> one product, /cart the order and its form, /orders the orders placed from this browser, /about and
  // /contact. token is what the API knows it by, its token or its slug. Only what the owner allowed shows of a product. A known customer
@@ -122,7 +123,7 @@
  let place=$derived(page?[page.seller.city,page.seller.state].filter(Boolean).join(', '):'');
  let address=$derived(page?.seller.address?[page.seller.address,place,page.seller.pincode].filter(Boolean).join(', '):'');
  // Calls: on a link that allows them, a visitor calls the shop (about a product, or not) and sees pieces live on camera.
- let callable=$derived(!!page?.show?.includes('calls'));
+ let callable=$derived(callsOn&&!!page?.show?.includes('calls'));
  let calling=$state<{video:boolean;productId:string;about:string}|null>(null);
  const ring=async(who:{name:string;phone:string;video:boolean}):Promise<Omit<CallJoin,'side'>>=>(await pub<Omit<CallJoin,'side'>>(`/links/${token}/calls`,'POST',{...who,productId:calling?.productId??''})).data;
  let askable=$derived(products.map(p=>({id:p.id,name:p.name,image:p.images?.length?image(p.images[0]):undefined})));

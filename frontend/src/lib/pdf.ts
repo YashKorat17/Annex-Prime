@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { oldestFirst, billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -421,7 +421,7 @@ export async function exportCustomerStatementPDF(customer: ERPRecord, company: C
 /** An employee's work statement: the balances, their work under each template with its own columns, and what they were paid.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
 export async function buildWorkStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts, settled?: Settlement) {
-  const rows = (kind: string) => records.filter(r => r.kind === kind && r.customerId === employee.id).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  const rows = (kind: string) => oldestFirst(records).filter(r => r.kind === kind && r.customerId === employee.id).sort((a, b) => a.date.localeCompare(b.date));
   const total = (list: ERPRecord[]) => list.reduce((sum, r) => sum + r.amountPaise, 0);
   const works = rows('works'), wages = rows('wages');
   const closing = employee.openingPaise - total(works) + total(wages);

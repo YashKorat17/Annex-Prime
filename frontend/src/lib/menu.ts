@@ -1,5 +1,6 @@
 import { Calculator, PhoneCall, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, FolderOpen, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing } from '@lucide/svelte';
 import { canRead, canWrite, type User } from './types';
+import { callsOn } from './site';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
 export type MenuItem = { href: string; label: string; icon: typeof Users; about?: string };
@@ -8,7 +9,8 @@ export type MenuSection = { title: string; items: MenuItem[] };
 // The cost marginer is off the sidebar: products open it, and global search still finds it (searchPages).
 // Staff do not see what the company spends and pays its people, so those pages and their empty sections stay off the menu.
 const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'works', '/wages': 'wages', '/expenses': 'expenses', '/reminders': 'expenses' };
-const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => !hidden[i.href] || canRead(user.role, hidden[i.href])) })).filter(s => s.items.length);
+// Calls are locked for now (site.ts callsOn), so their page is on no menu.
+const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && (callsOn || i.href !== '/calls')) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, { href: '/ai', label: 'AI insights', icon: Sparkles }, moreApps] },

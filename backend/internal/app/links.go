@@ -733,7 +733,7 @@ func (a *App) linkPage(c *gin.Context) {
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
 			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
 		}
-		page["metal"], page["show"], page["products"] = link.Metal, link.Show, products
+		page["metal"], page["show"], page["products"] = link.Metal, shownFields(link.Show), products
 	} else if visit != nil && (visit.Way != "customer" || visit.CustomerID != link.CustomerID) {
 		visit = nil // a customer link opens only with that customer's own ID
 	}

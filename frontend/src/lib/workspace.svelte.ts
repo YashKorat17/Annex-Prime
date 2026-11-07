@@ -1,8 +1,8 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
 import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type Call, type CallsData } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
-// The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
-const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
+// What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
+const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
 const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
 // The header switch's choice lasts for this tab; a new tab opens in the company's metal (Settings).
 const metalKey = 'annexprime-metal';
@@ -104,8 +104,8 @@ export class WorkspaceStore {
  private loading: Promise<void> | null = null;
  private again = false;
  private loadedAt = 0;
- // Live updates bring other tabs' and devices' changes; as a fallback (a stream that was down) the app
- // also reloads when it comes back into view and when a form opens, at most every 5 seconds.
+ // Live updates bring other tabs' and devices' changes; as a fallback the app also reloads when a form is
+ // opened (a click), at most every 5 seconds. Focus, hover and the tab coming into view load nothing.
  // ponytail: every change reloads every record; send the changed records in the update once lists grow large.
  sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
  refresh(): Promise<void> {

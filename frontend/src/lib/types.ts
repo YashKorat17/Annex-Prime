@@ -16,7 +16,7 @@ export interface Comment { id: string; text: string; by: string; at: string }
 export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
 // A product's own touch range with a minimum weight; every stock line in the range counts.
 export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
-export interface RackItem extends Stock { productId: string; productName: string; usedAt?: string }
+export interface RackItem extends Omit<Stock,'addedAt'> { productId: string; productName: string }
 // One edit for many products: fields left out stay as they are. A stock group replaces the product's group of the same name, or is added.
 // group is the product or rack group; blank takes them out of their group. Racks take only this.
 export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
@@ -26,7 +26,7 @@ export interface ERPRecord {
  // aesTo and aesName: the company an invoice reached.
  username: string;
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
- pays?: RetailPay[]; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAt?: string; aesAdded?: string;
+ pays?: RetailPay[]; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
@@ -41,7 +41,8 @@ export interface ERPRecord {
  // fine cut; amountPaise (cash, its methods in method), fineMg and cutFineMg / cutPaise hold their totals, and ratePaise the fine cut rate when every row shares it.
  // discountPaise: a retail invoice's discount, off before tax. cash and returnPaise: a payment's cash counter, the notes taken and the change given back.
  type: string; noTax: boolean; igst: boolean; discountPaise: number; direction: string; parts: PayPart[]; cash?: NoteCount[]; returnPaise?: number; fineMg: number; cutFineMg: number; cutPaise: number; comments: Comment[];
- date: string; dueDate: string; notes: string; lines: Line[]; createdAt: string; updatedAt: string; is_delete?: boolean;
+ // rev: a tag that changes with every save (the API sends no save times); is_delete is only ever set here, on a record just deleted.
+ date: string; dueDate: string; notes: string; lines: Line[]; rev?: string; is_delete?: boolean;
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
  // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems; a difference work keeps weight − return in fineMg.
  // Employees: templateIds, the templates they work on (none: all of them).
@@ -55,17 +56,15 @@ export interface ERPRecord {
  openingAmounts?: Record<string,number>; closingAmounts?: Record<string,number>;
  // Products: cost estimates (versions), saved only through saveMarginers.
  marginers?: Marginer[];
- // A settled document: the API leaves it out of every list, search and edit. settleId is the settlement that closed it.
- is_settle?: boolean; settleId?: string;
  // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting.
  balance?: { beforePaise: number; beforeFineMg: number; afterPaise: number; afterFineMg: number };
  // Sent with an edit, never returned. Product form: stock changes as signed weights per touch, with their reason.
- // Rack form: keepStock leaves product stock alone; baseAt is the updatedAt the form opened with.
- stockMoves?: Stock[]; stockReason?: string; keepStock?: boolean; baseAt?: string;
+ // Rack form: keepStock leaves product stock alone; rev (above) is the rack the form opened, so a change meanwhile is refused.
+ stockMoves?: Stock[]; stockReason?: string; keepStock?: boolean;
 }
 // A closed account: the balances it started from and carried forward, as opening, and how many documents it closed. type: the party's kind.
 // API rows leave out empty fields; normalizeSettlement gives the missing figures their zeros.
-export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'customerName'|'openingPaise'|'openingFineGoldMg'|'openingFineSilverMg'|'closingPaise'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'|'openingAmounts'|'closingAmounts'|'createdAt'> & { type: 'customers'|'employees'; settledDocs: number };
+export type Settlement = Pick<ERPRecord,'id'|'code'|'date'|'customerId'|'customerName'|'openingPaise'|'openingFineGoldMg'|'openingFineSilverMg'|'closingPaise'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'|'openingAmounts'|'closingAmounts'> & { type: 'customers'|'employees'; settledDocs: number };
 // What settling closes, by the kind of party. Mirrors the API's settleKinds.
 export const normalizeSettlement = (s: Settlement): Settlement => ({ ...s, customerName: s.customerName ?? '', openingPaise: s.openingPaise ?? 0, openingFineGoldMg: s.openingFineGoldMg ?? 0, openingFineSilverMg: s.openingFineSilverMg ?? 0, closingPaise: s.closingPaise ?? 0, closingFineGoldMg: s.closingFineGoldMg ?? 0, closingFineSilverMg: s.closingFineSilverMg ?? 0, settledDocs: s.settledDocs ?? 0 });
 export const settleKinds: Partial<Record<Kind,Kind[]>> = { customers:['invoices','payments'], employees:['works','wages'] };
@@ -178,7 +177,7 @@ export function changeNotes(paise: number) {
 }
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; createdAt: string; root?: boolean }
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
@@ -207,13 +206,13 @@ export const metalName = /^[A-Za-z][A-Za-z0-9 -]{1,29}$/;
 // An invoice another company on AnnexPrime billed to this one: what its printed bill shows, the seller, and this company as the seller's customer.
 export type AesInvoice = ERPRecord & { from: Company; party: ERPRecord };
 // A customer whose GSTIN a company on AnnexPrime holds. Nothing goes there until the seller confirms it: state ask, yes or no.
-export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>; company: Company & { createdAt: string }; state: 'ask'|'yes'|'no'; invoices: number }
+export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>; company: Company; joined: string; state: 'ask'|'yes'|'no'; invoices: number }
 // One entry in the company's notifications; link is the page it opens.
 export interface Notice { id: string; text: string; link: string; read: boolean; at: string }
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
 // about: the shop's About us page; showAddress puts the business address on its Contact us page.
-export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string; createdBy: string }
+export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
 export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; show: string[]; password: string };
 // What a shopping link can show of a product, as the API's linkFields. Purchase rates, racks and minimums are not on the list and cannot be shown.
 export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['category','Category'],['group','Product group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
@@ -258,7 +257,7 @@ export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, co
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
-export interface FileMeta { id: string; name: string; type: string; size: number; createdAt: string; createdBy: string; createdByName: string; folder: string }
+export interface FileMeta { id: string; name: string; type: string; size: number; createdAt: string; createdByName: string; folder: string }
 // A folder on the Files page; parent is blank at the top.
 export interface Folder { id: string; name: string; parent: string; createdAt: string }
 // A browser signed in to your account (a session); only the main device signs out the others.
@@ -269,7 +268,7 @@ export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: bool
 // What the sign-in page learns of this device's M-Pin: whose it is and how many digits it has.
 export interface PinStatus { set: boolean; name?: string; company?: string; length?: number }
 export interface Backup { id: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
-export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; requestId?: string; ip?: string; userAgent?: string; before?: Record<string,unknown>; after?: Record<string,unknown>; changes?: { field: string; before: unknown; after: unknown }[] }
+export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[] }
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
 export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
@@ -290,7 +289,11 @@ export const dateLabel = (date: string) => date ? new Intl.DateTimeFormat('en-IN
 // crypto.randomUUID only exists on HTTPS or localhost; phones on the LAN use plain HTTP.
 export const uid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
 export const imageSrc = (image: string) => image.startsWith('data:') ? image : `/api/images/${image}`;
-export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',city:'',state:'',gstin:'',username:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':kind==='retail'?'retail':kind==='works'?'weight':'',noTax:false,igst:false,discountPaise:0,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[],createdAt:'',updatedAt:'' });
+// The API sends no save times. Lists arrive newest first and the workspace keeps that order (a new record goes to the front),
+// so a stable sort by date keeps the newest first among records of one day; oldestFirst turns the list round first, for sorts
+// that run oldest first.
+export const oldestFirst = <T,>(rows: T[]) => [...rows].reverse();
+export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',city:'',state:'',gstin:'',username:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':kind==='retail'?'retail':kind==='works'?'weight':'',noTax:false,igst:false,discountPaise:0,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[] });
 // API rows leave out every empty field (zero, blank, false, empty list); give every row the full shape, with zeros where a
 // field is missing, not the defaults a new form starts with (GST 3%, today, Bank transfer).
 const zeroRecord = (kind: Kind): ERPRecord => ({ ...blankRecord(kind), taxBps:0, method:'', status:'', date:'', direction:'', type:'' });
@@ -523,8 +526,8 @@ export interface CreditScore { avgDays: number|null; paid: number; open: number;
 const dayCount = (from: string, to: string) => Math.max(0, Math.round((Date.parse(`${to.slice(0,10)}T12:00:00Z`) - Date.parse(`${from.slice(0,10)}T12:00:00Z`)) / 86400000));
 // metal: only that metal's bills and payments count, as its balance is its own.
 export function creditScore(customerId: string, records: ERPRecord[], on = today(), metal = ''): CreditScore {
- const docs = records.filter(r => r.customerId === customerId && !r.is_delete && !r.is_settle && (!metal || r.metal === metal) && ((r.kind === 'invoices' && ['issued','partial','paid'].includes(r.status)) || (r.kind === 'payments' && r.status === 'completed')))
-  .sort((a, b) => a.date.localeCompare(b.date) || Number(a.kind === 'payments') - Number(b.kind === 'payments') || a.createdAt.localeCompare(b.createdAt));
+ const docs = oldestFirst(records).filter(r => r.customerId === customerId && !r.is_delete && (!metal || r.metal === metal) && ((r.kind === 'invoices' && ['issued','partial','paid'].includes(r.status)) || (r.kind === 'payments' && r.status === 'completed')))
+  .sort((a, b) => a.date.localeCompare(b.date) || Number(a.kind === 'payments') - Number(b.kind === 'payments'));
  type Bill = { date: string; paise: number; fine: Record<string, number> };
  const open: Bill[] = [], took: number[] = [], spare = { paise: 0, fine: {} as Record<string, number> };
  // Takes up to `left` off the oldest bills' balance (key: 'paise' or a metal); returns what is left, and calls back with each part taken.
@@ -575,7 +578,7 @@ export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utili
 export type ReminderRepeat = 'once'|'daily'|'weekly'|'biweekly'|'monthly'|'bimonthly'|'quarterly'|'halfyearly'|'yearly'|'custom';
 export type ReminderUnit = 'day'|'week'|'month'|'year';
 export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string }
-export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[]; createdAt: string; updatedAt: string }
+export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[] }
 export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
 export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other' };
 export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', daily:'Every day', weekly:'Every week', biweekly:'Every 2 weeks', monthly:'Every month', bimonthly:'Every 2 months', quarterly:'Every 3 months', halfyearly:'Every 6 months', yearly:'Every year', custom:'Custom…' };

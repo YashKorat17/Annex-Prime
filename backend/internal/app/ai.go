@@ -1,0 +1,1608 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// AnnexPrime AI, worked out on the server from the company's own bills of one metal (the models are in aimath.go):
+//   - GET  /ai?metal=           sales forecast (amount, net weight and fine), product demand and customers;
+//   - GET  /ai/reorder?metal=   the reorder plan, step by step: demand and trend, lead time from past purchase
+//     orders, the supplier with the best margin, the purity mix to buy, when stock runs out and when to order;
+//   - POST /ai/reorder          sends the chosen lines as purchase orders, one per supplier; a supplier on
+//     AnnexPrime gets theirs on its AES page (shareOrder).
+// Amounts are paise, weights and fine milligrams, dates YYYY-MM-DD (India's day).
+
+var istZone = time.FixedZone("IST", 19800)
+
+// Days are counted from 1970-01-01 (a Thursday), so date sums are integer sums.
+func dayNumber(d string) (int, bool) {
+	t, err := time.Parse("2006-01-02", d)
+	if err != nil {
+		return 0, false
+	}
+	return int(t.Unix() / 86400), true
+}
+func dayTime(n int) time.Time { return time.Unix(int64(n)*86400, 0).UTC() }
+func dayString(n int) string  { return dayTime(n).Format("2006-01-02") }
+func weekdayOfDay(n int) int  { return ((n+3)%7 + 7) % 7 } // Monday 0
+func monthOfDay(n int) int    { return int(dayTime(n).Month()) - 1 }
+func todayNumber() int        { n, _ := dayNumber(time.Now().In(istZone).Format("2006-01-02")); return n }
+func lineNet(l Line) int64    { return cmp.Or(l.NetWeightMg, l.WeightMg) }
+func roundTo(v float64, d int) float64 {
+	p := math.Pow(10, float64(d))
+	return math.Round(v*p) / p
+}
+
+// lineFineMg is a line's fine; rupee lines (retail, With Tax) carry none, so their metal's touch and wastage give it.
+func lineFineMg(l Line) int64 {
+	if l.FineMg > 0 {
+		return l.FineMg
+	}
+	return (lineNet(l)*(l.TouchBps+l.WastageBps) + 5000) / 10000
+}
+
+// saleSign: sales and retail bills count up, sales returns down; purchases and drafts are no sale.
+func saleSign(r Record) float64 {
+	if (r.Kind != "invoices" && r.Kind != "retail") || r.Status == "draft" {
+		return 0
+	}
+	switch r.Type {
+	case "", "sales", "retail":
+		return 1
+	case "sales_return":
+		return -1
+	}
+	return 0
+}
+
+// measureOf is a bill's amount with tax, its net weight or its fine.
+func measureOf(r Record, measure string) float64 {
+	var s int64
+	switch measure {
+	case "weight":
+		for _, l := range r.Lines {
+			s += lineNet(l)
+		}
+	case "fine":
+		for _, l := range r.Lines {
+			s += lineFineMg(l)
+		}
+	default:
+		s = r.AmountPaise
+	}
+	return float64(s)
+}
+
+// aiBook is what the models read: one company's bills, products, customers and orders of one metal.
+// Settled documents count: they were real sales.
+type aiBook struct {
+	tid       string
+	metal     Metal
+	imitation bool
+	today     int
+	bills     []Record // sales, retail and sales returns
+	purchases []Record // purchase invoices
+	products  []Record
+	byProduct map[string]Record
+	customers map[string]Record
+	orders    []Record
+	invoiceOn map[string]int // invoice ID → its day, for purchase orders' lead times
+	webOrders []WebOrder
+	aesBills  []Record // invoices other companies on AnnexPrime sent this one (TenantID: the seller)
+	fineRate  int64    // the latest fine rate a gram, from retail bills or fine cuts; 0 when unknown
+}
+
+func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation bool) (*aiBook, error) {
+	b := &aiBook{tid: tid, metal: metal, imitation: imitation, today: todayNumber(), byProduct: map[string]Record{}, customers: map[string]Record{}, invoiceOn: map[string]int{}}
+	live := func(extra bson.M) bson.M {
+		f := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}
+		for k, v := range extra {
+			f[k] = v
+		}
+		return f
+	}
+	m := metalBSON(metal)
+	invoices, err := a.findRecords(ctx, "invoices", live(bson.M{"c": m, "status": bson.M{"$ne": "draft"}}))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range invoices {
+		if d, ok := dayNumber(r.Date); ok {
+			b.invoiceOn[r.ID] = d
+		}
+		if r.Type == "purchase" {
+			b.purchases = append(b.purchases, r)
+		} else if saleSign(r) != 0 {
+			b.bills = append(b.bills, r)
+		}
+	}
+	retail, err := a.findRecords(ctx, "retail", live(bson.M{"c": m}))
+	if err != nil {
+		return nil, err
+	}
+	rateDay := ""
+	for _, r := range retail {
+		if saleSign(r) != 0 {
+			b.bills = append(b.bills, r)
+		}
+		for _, l := range r.Lines {
+			if l.FineRatePaise > 0 && r.Date >= rateDay {
+				rateDay, b.fineRate = r.Date, l.FineRatePaise
+			}
+		}
+	}
+	cuts, err := a.findRecords(ctx, "payments", live(bson.M{"c": m, "parts.mode": "cut"}), options.Find().SetSort(bson.D{{Key: "date", Value: -1}}).SetLimit(5).SetProjection(bson.M{"parts": 1, "date": 1}))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range cuts {
+		for _, p := range r.Parts {
+			if p.Mode == "cut" && p.RatePaise > 0 && r.Date > rateDay {
+				rateDay, b.fineRate = r.Date, p.RatePaise
+			}
+		}
+	}
+	if b.products, err = a.findRecords(ctx, "products", live(bson.M{"c": m})); err != nil {
+		return nil, err
+	}
+	for _, p := range b.products {
+		b.byProduct[p.ID] = p
+	}
+	customers, err := a.findRecords(ctx, "customers", live(nil), options.Find().SetProjection(bson.M{"name": 1, "bus_n": 1, "phones": 1, "gstin": 1, "uname": 1, "aes_ok": 1, "tid": 1}))
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range customers {
+		b.customers[c.ID] = c
+	}
+	if b.orders, err = a.findRecords(ctx, "orders", live(bson.M{"c": m})); err != nil {
+		return nil, err
+	}
+	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tid, "c": m, "status": "new"})
+	if err == nil {
+		err = cur.All(ctx, &b.webOrders)
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.aesBills, err = a.findRecords(ctx, "invoices", bson.M{"aes_to": tid, "c": m, "is_delete": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"tid": 1, "date": 1, "type": 1}))
+	return b, err
+}
+
+// aiMetal reads ?metal= (the metal the app works in), the company's own when blank.
+func (a *App) aiMetal(c *gin.Context) (Metal, bool, error) {
+	s, err := a.settingsFor(c.Request.Context(), tenant(c))
+	if err != nil {
+		return "", false, err
+	}
+	m := Metal(strings.TrimSpace(c.Query("metal")))
+	if m == "" {
+		m = cmp.Or(s.Metal, "Gold")
+	}
+	if !knownMetal(s, m) {
+		return "", false, businessError("Choose a metal from Settings → Metal and weights")
+	}
+	return m, isImitation(s, m), nil
+}
+
+// ---------- Sales forecast ----------
+
+const z80 = 1.2816 // 8 in 10 outcomes fall inside ±1.28 standard errors
+
+type aiRange struct {
+	Value float64 `json:"value"`
+	Low   float64 `json:"low"`
+	High  float64 `json:"high"`
+}
+type aiDay struct {
+	Date  string  `json:"date"`
+	Value float64 `json:"value"`
+	Low   float64 `json:"low,omitempty"`
+	High  float64 `json:"high,omitempty"`
+}
+type aiMonth struct {
+	Month    string   `json:"month"`
+	Actual   *float64 `json:"actual,omitempty"`
+	Forecast *float64 `json:"forecast,omitempty"`
+	Low      *float64 `json:"low,omitempty"`
+	High     *float64 `json:"high,omitempty"`
+}
+
+// salesForecast is one measure's forecast to the end of the third month ahead.
+type salesForecast struct {
+	Ready    bool         `json:"ready"`
+	Method   string       `json:"method"`
+	Festival bool         `json:"festival"`
+	Days     []aiDay      `json:"days"`    // from today
+	History  []aiDay      `json:"history"` // the last 26 weeks, to yesterday
+	Next7    aiRange      `json:"next7"`
+	Next30   aiRange      `json:"next30"`
+	Next90   aiRange      `json:"next90"`
+	Last30   float64      `json:"last30"`
+	Change   *float64     `json:"change"`
+	Accuracy *float64     `json:"accuracy"`
+	Weekday  []float64    `json:"weekday"` // average a day, Monday first, the last six months
+	Months   []aiMonth    `json:"months"`
+	Models   []ModelScore `json:"models"`
+	Trend    TrendTest    `json:"trend"`      // weekly sales, the last 26 weeks; slope a week
+	Share    float64      `json:"trendShare"` // the slope as a share of an average week
+	factors  []float64
+}
+
+func ptr(v float64) *float64 { return &v }
+
+func (b *aiBook) forecast(measure string) salesForecast {
+	end := b.today - 1
+	byDay, first, todaySoFar := map[int]float64{}, 0, 0.0
+	for _, r := range b.bills {
+		d, ok := dayNumber(r.Date)
+		if !ok {
+			continue
+		}
+		v := saleSign(r) * measureOf(r, measure)
+		if d == b.today {
+			todaySoFar += v
+		}
+		if d > end {
+			continue
+		}
+		byDay[d] += v
+		if first == 0 || d < first {
+			first = d
+		}
+	}
+	t0 := dayTime(b.today)
+	monthKey := func(k int) string {
+		return time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
+	}
+	thisMonth := monthKey(0)
+	out := salesForecast{Days: []aiDay{}, History: []aiDay{}, Weekday: make([]float64, 7), Months: []aiMonth{}, Models: []ModelScore{}, Trend: TrendTest{P: 1}}
+	actualBy := map[string]float64{thisMonth: todaySoFar}
+	var y []float64
+	from := end
+	if first > 0 {
+		from = max(first, end-729)
+		y = make([]float64, end-from+1)
+		for i := range y {
+			y[i] = byDay[from+i]
+			actualBy[dayString(from + i)[:7]] += y[i]
+		}
+	}
+	n := len(y)
+	for i := max(0, n-182); i < n; i++ {
+		out.History = append(out.History, aiDay{Date: dayString(from + i), Value: y[i]})
+	}
+	var seen [7]float64
+	for i := max(0, n-182); i < n; i++ {
+		out.Weekday[weekdayOfDay(from+i)] += y[i]
+		seen[weekdayOfDay(from+i)]++
+	}
+	for w := range out.Weekday {
+		if seen[w] > 0 {
+			out.Weekday[w] /= seen[w]
+		}
+	}
+	out.Last30 = stSum(y[max(0, n-30):])
+	if n >= 28 {
+		weeks := make([]float64, 0, 26)
+		for i := n - (min(n, 182)/7)*7; i+7 <= n; i += 7 {
+			weeks = append(weeks, stSum(y[i:i+7]))
+		}
+		out.Trend = mannKendall(weeks)
+		if avg := stMean(weeks); avg > 0 {
+			out.Share = out.Trend.Slope / avg
+		}
+	}
+	past := func() {
+		for k := -12; k <= 0; k++ {
+			out.Months = append(out.Months, aiMonth{Month: monthKey(k), Actual: ptr(actualBy[monthKey(k)])})
+		}
+	}
+	if n < 14 || !slices.ContainsFunc(y, func(v float64) bool { return v != 0 }) {
+		past()
+		return out
+	}
+	months := make([]int, n)
+	for i := range months {
+		months[i] = monthOfDay(from + i)
+	}
+	out.factors = monthFactors(months, y)
+	factor := func(i int) float64 {
+		if out.factors == nil {
+			return 1
+		}
+		return out.factors[monthOfDay(from+i)]
+	}
+	// To the end of the third month ahead.
+	lastDay, _ := dayNumber(time.Date(t0.Year(), t0.Month()+4, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"))
+	H := lastDay - 1 - b.today + 1
+	ens := forecastEnsemble(y, weekdayOfDay(from), dayTime(from).YearDay()-1, H, factor)
+	forecastBy := map[string]float64{}
+	countBy := map[string]int{}
+	for h := 1; h <= H; h++ {
+		f := factor(n + h - 1)
+		v := math.Max(0, ens.path[h-1]*f)
+		spread := z80 * ens.sigma * f
+		date := dayString(b.today + h - 1)
+		out.Days = append(out.Days, aiDay{Date: date, Value: v, Low: math.Max(0, v-spread), High: v + spread})
+		forecastBy[date[:7]] += v
+		countBy[date[:7]]++
+	}
+	total := func(k int) aiRange {
+		k = min(k, len(out.Days))
+		v, fs := 0.0, 0.0
+		for _, d := range out.Days[:k] {
+			v += d.Value
+		}
+		for h := 1; h <= k; h++ {
+			fs += factor(n + h - 1)
+		}
+		spread := z80 * sumSpread(ens.sigma, ens.rho, k) * fs / math.Max(1, float64(k))
+		return aiRange{Value: v, Low: math.Max(0, v-spread), High: v + spread}
+	}
+	out.Ready, out.Festival, out.Accuracy, out.Models = true, out.factors != nil, ens.accuracy, ens.models
+	out.Next7, out.Next30, out.Next90 = total(7), total(30), total(90)
+	if out.Last30 > 0 {
+		out.Change = ptr((out.Next30.Value - out.Last30) / out.Last30)
+	}
+	for k := -12; k <= 3; k++ {
+		key := monthKey(k)
+		row := aiMonth{Month: key}
+		if k <= 0 {
+			row.Actual = ptr(actualBy[key])
+		}
+		if f, ok := forecastBy[key]; ok {
+			mf := 1.0
+			if out.factors != nil {
+				mf = out.factors[int(time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Month())-1]
+			}
+			spread := z80 * sumSpread(ens.sigma, ens.rho, countBy[key]) * mf
+			sold := 0.0
+			if row.Actual != nil {
+				sold = *row.Actual
+			}
+			v := sold + f
+			row.Forecast, row.Low, row.High = ptr(v), ptr(math.Max(sold, v-spread)), ptr(v+spread)
+		}
+		out.Months = append(out.Months, row)
+	}
+	parts := make([]string, 0, len(ens.models))
+	for _, m := range ens.models {
+		parts = append(parts, fmt.Sprintf("%s %d%%", m.Name, int(math.Round(m.Weight*100))))
+	}
+	out.Method = "Ensemble of " + strings.Join(parts, ", ")
+	if out.factors != nil {
+		out.Method += ", with festival and wedding months"
+	}
+	return out
+}
+
+// seasonAhead is how much busier the next 30 days usually are than the average day (1 without 13 months of bills).
+func (b *aiBook) seasonAhead(factors []float64) float64 {
+	if factors == nil {
+		return 1
+	}
+	s := 0.0
+	for i := 0; i < 30; i++ {
+		s += factors[monthOfDay(b.today+i)]
+	}
+	return s / 30
+}
+
+// ---------- Product demand ----------
+
+type productDemand struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Code      string   `json:"code"`
+	Group     string   `json:"group"`
+	Stock     int64    `json:"stock"`
+	PerDay    float64  `json:"perDay"` // net mg a day now, after fading and season
+	Next30    float64  `json:"next30"` // net mg over the next 30 days, trend included
+	Prob7     float64  `json:"prob7"`  // chance of at least one sale in 7 days
+	Prob30    float64  `json:"prob30"` // and in 30
+	NextIn    *int     `json:"nextIn"` // days to the next sale at the usual gap; nil: unlikely soon
+	LastSold  string   `json:"lastSold"`
+	Sales     int      `json:"sales"` // sale lines in the last year
+	Trend     string   `json:"trend"` // rising, falling, steady, new or blank
+	TrendP    float64  `json:"trendP"`
+	Slope     float64  `json:"slope"` // Sen's slope of weekly net weight, mg a week per week
+	Class     string   `json:"class"` // smooth, erratic, intermittent or lumpy
+	Method    string   `json:"method"`
+	ADI       float64  `json:"adi"`
+	CV2       float64  `json:"cv2"`
+	Sigma     float64  `json:"sigma"` // spread of a day's demand, the last 90 days
+	Cover     *float64 `json:"cover"` // days the stock lasts at the forecast pace; nil: no demand
+	Sold30    float64  `json:"sold30"`
+	Sold90    float64  `json:"sold90"`
+	Sold365   float64  `json:"sold365"`
+	Returned  float64  `json:"returned"`  // net mg returned in the last year
+	Committed int64    `json:"committed"` // open customer orders
+	OnOrder   int64    `json:"onOrder"`   // open purchase orders
+	Waiting   int64    `json:"waiting"`   // web orders not yet accepted
+	trendOn   bool
+}
+
+// at is the forecast demand t days from today: the rate plus the trend when the trend is significant.
+func (d productDemand) at(t int) float64 {
+	if !d.trendOn {
+		return d.PerDay
+	}
+	return math.Max(0, d.PerDay+d.Slope/49*float64(t))
+}
+
+// lasting is how many days stock lasts at the forecast pace; nil when it never runs out within ten years.
+func (d productDemand) lasting(stock float64) *float64 {
+	if d.PerDay <= 0 && !d.trendOn {
+		return nil
+	}
+	left := stock
+	for t := 1; t <= 3650; t++ {
+		use := d.at(t)
+		if use >= left {
+			v := float64(t-1) + left/math.Max(use, 1e-9)
+			return &v
+		}
+		left -= use
+	}
+	return nil
+}
+
+// openOrder is an order still to be filled.
+func openOrder(r Record) bool {
+	return r.ConvertedID == "" && slices.Contains([]string{"open", "in_progress", "ready"}, r.Status)
+}
+
+func (b *aiBook) demand(season float64) []productDemand {
+	from := b.today - 364
+	sold, returned := map[string][]float64{}, map[string]float64{}
+	saleDays, lines, last := map[string]map[int]bool{}, map[string]int{}, map[string]string{}
+	for _, r := range b.bills {
+		s := saleSign(r)
+		d, ok := dayNumber(r.Date)
+		if !ok || d < from || d > b.today {
+			continue
+		}
+		for _, l := range r.Lines {
+			if l.ProductID == "" {
+				continue
+			}
+			row := sold[l.ProductID]
+			if row == nil {
+				row = make([]float64, 365)
+				sold[l.ProductID] = row
+			}
+			row[d-from] += s * float64(lineNet(l))
+			if s > 0 {
+				lines[l.ProductID]++
+				if saleDays[l.ProductID] == nil {
+					saleDays[l.ProductID] = map[int]bool{}
+				}
+				saleDays[l.ProductID][d] = true
+				if r.Date > last[l.ProductID] {
+					last[l.ProductID] = r.Date
+				}
+			} else {
+				returned[l.ProductID] += float64(lineNet(l))
+			}
+		}
+	}
+	committed, onOrder, waiting := map[string]int64{}, map[string]int64{}, map[string]int64{}
+	for _, o := range b.orders {
+		if !openOrder(o) {
+			continue
+		}
+		for _, l := range o.Lines {
+			if o.Type == "purchase" {
+				onOrder[l.ProductID] += lineNet(l)
+			} else {
+				committed[l.ProductID] += lineNet(l)
+			}
+		}
+	}
+	for _, w := range b.webOrders {
+		for _, l := range w.Lines {
+			waiting[l.ProductID] += l.WeightMg
+		}
+	}
+	out := make([]productDemand, 0, len(b.products))
+	for _, p := range b.products {
+		d := productDemand{ID: p.ID, Name: p.Name, Code: p.Code, Group: p.Group, Stock: stockOf(p), Committed: committed[p.ID], OnOrder: onOrder[p.ID], Waiting: waiting[p.ID], Returned: returned[p.ID], LastSold: last[p.ID], Sales: lines[p.ID], TrendP: 1}
+		y := sold[p.ID]
+		if y == nil {
+			out = append(out, d)
+			continue
+		}
+		for i := range y {
+			y[i] = math.Max(0, y[i])
+		}
+		d.Sold30, d.Sold90, d.Sold365 = stSum(y[335:]), stSum(y[275:]), stSum(y)
+		d.Class, d.ADI, d.CV2 = demandClass(y)
+		since := 0
+		for i := len(y) - 1; i >= 0 && y[i] == 0; i-- {
+			since++
+		}
+		alive := 1.0
+		switch d.Class {
+		case "smooth", "erratic":
+			d.Method, d.PerDay = "Exponential smoothing", sesLevel(y)
+		case "intermittent":
+			rate, interval, gap, _ := croston(y, 0.15)
+			d.Method, d.PerDay = "Croston (SBA)", rate
+			// Demand that stopped long ago fades: past twice its usual gap, by the gaps it overstays.
+			if float64(gap) > 2*interval {
+				alive = math.Exp(-(float64(gap) - 2*interval) / interval)
+			}
+			d.PerDay *= alive
+		case "lumpy":
+			d.Method, d.PerDay = "Teunter-Syntetos-Babai", tsb(y, 0.1, 0.1)
+		}
+		d.PerDay *= season
+		// Trend: weekly net weight over the last 26 weeks; a new product sold only lately is "new".
+		weeks := make([]float64, 26)
+		for i := range weeks {
+			weeks[i] = stSum(y[183+7*i : 190+7*i])
+		}
+		t := mannKendall(weeks)
+		d.TrendP, d.Slope = t.P, t.Slope
+		before := stSum(y[:335])
+		switch {
+		case d.Sales < 3:
+		case before == 0 && d.Sold30 > 0:
+			d.Trend = "new"
+		case t.P < 0.1 && t.Slope > 0:
+			d.Trend, d.trendOn = "rising", true
+		case t.P < 0.1 && t.Slope < 0:
+			d.Trend, d.trendOn = "falling", true
+		default:
+			d.Trend = "steady"
+		}
+		for i := 1; i <= 30; i++ {
+			d.Next30 += d.at(i)
+		}
+		// The chance of a sale: weekly counts of sale days, a negative binomial when over-dispersed.
+		counts := make([]float64, 52)
+		for day := range saleDays[p.ID] {
+			if w := (b.today - day) / 7; w < 52 {
+				counts[51-w]++
+			}
+		}
+		scale := alive * season
+		if d.PerDay > 0 {
+			scale *= d.Next30 / (d.PerDay * 30)
+		}
+		d.Prob7 = 1 - noSaleChance(counts, scale, 1)
+		d.Prob30 = 1 - noSaleChance(counts, scale, 30.0/7)
+		if alive >= 0.05 && d.ADI > 0 {
+			next := max(0, int(math.Round(d.ADI))-since)
+			d.NextIn = &next
+		}
+		d.Sigma = math.Sqrt(stVar(y[275:]))
+		d.Cover = d.lasting(float64(d.Stock - d.Committed))
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(x, y productDemand) int {
+		return cmp.Or(cmpFloat(y.Prob7, x.Prob7), cmpFloat(y.Next30, x.Next30), cmp.Compare(x.Name, y.Name))
+	})
+	return out
+}
+
+// stockOf is a product's stock at every touch.
+func stockOf(p Record) int64 {
+	var s int64
+	for _, st := range p.Stocks {
+		s += st.WeightMg
+	}
+	return s
+}
+
+type groupDemand struct {
+	Group    string  `json:"group"`
+	Next30   float64 `json:"next30"`
+	Stock    int64   `json:"stock"`
+	Products int     `json:"products"`
+	Rising   int     `json:"rising"`
+}
+
+func groupsOf(list []productDemand) []groupDemand {
+	by := map[string]*groupDemand{}
+	for _, d := range list {
+		if d.PerDay <= 0 {
+			continue
+		}
+		g := cmp.Or(d.Group, "No group")
+		row := by[g]
+		if row == nil {
+			row = &groupDemand{Group: g}
+			by[g] = row
+		}
+		row.Next30 += d.Next30
+		row.Stock += d.Stock
+		row.Products++
+		if d.Trend == "rising" || d.Trend == "new" {
+			row.Rising++
+		}
+	}
+	out := make([]groupDemand, 0, len(by))
+	for _, g := range by {
+		out = append(out, *g)
+	}
+	slices.SortFunc(out, func(x, y groupDemand) int { return cmpFloat(y.Next30, x.Next30) })
+	return out
+}
+
+// ---------- Customers ----------
+
+// customerMeasure is a customer in one measure: amount (paise) or fine (mg).
+type customerMeasure struct {
+	Spend   float64 `json:"spend"`   // all their purchases, returns off
+	AvgBill float64 `json:"avgBill"` // an average visit
+	Value12 float64 `json:"value12"` // expected over the next 12 months
+	M       int     `json:"m"`       // money score 1–5 (fifths)
+	Segment string  `json:"segment"`
+}
+
+type customerInsight struct {
+	Key        string          `json:"key"`
+	ID         string          `json:"id,omitempty"`
+	Name       string          `json:"name"`
+	Phone      string          `json:"phone"`
+	Visits     int             `json:"visits"`
+	First      string          `json:"first"`
+	Last       string          `json:"last"`
+	Recency    int             `json:"recency"`
+	Gap        *float64        `json:"gap"`
+	NextDate   string          `json:"nextDate"`
+	Due        string          `json:"due"` // overdue, soon or blank
+	Alive      float64         `json:"alive"`
+	Churn      float64         `json:"churn"`
+	Expected12 float64         `json:"expected12"` // visits expected in the next 12 months
+	R          int             `json:"r"`
+	F          int             `json:"f"`
+	Amount     customerMeasure `json:"amount"`
+	Fine       customerMeasure `json:"fine"`
+	Weight     float64         `json:"weight"`
+	Groups     []string        `json:"groups"`
+	Weekday    string          `json:"weekday"`
+}
+
+type productPair struct {
+	A          string  `json:"a"`
+	B          string  `json:"b"`
+	Bills      int     `json:"bills"`
+	Lift       float64 `json:"lift"`
+	Confidence float64 `json:"confidence"`
+}
+
+type customerReport struct {
+	List       []customerInsight         `json:"list"`
+	Total      int                       `json:"total"`
+	RepeatRate float64                   `json:"repeatRate"`
+	MedianGap  *float64                  `json:"medianGap"`
+	Count      map[string]map[string]int `json:"count"` // measure → segment → customers
+	Pairs      []productPair             `json:"pairs"`
+	Baskets    int                       `json:"baskets"`
+	Model      string                    `json:"model"`
+}
+
+var weekdayNames = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
+
+// fifths scores 1–5 by fifths of the list (5 the best); low says lower is better.
+func fifths(values []float64, low bool) func(float64) int {
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	return func(v float64) int {
+		if len(sorted) < 5 {
+			return 3
+		}
+		below, _ := slices.BinarySearch(sorted, v)
+		s := min(5, 1+below*5/len(sorted))
+		if low {
+			return 6 - s
+		}
+		return s
+	}
+}
+
+func segmentOf(r, f, m, visits int) string {
+	if visits == 1 {
+		switch {
+		case r >= 4:
+			return "new"
+		case r >= 2:
+			return "oneTime"
+		}
+		return "lost"
+	}
+	switch {
+	case r >= 4 && f >= 4 && m >= 4:
+		return "champions"
+	case r <= 2 && f >= 4 && m >= 4:
+		return "cantLose"
+	case r <= 2 && f >= 3:
+		return "atRisk"
+	case f >= 4 || (f >= 3 && r >= 3):
+		return "loyal"
+	case r >= 4:
+		return "promising"
+	case r == 3:
+		return "attention"
+	}
+	return "hibernating"
+}
+
+func digitsOf(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+// partyKey: a customer of an invoice is their account; a retail buyer is known by phone, else name.
+func (b *aiBook) partyKey(r Record) (key, name, phone string) {
+	if r.CustomerID != "" {
+		c := b.customers[r.CustomerID]
+		phone = ""
+		if len(c.Phones) > 0 {
+			phone = c.Phones[0]
+		}
+		return "c:" + r.CustomerID, cmp.Or(c.Name, r.CustomerName, "Customer"), phone
+	}
+	if len(r.Phones) > 0 && digitsOf(r.Phones[0]) != "" {
+		return "p:" + digitsOf(r.Phones[0]), cmp.Or(r.Name, "Walk-in buyer"), r.Phones[0]
+	}
+	if n := strings.TrimSpace(r.Name); n != "" {
+		return "n:" + strings.ToLower(n), n, ""
+	}
+	return "", "", ""
+}
+
+func (b *aiBook) customerReport(maxRows int) customerReport {
+	yearAgo := b.today - 365
+	type acc struct {
+		key, id, name, phone string
+		dates                map[int]bool
+		spend, fine, weight  float64
+		spendYear, fineYear  float64
+		billed, billedFine   float64
+		visitsYear           map[int]bool
+		groups               map[string]float64
+		days                 [7]int
+	}
+	accs := map[string]*acc{}
+	var baskets []map[string]bool
+	for _, r := range b.bills {
+		s := saleSign(r)
+		key, name, phone := b.partyKey(r)
+		d, ok := dayNumber(r.Date)
+		if s == 0 || key == "" || !ok {
+			continue
+		}
+		a := accs[key]
+		if a == nil {
+			a = &acc{key: key, name: name, phone: phone, dates: map[int]bool{}, visitsYear: map[int]bool{}, groups: map[string]float64{}}
+			if strings.HasPrefix(key, "c:") {
+				a.id = r.CustomerID
+			}
+			accs[key] = a
+		}
+		amount, fine := s*float64(r.AmountPaise), s*measureOf(r, "fine")
+		a.spend += amount
+		a.fine += fine
+		a.weight += s * measureOf(r, "weight")
+		if d >= yearAgo {
+			a.spendYear += amount
+			a.fineYear += fine
+		}
+		if s > 0 {
+			if !a.dates[d] {
+				a.days[weekdayOfDay(d)]++
+			}
+			a.dates[d] = true
+			a.billed += float64(r.AmountPaise)
+			a.billedFine += fine
+			if d >= yearAgo {
+				a.visitsYear[d] = true
+			}
+			basket := map[string]bool{}
+			for _, l := range r.Lines {
+				if g := b.byProduct[l.ProductID].Group; g != "" {
+					a.groups[g] += float64(lineNet(l))
+					basket[g] = true
+				}
+			}
+			if len(basket) > 0 {
+				baskets = append(baskets, basket)
+			}
+		}
+	}
+	rows := make([]*acc, 0, len(accs))
+	for _, a := range accs {
+		if len(a.dates) > 0 {
+			rows = append(rows, a)
+		}
+	}
+	report := customerReport{List: []customerInsight{}, Pairs: []productPair{}, Count: map[string]map[string]int{"amount": {}, "fine": {}}, Total: len(rows)}
+	if len(rows) == 0 {
+		return report
+	}
+	sorted := func(a *acc) []int {
+		ds := make([]int, 0, len(a.dates))
+		for d := range a.dates {
+			ds = append(ds, d)
+		}
+		slices.Sort(ds)
+		return ds
+	}
+	dates := make([][]int, len(rows))
+	recency, freq, money, fineYear := make([]float64, len(rows)), make([]float64, len(rows)), make([]float64, len(rows)), make([]float64, len(rows))
+	for i, a := range rows {
+		dates[i] = sorted(a)
+		recency[i] = float64(b.today - dates[i][len(dates[i])-1])
+		freq[i], money[i], fineYear[i] = float64(len(a.visitsYear)), a.spendYear, a.fineYear
+	}
+	rScore, fScore, mScore, mFine := fifths(recency, true), fifths(freq, false), fifths(money, false), fifths(fineYear, false)
+
+	// BG/NBD over repeat visits (weeks), customers sharing the same three numbers counted together.
+	type triple struct{ x, tx, T float64 }
+	groups := map[triple]float64{}
+	repeaters := 0
+	for i := range rows {
+		ds := dates[i]
+		t := triple{float64(len(ds) - 1), float64(ds[len(ds)-1]-ds[0]) / 7, float64(b.today-ds[0]) / 7}
+		groups[t]++
+		if t.x > 0 {
+			repeaters++
+		}
+	}
+	var model bgnbd
+	modelled := false
+	if len(rows) >= 30 && repeaters >= 5 {
+		x, tx, T, w := []float64{}, []float64{}, []float64{}, []float64{}
+		for t, n := range groups {
+			x, tx, T, w = append(x, t.x), append(tx, t.tx), append(T, t.T), append(w, n)
+		}
+		model, modelled = fitBGNBD(x, tx, T, w)
+	}
+	// Gamma-Gamma over repeat buyers' average visit, in amount and in fine.
+	var ggN, ggM, ggNF, ggF []float64
+	for i, a := range rows {
+		v := float64(len(dates[i]))
+		if v >= 2 && a.billed > 0 {
+			ggN, ggM = append(ggN, v), append(ggM, a.billed/v)
+		}
+		if v >= 2 && a.billedFine > 0 {
+			ggNF, ggF = append(ggNF, v), append(ggF, a.billedFine/v)
+		}
+	}
+	ggAmount, okAmount := fitGammaGamma(ggN, ggM)
+	ggFine, okFine := fitGammaGamma(ggNF, ggF)
+	report.Model = "RFM fifths"
+	if modelled {
+		report.Model = fmt.Sprintf("BG/NBD (r %.2f, α %.1f, a %.2f, b %.2f)", model.r, model.alpha, model.a, model.b)
+		if okAmount {
+			report.Model += fmt.Sprintf(" with Gamma-Gamma spend (p %.2f, q %.2f)", ggAmount.p, ggAmount.q)
+		}
+	}
+	var gapsOfRepeat []float64
+	list := make([]customerInsight, 0, len(rows))
+	for i, a := range rows {
+		ds := dates[i]
+		visits, lastDay := len(ds), ds[len(ds)-1]
+		c := customerInsight{Key: a.key, ID: a.id, Name: a.name, Phone: a.phone, Visits: visits, First: dayString(ds[0]), Last: dayString(lastDay), Recency: b.today - lastDay, Weight: a.weight, Groups: []string{}}
+		var gap float64
+		if visits > 1 {
+			gap = float64(lastDay-ds[0]) / float64(visits-1)
+			c.Gap = ptr(gap)
+			gapsOfRepeat = append(gapsOfRepeat, gap)
+			next := lastDay + int(math.Round(gap))
+			c.NextDate = dayString(next)
+			switch {
+			case next < b.today && float64(c.Recency) <= 2.5*gap:
+				c.Due = "overdue"
+			case next >= b.today && next-b.today <= 14:
+				c.Due = "soon"
+			}
+		}
+		avg, avgFine := a.billed/float64(visits), a.billedFine/float64(visits)
+		spendA, spendF := avg, avgFine
+		if okAmount && visits >= 2 && a.billed > 0 {
+			spendA = ggAmount.spend(float64(visits), avg)
+		}
+		if okFine && visits >= 2 && a.billedFine > 0 {
+			spendF = ggFine.spend(float64(visits), avgFine)
+		}
+		if modelled {
+			x, tx, T := float64(visits-1), float64(lastDay-ds[0])/7, float64(b.today-ds[0])/7
+			c.Alive = model.alive(x, tx, T)
+			c.Expected12 = model.expected(x, tx, T, 52)
+		} else {
+			// Without enough buyers for the model: past the usual gap a customer is less and less likely to return.
+			if gap > 0 {
+				c.Alive = math.Exp(-math.Max(0, float64(c.Recency)-gap) / gap)
+				c.Expected12 = math.Min(52, 365/math.Max(gap, 7)) * c.Alive
+			} else {
+				c.Alive = 1 - math.Min(0.95, float64(c.Recency)/400)
+				c.Expected12 = 0.3 * c.Alive
+			}
+		}
+		c.Churn = 1 - c.Alive
+		c.R, c.F = rScore(recency[i]), fScore(freq[i])
+		c.Amount = customerMeasure{Spend: a.spend, AvgBill: avg, Value12: c.Expected12 * spendA, M: mScore(money[i])}
+		c.Fine = customerMeasure{Spend: a.fine, AvgBill: avgFine, Value12: c.Expected12 * spendF, M: mFine(fineYear[i])}
+		c.Amount.Segment = segmentOf(c.R, c.F, c.Amount.M, visits)
+		c.Fine.Segment = segmentOf(c.R, c.F, c.Fine.M, visits)
+		report.Count["amount"][c.Amount.Segment]++
+		report.Count["fine"][c.Fine.Segment]++
+		type kv struct {
+			k string
+			v float64
+		}
+		gs := make([]kv, 0, len(a.groups))
+		for k, v := range a.groups {
+			gs = append(gs, kv{k, v})
+		}
+		slices.SortFunc(gs, func(x, y kv) int { return cmpFloat(y.v, x.v) })
+		for _, g := range gs[:min(2, len(gs))] {
+			c.Groups = append(c.Groups, g.k)
+		}
+		best := slices.Max(a.days[:])
+		if visits >= 3 && best >= 2 {
+			c.Weekday = weekdayNames[slices.Index(a.days[:], best)]
+		}
+		list = append(list, c)
+	}
+	slices.SortFunc(list, func(x, y customerInsight) int { return cmpFloat(y.Amount.Value12, x.Amount.Value12) })
+	report.List = list[:min(len(list), maxRows)]
+	report.RepeatRate = float64(len(gapsOfRepeat)) / float64(len(rows))
+	if len(gapsOfRepeat) > 0 {
+		report.MedianGap = ptr(stMedian(gapsOfRepeat))
+	}
+	// Bought together: product groups on the same bill more often than chance (lift 1.2+, on 3 bills or more).
+	report.Baskets = len(baskets)
+	single, both := map[string]int{}, map[[2]string]int{}
+	for _, basket := range baskets {
+		g := make([]string, 0, len(basket))
+		for k := range basket {
+			g = append(g, k)
+		}
+		slices.Sort(g)
+		for i, x := range g {
+			single[x]++
+			for _, y := range g[i+1:] {
+				both[[2]string{x, y}]++
+			}
+		}
+	}
+	n := float64(len(baskets))
+	for k, c := range both {
+		na, nb := float64(single[k[0]]), float64(single[k[1]])
+		p := productPair{A: k[0], B: k[1], Bills: c, Lift: float64(c) * n / (na * nb), Confidence: float64(c) / math.Min(na, nb)}
+		if p.Bills >= 3 && p.Lift >= 1.2 {
+			report.Pairs = append(report.Pairs, p)
+		}
+	}
+	slices.SortFunc(report.Pairs, func(x, y productPair) int {
+		return cmpFloat(y.Lift*math.Log(1+float64(y.Bills)), x.Lift*math.Log(1+float64(x.Bills)))
+	})
+	report.Pairs = report.Pairs[:min(8, len(report.Pairs))]
+	return report
+}
+
+// GET /ai?metal= : the forecast in every measure, demand by product and group, and customers.
+func (a *App) aiInsights(c *gin.Context) {
+	if !requireRead(c, "invoices") || !requireRead(c, "products") {
+		return
+	}
+	metal, imitation, err := a.aiMetal(c)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	b, err := a.aiLoad(c.Request.Context(), tenant(c), metal, imitation)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	forecast := map[string]salesForecast{"amount": b.forecast("amount"), "weight": b.forecast("weight")}
+	if !imitation {
+		forecast["fine"] = b.forecast("fine")
+	}
+	demand := b.demand(b.seasonAhead(forecast["weight"].factors))
+	ok(c, 200, "AI insights", gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "forecast": forecast, "demand": demand, "groups": groupsOf(demand), "customers": b.customerReport(1000)})
+}
+
+// ---------- Reordering ----------
+
+// leadStats is how long purchase orders took to arrive, in days.
+type leadStats struct {
+	Days   float64 `json:"days"`
+	Sigma  float64 `json:"sigma"`
+	P90    float64 `json:"p90"`
+	N      int     `json:"n"`
+	Source string  `json:"source"` // supplier, company or default
+}
+
+func statsOf(leads []float64, source string) leadStats {
+	return leadStats{Days: stMean(leads), Sigma: math.Sqrt(stVar(leads)), P90: stQuantile(leads, 0.9), N: len(leads), Source: source}
+}
+
+// leadTimes are the days from each purchase order to its arrival: the purchase invoice it became or, for one
+// sent on AES, the first invoice that supplier's company sent this one on or after it (within 120 days).
+func (b *aiBook) leadTimes() map[string][]float64 {
+	bySeller := map[string][]int{}
+	for _, r := range b.aesBills {
+		if d, ok := dayNumber(r.Date); ok && r.Type != "purchase" {
+			bySeller[r.TenantID] = append(bySeller[r.TenantID], d)
+		}
+	}
+	for _, days := range bySeller {
+		slices.Sort(days)
+	}
+	out := map[string][]float64{}
+	for _, o := range b.orders {
+		if o.Type != "purchase" || o.Status == "cancelled" {
+			continue
+		}
+		placed, ok := dayNumber(o.Date)
+		if !ok {
+			continue
+		}
+		if got, done := b.invoiceOn[o.ConvertedID]; o.ConvertedID != "" && done {
+			out[o.CustomerID] = append(out[o.CustomerID], float64(max(0, got-placed)))
+			continue
+		}
+		if o.AESTo != "" {
+			days := bySeller[o.AESTo]
+			if i, _ := slices.BinarySearch(days, placed); i < len(days) && days[i]-placed <= 120 {
+				out[o.CustomerID] = append(out[o.CustomerID], float64(days[i]-placed))
+			}
+		}
+	}
+	return out
+}
+
+// terms are a party's usual terms on one product, weighted to the latest and the larger lines (half-life days).
+type terms struct {
+	FinePct float64 // touch + wastage, basis points
+	Labour  float64 // paise a gram of net weight
+	weight  float64
+	Net     int64
+	Lines   int
+	Last    string
+	last    Line
+}
+
+func (t *terms) add(l Line, age int, halfLife float64) {
+	net := float64(lineNet(l))
+	if net <= 0 {
+		return
+	}
+	w := math.Pow(0.5, float64(age)/halfLife) * net
+	fine, labour := float64(l.TouchBps+l.WastageBps), 0.0
+	switch l.RateType {
+	case "piece":
+		labour = float64(l.AmountPaise) / (net / 1000)
+	case "qty":
+		fine, labour = 0, float64(l.RatePaise) // a With Tax line's rate is the whole price a gram
+	case "retail":
+		labour = float64(l.RatePaise)
+	default:
+		labour = float64(l.RatePaise) / 1000 // per kg
+	}
+	t.FinePct = (t.FinePct*t.weight + fine*w) / (t.weight + w)
+	t.Labour = (t.Labour*t.weight + labour*w) / (t.weight + w)
+	t.weight += w
+	t.Net += lineNet(l)
+	t.Lines++
+}
+
+// price is the money a gram of net weight at these terms, at a fine rate a gram.
+func (t terms) price(fineRate int64) float64 { return t.FinePct/10000*float64(fineRate) + t.Labour }
+
+type vendorPick struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	OnAES      bool      `json:"onAes"`   // the supplier is on AnnexPrime: the order reaches it on AES
+	AESName    string    `json:"aesName"` // its business name there
+	Source     string    `json:"source"`  // product (bought this product) or group (only others of its group)
+	Bought     int64     `json:"bought"`  // net mg bought from them, last two years
+	Buys       int       `json:"buys"`
+	LastDate   string    `json:"lastDate"`
+	FinePct    float64   `json:"finePct"`    // their touch + wastage, basis points
+	Labour     float64   `json:"labour"`     // their labour, paise a gram
+	Margin     *float64  `json:"margin"`     // our sale price less their price, paise a gram; nil without a fine rate
+	FineMargin float64   `json:"fineMargin"` // our touch + wastage less theirs, basis points
+	Lead       leadStats `json:"lead"`
+	WastageBps int64     `json:"wastageBps"` // their last line's terms, which the purchase order repeats
+	RatePaise  int64     `json:"ratePaise"`
+	RateType   string    `json:"rateType"`
+	score      float64
+}
+
+type purityShare struct {
+	TouchBps int64   `json:"touchBps"`
+	Share    float64 `json:"share"`
+	WeightMg int64   `json:"weightMg"`
+}
+
+type reorderItem struct {
+	productDemand
+	Position   int64         `json:"position"` // stock − open customer orders + open purchase orders
+	Lead       leadStats     `json:"lead"`
+	Daily      float64       `json:"daily"`  // forecast demand a day over the lead time and cover
+	Safety     float64       `json:"safety"` // safety stock, mg
+	Point      float64       `json:"point"`  // reorder point, mg
+	UpTo       float64       `json:"upTo"`   // order-up-to level, mg
+	Qty        int64         `json:"qty"`    // to order now, whole grams; 0 when not yet due
+	PlanQty    int64         `json:"planQty"`
+	OrderIn    *int          `json:"orderIn"`    // days until the order should go; nil: not within a year
+	OrderBy    string        `json:"orderBy"`    // that day
+	StockoutIn *float64      `json:"stockoutIn"` // days until stock less open orders runs out; nil: not within ten years
+	Urgency    string        `json:"urgency"`    // now, soon, planned, ok or over
+	Vendor     *vendorPick   `json:"vendor"`
+	Vendors    []vendorPick  `json:"vendors"`
+	Purity     []purityShare `json:"purity"`
+	Sale       *terms        `json:"-"`
+}
+
+var serviceZ = map[int]float64{90: 1.2816, 95: 1.6449, 99: 2.3263}
+
+// GET /ai/reorder?metal=&service=95&cover=30&lead=7 : the reorder plan. lead is the default lead time when no
+// purchase order has arrived yet; service the chance of not running out (90, 95 or 99); cover the days an order
+// should last after it arrives.
+func (a *App) aiReorder(c *gin.Context) {
+	if !requireRead(c, "invoices") || !requireRead(c, "products") {
+		return
+	}
+	metal, imitation, err := a.aiMetal(c)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	service, _ := strconv.Atoi(c.DefaultQuery("service", "95"))
+	z, known := serviceZ[service]
+	if !known {
+		service, z = 95, serviceZ[95]
+	}
+	cover, _ := strconv.Atoi(c.DefaultQuery("cover", "30"))
+	cover = min(max(cover, 7), 180)
+	defLead, _ := strconv.Atoi(c.DefaultQuery("lead", "7"))
+	defLead = min(max(defLead, 1), 120)
+	ctx := c.Request.Context()
+	b, err := a.aiLoad(ctx, tenant(c), metal, imitation)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	weight := b.forecast("weight")
+	demand := b.demand(b.seasonAhead(weight.factors))
+
+	// Step 2: lead times, by supplier and for the company.
+	leads := b.leadTimes()
+	var all []float64
+	for _, l := range leads {
+		all = append(all, l...)
+	}
+	company := leadStats{Days: float64(defLead), Sigma: 0.25 * float64(defLead), P90: float64(defLead), Source: "default"}
+	if len(all) >= 2 {
+		company = statsOf(all, "company")
+	}
+	leadOf := func(vendor string) leadStats {
+		if l := leads[vendor]; len(l) >= 2 {
+			return statsOf(l, "supplier")
+		}
+		return company
+	}
+
+	// Step 3: each supplier's terms on each product (two years), and ours to customers (one year).
+	bought, boughtGroup := map[string]map[string]*terms{}, map[string]map[string]*terms{}
+	for _, r := range b.purchases {
+		d, ok := dayNumber(r.Date)
+		if !ok || b.today-d > 730 || r.CustomerID == "" {
+			continue
+		}
+		for _, l := range r.Lines {
+			p, known := b.byProduct[l.ProductID]
+			if !known {
+				continue
+			}
+			for _, into := range []struct {
+				m   map[string]map[string]*terms
+				key string
+			}{{bought, p.ID}, {boughtGroup, p.Group}} {
+				if into.key == "" {
+					continue
+				}
+				if into.m[into.key] == nil {
+					into.m[into.key] = map[string]*terms{}
+				}
+				t := into.m[into.key][r.CustomerID]
+				if t == nil {
+					t = &terms{}
+					into.m[into.key][r.CustomerID] = t
+				}
+				t.add(l, b.today-d, 120)
+				if r.Date >= t.Last {
+					t.Last, t.last = r.Date, l
+				}
+			}
+		}
+	}
+	sale, mix := map[string]*terms{}, map[string]map[int64]float64{}
+	for _, r := range b.bills {
+		d, ok := dayNumber(r.Date)
+		if !ok || saleSign(r) <= 0 || b.today-d > 365 {
+			continue
+		}
+		for _, l := range r.Lines {
+			if l.ProductID == "" {
+				continue
+			}
+			if sale[l.ProductID] == nil {
+				sale[l.ProductID], mix[l.ProductID] = &terms{}, map[int64]float64{}
+			}
+			sale[l.ProductID].add(l, b.today-d, 90)
+			// Step 4: the purity customers buy, weighted to the latest (half-life 60 days) and the larger lines.
+			mix[l.ProductID][l.stockTouch()] += math.Pow(0.5, float64(b.today-d)/60) * float64(lineNet(l))
+		}
+	}
+	aes := map[string]Company{}
+	aesFor := func(id string) (Company, bool) {
+		if to, seen := aes[id]; seen {
+			return to, to.ID != ""
+		}
+		party, known := b.customers[id]
+		var to Company
+		if known {
+			if found, sure, e := a.aesTarget(ctx, b.tid, party); e == nil && sure {
+				to = found
+			}
+		}
+		aes[id] = to
+		return to, to.ID != ""
+	}
+
+	items := make([]reorderItem, 0)
+	for _, d := range demand {
+		if d.PerDay <= 0 && d.Committed == 0 && !d.trendOn {
+			continue
+		}
+		it := reorderItem{productDemand: d, Position: d.Stock - d.Committed + d.OnOrder, Sale: sale[d.ID]}
+		// The supplier: the best margin a gram (our price less theirs at today's fine rate); without a fine rate,
+		// the lowest touch + wastage, then labour. Ties go to the shorter lead time.
+		candidates, source := bought[d.ID], "product"
+		if len(candidates) == 0 {
+			if g := b.byProduct[d.ID].Group; g != "" {
+				candidates, source = boughtGroup[g], "group"
+			}
+		}
+		for id, t := range candidates {
+			v := vendorPick{ID: id, Name: cmp.Or(b.customers[id].Name, "Supplier"), Source: source, Bought: t.Net, Buys: t.Lines, LastDate: t.Last, FinePct: roundTo(t.FinePct, 1), Labour: roundTo(t.Labour, 2), Lead: leadOf(id),
+				WastageBps: t.last.WastageBps, RatePaise: t.last.RatePaise, RateType: cmp.Or(t.last.RateType, "weight")}
+			if it.Sale != nil {
+				v.FineMargin = roundTo(it.Sale.FinePct-t.FinePct, 1)
+				if b.fineRate > 0 {
+					v.Margin = ptr(roundTo(it.Sale.price(b.fineRate)-t.price(b.fineRate), 2))
+				}
+			}
+			if b.fineRate > 0 {
+				v.score = -t.price(b.fineRate)
+			} else {
+				v.score = -(t.FinePct*1e6 + t.Labour)
+			}
+			it.Vendors = append(it.Vendors, v)
+		}
+		slices.SortFunc(it.Vendors, func(x, y vendorPick) int {
+			return cmp.Or(cmpFloat(y.score, x.score), cmpFloat(x.Lead.Days, y.Lead.Days), cmp.Compare(x.Name, y.Name))
+		})
+		it.Vendors = it.Vendors[:min(3, len(it.Vendors))]
+		for i := range it.Vendors {
+			if to, on := aesFor(it.Vendors[i].ID); on {
+				it.Vendors[i].OnAES, it.Vendors[i].AESName = true, to.Name
+			}
+		}
+		it.Lead = company
+		if len(it.Vendors) > 0 {
+			it.Vendor = &it.Vendors[0]
+			it.Lead = it.Vendor.Lead
+		}
+		// Step 5: safety stock against both demand and lead time varying, σ = √(L·σd² + d²·σL²);
+		// the reorder point covers the lead time and the order-up-to level the cover days as well.
+		L := math.Max(1, it.Lead.Days)
+		span := int(math.Ceil(L)) + cover
+		for t := 1; t <= span; t++ {
+			it.Daily += d.at(t)
+		}
+		it.Daily /= float64(span)
+		it.Safety = z * math.Sqrt(L*d.Sigma*d.Sigma+it.Daily*it.Daily*it.Lead.Sigma*it.Lead.Sigma)
+		it.Point = it.Daily*L + it.Safety
+		it.UpTo = it.Daily*(L+float64(cover)) + it.Safety
+		pos := float64(it.Position)
+		it.StockoutIn = d.lasting(pos)
+		// When the position falls to the reorder point: the day the order should go.
+		if pos <= it.Point {
+			zero := 0
+			it.OrderIn = &zero
+		} else {
+			left := pos
+			for t := 1; t <= 365; t++ {
+				left -= d.at(t)
+				if left <= it.Point {
+					in := t
+					it.OrderIn = &in
+					break
+				}
+			}
+		}
+		gram := func(mg float64) int64 { return int64(math.Ceil(math.Max(0, mg)/1000)) * 1000 }
+		if it.OrderIn != nil {
+			it.OrderBy = dayString(b.today + *it.OrderIn)
+			it.PlanQty = gram(it.UpTo - it.Point)
+			if *it.OrderIn == 0 {
+				it.Qty = gram(it.UpTo - pos)
+				it.PlanQty = it.Qty
+			}
+		}
+		switch {
+		case it.Qty > 0 && (it.StockoutIn == nil || *it.StockoutIn <= L || pos <= it.Safety):
+			it.Urgency = "now"
+		case it.Qty > 0:
+			it.Urgency = "soon"
+		case it.OrderIn != nil && *it.OrderIn <= 30:
+			it.Urgency = "planned"
+		case d.PerDay > 0 && float64(d.Stock) > d.PerDay*180:
+			it.Urgency = "over"
+		default:
+			it.Urgency = "ok"
+		}
+		if it.Urgency == "now" && it.StockoutIn != nil && *it.StockoutIn > L && pos > it.Safety {
+			it.Urgency = "soon"
+		}
+		// Step 4: the purity mix to buy: the touches that make up 90% of recent sales, the order split by them.
+		it.Purity = []purityShare{}
+		if shares := mix[d.ID]; len(shares) > 0 && !b.imitation {
+			total := 0.0
+			for _, v := range shares {
+				total += v
+			}
+			type tv struct {
+				t int64
+				v float64
+			}
+			list := make([]tv, 0, len(shares))
+			for t, v := range shares {
+				list = append(list, tv{t, v / total})
+			}
+			slices.SortFunc(list, func(x, y tv) int { return cmpFloat(y.v, x.v) })
+			kept, sum := []tv{}, 0.0
+			for _, x := range list {
+				if sum >= 0.9 || len(kept) >= 4 {
+					break
+				}
+				kept, sum = append(kept, x), sum+x.v
+			}
+			qty := cmp.Or(it.Qty, it.PlanQty)
+			var given int64
+			for i, x := range kept {
+				share := x.v / sum
+				w := int64(math.Ceil(float64(qty)*share/1000)) * 1000
+				if i == len(kept)-1 {
+					w = max(0, qty-given)
+				}
+				given += w
+				it.Purity = append(it.Purity, purityShare{TouchBps: x.t, Share: roundTo(share, 3), WeightMg: w})
+			}
+		} else if !b.imitation {
+			if touch := latestTouch(b.byProduct[d.ID]); touch > 0 {
+				it.Purity = append(it.Purity, purityShare{TouchBps: touch, Share: 1, WeightMg: cmp.Or(it.Qty, it.PlanQty)})
+			}
+		}
+		items = append(items, it)
+	}
+	rank := map[string]int{"now": 0, "soon": 1, "planned": 2, "ok": 3, "over": 4}
+	slices.SortFunc(items, func(x, y reorderItem) int {
+		ox, oy := 9999, 9999
+		if x.OrderIn != nil {
+			ox = *x.OrderIn
+		}
+		if y.OrderIn != nil {
+			oy = *y.OrderIn
+		}
+		return cmp.Or(cmp.Compare(rank[x.Urgency], rank[y.Urgency]), cmp.Compare(ox, oy), cmp.Compare(x.Name, y.Name))
+	})
+	ok(c, 200, "Reorder plan", gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "service": service, "cover": cover, "lead": company, "defaultLead": defLead, "fineRatePaise": b.fineRate, "items": items})
+}
+
+// latestTouch is the touch a product's stock last came in at.
+func latestTouch(p Record) int64 {
+	var touch int64
+	var at time.Time
+	for _, s := range p.Stocks {
+		if s.WeightMg > 0 && (touch == 0 || s.AddedAt.After(at)) {
+			touch, at = s.TouchBps, s.AddedAt
+		}
+	}
+	return touch
+}
+
+// reorderSend is POST /ai/reorder: purchase orders to make, one for each supplier.
+type reorderSend struct {
+	Metal  Metal `json:"metal"`
+	Orders []struct {
+		VendorID string `json:"vendorId"`
+		Lines    []struct {
+			ProductID string `json:"productId"`
+			TouchBps  int64  `json:"touchBps"`
+			WeightMg  int64  `json:"weightMg"`
+		} `json:"lines"`
+	} `json:"orders"`
+}
+
+type reorderSent struct {
+	ID      string `json:"id"`
+	Code    string `json:"code"`
+	Vendor  string `json:"vendor"`
+	OnAES   bool   `json:"onAes"`
+	AESName string `json:"aesName"`
+	Lines   int    `json:"lines"`
+}
+
+// aiSendReorder makes the purchase orders. Each line repeats the supplier's last terms on that product
+// (wastage, labour rate), else the product's purchase wastage; a supplier on AnnexPrime gets its order on AES.
+func (a *App) aiSendReorder(c *gin.Context) {
+	if !requireWrite(c, "orders") {
+		return
+	}
+	var in reorderSend
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid reorder", err)
+		return
+	}
+	if len(in.Orders) == 0 || len(in.Orders) > 20 {
+		fail(c, 400, "Send between 1 and 20 purchase orders at once")
+		return
+	}
+	ctx, tid := c.Request.Context(), tenant(c)
+	s, err := a.settingsFor(ctx, tid)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if !knownMetal(s, in.Metal) {
+		fail(c, 400, "Choose a metal from Settings → Metal and weights")
+		return
+	}
+	// Everything is checked before the first order is made, so a refused line leaves none half sent.
+	var every []string
+	for _, o := range in.Orders {
+		if o.VendorID == "" || len(o.Lines) == 0 || len(o.Lines) > 100 {
+			fail(c, 400, "Each purchase order needs a supplier and between 1 and 100 lines")
+			return
+		}
+		for _, l := range o.Lines {
+			if l.WeightMg <= 0 || l.WeightMg > maxWeight {
+				fail(c, 400, "Each line needs a weight")
+				return
+			}
+			every = append(every, l.ProductID)
+		}
+	}
+	products, err := a.recordsByID(ctx, tid, "products", every)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	for _, id := range every {
+		if p, known := products[id]; !known || p.Metal != in.Metal {
+			fail(c, 400, "A selected product is unavailable")
+			return
+		}
+	}
+	today := time.Now().In(istZone).Format("2006-01-02")
+	var sent []reorderSent
+	var saved []Record
+	for _, o := range in.Orders {
+		// The supplier's last purchase line of each product: its terms carry over to the order.
+		ids := make([]string, 0, len(o.Lines))
+		for _, l := range o.Lines {
+			ids = append(ids, l.ProductID)
+		}
+		past, e := a.findRecords(ctx, "invoices", bson.M{"tid": tid, "cus_id": o.VendorID, "type": "purchase", "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "lines.pro_id": bson.M{"$in": ids}},
+			options.Find().SetSort(bson.D{{Key: "date", Value: -1}}).SetLimit(50).SetProjection(bson.M{"lines": 1, "date": 1}))
+		if e != nil {
+			dbError(c, e)
+			return
+		}
+		lastLine := map[string]Line{}
+		for _, r := range past {
+			for _, l := range r.Lines {
+				if _, seen := lastLine[l.ProductID]; !seen {
+					lastLine[l.ProductID] = l
+				}
+			}
+		}
+		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, Notes: "Reorder planned by AnnexPrime AI"}
+		r.Code = kinds["orders"] + "-" + strings.ToUpper(r.ID[:8])
+		for _, l := range o.Lines {
+			p := products[l.ProductID]
+			line := Line{ProductID: l.ProductID, TouchBps: l.TouchBps, WeightMg: l.WeightMg, RateType: "weight", WastageBps: p.PurchaseWastageBps}
+			if last, seen := lastLine[l.ProductID]; seen && last.RateType != "qty" && last.RateType != "retail" {
+				line.WastageBps, line.RatePaise, line.RateType = last.WastageBps, last.RatePaise, cmp.Or(last.RateType, "weight")
+				if line.RateType == "piece" {
+					// A piece rate needs pieces: as many as the last line held a gram, at least one.
+					line.Pieces = max(1, int64(math.Round(float64(last.Pieces)*float64(l.WeightMg)/math.Max(1, float64(lineNet(last))))))
+				}
+			}
+			r.Lines = append(r.Lines, line)
+		}
+		r.CreatedAt = time.Now().UTC()
+		r.UpdatedAt = r.CreatedAt
+		err = a.tx(ctx, func(ctx context.Context) error {
+			if e := a.checkMetal(ctx, tid, &r); e != nil {
+				return e
+			}
+			vendor, e := a.getRecord(ctx, tid, "customers", r.CustomerID)
+			if e != nil {
+				return businessError("Select a supplier from this company")
+			}
+			if e = a.sameBook(ctx, tid, vendor, r.Metal); e != nil {
+				return e
+			}
+			r.CustomerName = vendor.Name
+			if e = a.priceLines(ctx, tid, &r); e != nil {
+				return e
+			}
+			if e = validateRecord(r); e != nil {
+				return e
+			}
+			if e = a.shareOrder(ctx, tid, &r); e != nil {
+				return e
+			}
+			if e = a.saveRecord(ctx, r); e != nil {
+				return e
+			}
+			return a.auditChange(ctx, c, "created orders", "orders", r.ID, r.Code+" · AI reorder", nil, r)
+		})
+		if err != nil {
+			var be businessError
+			if errors.As(err, &be) && len(sent) > 0 {
+				err = businessError(fmt.Sprintf("%d purchase order%s made, then: %s", len(sent), map[bool]string{true: "", false: "s"}[len(sent) == 1], be))
+			}
+			operationError(c, err)
+			return
+		}
+		saved = append(saved, r)
+		sent = append(sent, reorderSent{ID: r.ID, Code: r.Code, Vendor: r.CustomerName, OnAES: r.AESTo != "", AESName: r.AESName, Lines: len(r.Lines)})
+	}
+	a.indexRecords(saved...)
+	for _, r := range saved {
+		a.spawn("invoice notice", func() { a.shareNotice("", r) })
+	}
+	viaAES := 0
+	for _, s := range sent {
+		if s.OnAES {
+			viaAES++
+		}
+	}
+	message := fmt.Sprintf("%d purchase order%s made", len(sent), map[bool]string{true: "", false: "s"}[len(sent) == 1])
+	if viaAES > 0 {
+		message += fmt.Sprintf("; %d sent on AES to suppliers on AnnexPrime", viaAES)
+	}
+	ok(c, 201, message, sent)
+}

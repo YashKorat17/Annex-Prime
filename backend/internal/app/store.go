@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"maps"
 	"reflect"
@@ -276,6 +278,7 @@ func (a *App) withNames(ctx context.Context, rows []Record) {
 	name := func(kind, tid, id string) string { return want[kind][ref{tid, id}] }
 	for i := range rows {
 		r := &rows[i]
+		r.Rev = revOf(*r)
 		r.CustomerName = name(partyKind(*r), r.TenantID, r.CustomerID)
 		r.AESName = name("companies", "", r.AESTo)
 		for j := range r.Lines {
@@ -286,6 +289,16 @@ func (a *App) withNames(ctx context.Context, rows []Record) {
 			r.RackItems[j].ProductName = name("products", r.TenantID, r.RackItems[j].ProductID)
 		}
 	}
+}
+
+// revOf is a record's revision: a short tag that changes with every save, so a form can tell the record changed
+// while it was open without the API sending when it was saved.
+func revOf(r Record) string {
+	if r.UpdatedAt.IsZero() {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(r.ID + "|" + strconv.FormatInt(r.UpdatedAt.UnixMilli(), 10)))
+	return hex.EncodeToString(sum[:6])
 }
 
 // named is withNames for one record.
