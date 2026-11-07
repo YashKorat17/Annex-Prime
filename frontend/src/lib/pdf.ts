@@ -242,7 +242,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
       const several = (mode: string) => partsOf(record).filter(p => p.mode === mode).length > 1;
       const verb = record.direction === 'paid' ? 'paid' : 'received';
-      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(p.fineMg)] : [`Fine cut: ${weight(p.fineMg)} g x ${amount(p.ratePaise)} / g (INR)`, amount(p.amountPaise)]);
+      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${weight(p.weightMg)} g x ${(p.touchBps / 100).toFixed(2)}% touch` : ''} (g)`, weight(p.fineMg)] : [`Fine cut: ${weight(p.fineMg)} g x ${amount(p.ratePaise)} / g (INR)`, amount(p.amountPaise)]);
       const totals = [
         ...(several('cash') ? [[`Total cash ${verb} (INR)`, amount(record.amountPaise)]] : []),
         ...(several('fine') ? [[`Total fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(record.fineMg)]] : []),

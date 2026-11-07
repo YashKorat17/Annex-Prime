@@ -281,7 +281,7 @@
    {@render stat('Fine cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} of fine`:undefined)}{/if}
   </div>
   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
-   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${grams(p.fineMg)} × ${money(p.ratePaise)} / g`:`${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
+   {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${grams(p.fineMg)} × ${money(p.ratePaise)} / g`:`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} touch · `:''}${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
   </tbody></table></div>
   {#if r.cash?.length}<p class="rounded-md bg-muted px-3 py-2">Cash counter: {notesLabel(r.cash)}{r.returnPaise?` · ${money(r.returnPaise)} returned`:''}</p>{/if}
   <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>

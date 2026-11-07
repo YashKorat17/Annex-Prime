@@ -341,14 +341,21 @@ func sumPayment(r *Record) error {
 			if p.AmountPaise < 1 || p.AmountPaise > maxMoney || !slices.Contains(payMethods, p.Method) {
 				return businessError("Each cash row needs an amount and a method")
 			}
-			p.FineMg, p.RatePaise = 0, 0
+			p.FineMg, p.RatePaise, p.WeightMg, p.TouchBps = 0, 0, 0, 0
 			r.AmountPaise += p.AmountPaise
 			if !slices.Contains(methods, p.Method) {
 				methods = append(methods, p.Method)
 			}
 		case "fine":
+			// Weight and touch given: the fine is worked out from them, as on a bill line (91.6% of 10 g is 9.160 g).
+			if p.WeightMg != 0 || p.TouchBps != 0 {
+				if p.WeightMg < 1 || p.WeightMg > maxWeight || p.TouchBps < 1 || p.TouchBps > 10000 {
+					return businessError("A fine row with a weight needs its touch (purity) too, up to 100%")
+				}
+				p.FineMg = (p.WeightMg*p.TouchBps + 5000) / 10000
+			}
 			if p.FineMg < 1 || p.FineMg > maxWeight {
-				return businessError("Each fine row needs a fine weight")
+				return businessError("Each fine row needs a fine weight, or a weight and touch")
 			}
 			p.AmountPaise, p.Method, p.RatePaise = 0, "", 0
 			r.FineMg += p.FineMg
@@ -356,6 +363,7 @@ func sumPayment(r *Record) error {
 			if p.FineMg < 1 || p.FineMg > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/p.FineMg {
 				return businessError("Each fine cut row needs a fine weight and a rate per gram")
 			}
+			p.WeightMg, p.TouchBps = 0, 0
 			p.Method, p.AmountPaise = "", (p.FineMg*p.RatePaise+500)/1000
 			r.CutFineMg += p.FineMg
 			r.CutPaise += p.AmountPaise

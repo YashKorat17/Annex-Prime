@@ -14,7 +14,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -45,7 +45,8 @@
  let counts=$derived({weight:rackQty!=='piece',pieces:rackQty!=='weight'});
  let rackMany=$state(false);let rackPrefix=$state('A-');let rackFrom=$state<number|undefined>(1);let rackTo=$state<number|undefined>(10);let keepStock=$state(false);
  // Metal stock: add, remove, or a stock check, which sets what was weighed against the computer's stock on its date and moves nothing.
- let metalDir=$state(!start.id&&route.query.has('check')?'check':start.direction);let metalDate=$state(start.date);let metalWeight=$state<number|undefined>(start.id?start.weightMg/1000:undefined);
+ // ?check opens a stock check, ?out a deduction (the Deduct stock button on the metal stock page).
+ let metalDir=$state(!start.id&&route.query.has('check')?'check':!start.id&&route.query.has('out')?'out':start.direction);let metalDate=$state(start.date);let metalWeight=$state<number|undefined>(start.id?start.weightMg/1000:undefined);
  let isCheck=$derived(kind==='commodities'&&metalDir==='check');
  let bookMg=$derived(!isCheck?0:start.id&&metalDate===start.date?start.bookMg:buildMetalStatement(records,recordMetal,{to:metalDate}).closingMg);
  // "Record payment" on an invoice opens this form with that invoice: its party, direction and the amount due.
@@ -62,8 +63,9 @@
  // A payment is rows of cash, fine and fine cut, any number of each. Inputs show rupees and grams.
  // Editing a payment starts from its rows (start.id is set only when a saved record is edited);
  // "Record payment" from an invoice starts with a cash row of the amount due.
- type PayRow={mode:PayPart['mode'];amount?:number;method:string;fine?:number;rate?:number};
- const toRow=(p:PayPart):PayRow=>({mode:p.mode,amount:p.mode==='cash'?p.amountPaise/100:undefined,method:p.method||'Cash',fine:p.fineMg?p.fineMg/1000:undefined,rate:p.ratePaise?p.ratePaise/100:undefined});
+ // A fine row takes the metal's weight and touch (purity) and works out its fine; with neither, the fine is typed as before.
+ type PayRow={mode:PayPart['mode'];amount?:number;method:string;fine?:number;rate?:number;weight?:number;touch?:number};
+ const toRow=(p:PayPart):PayRow=>({mode:p.mode,amount:p.mode==='cash'?p.amountPaise/100:undefined,method:p.method||'Cash',fine:p.fineMg?p.fineMg/1000:undefined,rate:p.ratePaise?p.ratePaise/100:undefined,weight:p.weightMg?p.weightMg/1000:undefined,touch:p.touchBps?p.touchBps/100:undefined});
  let payRows=$state<PayRow[]>(start.id&&start.kind==='payments'?partsOf(start).map(toRow):[{mode:'cash',method:'Cash',amount:startInvoice?(startInvoice.amountPaise-startInvoice.paidPaise)/100:undefined}]);
  // Editing an issued invoice or a payment: the API reverses it first, so balances here leave it out.
  const own=start.id&&start.balance?{customerId:start.customerId,paise:start.balance.afterPaise-start.balance.beforePaise,fineMg:start.balance.afterFineMg-start.balance.beforeFineMg}:undefined;
@@ -154,7 +156,7 @@
   if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
  let sign=$derived(direction==='paid'?-1:1);
  // Each row as the API keeps it; a fine cut's amount is fine × rate per gram, rounded like the API.
- let parts=$derived(payRows.map((x):PayPart=>{const fineMg=Math.round((x.fine||0)*1000),ratePaise=Math.round((x.rate||0)*100);return x.mode==='cash'?{mode:'cash',amountPaise:Math.round((x.amount||0)*100),method:x.method,fineMg:0,ratePaise:0}:{mode:x.mode,amountPaise:x.mode==='cut'?Math.round(fineMg*ratePaise/1000):0,method:'',fineMg,ratePaise:x.mode==='cut'?ratePaise:0}}));
+ let parts=$derived(payRows.map((x):PayPart=>{const ratePaise=Math.round((x.rate||0)*100),weightMg=x.mode==='fine'?Math.round((x.weight||0)*1000):0,touchBps=x.mode==='fine'?Math.round((x.touch||0)*100):0;const fineMg=weightMg&&touchBps?fineFrom(weightMg,touchBps):weightMg||touchBps?0:Math.round((x.fine||0)*1000);return x.mode==='cash'?{mode:'cash',amountPaise:Math.round((x.amount||0)*100),method:x.method,fineMg:0,ratePaise:0}:{mode:x.mode,amountPaise:x.mode==='cut'?Math.round(fineMg*ratePaise/1000):0,method:'',fineMg,ratePaise:x.mode==='cut'?ratePaise:0,...(weightMg||touchBps?{weightMg,touchBps}:{})}}));
  const payTotal=(mode:PayPart['mode'],key:'amountPaise'|'fineMg')=>parts.filter(p=>p.mode===mode).reduce((s,p)=>s+p[key],0);
  let cashPaise=$derived(payTotal('cash','amountPaise'));let fineMg=$derived(payTotal('fine','fineMg'));let cutMg=$derived(payTotal('cut','fineMg'));let cutPaise=$derived(payTotal('cut','amountPaise'));
  let cashMethods=$derived([...new Set(parts.filter(p=>p.mode==='cash'&&p.amountPaise).map(p=>p.method))].join(', '));
@@ -373,9 +375,10 @@
   if(r.dueDate&&r.date&&r.dueDate<r.date){formError='The due date cannot be before the date.';return}
   if(kind==='payments'){
    // Rows left empty are dropped; a row with something in it needs all of its values.
-   const used=parts.filter((_,i)=>payRows[i].amount||payRows[i].fine||payRows[i].rate);
+   const used=parts.filter((_,i)=>payRows[i].amount||payRows[i].fine||payRows[i].rate||(payRows[i].mode==='fine'&&(payRows[i].weight||payRows[i].touch)));
    if(!used.length){formError='Enter a cash, fine or fine cut row.';return}
-   if(used.some(p=>p.mode==='cash'?p.amountPaise<1:p.fineMg<1||(p.mode==='cut'&&p.ratePaise<1))){formError='Each cash row needs an amount, each fine row a weight, and each fine cut row a weight and a rate per gram, all above zero.';return}
+   if(used.some(p=>p.mode==='fine'&&(p.weightMg||p.touchBps)&&(!p.weightMg||!p.touchBps||p.touchBps>10000))){formError='A fine row with a weight needs its touch (purity) too, up to 100%, and the other way round.';return}
+   if(used.some(p=>p.mode==='cash'?p.amountPaise<1:p.fineMg<1||(p.mode==='cut'&&p.ratePaise<1))){formError='Each cash row needs an amount, each fine row a weight and touch (or its fine), and each fine cut row a weight and a rate per gram, all above zero.';return}
    if(invoice&&cashPaise>due(invoice)){formError=`Cash is more than the ${money(due(invoice))} due on ${invoice.code}.`;return}
    r.direction=direction;r.parts=used;r.invoiceId=cashPaise?invoiceId:'';
    // A cash counter belongs to the cash it counted; changing that cash drops it.
@@ -699,19 +702,22 @@
     <section class="form-card">{@render head(Coins,imit?'Cash':'Cash, fine and fine cut',imit?`${recordMetal} has no fine, so payments take cash rows, by as many methods as you need.`:'Add as many rows as you need: cash by several methods, fine, and fine cuts at their own rates.')}
      <div class="grid gap-2">
       {#each payRows as row,i (row)}{@const p=parts[i]}
-       <div class="grid grid-cols-2 items-end gap-2 rounded-md border p-3 sm:grid-cols-[8.5rem_1fr_1fr_2.25rem]" data-pay-row={i}>
+       <div class={['grid grid-cols-2 items-end gap-2 rounded-md border p-3',row.mode==='fine'?'sm:grid-cols-[8.5rem_1fr_1fr_1fr_2.25rem]':'sm:grid-cols-[8.5rem_1fr_1fr_2.25rem]']} data-pay-row={i}>
         <label class="field col-span-2 sm:col-span-1"><span class="label">Row {i+1}</span><select class="select" aria-label={`Row ${i+1}: cash, fine or fine cut`} bind:value={row.mode}>{#each Object.entries(payModes).filter(([v])=>!imit||v==='cash') as [value,label]}<option {value}>{label}</option>{/each}</select></label>
         {#if row.mode==='cash'}
          <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" placeholder="0.00" bind:value={row.amount}/></label>
          <label class="field"><span class="label">Method</span><select class="select" bind:value={row.method}>{#each payMethods as m}<option>{m}</option>{/each}</select></label>
         {:else if row.mode==='fine'}
-         <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g)</span><Input type="number" min="0" step="0.001" placeholder="0.000" bind:value={row.fine}/></label>
-         <p class="label self-center">{direction==='paid'?'Given to them; it leaves':'Taken from them; it enters'} metal stock.</p>
+         {@const auto=!!(p.weightMg&&p.touchBps)}
+         <label class="field"><span class="label">Weight (g)</span><Input type="number" min="0" step="0.001" inputmode="decimal" placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight}/></label>
+         <label class="field"><span class="label">Touch / purity (%)</span><Input type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="91.60" aria-label={`Row ${i+1}: touch or purity in percent`} bind:value={row.touch}/></label>
+         <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g){auto?' · auto':''}</span>{#if auto}<Input type="text" readonly tabindex={-1} class="bg-muted font-semibold tabular-nums" aria-label={`Row ${i+1}: fine, worked out`} value={(p.fineMg/1000).toFixed(3)}/>{:else}<Input type="number" min="0" step="0.001" inputmode="decimal" placeholder={p.weightMg||p.touchBps?'Weight × touch':'0.000'} disabled={!!(p.weightMg||p.touchBps)} aria-label={`Row ${i+1}: fine`} bind:value={row.fine}/>{/if}</label>
         {:else}
          <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g)</span><Input type="number" min="0" step="0.001" placeholder="0.000" bind:value={row.fine}/></label>
          <label class="field"><span class="label">Rate (₹ per g){p.amountPaise?` = ${money(p.amountPaise)}`:''}</span><Input type="number" min="0" step="0.01" placeholder="0.00" bind:value={row.rate}/></label>
         {/if}
         <Button type="button" variant="ghost" size="icon" class="col-start-2 justify-self-end sm:col-start-auto" aria-label={`Remove row ${i+1}`} disabled={payRows.length===1} onclick={()=>payRows.splice(i,1)}><Trash2/></Button>
+        {#if row.mode==='fine'}<p class="label col-span-full tabular-nums">{#if p.weightMg&&p.touchBps}Fine = {grams(p.weightMg)} × {percent(p.touchBps)} = {grams(p.fineMg)}. {:else}Enter the weight and touch to work out the fine, or leave both blank and type the fine. {/if}{direction==='paid'?'Given to them; it leaves':'Taken from them; it enters'} metal stock.</p>{/if}
        </div>
       {/each}
      </div>

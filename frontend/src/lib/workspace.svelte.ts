@@ -235,5 +235,7 @@ export class WorkspaceStore {
  // Paid moves a repeating reminder to its next date and closes a one-time one; undo takes the last payment back.
  payReminder(r: Reminder, paid: { date: string; amountPaise: number; note: string }) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', paid)); }
  undoReminder(r: Reminder) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/undo`, 'POST')); }
+ // Email now: to the reminder's own addresses, else Settings → Notifications, whether or not it emails by itself.
+ emailReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}/email`, 'POST')); }
  async safetyReport() { return (await api<Reply<SafetyReport>>('/care/safety')).data; }
 }

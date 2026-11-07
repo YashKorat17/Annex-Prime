@@ -130,6 +130,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoClearRacks()
 	go a.autoDeleteAccounts()
 	go a.autoRemindAES()
+	go a.autoMailReminders()
 	return a, nil
 }
 func (a *App) Close() {
@@ -316,6 +317,7 @@ func (a *App) Router() *gin.Engine {
 	api.DELETE("/reminders/:id", a.deleteReminder)
 	api.POST("/reminders/:id/paid", a.payReminder)
 	api.POST("/reminders/:id/undo", a.payReminder)
+	api.POST("/reminders/:id/email", a.emailReminder)
 	api.POST("/folders", a.saveFolder)
 	api.PATCH("/folders/:id", a.saveFolder)
 	api.DELETE("/folders/:id", a.deleteFolder)

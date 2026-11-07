@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink } from '@lucide/svelte';
+ import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink, Mail, Send } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
@@ -8,10 +8,11 @@
  import Combobox from './Combobox.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { title as titleCase } from '$lib/validate';
- import { money, dateLabel, today, partyOption, reminderTypes, reminderRepeats, reminderParty, reminderState, reminderDue, reminderWhen, type Reminder, type ReminderInput, type ReminderType, type ReminderRepeat, type ReminderState } from '$lib/types';
+ import { money, dateLabel, today, partyOption, settingsOf, reminderTypes, reminderRepeats, reminderUnits, reminderRepeatLabel, reminderParty, reminderState, reminderDue, reminderWhen, type Reminder, type ReminderInput, type ReminderType, type ReminderRepeat, type ReminderUnit, type ReminderState } from '$lib/types';
  // /reminders (More apps → Annex Reminder): salaries, vendor and purchase bills, rent, loan instalments, tax and utility bills the company has
  // to pay, each on its date, once or again and again. Due ones (overdue, today, or within their remind days) come first, also on Overview.
  // Marking one paid only ticks the reminder off and moves a repeating one on; the payment itself is entered under Payments or Work payments.
+ // A reminder can email when it starts reminding, on its due day and once when overdue (from 8 am), and at once with Email now.
  let { store, writable }: { store: WorkspaceStore; writable: boolean } = $props();
  onMount(() => { store.loadReminders().catch(e => toast.error((e as Error).message)); });
  const day = today();
@@ -41,13 +42,16 @@
  const payHref = (r: Reminder) => r.type === 'salary' && r.partyKind === 'employees' && r.partyId ? `/wages/new?employee=${r.partyId}` : r.partyKind === 'employees' ? '/wages/new' : '/payments/new';
  const toggle = (r: Reminder) => opened = opened.includes(r.id) ? opened.filter(x => x !== r.id) : [...opened, r.id];
 
- // Add or edit.
- type Form = { title: string; type: ReminderType; amount?: number; dueDate: string; repeat: ReminderRepeat; partyKind: '' | 'customers' | 'employees'; partyId: string; notes: string; remindDays: number };
- const blank = (): Form => ({ title: '', type: 'salary', amount: undefined, dueDate: day, repeat: 'monthly', partyKind: 'employees', partyId: '', notes: '', remindDays: 3 });
+ // Add or edit. ends: never, on a date (until) or after so many payments (times).
+ type Ends = 'never' | 'date' | 'times';
+ type Form = { title: string; type: ReminderType; amount?: number; dueDate: string; repeat: ReminderRepeat; every: number; unit: ReminderUnit; ends: Ends; until: string; times?: number; partyKind: '' | 'customers' | 'employees'; partyId: string; notes: string; remindDays: number; mail: boolean; mailTo: string };
+ const blank = (): Form => ({ title: '', type: 'salary', amount: undefined, dueDate: day, repeat: 'monthly', every: 10, unit: 'day', ends: 'never', until: '', times: undefined, partyKind: 'employees', partyId: '', notes: '', remindDays: 3, mail: false, mailTo: '' });
+ // Where its emails go when it names no address of its own.
+ let companyMail = $derived(settingsOf(store.company).mailTo.length ? settingsOf(store.company).mailTo.join(', ') : store.company.email || 'no address yet');
  let form = $state<Form>(blank()); let editing = $state<Reminder | null>(null); let formOpen = $state(false); let busy = $state(false); let error = $state('');
  function openForm(r?: Reminder) {
   editing = r ?? null; error = '';
-  form = r ? { title: r.title, type: r.type, amount: r.amountPaise ? r.amountPaise / 100 : undefined, dueDate: r.dueDate, repeat: r.repeat, partyKind: r.partyKind ?? '', partyId: r.partyId ?? '', notes: r.notes ?? '', remindDays: r.remindDays } : blank();
+  form = r ? { title: r.title, type: r.type, amount: r.amountPaise ? r.amountPaise / 100 : undefined, dueDate: r.dueDate, repeat: r.repeat, every: r.every || 10, unit: r.unit || 'day', ends: r.times ? 'times' : r.until ? 'date' : 'never', until: r.until ?? '', times: r.times || undefined, partyKind: r.partyKind ?? '', partyId: r.partyId ?? '', notes: r.notes ?? '', remindDays: r.remindDays, mail: r.mail, mailTo: (r.mailTo ?? []).join(', ') } : blank();
   formOpen = true;
  }
  // A type brings whom it is usually for: a salary an employee, a bill a supplier; the person picked goes when that changes.
@@ -59,9 +63,16 @@
   const amountPaise = Math.round((form.amount || 0) * 100);
   if (amountPaise < 0) { error = 'The amount cannot be below zero.'; return; }
   if (!form.dueDate) { error = 'Choose the date it is due.'; return; }
+  const custom = form.repeat === 'custom', repeating = form.repeat !== 'once';
+  const every = Math.round(Number(form.every) || 0), times = Math.round(Number(form.times) || 0);
+  if (custom && (every < 1 || every > 365)) { error = 'Repeat every 1–365 days, weeks, months or years.'; return; }
+  if (repeating && form.ends === 'date' && (!form.until || form.until < form.dueDate)) { error = 'Choose an end date on or after the date it is due.'; return; }
+  if (repeating && form.ends === 'times' && (times < 1 || times > 1000)) { error = 'End after 1–1,000 times.'; return; }
+  const mailTo = form.mailTo.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+  if (mailTo.length > 5) { error = 'A reminder emails up to 5 addresses.'; return; }
   // A blank name is the type and the person: "Salary Ramesh Patel", "Vendor Bill Shreeji Traders".
   const title = form.title.trim() || [reminderTypes[form.type], form.partyId ? nameOf(form.partyId) : ''].filter(Boolean).join(' ');
-  const input: ReminderInput = { title, type: form.type, amountPaise, dueDate: form.dueDate, repeat: form.repeat, partyKind: form.partyId ? form.partyKind : '', partyId: form.partyId, notes: form.notes, remindDays: Number(form.remindDays) || 0, ...(reopen ? { done: false } : {}) };
+  const input: ReminderInput = { title, type: form.type, amountPaise, dueDate: form.dueDate, repeat: form.repeat, every: custom ? every : 0, unit: custom ? form.unit : undefined, until: repeating && form.ends === 'date' ? form.until : '', times: repeating && form.ends === 'times' ? times : 0, partyKind: form.partyId ? form.partyKind : '', partyId: form.partyId, notes: form.notes, remindDays: Number(form.remindDays) || 0, mail: form.mail, mailTo, ...(reopen ? { done: false } : {}) };
   busy = true; error = '';
   try { toast.success((await store.saveReminder(input, editing?.id)).message); formOpen = false; } catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
@@ -76,6 +87,7 @@
   busy = true; error = '';
   try { toast.success((await store.payReminder(paying, { date: pay.date, amountPaise, note: pay.note.trim() })).message); paying = null; } catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
+ async function emailNow(r: Reminder) { busy = true; try { toast.success((await store.emailReminder(r)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  async function undo(r: Reminder) { busy = true; try { toast.success((await store.undoReminder(r)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  let removing = $state<Reminder | null>(null);
  async function remove() { if (!removing) return; busy = true; try { toast.success((await store.deleteReminder(removing)).message); removing = null; } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
@@ -105,7 +117,7 @@
      <span class={['grid size-10 shrink-0 place-items-center rounded-lg', st === 'overdue' ? 'bg-red-500/10 text-red-700' : st === 'done' ? 'bg-emerald-500/10 text-emerald-700' : 'bg-muted']}><Icon class="size-5"/></span>
      <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1"><span class="font-semibold">{r.title}</span><span class={['rounded px-1.5 py-0.5 text-xs font-medium', pill[st]]}>{reminderWhen(r)}</span></div>
-      <div class="label">{reminderTypes[r.type]} · <span class="inline-flex items-center gap-1"><Repeat class="size-3"/>{reminderRepeats[r.repeat]}</span>{#if r.partyId} · {#if r.partyKind === 'employees'}<a class="hover:underline" href={`/employees/${r.partyId}`}>{nameOf(r.partyId)}</a>{:else}<a class="hover:underline" href={`/customers/${r.partyId}`}>{nameOf(r.partyId)}</a>{/if}{/if}</div>
+      <div class="label">{reminderTypes[r.type]} · <span class="inline-flex items-center gap-1"><Repeat class="size-3"/>{reminderRepeatLabel(r)}</span>{#if r.mail} · <span class="inline-flex items-center gap-1" title={`Emails ${r.mailTo?.length ? r.mailTo.join(', ') : companyMail}${r.mailedAt ? `; last on ${dateLabel(r.mailedAt.slice(0, 10))}` : ''}`}><Mail class="size-3"/>Email</span>{/if}{#if r.partyId} · {#if r.partyKind === 'employees'}<a class="hover:underline" href={`/employees/${r.partyId}`}>{nameOf(r.partyId)}</a>{:else}<a class="hover:underline" href={`/customers/${r.partyId}`}>{nameOf(r.partyId)}</a>{/if}{/if}</div>
       {#if r.notes}<p class="label mt-0.5 line-clamp-2">{r.notes}</p>{/if}
      </div>
      <div class="text-right"><div class="font-semibold tabular-nums">{r.amountPaise ? money(r.amountPaise) : '—'}</div><div class="label">{r.done ? 'Closed' : dateLabel(r.dueDate)}</div></div>
@@ -113,6 +125,7 @@
     <div class="flex flex-wrap items-center gap-1 sm:pl-13">
      {#if writable && !r.done}<Button size="sm" variant={st === 'later' ? 'outline' : 'default'} disabled={busy} onclick={() => openPay(r)}><CircleCheck data-icon="inline-start"/>Mark paid</Button>{/if}
      {#if !r.done}<Button size="sm" variant="ghost" href={payHref(r)}><ExternalLink data-icon="inline-start"/>{r.partyKind === 'employees' ? 'Work payment' : 'Payment'}</Button>{/if}
+     {#if writable && !r.done}<Button size="sm" variant="ghost" disabled={busy} title={`Email it now to ${r.mailTo?.length ? r.mailTo.join(', ') : companyMail}`} onclick={() => emailNow(r)}><Send data-icon="inline-start"/>Email now</Button>{/if}
      {#if r.paid?.length}<Button size="sm" variant="ghost" aria-expanded={open} onclick={() => toggle(r)}>{#if open}<ChevronDown data-icon="inline-start"/>{:else}<ChevronRight data-icon="inline-start"/>{/if}Paid {r.paid.length}×</Button>{/if}
      {#if writable}<span class="ml-auto flex gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Edit ${r.title}`} disabled={busy} onclick={() => openForm(r)}><Pencil/></Button><Button size="icon-sm" variant="ghost" class="text-destructive" aria-label={`Delete ${r.title}`} disabled={busy} onclick={() => removing = r}><Trash2/></Button></span>{/if}
     </div>
@@ -140,8 +153,18 @@
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={form.amount} placeholder="0"/></label>
    <label class="field"><span class="label">Due on</span><Input type="date" required bind:value={form.dueDate}/></label>
    <label class="field"><span class="label">Repeat</span><select class="select" bind:value={form.repeat}>{#each Object.entries(reminderRepeats) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-   <label class="field"><span class="label">Start reminding</span><select class="select" bind:value={form.remindDays}>{#each [[0, 'On the day'], [1, '1 day before'], [3, '3 days before'], [7, '7 days before'], [15, '15 days before'], [30, '30 days before']] as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+   <label class="field"><span class="label">Start reminding</span><select class="select" bind:value={form.remindDays}>{#each [[0, 'On the day'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [5, '5 days before'], [7, '7 days before'], [10, '10 days before'], [15, '15 days before'], [30, '30 days before'], [45, '45 days before'], [60, '60 days before']] as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+   {#if form.repeat === 'custom'}<div class="field sm:col-span-2"><span class="label">Repeat every</span><div class="grid grid-cols-[6rem_1fr] gap-2"><Input type="number" min="1" max="365" step="1" inputmode="numeric" aria-label="Every how many" bind:value={form.every}/><select class="select" aria-label="Days, weeks, months or years" bind:value={form.unit}>{#each Object.entries(reminderUnits) as [value, [one, many]] (value)}<option {value}>{Number(form.every) === 1 ? one : many}</option>{/each}</select></div></div>{/if}
+   {#if form.repeat !== 'once'}<div class="field sm:col-span-2"><span class="label">Ends</span>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Ends">{#each [['never', 'Never'], ['date', 'On a date'], ['times', 'After a number of times']] as [value, label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} checked={form.ends === value} onchange={() => form.ends = value as Ends}/>{label}</label>{/each}</div>
+    {#if form.ends === 'date'}<Input type="date" aria-label="Last date" min={form.dueDate} bind:value={form.until}/><span class="label">Marking it paid past this date closes it.</span>
+    {:else if form.ends === 'times'}<div class="flex items-center gap-2"><Input class="w-28" type="number" min="1" max="1000" step="1" inputmode="numeric" aria-label="Times" placeholder="12" bind:value={form.times}/><span class="label">times{editing ? `, ${Math.max(editing.count ?? 0, editing.paid?.length ?? 0)} marked paid so far` : ''}; it closes after the last one (an EMI of 24 months: 24).</span></div>{/if}
+   </div>{/if}
    <label class="field sm:col-span-2"><span class="label">Notes (optional)</span><Input maxlength={500} bind:value={form.notes} placeholder="Account number, bill number…"/></label>
+   <div class="field sm:col-span-2 rounded-md border p-3">
+    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4" bind:checked={form.mail}/><span><span class="flex items-center gap-1.5 font-medium"><Mail class="size-4"/>Send email reminders</span><span class="label block">On the first reminding day, on the due day and once when it is overdue, from 8 am. Email now works either way.</span></span></label>
+    <label class="field mt-2"><span class="label">Email to (optional, up to 5, comma between)</span><Input type="text" inputmode="email" autocomplete="off" maxlength={600} bind:value={form.mailTo} placeholder={companyMail}/><span class="label">Blank: {companyMail} (Settings → Notifications).</span></label>
+   </div>
   </div>
   {#if error && formOpen}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
   <Dialog.Footer class="gap-2">
@@ -152,7 +175,7 @@
 </Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!paying} onOpenChange={o => { if (!o) paying = null; }}><Dialog.Content class="sm:max-w-md">
- <Dialog.Header><Dialog.Title>Mark {paying?.title} paid</Dialog.Title><Dialog.Description>{paying?.repeat === 'once' ? 'The reminder closes.' : `It moves to its next date (${paying ? reminderRepeats[paying.repeat].toLowerCase() : ''}).`} This only ticks the reminder off: enter the payment itself under {paying?.partyKind === 'employees' ? 'Work payments' : 'Payments'} too.</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title>Mark {paying?.title} paid</Dialog.Title><Dialog.Description>{paying?.repeat === 'once' ? 'The reminder closes.' : `It moves to its next date (${paying ? reminderRepeatLabel(paying).toLowerCase() : ''})${paying?.until || paying?.times ? ', or closes after its last one' : ''}.`} This only ticks the reminder off: enter the payment itself under {paying?.partyKind === 'employees' ? 'Work payments' : 'Payments'} too.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={markPaid}>
   <div class="grid gap-3 sm:grid-cols-2">
    <label class="field"><span class="label">Paid on</span><Input type="date" required bind:value={pay.date}/></label>

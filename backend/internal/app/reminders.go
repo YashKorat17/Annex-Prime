@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -15,24 +17,36 @@ import (
 )
 
 // Annex Reminder (More apps): what the company has to pay and when — salaries, vendor and purchase bills, rent,
-// loan instalments, tax, utilities — each due on a date, once or again every week, month, quarter or year,
+// loan instalments, tax, utilities — each due on a date, once or again (every day, week, 2 weeks, month, 2, 3 or
+// 6 months, year, or every N days, weeks, months or years), until a date or for a number of times if it ends,
 // optionally for an employee or a customer/supplier. Marking one paid keeps the payment in its history and moves a
-// repeating reminder to its next date; a one-time reminder closes. Reminders only remind: they post nothing to
-// any balance, and the payment itself is still entered under Payments or Work payments.
-// They are finance, so they follow the expenses permission: staff and viewers see none.
+// repeating reminder to its next date; a one-time reminder, or one past its end, closes. Reminders only remind:
+// they post nothing to any balance, and the payment itself is still entered under Payments or Work payments.
+// A reminder can also email: when it starts reminding, on its due day and once when it is overdue (mailReminders),
+// and at once with Email now. They are finance, so they follow the expenses permission: staff and viewers see none.
 
 var (
 	reminderTypes   = []string{"salary", "bill", "purchase", "rent", "loan", "tax", "utility", "other"}
-	reminderRepeats = []string{"once", "weekly", "monthly", "quarterly", "yearly"}
+	reminderRepeats = []string{"once", "daily", "weekly", "biweekly", "monthly", "bimonthly", "quarterly", "halfyearly", "yearly", "custom"}
+	reminderUnits   = []string{"day", "week", "month", "year"}
 )
 
 const (
 	maxReminders    = 1000
 	maxReminderPaid = 60 // the newest payments kept on a reminder
+	maxReminderMail = 5  // addresses one reminder emails
+	// reminderMailHour: reminder emails go from 8 in the morning, India time, not in the night.
+	reminderMailHour = 8
 )
 
+// ist is India time, which the company's dates are in.
+var ist = time.FixedZone("IST", 19800)
+
 // Reminder is one payment to remember. DueDate is the next time it falls due; Day is the day of the month
-// a monthly, quarterly or yearly reminder keeps (31 falls on the month's last day).
+// a reminder repeating by months or years keeps (31 falls on the month's last day). Repeat "custom" repeats every
+// Every Units. Until (a date) and Times (how many payments) end a repeating reminder; Count is how many times it
+// was marked paid in all (Paid keeps only the newest). Mail: it emails MailTo, or the company's notification
+// addresses; MailFor and MailStep say which email (1 reminding, 2 due day, 3 overdue) went for which due date.
 type Reminder struct {
 	ID          string         `bson:"_id" json:"id"`
 	TenantID    string         `bson:"tid" json:"-"`
@@ -42,10 +56,20 @@ type Reminder struct {
 	DueDate     string         `bson:"due" json:"dueDate"`
 	Day         int            `bson:"day,omitempty" json:"-"`
 	Repeat      string         `bson:"rep" json:"repeat"`
+	Every       int            `bson:"every,omitempty" json:"every,omitempty"`
+	Unit        string         `bson:"unit,omitempty" json:"unit,omitempty"`
+	Until       string         `bson:"until,omitempty" json:"until,omitempty"`
+	Times       int            `bson:"times,omitempty" json:"times,omitempty"`
+	Count       int            `bson:"n,omitempty" json:"count"`
 	PartyKind   string         `bson:"p_kind,omitempty" json:"partyKind,omitempty"`
 	PartyID     string         `bson:"p_id,omitempty" json:"partyId,omitempty"`
 	Notes       string         `bson:"notes,omitempty" json:"notes,omitempty"`
 	RemindDays  int            `bson:"before,omitempty" json:"remindDays"`
+	Mail        bool           `bson:"mail,omitempty" json:"mail"`
+	MailTo      []string       `bson:"ml_to,omitempty" json:"mailTo,omitempty"`
+	MailFor     string         `bson:"ml_for,omitempty" json:"-"`
+	MailStep    int            `bson:"ml_st,omitempty" json:"-"`
+	MailedAt    *time.Time     `bson:"ml_at,omitempty" json:"mailedAt,omitempty"`
 	Done        bool           `bson:"done,omitempty" json:"done"`
 	Paid        []ReminderPaid `bson:"paid,omitempty" json:"paid,omitempty"`
 	CreatedAt   time.Time      `bson:"c_at" json:"createdAt"`
@@ -63,16 +87,22 @@ type ReminderPaid struct {
 }
 
 type reminderInput struct {
-	Title       string `json:"title"`
-	Type        string `json:"type"`
-	AmountPaise int64  `json:"amountPaise"`
-	DueDate     string `json:"dueDate"`
-	Repeat      string `json:"repeat"`
-	PartyKind   string `json:"partyKind"`
-	PartyID     string `json:"partyId"`
-	Notes       string `json:"notes"`
-	RemindDays  int    `json:"remindDays"`
-	Done        *bool  `json:"done"`
+	Title       string   `json:"title"`
+	Type        string   `json:"type"`
+	AmountPaise int64    `json:"amountPaise"`
+	DueDate     string   `json:"dueDate"`
+	Repeat      string   `json:"repeat"`
+	Every       int      `json:"every"`
+	Unit        string   `json:"unit"`
+	Until       string   `json:"until"`
+	Times       int      `json:"times"`
+	PartyKind   string   `json:"partyKind"`
+	PartyID     string   `json:"partyId"`
+	Notes       string   `json:"notes"`
+	RemindDays  int      `json:"remindDays"`
+	Mail        bool     `json:"mail"`
+	MailTo      []string `json:"mailTo"`
+	Done        *bool    `json:"done"`
 }
 
 func validDay(s string) bool {
@@ -80,20 +110,49 @@ func validDay(s string) bool {
 	return err == nil
 }
 
-// nextDue is the date after due for a repeat: a week on, or 1, 3 or 12 months on at the kept day of the month,
-// on the month's last day when it is shorter (31 January, 28 February, 31 March).
-func nextDue(due, repeat string, day int) string {
-	t, err := time.Parse(time.DateOnly, due)
-	if err != nil {
-		return due
+// repeatStep is how far one repeat moves the due date: so many days, or so many months (a year is 12).
+func repeatStep(repeat string, every int, unit string) (days, months int) {
+	switch repeat {
+	case "daily":
+		return 1, 0
+	case "weekly":
+		return 7, 0
+	case "biweekly":
+		return 14, 0
+	case "monthly":
+		return 0, 1
+	case "bimonthly":
+		return 0, 2
+	case "quarterly":
+		return 0, 3
+	case "halfyearly":
+		return 0, 6
+	case "yearly":
+		return 0, 12
+	case "custom":
+		if every < 1 {
+			return 0, 0
+		}
+		return map[string]int{"day": every, "week": 7 * every}[unit], map[string]int{"month": every, "year": 12 * every}[unit]
 	}
-	months := map[string]int{"monthly": 1, "quarterly": 3, "yearly": 12}[repeat]
-	if repeat == "weekly" {
-		return t.AddDate(0, 0, 7).Format(time.DateOnly)
+	return 0, 0
+}
+
+// nextDue is the date after r's due date: days on, or months on at the kept day of the month, on the month's
+// last day when it is shorter (31 January, 28 February, 31 March). A one-time reminder keeps its date.
+func nextDue(r Reminder) string {
+	t, err := time.Parse(time.DateOnly, r.DueDate)
+	if err != nil {
+		return r.DueDate
+	}
+	days, months := repeatStep(r.Repeat, r.Every, r.Unit)
+	if days > 0 {
+		return t.AddDate(0, 0, days).Format(time.DateOnly)
 	}
 	if months == 0 {
-		return due
+		return r.DueDate
 	}
+	day := r.Day
 	if day < 1 || day > 31 {
 		day = t.Day()
 	}
@@ -106,6 +165,23 @@ func nextDue(due, repeat string, day int) string {
 func (a *App) cleanReminder(ctx context.Context, tid string, in *reminderInput) error {
 	in.Title = titleWords(in.Title)
 	in.Notes = strings.TrimSpace(in.Notes)
+	in.Until = strings.TrimSpace(in.Until)
+	if in.Repeat != "custom" {
+		in.Every, in.Unit = 0, ""
+	}
+	if in.Repeat == "once" {
+		in.Until, in.Times = "", 0
+	}
+	addresses := []string{}
+	for _, e := range cleanList(in.MailTo) {
+		if !validEmail(e) {
+			return businessError(e + " is not an email address")
+		}
+		if !slices.Contains(addresses, e) {
+			addresses = append(addresses, e)
+		}
+	}
+	in.MailTo = addresses
 	switch {
 	case len(in.Title) < 2 || len(in.Title) > 100:
 		return businessError("Name the reminder in 2–100 characters, such as Shop Rent or Salary")
@@ -116,11 +192,19 @@ func (a *App) cleanReminder(ctx context.Context, tid string, in *reminderInput) 
 	case !validDay(in.DueDate):
 		return businessError("Choose the date it is due")
 	case !slices.Contains(reminderRepeats, in.Repeat):
-		return businessError("Choose once, every week, month, quarter or year")
+		return businessError("Choose how often it repeats")
+	case in.Repeat == "custom" && (in.Every < 1 || in.Every > 365 || !slices.Contains(reminderUnits, in.Unit)):
+		return businessError("Repeat every 1–365 days, weeks, months or years")
+	case in.Until != "" && (!validDay(in.Until) || in.Until < in.DueDate):
+		return businessError("The end date is on or after the date it is due")
+	case in.Times < 0 || in.Times > 1000:
+		return businessError("End after 1–1,000 times, or never")
 	case len(in.Notes) > 500:
 		return businessError("Notes are up to 500 characters")
 	case in.RemindDays < 0 || in.RemindDays > 60:
 		return businessError("Remind 0–60 days before")
+	case len(in.MailTo) > maxReminderMail:
+		return businessError("A reminder emails up to 5 addresses")
 	case in.PartyKind != "" && in.PartyKind != "customers" && in.PartyKind != "employees":
 		return businessError("A reminder is for an employee, a customer or supplier, or no one")
 	}
@@ -188,7 +272,7 @@ func (a *App) saveReminder(c *gin.Context) {
 			} else if n >= maxReminders {
 				return businessError("A company keeps up to 1,000 reminders; delete old ones first")
 			}
-			saved = Reminder{ID: uuid.NewString(), TenantID: tenant(c), Title: in.Title, Type: in.Type, AmountPaise: in.AmountPaise, DueDate: in.DueDate, Day: day.Day(), Repeat: in.Repeat, PartyKind: in.PartyKind, PartyID: in.PartyID, Notes: in.Notes, RemindDays: in.RemindDays, CreatedAt: now, CreatedBy: actor(c).ID, UpdatedAt: now}
+			saved = Reminder{ID: uuid.NewString(), TenantID: tenant(c), Title: in.Title, Type: in.Type, AmountPaise: in.AmountPaise, DueDate: in.DueDate, Day: day.Day(), Repeat: in.Repeat, Every: in.Every, Unit: in.Unit, Until: in.Until, Times: in.Times, PartyKind: in.PartyKind, PartyID: in.PartyID, Notes: in.Notes, RemindDays: in.RemindDays, Mail: in.Mail, MailTo: in.MailTo, CreatedAt: now, CreatedBy: actor(c).ID, UpdatedAt: now}
 			if _, e := a.db.Collection("reminders").InsertOne(ctx, saved); e != nil {
 				return e
 			}
@@ -199,7 +283,8 @@ func (a *App) saveReminder(c *gin.Context) {
 			return e
 		}
 		saved = before
-		saved.Title, saved.Type, saved.AmountPaise, saved.Repeat, saved.PartyKind, saved.PartyID, saved.Notes, saved.RemindDays, saved.UpdatedAt = in.Title, in.Type, in.AmountPaise, in.Repeat, in.PartyKind, in.PartyID, in.Notes, in.RemindDays, now
+		saved.Title, saved.Type, saved.AmountPaise, saved.Repeat, saved.Every, saved.Unit, saved.Until, saved.Times = in.Title, in.Type, in.AmountPaise, in.Repeat, in.Every, in.Unit, in.Until, in.Times
+		saved.PartyKind, saved.PartyID, saved.Notes, saved.RemindDays, saved.Mail, saved.MailTo, saved.UpdatedAt = in.PartyKind, in.PartyID, in.Notes, in.RemindDays, in.Mail, in.MailTo, now
 		if in.DueDate != before.DueDate {
 			saved.DueDate, saved.Day = in.DueDate, day.Day()
 		}
@@ -281,7 +366,7 @@ func (a *App) payReminder(c *gin.Context) {
 			}
 			last := saved.Paid[len(saved.Paid)-1]
 			saved.Paid = saved.Paid[:len(saved.Paid)-1]
-			saved.DueDate, saved.Done, action = last.DueDate, false, "took back reminder payment"
+			saved.DueDate, saved.Done, saved.Count, action = last.DueDate, false, max(0, max(saved.Count, len(before.Paid))-1), "took back reminder payment"
 			message = "Payment taken back; " + saved.Title + " is due on " + saved.DueDate + " again"
 		} else {
 			if before.Done {
@@ -291,11 +376,21 @@ func (a *App) payReminder(c *gin.Context) {
 			if len(saved.Paid) > maxReminderPaid {
 				saved.Paid = saved.Paid[len(saved.Paid)-maxReminderPaid:]
 			}
-			if before.Repeat == "once" {
+			// Reminders from before the count began count their kept payments.
+			saved.Count = max(before.Count, len(before.Paid)) + 1
+			next := nextDue(before)
+			switch {
+			case before.Repeat == "once":
 				saved.Done = true
 				message = saved.Title + " paid and closed"
-			} else {
-				saved.DueDate = nextDue(before.DueDate, before.Repeat, before.Day)
+			case before.Times > 0 && saved.Count >= before.Times:
+				saved.Done = true
+				message = fmt.Sprintf("%s paid; that was %d of %d, so it closed", saved.Title, saved.Count, before.Times)
+			case before.Until != "" && next > before.Until:
+				saved.Done = true
+				message = saved.Title + " paid; it ended on " + before.Until + ", so it closed"
+			default:
+				saved.DueDate = next
 				message = saved.Title + " paid; next due on " + saved.DueDate
 			}
 		}
@@ -309,4 +404,223 @@ func (a *App) payReminder(c *gin.Context) {
 		return
 	}
 	ok(c, 200, message, saved)
+}
+
+// reminderStep is which email a reminder is at on a day: 3 overdue, 2 due that day, 1 within its remind days,
+// 0 none yet.
+func reminderStep(r Reminder, today string) int {
+	due, e1 := time.Parse(time.DateOnly, r.DueDate)
+	now, e2 := time.Parse(time.DateOnly, today)
+	if e1 != nil || e2 != nil || r.Done {
+		return 0
+	}
+	switch d := int(due.Sub(now).Hours() / 24); {
+	case d < 0:
+		return 3
+	case d == 0:
+		return 2
+	case d <= r.RemindDays:
+		return 1
+	}
+	return 0
+}
+
+// reminderWhen says when a reminder falls due, from a day: "due in 3 days", "due today", "5 days overdue".
+func reminderWhen(r Reminder, today string) string {
+	due, _ := time.Parse(time.DateOnly, r.DueDate)
+	now, _ := time.Parse(time.DateOnly, today)
+	switch d := int(due.Sub(now).Hours() / 24); {
+	case r.Done:
+		return "closed"
+	case d < -1:
+		return fmt.Sprintf("%d days overdue", -d)
+	case d == -1:
+		return "1 day overdue"
+	case d == 0:
+		return "due today"
+	case d == 1:
+		return "due tomorrow"
+	default:
+		return fmt.Sprintf("due in %d days", d)
+	}
+}
+
+// reminderLine is one reminder in an email: what, how much, when and for whom.
+func reminderLine(r Reminder, party, today string) string {
+	due, _ := time.Parse(time.DateOnly, r.DueDate)
+	line := "- " + r.Title
+	if r.AmountPaise > 0 {
+		line += ": " + rupees(r.AmountPaise)
+	}
+	line += ", " + reminderWhen(r, today) + " (" + due.Format("Mon 2 Jan 2006") + ")"
+	if party != "" {
+		line += ", for " + party
+	}
+	if r.Notes != "" {
+		line += "\r\n  " + strings.Join(strings.Fields(r.Notes), " ")
+	}
+	return line
+}
+
+// reminderMailTo is whom a reminder emails: its own addresses, else the company's notification addresses
+// (Settings, Notifications), else the business email.
+func reminderMailTo(company Company, r Reminder) []string {
+	if len(r.MailTo) > 0 {
+		return r.MailTo
+	}
+	if to := settingsOf(company).MailTo; len(to) > 0 {
+		return to
+	}
+	if company.Email != "" {
+		return []string{company.Email}
+	}
+	return nil
+}
+
+// reminderParty names the person a reminder is for, or nothing.
+func (a *App) reminderParty(ctx context.Context, r Reminder) string {
+	if r.PartyID == "" {
+		return ""
+	}
+	if p, err := a.getRecord(ctx, r.TenantID, r.PartyKind, r.PartyID); err == nil && !p.IsDelete {
+		return p.Name
+	}
+	return ""
+}
+
+const reminderMailFooter = "\r\n\r\nMark it paid in AnnexPrime: More apps, Annex Reminder. Change who gets these emails, or turn them off, in the reminder's Email setting.\r\n"
+
+// emailReminder: POST /reminders/:id/email emails the reminder now, to the same addresses as its own emails,
+// whether or not it emails by itself. Once a minute per reminder at most.
+func (a *App) emailReminder(c *gin.Context) {
+	if !requireWrite(c, "expenses") {
+		return
+	}
+	ctx := c.Request.Context()
+	r, err := a.reminderOf(ctx, tenant(c), c.Param("id"))
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	var company Company
+	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); err != nil {
+		dbError(c, err)
+		return
+	}
+	to := reminderMailTo(company, r)
+	if len(to) == 0 {
+		fail(c, 400, "Add an email address to the reminder, or one under Settings, Notifications")
+		return
+	}
+	if fresh, e := a.redis.SetNX(ctx, "annexprime:"+a.cfg.Database+":reminder-mail:"+r.ID, 1, time.Minute).Result(); e != nil {
+		dbError(c, e)
+		return
+	} else if !fresh {
+		fail(c, 429, "This reminder was just emailed; try again in a minute")
+		return
+	}
+	today := time.Now().In(ist).Format(time.DateOnly)
+	subject := "Reminder: " + r.Title + ", " + reminderWhen(r, today)
+	body := "A payment to remember at " + strings.Join(strings.Fields(company.Name), " ") + ":\r\n\r\n" + reminderLine(r, a.reminderParty(ctx, r), today) + reminderMailFooter
+	sent := []string{}
+	for _, addr := range to {
+		if e := a.mail(addr, subject, body); e != nil {
+			log.Printf("reminder email to %s failed: %v", addr, e)
+			continue
+		}
+		sent = append(sent, addr)
+	}
+	if len(sent) == 0 {
+		fail(c, 502, "The email could not be sent; try again in a while")
+		return
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, e := a.db.Collection("reminders").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"ml_at": now}}); e != nil {
+		log.Printf("reminder email: %v", e)
+	}
+	ok(c, 200, "Emailed "+r.Title+" to "+strings.Join(sent, ", "), nil)
+}
+
+// autoMailReminders emails the reminders that ask for it, hourly.
+func (a *App) autoMailReminders() {
+	time.Sleep(4 * time.Minute)
+	for {
+		safely("reminder emails", a.mailReminders)
+		time.Sleep(time.Hour)
+	}
+}
+
+// mailReminders sends each emailing reminder up to three emails for each due date: when it starts reminding
+// (its remind days before), on its due day, and once the day after when it is still not marked paid. A
+// reminder past more than one of these gets only the latest. Each address gets one email a run listing all of
+// its reminders. Emails go from 8 in the morning, India time; a company being deleted gets none.
+func (a *App) mailReminders() {
+	now := time.Now().In(ist)
+	if now.Hour() < reminderMailHour {
+		return
+	}
+	today := now.Format(time.DateOnly)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	// Remind days are at most 60, so a reminder due later is not reminding yet.
+	cur, err := a.db.Collection("reminders").Find(ctx, bson.M{"mail": true, "done": bson.M{"$ne": true}, "due": bson.M{"$lte": now.AddDate(0, 0, 60).Format(time.DateOnly)}}, options.Find().SetLimit(20000))
+	if err != nil {
+		log.Printf("reminder emails: %v", err)
+		return
+	}
+	var list []Reminder
+	if err = cur.All(ctx, &list); err != nil {
+		log.Printf("reminder emails: %v", err)
+		return
+	}
+	type due struct {
+		r    Reminder
+		step int
+	}
+	byCompany := map[string][]due{}
+	for _, r := range list {
+		if step := reminderStep(r, today); step > 0 && (r.MailFor != r.DueDate || r.MailStep < step) {
+			byCompany[r.TenantID] = append(byCompany[r.TenantID], due{r, step})
+		}
+	}
+	stamp := now.UTC().Truncate(time.Millisecond)
+	for tid, rows := range byCompany {
+		var company Company
+		if a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company) != nil || company.DeleteAt != nil {
+			continue
+		}
+		lines := map[string][]string{}
+		owners := map[string][]due{}
+		for _, x := range rows {
+			// Claimed first, so two runs at once send nothing twice.
+			res, e := a.db.Collection("reminders").UpdateOne(ctx, bson.M{"_id": x.r.ID, "tid": tid, "due": x.r.DueDate, "done": bson.M{"$ne": true}, "$or": bson.A{bson.M{"ml_for": bson.M{"$ne": x.r.DueDate}}, bson.M{"ml_st": bson.M{"$lt": x.step}}}},
+				bson.M{"$set": bson.M{"ml_for": x.r.DueDate, "ml_st": x.step, "ml_at": stamp}})
+			if e != nil || res.ModifiedCount == 0 {
+				continue
+			}
+			line := reminderLine(x.r, a.reminderParty(ctx, x.r), today)
+			for _, addr := range reminderMailTo(company, x.r) {
+				lines[addr] = append(lines[addr], line)
+				owners[addr] = append(owners[addr], x)
+			}
+		}
+		name := strings.Join(strings.Fields(company.Name), " ")
+		for addr, body := range lines {
+			subject := fmt.Sprintf("Reminder: %d payments to remember at %s", len(body), name)
+			if len(body) == 1 {
+				x := owners[addr][0]
+				subject = "Reminder: " + x.r.Title + ", " + reminderWhen(x.r, today)
+			}
+			if e := a.mail(addr, subject, "Payments to remember at "+name+":\r\n\r\n"+strings.Join(body, "\r\n")+reminderMailFooter); e != nil {
+				log.Printf("reminder email to %s failed: %v", addr, e)
+				// Not sent: the next run tries again (other addresses may get it twice).
+				for _, x := range owners[addr] {
+					_, _ = a.db.Collection("reminders").UpdateOne(ctx, bson.M{"_id": x.r.ID, "ml_for": x.r.DueDate, "ml_st": x.step}, bson.M{"$set": bson.M{"ml_for": x.r.MailFor, "ml_st": x.r.MailStep}})
+				}
+			}
+		}
+		if len(lines) > 0 {
+			a.changed(tid, "reminders", "")
+		}
+	}
 }

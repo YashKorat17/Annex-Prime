@@ -164,7 +164,8 @@ export const processJobs = (rows: ProcessRow[]): ProcessJob[] => {
 // A customer or employee as a searchable picker option.
 export const partyOption = (c: ERPRecord) => ({ value: c.id, label: c.name + (c.businessName ? ` · ${c.businessName}` : ''), hint: [c.phones?.[0], c.code].filter(Boolean).join(' · '), text: `${c.name} ${c.businessName ?? ''} ${(c.phones ?? []).join(' ')} ${c.code} ${c.gstin ?? ''} ${c.city ?? ''}`, exact: [c.code] });
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
-export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number }
+// A fine row may carry the metal's weight and touch (purity): its fine is then weight × touch, worked out as on a bill line.
+export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; weightMg?: number; touchBps?: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
 // One row of a cash counter: how many notes or coins of one value; "other" cash is one row of its amount.
 export interface NoteCount { valuePaise: number; count: number }
@@ -374,7 +375,9 @@ export const taxLabel = (r: ERPRecord) => r.noTax ? 'Without tax' : 'With tax';
 export const lineStyle = (r: Pick<ERPRecord,'type'|'lines'>) => r.type === 'retail' ? 'retail' : r.lines.length && r.lines.every(l => l.rateType === 'qty') ? 'tax' : 'full';
 // A payment's rows: cash, fine metal, and fine cuts that turn fine into an amount.
 export const payModes: Record<PayPart['mode'],string> = { cash:'Cash', fine:'Fine', cut:'Fine cut' };
-export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? `${metal} ${grams(p.fineMg)}` : `${grams(p.fineMg)} × ${money(p.ratePaise)}/g = ${money(p.amountPaise)}`;
+// The fine of a weight at a touch, rounded to the milligram as the API does: 10 g at 91.6% is 9.160 g.
+export const fineFrom = (weightMg: number, touchBps: number) => Math.round(weightMg * touchBps / 10000);
+export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${grams(p.fineMg)} × ${money(p.ratePaise)}/g = ${money(p.amountPaise)}`;
 export const partsOf = (r: ERPRecord) => r.parts?.length ? r.parts : legacyParts(r);
 // What was paid against a bill, by method, and the change handed back at the counter.
 export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
@@ -566,12 +569,24 @@ export function creditScore(customerId: string, records: ERPRecord[], on = today
 // it paid keeps the payment in its history and moves a repeating one to its next date; a one-time one closes. Reminders post nothing to a
 // balance: the payment itself is still entered under Payments or Work payments. remindDays: how many days before it starts reminding.
 export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utility'|'other';
-export type ReminderRepeat = 'once'|'weekly'|'monthly'|'quarterly'|'yearly';
+// Repeat: the usual steps, or custom (every N days, weeks, months or years). until (a date) or times (payments) end a repeating one;
+// count is how many times it was marked paid in all. mail: it emails mailTo (blank: Settings → Notifications) when it starts reminding,
+// on its due day and once when overdue; mailedAt is the last email.
+export type ReminderRepeat = 'once'|'daily'|'weekly'|'biweekly'|'monthly'|'bimonthly'|'quarterly'|'halfyearly'|'yearly'|'custom';
+export type ReminderUnit = 'day'|'week'|'month'|'year';
 export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string }
-export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; done: boolean; paid?: ReminderPaid[]; createdAt: string; updatedAt: string }
-export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'partyKind'|'partyId'|'notes'|'remindDays'> & { done?: boolean };
+export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[]; createdAt: string; updatedAt: string }
+export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
 export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other' };
-export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', weekly:'Every week', monthly:'Every month', quarterly:'Every 3 months', yearly:'Every year' };
+export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', daily:'Every day', weekly:'Every week', biweekly:'Every 2 weeks', monthly:'Every month', bimonthly:'Every 2 months', quarterly:'Every 3 months', halfyearly:'Every 6 months', yearly:'Every year', custom:'Custom…' };
+export const reminderUnits: Record<ReminderUnit,[one: string, many: string]> = { day:['day','days'], week:['week','weeks'], month:['month','months'], year:['year','years'] };
+// How often, in words: "Every month", "Every 10 days", "Every month · 12 times (5 paid)", "Every week · until 31 Mar 2027".
+export const reminderRepeatLabel = (r: Pick<Reminder,'repeat'|'every'|'unit'|'until'|'times'|'count'|'paid'>) => {
+ const every = r.repeat === 'custom' && r.every && r.unit ? (r.every === 1 ? `Every ${reminderUnits[r.unit][0]}` : `Every ${r.every} ${reminderUnits[r.unit][1]}`) : reminderRepeats[r.repeat] ?? r.repeat;
+ if (r.repeat === 'once') return every;
+ const paid = Math.max(r.count ?? 0, r.paid?.length ?? 0);
+ return [every, r.times ? `${r.times} times (${paid} paid)` : '', r.until ? `until ${dateLabel(r.until)}` : ''].filter(Boolean).join(' · ');
+};
 // Whom a type is usually for: salaries an employee, bills a supplier (a customer record).
 export const reminderParty: Record<ReminderType,''|'customers'|'employees'> = { salary:'employees', bill:'customers', purchase:'customers', rent:'', loan:'', tax:'', utility:'', other:'' };
 // Days from one date to another (negative: already past).
