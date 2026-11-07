@@ -96,6 +96,9 @@ func indexModels() map[string][]mongo.IndexModel {
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		// Annex Reminder lists a company's reminders soonest first.
 		"reminders": {{Keys: key("due", 1, "_id", 1)}},
+		// Calls list newest first, open live show invites by their end; the sweep finds calls left ringing or on,
+		// across companies.
+		"calls": {{Keys: key("c_at", -1)}, {Keys: key("status", 1, "exp", 1)}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "ring_at", Value: 1}}}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "ans_at", Value: 1}}}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are

@@ -131,6 +131,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoDeleteAccounts()
 	go a.autoRemindAES()
 	go a.autoMailReminders()
+	go a.autoEndCalls()
 	return a, nil
 }
 func (a *App) Close() {
@@ -162,7 +163,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/root/dump/") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live"
+	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/root/dump/") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/public/calls/:id/events"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -204,8 +205,8 @@ func (a *App) Router() *gin.Engine {
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) {
-			// Scan and live streams stay open while their page does (the browser reconnects if one drops).
+		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || (strings.HasPrefix(p, "/api/public/calls/") && strings.HasSuffix(p, "/events")) {
+			// Scan, live and call streams stay open while their page does (the browser reconnects if one drops).
 			timeout = 12 * time.Hour
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Time{})
@@ -251,6 +252,15 @@ func (a *App) Router() *gin.Engine {
 	open.POST("/links/:token/sign-out", a.linkSignOut)
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
+	// Calls: a customer rings from a shopping link or a live show invite; both sides of every call (team members
+	// too) listen and signal here with their call's key (calls.go).
+	open.POST("/links/:token/calls", a.rateLimit("call-new", 6, 10*time.Minute), a.publicLink, a.callShop)
+	open.GET("/calls/:id", a.invitePage)
+	open.GET("/calls/:id/images/:img", a.inviteImage)
+	open.POST("/calls/:id/ring", a.rateLimit("call-new", 6, 10*time.Minute), a.ringInvite)
+	open.GET("/calls/:id/events", a.callEvents)
+	open.POST("/calls/:id/signal", a.callSignal)
+	open.POST("/calls/:id/end", a.callEnd)
 	open.GET("/orders/:track", a.trackWebOrder)
 	open.GET("/shop-host", a.shopHost)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
@@ -299,6 +309,12 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/settlements", a.listSettlements)
 	api.GET("/settlements/:id", a.getSettlement)
 	api.DELETE("/settlements/:id", a.undoSettlement)
+	api.GET("/calls", a.listCalls)
+	api.POST("/calls", a.rateLimit("calls", 30, 10*time.Minute), a.startCall)
+	api.POST("/calls/invites", a.rateLimit("calls", 30, 10*time.Minute), a.createInvite)
+	api.DELETE("/calls/invites/:id", a.endInvite)
+	api.POST("/calls/:id/answer", a.answerCall)
+	api.POST("/calls/:id/decline", a.declineCall)
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
 	api.POST("/records/:kind/:id/comments", a.addComment)
@@ -371,7 +387,8 @@ func (a *App) static(c *gin.Context) {
 	}
 	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images.
 	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-	c.Header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()")
+	// Calls use the camera and microphone (calls.go); scanning uses the camera.
+	c.Header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(), payment=()")
 	// A page another site opens in a window cannot reach back into the app through window.opener, and the other way round.
 	c.Header("Cross-Origin-Opener-Policy", "same-origin")
 	c.Header("Cache-Control", "no-cache")
@@ -441,7 +458,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/root/dump/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/root/dump/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}

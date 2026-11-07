@@ -46,9 +46,9 @@ const (
 	topPlaces       = 12 // how many products each names
 )
 
-// linkFields are what a shopping link can show of a product. A product's purchase rate, racks, minimums and
-// stock groups are not among them and cannot be chosen.
-var linkFields = []string{"photos", "code", "category", "group", "purity", "available", "weight", "touches", "rate", "wastage", "hsn", "tax", "notes"}
+// linkFields are what a shopping link can show of a product, and calls: its visitors may call the shop (calls.go).
+// A product's purchase rate, racks, minimums and stock groups are not among them and cannot be chosen.
+var linkFields = []string{"photos", "code", "category", "group", "purity", "available", "weight", "touches", "rate", "wastage", "hsn", "tax", "notes", "calls"}
 
 // tokenPattern is a link token or tracking code: 128 random bits.
 var tokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)

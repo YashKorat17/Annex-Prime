@@ -51,10 +51,11 @@ $EnvDefaults = [ordered]@{
     MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
     MONGODB_DOCKER_URI = 'mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true'
     DOMAIN = ''; MONGO_PASSWORD = ''; MONGO_KEY = ''
+    ICE_SERVERS = 'stun:stun.l.google.com:19302'; TURN_USERNAME = ''; TURN_PASSWORD = ''; TURN_SECRET = ''
 }
 # Secrets made once when missing, as random bytes in base64 or hex (hex where the value goes into an address);
 # MONGO_KEY is a replica set key file, 1008 base64 characters.
-$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64') }
+$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); TURN_SECRET = @(32, 'hex') }
 function New-Secret([int]$size, [string]$format) {
     $bytes = New-Object byte[] $size
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()

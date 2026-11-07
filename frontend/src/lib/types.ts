@@ -596,3 +596,19 @@ export type ReminderState = 'overdue'|'today'|'soon'|'later'|'done';
 export const reminderState = (r: Reminder, from = today()): ReminderState => { if (r.done) return 'done'; const d = daysUntil(r.dueDate, from); return d < 0 ? 'overdue' : d === 0 ? 'today' : d <= r.remindDays ? 'soon' : 'later'; };
 export const reminderDue = (r: Reminder) => ['overdue','today','soon'].includes(reminderState(r));
 export const reminderWhen = (r: Reminder, from = today()) => { if (r.done) return 'Closed'; const d = daysUntil(r.dueDate, from); return d < 0 ? `${-d} day${d === -1 ? '' : 's'} overdue` : d === 0 ? 'Due today' : d === 1 ? 'Due tomorrow' : `Due in ${d} days`; };
+// Calls (calls.go): voice and video between two browsers, rung through the API. A party is a team member (id: their user ID) or a
+// visitor, a customer calling from a shopping link or a live show invite. An invite (status invite) is not a call: its page lets one
+// customer ring the company, and token is its key. side a rang, side b answered.
+export interface CallParty { type: 'team'|'visitor'; id?: string; name: string; phone?: string }
+export type CallStatus = 'invite'|'ringing'|'active'|'ended'|'missed'|'declined';
+export interface Call { id: string; video: boolean; status: CallStatus; from: CallParty; to: CallParty; linkId?: string; linkName?: string; productId?: string; product?: string; productIds?: string[]; note?: string; inviteId?: string; token?: string; createdAt: string; rangAt?: string; answeredAt?: string; endedAt?: string; expiresAt?: string }
+export interface CallPerson { id: string; name: string; role: string; online: boolean }
+export interface CallsData { calls: Call[]; invites: Call[]; people: CallPerson[] }
+// What joining a call gives one side: its key, which side it is, and the STUN and TURN servers to reach the other.
+export interface CallJoin { id: string; key: string; side: 'a'|'b'; video: boolean; ice: RTCIceServer[] }
+// A live show invite as its customer sees it.
+export interface InvitePage { seller: LinkSeller; name: string; phone?: string; by: string; video: boolean; note?: string; expiresAt: string; products: ShopProduct[] }
+export const callSeconds = (c: Pick<Call,'answeredAt'|'endedAt'>) => c.answeredAt && c.endedAt ? Math.max(0, Math.round((new Date(c.endedAt).getTime() - new Date(c.answeredAt).getTime()) / 1000)) : 0;
+export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+// The address a live show invite opens at; its key rides after #, so it never reaches a server's logs.
+export const invitePath = (c: Pick<Call,'id'|'token'>) => `/live/${c.id}#${c.token}`;

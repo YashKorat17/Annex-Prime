@@ -29,6 +29,10 @@ type Config struct {
 	RootEmail string
 	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
 	Domain string
+	// Calls (calls.go): the STUN and TURN servers browsers use to reach each other (ICE_SERVERS), a TURN relay's
+	// fixed user name and password, or coturn's shared secret, which makes a password for each call instead.
+	ICEServers                         []string
+	TurnUser, TurnPassword, TurnSecret string
 }
 
 var collectionName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -56,6 +60,16 @@ func LoadConfig() (Config, error) {
 	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), "."))}
+	// none leaves calls to the local network: nothing about them leaves it.
+	if ice := strings.TrimSpace(env("ICE_SERVERS", "stun:stun.l.google.com:19302")); !strings.EqualFold(ice, "none") {
+		c.ICEServers = cleanList(strings.Split(ice, ","))
+	}
+	for _, u := range c.ICEServers {
+		if !strings.HasPrefix(u, "stun:") && !strings.HasPrefix(u, "turn:") && !strings.HasPrefix(u, "turns:") {
+			return c, fmt.Errorf("ICE_SERVERS must be a comma-separated list of stun:, turn: or turns: addresses, or none")
+		}
+	}
+	c.TurnUser, c.TurnPassword, c.TurnSecret = strings.TrimSpace(os.Getenv("TURN_USERNAME")), os.Getenv("TURN_PASSWORD"), os.Getenv("TURN_SECRET")
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
 		c.SMTPUser += "@gmail.com"

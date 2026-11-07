@@ -182,6 +182,7 @@ Every variable is in `.env`, with a comment on each. In particular:
 | `UPLOAD_DIR`, `BACKUP_DIR` | Uploads (images and files) and backups; default `uploads` at the project root and `data/backups` under `backend` (not committed) |
 | `STATIC_DIR`, `TLS_CERT`, `TLS_KEY` | Production: the built frontend the API serves, and its HTTPS certificate and key (the production scripts set them) |
 | `TRUSTED_PROXIES` | Reverse proxies whose forwarded browser address the API trusts for rate limits (Caddy's network in `compose.production.yaml`) |
+| `ICE_SERVERS`, `TURN_USERNAME`, `TURN_PASSWORD`, `TURN_SECRET` | Calls: the STUN/TURN servers browsers use to reach each other (comma-separated `stun:`/`turn:`/`turns:` addresses, or `none` for this network only; default Google's STUN), a hosted relay's fixed login, or coturn's shared secret, which gives each call its own 12-hour relay password. `compose.production.yaml` runs coturn with `TURN_SECRET` |
 
 If using a different browser port or hostname, update `APP_ORIGIN` and restart the API. Vite refuses to start when its port is busy instead of moving to another port, because the API would reject the new origin. Never put secrets in the frontend environment or commit `.env` files.
 

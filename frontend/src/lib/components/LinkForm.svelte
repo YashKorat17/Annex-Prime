@@ -65,6 +65,8 @@
    <div class="field"><span class="label">What customers can see of each product. The name always shows; purchase rates and racks never do.</span>
     <div class="grid grid-cols-2 gap-1 sm:grid-cols-3">{#each linkFields as [key,label] (key)}<label class="flex cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-muted"><input type="checkbox" checked={show.includes(key)} onchange={e=>toggleShow(key,e.currentTarget.checked)}/>{label}</label>{/each}</div>
    </div>
+   <!-- Calls: visitors ring everyone in the team who has AnnexPrime open (Calls), and see products live on camera. -->
+   <label class="flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 hover:bg-muted"><input type="checkbox" class="mt-1" checked={show.includes('calls')} onchange={e=>toggleShow('calls',e.currentTarget.checked)}/><span><span class="font-medium">Video and voice calls</span><span class="label block">Customers can call you from this shop and see products live on your camera. Calls ring whoever has AnnexPrime open.</span></span></label>
   </div>
  {/if}
 

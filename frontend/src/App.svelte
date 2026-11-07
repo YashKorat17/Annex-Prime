@@ -40,6 +40,9 @@
  import AppsPage from '$lib/components/AppsPage.svelte';
  import RemindersPage from '$lib/components/RemindersPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
+ import AiInsights from '$lib/components/AiInsights.svelte';
+ import CallsPage from '$lib/components/CallsPage.svelte';
+ import CallCenter from '$lib/components/CallCenter.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
@@ -54,8 +57,8 @@
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
- const pages=['scanner','statistics','files','backups','team','activity','settings','links','care','marginer','processes','apps','reminders'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder'};
+ const pages=['scanner','statistics','files','backups','team','activity','settings','links','care','marginer','processes','apps','reminders','ai','calls'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder',ai:'AI insights',calls:'Calls'};
  type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string};
  // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
  let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};const kind=pathKind(a);
@@ -182,6 +185,8 @@
   {:else if view.page==='links'}<Links {store} role={user.role}/>
   {:else if view.page==='care'}{#if canWrite(user.role,'customers')}<CareDesk {store}/>{:else}<p>Your role does not allow this.</p>{/if}
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
+  {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
+  {:else if view.page==='calls'}<CallsPage {store}/>
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
   {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>
@@ -215,4 +220,6 @@
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
+<!-- Calls ring on every page; the call on screen covers the page. -->
+<CallCenter {store}/>
 {/if}

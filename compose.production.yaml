@@ -1,7 +1,7 @@
 # AnnexPrime on a real server (a Linux machine with Docker): the app, MongoDB (a replica set with a password),
 # Redis, Qdrant, and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
 # 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN),
-#    and open ports 80 and 443 (nothing else is published).
+#    and open ports 80 and 443, and for calls' relay (coturn) 3478 UDP and TCP and 49160-49200 UDP.
 # 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
 #    and set DOMAIN in .env to the server's domain.
 # 3. docker compose -f compose.production.yaml up -d --build
@@ -32,6 +32,9 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       # Caddy's address on the network below, so sign-in rate limits see each browser's own address.
       TRUSTED_PROXIES: 172.30.0.0/24
+      # Calls find their way through the coturn relay below when the two browsers cannot reach each other directly.
+      ICE_SERVERS: stun:${DOMAIN}:3478,turn:${DOMAIN}:3478?transport=udp,turn:${DOMAIN}:3478?transport=tcp
+      TURN_SECRET: ${TURN_SECRET:?Set TURN_SECRET in .env}
     volumes: [app_data:/data]
     depends_on:
       mongo: { condition: service_healthy }
@@ -90,6 +93,40 @@ services:
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
     depends_on: [app]
     networks: [internal]
+  # Calls: sound and picture go straight between the two browsers; when a network blocks that (many mobile networks
+  # do), they pass through this relay. It relays only for calls the app signed with TURN_SECRET (each call's password
+  # ends in 12 hours) and never into private networks, so it cannot be used to reach this server's own services.
+  # It needs the host's network for its UDP port range. On a cloud server behind NAT, add
+  # --external-ip=<public IP>/<private IP>.
+  coturn:
+    image: coturn/coturn:4.7
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: 256m
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?Set TURN_SECRET in .env}
+      - --realm=${DOMAIN:?Set DOMAIN in .env}
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 networks:
   internal:
     ipam:

@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput } from './types';
+import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type Call, type CallsData } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // The API sets timestamps itself; a blank form's empty createdAt cannot be decoded as a time.
 const body = (r: ERPRecord) => ({ ...r, createdAt: undefined, updatedAt: undefined });
@@ -33,6 +33,9 @@ export class WorkspaceStore {
  tickets = $state<Ticket[]>([]);
  // Annex Reminder: payments to remember, soonest first; loaded at sign-in for those who see finance (Overview shows the due ones).
  reminders = $state<Reminder[]>([]);
+ // Calls: the log, open live show invites and the team to call (calls.go). onCall is the phone (phone.svelte.ts), told of every ring.
+ calls = $state<CallsData>({ calls:[], invites:[], people:[] });
+ onCall: ((call: Call) => void) | null = null;
  user = $state<User | null>(null);
  // The main account of the whole server (ROOT_EMAIL): it alone may download the entire database.
  root = $state(false);
@@ -72,7 +75,14 @@ export class WorkspaceStore {
   };
   // Whatever changed while the stream was down comes with one reload.
   events.onopen = () => { if (dropped) { dropped = false; this.reload('all'); } };
-  events.onmessage = e => { try { const { area, tab } = JSON.parse(e.data); if (tab !== tabId) this.reload(area); } catch { /* not an update */ } };
+  events.onmessage = e => {
+   try {
+    const { area, tab, call } = JSON.parse(e.data);
+    // A call rang, was answered or ended: the phone hears it, and the calls page lists it.
+    if (area === 'call') { if (call) this.onCall?.(call); this.changes.calls = (this.changes.calls ?? 0) + 1; if (this.opened.has('calls')) quiet(this.loadCalls()); return; }
+    if (tab !== tabId) this.reload(area);
+   } catch { /* not an update */ }
+  };
  }
  private reload(area: string) {
   if (area === 'signed-out') return sessionEnded();
@@ -88,6 +98,7 @@ export class WorkspaceStore {
   if (is('aes', 'notices')) opened('aes', () => this.loadAes());
   if (is('devices')) opened('devices', () => this.loadDevices());
   if (is('reminders')) opened('reminders', () => this.loadReminders());
+  if (is('calls')) opened('calls', () => this.loadCalls());
  }
  // One reload at a time: every save reloads the workspace, so saves in a row share the next reload instead of each fetching every record.
  private loading: Promise<void> | null = null;
@@ -114,7 +125,7 @@ export class WorkspaceStore {
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
- signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.calls = { calls:[], invites:[], people:[] }; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -237,5 +248,9 @@ export class WorkspaceStore {
  undoReminder(r: Reminder) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/undo`, 'POST')); }
  // Email now: to the reminder's own addresses, else Settings → Notifications, whether or not it emails by itself.
  emailReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}/email`, 'POST')); }
+ async loadCalls() { this.opened.add('calls'); this.calls = (await api<Reply<CallsData>>('/calls')).data; }
+ // A live show invite: a page for one customer with the products to show, from which they call. Its address holds its key.
+ async createInvite(input: { name: string; phone: string; video: boolean; note: string; hours: number; productIds: string[] }) { const reply = await api<Reply<Call>>('/calls/invites', 'POST', input); await this.loadCalls(); return reply; }
+ async endInvite(id: string) { const reply = await api<Reply>(`/calls/invites/${id}`, 'DELETE'); await this.loadCalls(); return reply; }
  async safetyReport() { return (await api<Reply<SafetyReport>>('/care/safety')).data; }
 }
