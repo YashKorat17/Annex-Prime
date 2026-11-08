@@ -46,9 +46,15 @@ const (
 	topPlaces       = 12 // how many products each names
 )
 
-// linkFields are what a shopping link can show of a product, and calls: its visitors may call the shop (calls.go).
+// linkFields are what a shopping link can show of a product.
 // A product's purchase rate, racks, minimums and stock groups are not among them and cannot be chosen.
-var linkFields = []string{"photos", "code", "category", "group", "purity", "available", "weight", "touches", "rate", "wastage", "hsn", "tax", "notes", "calls"}
+var linkFields = []string{"photos", "code", "category", "group", "purity", "available", "weight", "touches", "rate", "wastage", "hsn", "tax", "notes"}
+
+// shownFields are what a link shows, of what links can show now: "calls", which links saved before calls were
+// removed may hold, shows nothing.
+func shownFields(show []string) []string {
+	return slices.DeleteFunc(slices.Clone(show), func(f string) bool { return !slices.Contains(linkFields, f) })
+}
 
 // tokenPattern is a link token or tracking code: 128 random bits.
 var tokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -179,6 +185,9 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 	}
 	l.Show = []string{}
 	for _, field := range in.Show {
+		if field == "calls" {
+			continue // a link saved while calls were on still names them; calls are gone
+		}
 		if !slices.Contains(linkFields, field) {
 			return businessError("Choose what customers can see from the list")
 		}
@@ -223,11 +232,16 @@ func linkHash(c *gin.Context, password string) (string, bool) {
 	return string(hash), true
 }
 
+// listLinks: GET /links?limit=, newest first (15 unless asked, up to 1,000).
 func (a *App) listLinks(c *gin.Context) {
 	if !requireWrite(c, "links") {
 		return
 	}
-	cur, err := a.db.Collection("links").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(1000))
+	limit, good := listLimit(c, 1000)
+	if !good {
+		return
+	}
+	cur, err := a.db.Collection("links").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -1267,8 +1281,12 @@ func (a *App) listWebOrders(c *gin.Context) {
 	if !requireWrite(c, "orders") {
 		return
 	}
+	limit, good := listLimit(c, 500)
+	if !good {
+		return
+	}
 	ctx := c.Request.Context()
-	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(500))
+	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return

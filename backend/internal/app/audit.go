@@ -123,9 +123,8 @@ func (a *App) listAudit(c *gin.Context) {
 		fail(c, 400, "Audit page must be 1–500")
 		return
 	}
-	limit, err := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
-	if err != nil || limit < 1 || limit > 200 {
-		fail(c, 400, "Audit limit must be 1–200")
+	limit, good := listLimit(c, 200)
+	if !good {
 		return
 	}
 	filter := bson.M{"tid": tenant(c)}

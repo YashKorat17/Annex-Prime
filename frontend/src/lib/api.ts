@@ -57,11 +57,11 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
 }
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; }
 export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[] }> {
- // Each list comes in pages of 500, each starting where the one before ended (after/next): no page re-reads the
- // records before it and none needs a count, so a long list loads in a few quick requests.
+ // Every list API sends 15 rows unless asked for more (limit). Records come in pages of 500, each starting where the one before
+ // ended (after/next): no page re-reads the records before it and none needs a count, so a long list loads in a few quick requests.
  const lists = await Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = ''; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=500&after=${encodeURIComponent(after)}`); rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return rows; }));
  const admin = ['owner','admin'].includes(role);
- const [team, audit, me] = await Promise.all([admin ? api<Reply<User[]>>('/team') : Promise.resolve({data:[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[]}), api<AuthResponse>('/auth/me')]);
+ const [team, audit, me] = await Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[]}), api<AuthResponse>('/auth/me')]);
  return { records:lists.flat().map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [] };
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.

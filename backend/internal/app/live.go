@@ -142,7 +142,7 @@ func (a *App) announce(c *gin.Context) {
 	switch {
 	case c.FullPath() == "/api/backups/:id/restore":
 		area = "all"
-	case area == "scan" || area == "auth" || area == "images" || area == "account" || area == "root" || area == "":
+	case area == "scan" || area == "auth" || area == "images" || area == "account" || area == "":
 		return
 	}
 	// Stock, web orders and links are what a shop shows.
@@ -158,14 +158,9 @@ func (a *App) announce(c *gin.Context) {
 
 // liveEvents streams the company's changes to one page until it closes or its session ends (signed out,
 // signed out from another device, expired); then it says "signed-out" and the page goes to sign-in.
-// While it streams, the person counts as in (hereKey), so the calls page shows them as one to call.
 func (a *App) liveEvents(c *gin.Context) {
 	mine, tid, uid := c.GetString("sessionKey"), tenant(c), actor(c).ID
-	a.markHere(tid, uid)
 	a.stream(c, uid, a.liveKey(tid), "Live updates are unavailable", func(payload string) bool {
-		if payload == "" {
-			a.markHere(tid, uid)
-		}
 		if payload != "" && !strings.Contains(payload, `"area":"devices"`) {
 			return false
 		}

@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { oldestFirst, billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workTypes, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { oldestFirst, billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workGroups, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -430,7 +430,7 @@ export async function buildWorkStatementPDF(employee: ERPRecord, company: Compan
     let y = table({ startY: top, head: [['EMPLOYEE']], body: [[partyLines(employee, employee.name, show)]] });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Work', 'Paid', 'Closing balance']], body: [[owedText(employee.openingPaise, amount), amount(total(works)), amount(total(wages)), owedText(closing, amount)]],
       styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid' });
-    for (const [key, template] of Object.entries(workTypes)) {
+    for (const [key, template] of workGroups()) {
       const own = works.filter(r => r.type === key);
       if (!own.length) continue;
       const fields = template.fields;

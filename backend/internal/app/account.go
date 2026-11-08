@@ -1,7 +1,6 @@
 package app
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"log"
@@ -274,7 +273,7 @@ func (a *App) deleteCompany(ctx context.Context, tid string) error {
 // owner signed up with ROOT_EMAIL. Claiming it writes meta "root" once (its _id makes a second write fail) and sets
 // User.Root, which a unique index allows on one user only. The flag stays with that account for good: changing
 // ROOT_EMAIL, or the account's own email, gives root to no one else, and the root account cannot be deleted.
-// Root alone sees and uses backups and downloads the whole database; everyone else, owners too, never sees them.
+// Root alone sees and uses backups, which are of the whole database; everyone else, owners too, never sees them.
 func (a *App) isRoot(u User) bool { return u.Root }
 
 // claimRoot runs at start-up and after each sign-up: while no account has ever been root, the owner holding
@@ -325,87 +324,4 @@ func (a *App) requireRoot(c *gin.Context) bool {
 		return false
 	}
 	return true
-}
-
-func dumpKey(token string) string { return "annexprime:dump:" + token }
-
-// dumpCode emails the main account a code for the whole-database download.
-func (a *App) dumpCode(c *gin.Context) {
-	if a.requireRoot(c) {
-		a.mailCode(c, "dump", actor(c).Email)
-	}
-}
-
-// dumpTicket takes the emailed code and hands back a one-time address for the download, good for five
-// minutes, so the browser saves the file itself instead of holding it all in the page.
-func (a *App) dumpTicket(c *gin.Context) {
-	if !a.requireRoot(c) {
-		return
-	}
-	var in struct {
-		Code string `json:"code"`
-	}
-	_ = c.ShouldBindJSON(&in)
-	u := actor(c)
-	if err := a.checkOTP(c.Request.Context(), "dump", u.Email, in.Code); err != nil {
-		operationError(c, err)
-		return
-	}
-	token := randomToken()
-	if err := a.redis.Set(c.Request.Context(), dumpKey(token), u.ID, 5*time.Minute).Err(); err != nil {
-		fail(c, 503, "The download cannot start right now; try again")
-		return
-	}
-	ok(c, 200, "Download ready", gin.H{"url": "/api/root/dump/" + token})
-}
-
-// dumpDatabase streams every collection of the database, every company's, as a zip of JSON lines (MongoDB
-// extended JSON, so types survive). Uploaded files stay on disk and are not in it.
-func (a *App) dumpDatabase(c *gin.Context) {
-	if !a.requireRoot(c) {
-		return
-	}
-	ctx := c.Request.Context()
-	if id, err := a.redis.GetDel(ctx, dumpKey(c.Param("token"))).Result(); err != nil || id != actor(c).ID {
-		fail(c, 410, "This download has expired; ask for a new code")
-		return
-	}
-	names, err := a.db.ListCollectionNames(ctx, bson.M{})
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	u := actor(c)
-	if err = a.auditChange(ctx, c, "downloaded database", "users", u.ID, u.Name+" downloaded the whole database", nil, map[string]any{"collections": names}); err != nil {
-		dbError(c, err)
-		return
-	}
-	c.Header("Content-Type", "application/zip")
-	c.Header("Content-Disposition", `attachment; filename="annexprime-`+a.cfg.Database+`-`+time.Now().Format("2006-01-02-1504")+`.zip"`)
-	z := zip.NewWriter(c.Writer)
-	defer z.Close()
-	for _, name := range names {
-		w, e := z.Create(name + ".jsonl")
-		if e != nil {
-			log.Printf("database download: %v", e)
-			return
-		}
-		cur, e := a.db.Collection(name).Find(ctx, bson.M{})
-		if e != nil {
-			log.Printf("database download: %s: %v", name, e)
-			return
-		}
-		for cur.Next(ctx) {
-			line, e := bson.MarshalExtJSON(cur.Current, true, false)
-			if e == nil {
-				_, e = w.Write(append(line, '\n'))
-			}
-			if e != nil {
-				log.Printf("database download: %s: %v", name, e)
-				cur.Close(ctx)
-				return
-			}
-		}
-		cur.Close(ctx)
-	}
 }

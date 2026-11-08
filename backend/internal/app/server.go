@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -20,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -131,9 +135,6 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoDeleteAccounts()
 	go a.autoRemindAES()
 	go a.autoMailReminders()
-	if !callsLocked {
-		go a.autoEndCalls()
-	}
 	return a, nil
 }
 func (a *App) Close() {
@@ -165,7 +166,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/root/dump/") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/public/calls/:id/events"
+	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -197,7 +198,7 @@ func (a *App) Router() *gin.Engine {
 		}
 		// Uploads, backups and their downloads move large bodies; everything else stays small and quick.
 		limit, timeout := int64(1<<20), 12*time.Second
-		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/files") || strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") || strings.HasPrefix(p, "/api/root/dump/") {
+		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/files") || strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") {
 			limit, timeout = maxVideoBytes+1<<20, time.Hour
 			if strings.HasPrefix(p, "/api/backups") {
 				limit, timeout = maxBackupUpload, 10*time.Minute
@@ -207,8 +208,8 @@ func (a *App) Router() *gin.Engine {
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || (strings.HasPrefix(p, "/api/public/calls/") && strings.HasSuffix(p, "/events")) {
-			// Scan, live and call streams stay open while their page does (the browser reconnects if one drops).
+		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) {
+			// Scan and live streams stay open while their page does (the browser reconnects if one drops).
 			timeout = 12 * time.Hour
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Time{})
@@ -254,15 +255,6 @@ func (a *App) Router() *gin.Engine {
 	open.POST("/links/:token/sign-out", a.linkSignOut)
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
-	// Calls: a customer rings from a shopping link or a live show invite; both sides of every call (team members
-	// too) listen and signal here with their call's key (calls.go). Locked for now: each answers 423 (callsLocked).
-	open.POST("/links/:token/calls", callRoute(a.rateLimit("call-new", 6, 10*time.Minute), a.publicLink, a.callShop)...)
-	open.GET("/calls/:id", callRoute(a.invitePage)...)
-	open.GET("/calls/:id/images/:img", callRoute(a.inviteImage)...)
-	open.POST("/calls/:id/ring", callRoute(a.rateLimit("call-new", 6, 10*time.Minute), a.ringInvite)...)
-	open.GET("/calls/:id/events", callRoute(a.callEvents)...)
-	open.POST("/calls/:id/signal", callRoute(a.callSignal)...)
-	open.POST("/calls/:id/end", callRoute(a.callEnd)...)
 	open.GET("/orders/:track", a.trackWebOrder)
 	open.GET("/shop-host", a.shopHost)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
@@ -279,19 +271,17 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
 	api.POST("/firms/:id/switch", a.switchFirm)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
-	api.POST("/account/delete/code", a.rateLimit("password", 10, time.Minute), a.deleteCode)
-	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), a.deleteAccount)
+	// Two steps, one address: the password alone emails a code; the password and the code lock the account.
+	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), byPart(a.deleteCode, part{key: "code", handle: a.deleteAccount}))
 	api.GET("/devices", a.listDevices)
 	api.DELETE("/devices/:id", a.removeDevice)
-	api.POST("/devices/main/code", a.mainDeviceCode)
-	api.POST("/devices/main", a.rateLimit("main-device", 10, time.Minute), a.setMainDevice)
+	// {} emails the code; {code} makes this device the main one.
+	api.POST("/devices/main", a.rateLimit("main-device", 10, time.Minute), byPart(a.mainDeviceCode, part{key: "code", handle: a.setMainDevice}))
 	api.POST("/devices/mpin", a.rateLimit("password", 10, time.Minute), a.setPin)
 	api.DELETE("/devices/pins/:id", a.removePin)
-	api.PATCH("/company", a.updateCompany)
-	api.PATCH("/company/print", a.updatePrint)
-	api.PATCH("/company/settings", a.updateSettings)
-	api.PUT("/company/work-templates", a.saveWorkTemplates)
-	api.PUT("/company/process-types", a.saveProcessTypes)
+	// The company is one thing changed in parts, each by its key: {details}, {print}, {settings}, {templates}, {processTypes}.
+	api.PATCH("/company", byPart(nil, part{key: "details", inner: true, handle: a.updateCompany}, part{key: "print", inner: true, handle: a.updatePrint},
+		part{key: "settings", inner: true, handle: a.updateSettings}, part{key: "templates", handle: a.saveWorkTemplates}, part{key: "processTypes", handle: a.saveProcessTypes}))
 	api.GET("/records/:kind", a.listRecords)
 	api.POST("/records/:kind", a.createRecord)
 	api.PATCH("/records/:kind", a.bulkUpdate)
@@ -311,12 +301,6 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/settlements", a.listSettlements)
 	api.GET("/settlements/:id", a.getSettlement)
 	api.DELETE("/settlements/:id", a.undoSettlement)
-	api.GET("/calls", callRoute(a.listCalls)...)
-	api.POST("/calls", callRoute(a.rateLimit("calls", 30, 10*time.Minute), a.startCall)...)
-	api.POST("/calls/invites", callRoute(a.rateLimit("calls", 30, 10*time.Minute), a.createInvite)...)
-	api.DELETE("/calls/invites/:id", callRoute(a.endInvite)...)
-	api.POST("/calls/:id/answer", callRoute(a.answerCall)...)
-	api.POST("/calls/:id/decline", callRoute(a.declineCall)...)
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
 	api.POST("/records/:kind/:id/comments", a.addComment)
@@ -328,30 +312,26 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/products/search", func(c *gin.Context) { c.Request.URL.RawQuery += "&kind=products"; a.searchRecords(c) })
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)
+	// Files and folders are one API (files.go): a file is uploaded as a form, a folder made as {type: "folder", name, parent};
+	// an ID names either.
 	api.GET("/files", a.listFiles)
-	api.POST("/files", a.uploadFile)
+	api.POST("/files", a.addFile)
 	api.GET("/files/:id", a.getFile)
-	api.PATCH("/files/:id", a.moveFile)
-	api.DELETE("/files/:id", a.deleteFile)
+	api.PATCH("/files/:id", a.changeFile)
+	api.DELETE("/files/:id", a.removeFile)
 	api.GET("/reminders", a.listReminders)
 	api.POST("/reminders", a.saveReminder)
 	api.PATCH("/reminders/:id", a.saveReminder)
 	api.DELETE("/reminders/:id", a.deleteReminder)
+	// {date, amountPaise, note} ticks a payment off; {undo: true} takes the last one back.
 	api.POST("/reminders/:id/paid", a.payReminder)
-	api.POST("/reminders/:id/undo", a.payReminder)
 	api.POST("/reminders/:id/email", a.emailReminder)
-	api.POST("/folders", a.saveFolder)
-	api.PATCH("/folders/:id", a.saveFolder)
-	api.DELETE("/folders/:id", a.deleteFolder)
+	// Backups are of the whole database (backup.go): POST backs it up now, or keeps an uploaded backup sent as a form.
 	api.GET("/backups", a.listBackups)
-	api.POST("/backups", a.createBackup)
-	api.POST("/backups/upload", a.uploadBackup)
+	api.POST("/backups", a.addBackup)
 	api.GET("/backups/:id", a.downloadBackup)
 	api.POST("/backups/:id/restore", a.restoreBackup)
 	api.DELETE("/backups/:id", a.deleteBackup)
-	api.POST("/root/dump/code", a.rateLimit("password", 10, time.Minute), a.dumpCode)
-	api.POST("/root/dump", a.rateLimit("password", 10, time.Minute), a.dumpTicket)
-	api.GET("/root/dump/:token", a.dumpDatabase)
 	api.GET("/team", a.listTeam)
 	api.POST("/team", a.createUser)
 	api.PATCH("/team/:id", a.updateUser)
@@ -367,16 +347,16 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/notices/read", a.readNotices)
 	api.GET("/links", a.listLinks)
 	api.POST("/links", a.createLink)
-	api.PATCH("/links/:id", a.updateLink)
-	api.POST("/links/:id/state", a.setLinkState)
+	// {active} pauses or resumes a link and {newAddress: true} moves it; any other body edits it.
+	api.PATCH("/links/:id", byPart(a.updateLink, part{key: "active", handle: a.setLinkState}, part{key: "newAddress", handle: a.setLinkState}))
 	api.DELETE("/links/:id", a.deleteLink)
 	api.GET("/web-orders", a.listWebOrders)
-	api.POST("/web-orders/:id/accept", a.acceptWebOrder)
-	api.POST("/web-orders/:id/reject", a.rejectWebOrder)
+	// {accept: {customerId, touches}} makes an order of it; {reject: {reason}} turns it down.
+	api.POST("/web-orders/:id", byPart(nil, part{key: "accept", inner: true, handle: a.acceptWebOrder}, part{key: "reject", inner: true, handle: a.rejectWebOrder}))
 	api.GET("/care", a.listTickets)
 	api.GET("/care/safety", a.safetyReport)
-	api.PATCH("/care/:id", a.setTicketStatus)
-	api.POST("/care/:id/reply", a.replyTicket)
+	// {status} moves a report along; {text} answers it.
+	api.PATCH("/care/:id", byPart(a.setTicketStatus, part{key: "text", handle: a.replyTicket}))
 	if a.cfg.StaticDir != "" {
 		r.NoRoute(a.static)
 	}
@@ -393,8 +373,8 @@ func (a *App) static(c *gin.Context) {
 	}
 	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images.
 	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-	// Calls use the camera and microphone (calls.go); scanning uses the camera.
-	c.Header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(), payment=()")
+	// Scanning uses the camera.
+	c.Header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()")
 	// A page another site opens in a window cannot reach back into the app through window.opener, and the other way round.
 	c.Header("Cross-Origin-Opener-Policy", "same-origin")
 	c.Header("Cache-Control", "no-cache")
@@ -426,6 +406,62 @@ func (a *App) allowedOrigin(c *gin.Context) bool {
 		return false
 	}
 	return !a.cfg.Production || (u.Scheme == "https" && a.hostSlug(u.Host) != "")
+}
+
+// defaultLimit is how many rows every list API sends when the request names no limit. A page that shows a whole list
+// asks for up to that list's most (its max) in limit, and follows next where the list has one (records).
+const defaultLimit = 15
+
+// listLimit reads a list's limit: defaultLimit unless the request asks for 1 to max.
+func listLimit(c *gin.Context, max int64) (int64, bool) {
+	raw := c.Query("limit")
+	if raw == "" {
+		return defaultLimit, true
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 || n > max {
+		fail(c, 400, fmt.Sprintf("Limit must be 1–%d", max))
+		return 0, false
+	}
+	return n, true
+}
+
+// part is one change of several that share a route; see byPart.
+type part struct {
+	key    string          // the JSON body's top-level key that picks it
+	inner  bool            // the handler reads what the key holds, not the whole body
+	handle gin.HandlerFunc // what answers it
+}
+
+// byPart answers one route for several changes to one thing, so the API keeps one address for it instead of one per
+// change: the first part whose key the JSON body holds at its top level answers, else whole does (nil: refused).
+// PATCH /company {"print": {...}} saves the print settings; POST /devices/main {} emails a code and {"code": ...}
+// uses it. Bodies are small JSON (the 1 MB cap); uploads never pass here.
+func byPart(whole gin.HandlerFunc, parts ...part) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			fail(c, 413, "The request is too large")
+			return
+		}
+		var top map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &top) // a body that is not an object names no part
+		handle := whole
+		for _, p := range parts {
+			if inner, found := top[p.key]; found {
+				if handle = p.handle; p.inner {
+					raw = inner
+				}
+				break
+			}
+		}
+		if handle == nil {
+			fail(c, 400, "Say what to change")
+			return
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+		handle(c)
+	}
 }
 
 // ok is every successful response: a message for the person, plus the data when there is some.
@@ -464,7 +500,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/root/dump/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}

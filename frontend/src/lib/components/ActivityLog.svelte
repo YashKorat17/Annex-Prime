@@ -11,7 +11,9 @@
  let filtered=$derived(source.filter(x=>`${x.actor} ${x.actorEmail||''} ${x.action} ${x.entity||''} ${x.detail} ${x.recordId}`.toLowerCase().includes(query.toLowerCase())));
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(at));
  const value=(v:unknown)=>v===undefined?'—':v===null?'—':typeof v==='object'?JSON.stringify(v,null,2):String(v);
- async function load(p:number){busy=true;error='';try{const result=await api<{data:Audit[];total:number}>(`/audit?page=${p}&limit=50`);remote=result.data;total=result.total??result.data.length;page=p}catch(e){error=(e as Error).message}finally{busy=false}}
+ // The API sends 15 entries a page unless asked for more.
+ const pageRows=15;
+ async function load(p:number){busy=true;error='';try{const result=await api<{data:Audit[];total:number}>(`/audit?page=${p}`);remote=result.data;total=result.total??result.data.length;page=p}catch(e){error=(e as Error).message}finally{busy=false}}
  $effect(()=>{if(live&&canRead)void load(1)});
  // The list leaves out each entry's full record before and after; opening one reads them.
  async function show(event:Audit){selected=event;open=true;try{const {data}=await api<{data:Audit}>(`/audit/${event.id}`);if(selected?.id===event.id)selected=data}catch{/* the changed fields still show */}}
@@ -27,7 +29,7 @@
 <div class="mt-4 overflow-x-auto rounded-lg border px-2"><table class="data-table w-full"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Record</th></tr></thead><tbody>
  {#each filtered as event (event.id)}<tr><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><button class="text-left font-medium hover:underline" onclick={()=>show(event)}>{event.action}</button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
 </tbody></table></div>
-<div class="mt-3 flex items-center justify-between gap-2"><span class="label">{live?`${total} events · page ${page}`:`${filtered.length} events`}</span>{#if live}<div class="flex gap-2"><Button variant="outline" size="sm" disabled={busy||page===1} onclick={()=>load(page-1)}>Previous</Button><Button variant="outline" size="sm" disabled={busy||page*50>=total} onclick={()=>load(page+1)}>Next</Button></div>{/if}</div>
+<div class="mt-3 flex items-center justify-between gap-2"><span class="label">{live?`${total} events · page ${page}`:`${filtered.length} events`}</span>{#if live}<div class="flex gap-2"><Button variant="outline" size="sm" disabled={busy||page===1} onclick={()=>load(page-1)}>Previous</Button><Button variant="outline" size="sm" disabled={busy||page*pageRows>=total} onclick={()=>load(page+1)}>Next</Button></div>{/if}</div>
 {/if}
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>{selected?.action}</Dialog.Title><Dialog.Description>{selected?.detail}</Dialog.Description></Dialog.Header>{#if selected}
  <dl class="facts"><div><dt>User</dt><dd>{selected.actor} {selected.actorEmail?`(${selected.actorEmail})`:''}</dd></div><div><dt>Role</dt><dd>{selected.actorRole||'—'}</dd></div><div><dt>Time</dt><dd>{when(selected.at)}</dd></div><div><dt>Record</dt><dd class="break-all">{selected.entity||'record'} / {selected.recordId||'—'}</dd></div><div><dt>IP address</dt><dd>{selected.ip||'—'}</dd></div></dl>

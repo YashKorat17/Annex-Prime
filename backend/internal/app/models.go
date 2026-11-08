@@ -451,10 +451,24 @@ type Record struct {
 	// Works: the template it was entered from, its piece rows (pieces × rate) and its products (name,
 	// weight, touch; their weights add up to WeightMg). A difference work keeps weight − return in FineMg.
 	// Employees: the templates they work on (TemplateIDs).
-	TemplateID  string      `bson:"tpl_id,omitempty" json:"templateId,omitempty"`
-	TemplateIDs []string    `bson:"tpl_ids,omitempty" json:"templateIds,omitempty"`
-	PieceRows   []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
-	WorkItems   []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
+	TemplateID  string   `bson:"tpl_id,omitempty" json:"templateId,omitempty"`
+	TemplateIDs []string `bson:"tpl_ids,omitempty" json:"templateIds,omitempty"`
+	// Employees: an affiliate partner (EmployeeType "affiliate") earns commission on the bills and works that name
+	// them: AffInvoiceBps of a bill's value before tax by default, and per work template a percent of the work's
+	// amount or a fixed amount (AffWorks). See affiliate.go.
+	EmployeeType  string    `bson:"e_type,omitempty" json:"employeeType,omitempty"`
+	AffInvoiceBps int64     `bson:"a_inv,omitempty" json:"affInvoiceBps,omitempty"`
+	AffWorks      []AffRule `bson:"a_wks,omitempty" json:"affWorks,omitempty"`
+	// Bills (invoices, retail) and works: the partner who brought them, the commission percent (a bill's own, the
+	// partner's default unless set; a work's from its template's rule, 0 for a fixed amount) and the commission the
+	// API worked out, negative on a sales return. A commission entry (works of Type "commission") is the partner's
+	// own work for it: AffSource is the bill or work it is for.
+	AffiliateID    string      `bson:"aff_id,omitempty" json:"affiliateId,omitempty"`
+	AffiliateBps   int64       `bson:"aff_bps,omitempty" json:"affiliateBps,omitempty"`
+	AffiliatePaise int64       `bson:"aff_amt,omitempty" json:"affiliatePaise,omitempty"`
+	AffSource      string      `bson:"aff_src,omitempty" json:"affiliateSource,omitempty"`
+	PieceRows      []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
+	WorkItems      []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
 	// Works: the product process the work does and that product (see process.go). MarkDone is sent, never
 	// stored: whether saving finishes the process (the default) or leaves it in process for another work.
 	ProcessID      string `bson:"prc_id,omitempty" json:"processId,omitempty"`
@@ -532,6 +546,14 @@ type Record struct {
 	StockMoves  []Stock `bson:"-" json:"stockMoves,omitempty"`
 	StockReason string  `bson:"-" json:"stockReason,omitempty"`
 	KeepStock   bool    `bson:"-" json:"keepStock,omitempty"`
+}
+
+// AffRule is an affiliate partner's commission on the works of one template: a percent of the work's amount (Mode
+// "pct", Value in hundredths of a percent) or a fixed amount for each work (Mode "amt", Value in paise).
+type AffRule struct {
+	TemplateID string `bson:"tpl,omitempty" json:"templateId"`
+	Mode       string `bson:"mode,omitempty" json:"mode"`
+	Value      int64  `bson:"v,omitempty" json:"value"`
 }
 
 // WorkPiece is one row of a pieces work: pieces × rate per piece.
@@ -734,27 +756,27 @@ type AuditChange struct {
 	After  any    `bson:"after,omitempty" json:"after"`
 }
 type Audit struct {
-	ID         string         `bson:"_id,omitempty" json:"id"`
-	TenantID   string         `bson:"tid,omitempty" json:"-"`
-	Actor      string         `bson:"actor,omitempty" json:"actor"`
-	ActorID    string         `bson:"act_id,omitempty" json:"actorId"`
-	ActorEmail string         `bson:"act_em,omitempty" json:"actorEmail"`
-	ActorRole  string         `bson:"act_role,omitempty" json:"actorRole"`
-	Action     string         `bson:"action,omitempty" json:"action"`
-	Entity     string         `bson:"entity,omitempty" json:"entity"`
-	RecordID   string         `bson:"rec_id,omitempty" json:"recordId"`
-	Detail     string         `bson:"detail,omitempty" json:"detail"`
-	At         time.Time      `bson:"at,omitempty" json:"at"`
+	ID         string    `bson:"_id,omitempty" json:"id"`
+	TenantID   string    `bson:"tid,omitempty" json:"-"`
+	Actor      string    `bson:"actor,omitempty" json:"actor"`
+	ActorID    string    `bson:"act_id,omitempty" json:"actorId"`
+	ActorEmail string    `bson:"act_em,omitempty" json:"actorEmail"`
+	ActorRole  string    `bson:"act_role,omitempty" json:"actorRole"`
+	Action     string    `bson:"action,omitempty" json:"action"`
+	Entity     string    `bson:"entity,omitempty" json:"entity"`
+	RecordID   string    `bson:"rec_id,omitempty" json:"recordId"`
+	Detail     string    `bson:"detail,omitempty" json:"detail"`
+	At         time.Time `bson:"at,omitempty" json:"at"`
 	// Kept on the server, never sent: the request, the browser and the whole record before and after (its
 	// changes are sent). Owners and administrators see who, when, from which address and what changed.
-	RequestID  string         `bson:"req_id,omitempty" json:"-"`
-	IP         string         `bson:"ip,omitempty" json:"ip"`
-	UserAgent  string         `bson:"ua,omitempty" json:"-"`
-	Method     string         `bson:"method,omitempty" json:"-"`
-	Path       string         `bson:"path,omitempty" json:"-"`
-	Before     map[string]any `bson:"before,omitempty" json:"-"`
-	After      map[string]any `bson:"after,omitempty" json:"-"`
-	Changes    []AuditChange  `bson:"changes,omitempty" json:"changes"`
+	RequestID string         `bson:"req_id,omitempty" json:"-"`
+	IP        string         `bson:"ip,omitempty" json:"ip"`
+	UserAgent string         `bson:"ua,omitempty" json:"-"`
+	Method    string         `bson:"method,omitempty" json:"-"`
+	Path      string         `bson:"path,omitempty" json:"-"`
+	Before    map[string]any `bson:"before,omitempty" json:"-"`
+	After     map[string]any `bson:"after,omitempty" json:"-"`
+	Changes   []AuditChange  `bson:"changes,omitempty" json:"changes"`
 }
 
 // File is an uploaded document; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).
@@ -783,11 +805,15 @@ type Folder struct {
 	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 }
 
-// Backup is a zip of one company's data and files under BACKUP_DIR/<company>/<id>.zip.
+// Backup is a zip of the whole database under BACKUP_DIR/database/<id>.zip (Whole), or, made before, of one
+// company's data and files under BACKUP_DIR/<company>/<id>.zip (see backup.go). TenantID is the company a company
+// backup holds, or the root account's company that started a whole one.
 type Backup struct {
 	ID        string    `bson:"_id,omitempty" json:"id"`
 	TenantID  string    `bson:"tid,omitempty" json:"-"`
-	Status    string    `bson:"status,omitempty" json:"status"` // running, ready or failed
+	Whole     bool      `bson:"all,omitempty" json:"whole"`
+	Company   string    `bson:"co_n,omitempty" json:"company,omitempty"` // a company backup's company, by name
+	Status    string    `bson:"status,omitempty" json:"status"`          // running, ready or failed
 	Auto      bool      `bson:"auto,omitempty" json:"auto"`
 	Size      int64     `bson:"size,omitempty" json:"size"`
 	Counts    bson.M    `bson:"counts,omitempty" json:"counts"`

@@ -1,18 +1,16 @@
 <script lang="ts">
  import { onMount, untrack } from 'svelte';
- import { ArrowLeft, BadgeCheck, CircleCheck, ClipboardList, ExternalLink, Gem, LifeBuoy, Mail, MapPin, MessageCircle, PackageSearch, Phone, Search, Send, ShoppingBag, SlidersHorizontal, Trash2, Video, X } from '@lucide/svelte';
+ import { ArrowLeft, BadgeCheck, CircleCheck, ClipboardList, ExternalLink, Gem, LifeBuoy, Mail, MapPin, MessageCircle, PackageSearch, Phone, Search, Send, ShoppingBag, SlidersHorizontal, Trash2, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import { pub } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { grams, indianStates, money, percent, whenLabel, type CallJoin, type LinkPage, type ShopProduct, type Visitor, type WebBuyer } from '$lib/types';
+ import { grams, indianStates, money, percent, whenLabel, type LinkPage, type ShopProduct, type Visitor, type WebBuyer } from '$lib/types';
  import { patterns, title, upper, validEmail, validGSTIN, validPhone } from '$lib/validate';
  import Frame from './Frame.svelte';
  import Closed from './Closed.svelte';
- import VisitorCall from './VisitorCall.svelte';
- import { callsOn } from '$lib/site';
  // A shopping link, as the business's own small website, under base (/s/<token>, or '' on its own web address): the products with
  // search and filters, /p/<id> one product, /cart the order and its form, /orders the orders placed from this browser, /about and
  // /contact. token is what the API knows it by, its token or its slug. Only what the owner allowed shows of a product. A known customer
@@ -122,11 +120,6 @@
  const whatsapp=(phone:string)=>{const d=phone.replace(/\D/g,'');return `https://wa.me/${d.length===10?'91'+d:d}`};
  let place=$derived(page?[page.seller.city,page.seller.state].filter(Boolean).join(', '):'');
  let address=$derived(page?.seller.address?[page.seller.address,place,page.seller.pincode].filter(Boolean).join(', '):'');
- // Calls: on a link that allows them, a visitor calls the shop (about a product, or not) and sees pieces live on camera.
- let callable=$derived(callsOn&&!!page?.show?.includes('calls'));
- let calling=$state<{video:boolean;productId:string;about:string}|null>(null);
- const ring=async(who:{name:string;phone:string;video:boolean}):Promise<Omit<CallJoin,'side'>>=>(await pub<Omit<CallJoin,'side'>>(`/links/${token}/calls`,'POST',{...who,productId:calling?.productId??''})).data;
- let askable=$derived(products.map(p=>({id:p.id,name:p.name,image:p.images?.length?image(p.images[0]):undefined})));
  // Leaving a page clears its form message and the order-placed note.
  $effect(()=>{void sub;untrack(()=>{error='';if(sub!=='contact')sent='';if(sub!=='cart')placed=null})});
 </script>
@@ -210,8 +203,6 @@
        <Button type="submit" size="lg"><ShoppingBag data-icon="inline-start"/>Add to order</Button>
        <p class="label">{page.seller.name} confirms the final price before anything is charged.</p>
       </form>
-      {#if callable}{@const p=product}<div class="grid gap-3 rounded-lg border p-4"><div><p class="font-medium">See it live</p><p class="label">Call {page.seller.name} and see this piece on their camera before you order.</p></div>
-       <div class="flex flex-wrap gap-2"><Button variant="outline" onclick={()=>calling={video:true,productId:p.id,about:`About ${p.name}`}}><Video data-icon="inline-start"/>Video call</Button><Button variant="outline" onclick={()=>calling={video:false,productId:p.id,about:`About ${p.name}`}}><Phone data-icon="inline-start"/>Voice call</Button></div></div>{/if}
      </div>
     </div>
     {#if related.length}<section class="grid gap-3 border-t pt-6"><h2 class="font-semibold">More from {product.group||product.category}</h2><ul class="grid grid-cols-2 gap-3 md:grid-cols-4">{#each related as p (p.id)}<li>{@render card(p)}</li>{/each}</ul></section>{/if}
@@ -308,7 +299,6 @@
      {#if page.seller.phone}<li class="flex items-center gap-3 rounded-lg border p-3"><span class="grid size-9 shrink-0 place-items-center rounded-md bg-muted"><Phone class="size-4"/></span><span class="min-w-0 flex-1"><span class="label block">Phone</span><a href={`tel:${page.seller.phone}`} class="font-medium hover:underline">{page.seller.phone}</a></span><a href={whatsapp(page.seller.phone)} target="_blank" rel="noopener noreferrer" class="label inline-flex items-center gap-1 hover:text-black"><MessageCircle class="size-3.5"/>WhatsApp</a></li>{/if}
      {#if page.seller.email}<li class="flex items-center gap-3 rounded-lg border p-3"><span class="grid size-9 shrink-0 place-items-center rounded-md bg-muted"><Mail class="size-4"/></span><span class="min-w-0"><span class="label block">Email</span><a href={`mailto:${page.seller.email}`} class="font-medium break-all hover:underline">{page.seller.email}</a></span></li>{/if}
      {#if address||place}<li class="flex items-center gap-3 rounded-lg border p-3"><span class="grid size-9 shrink-0 place-items-center rounded-md bg-muted"><MapPin class="size-4"/></span><span class="min-w-0 flex-1"><span class="label block">{address?'Address':'Based in'}</span><span class="font-medium">{address||place}</span></span>{#if address}<a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${page.seller.name}, ${address}`)}`} target="_blank" rel="noopener noreferrer" class="label inline-flex shrink-0 items-center gap-1 hover:text-black"><ExternalLink class="size-3.5"/>Map</a>{/if}</li>{/if}
-     {#if callable}<li class="flex items-center gap-3 rounded-lg border p-3"><span class="grid size-9 shrink-0 place-items-center rounded-md bg-muted"><Video class="size-4"/></span><span class="min-w-0 flex-1"><span class="label block">See our pieces live</span><button type="button" class="font-medium hover:underline" onclick={()=>calling={video:true,productId:'',about:''}}>Video call us</button></span><button type="button" class="label inline-flex items-center gap-1 hover:text-black" onclick={()=>calling={video:false,productId:'',about:''}}><Phone class="size-3.5"/>Voice</button></li>{/if}
      <li class="flex items-center gap-3 rounded-lg border p-3"><span class="grid size-9 shrink-0 place-items-center rounded-md bg-muted"><LifeBuoy class="size-4"/></span><span class="min-w-0"><span class="label block">Something wrong, or a suspicious message?</span><a href={`/help?link=${token}`} class="font-medium hover:underline">Customer care</a></span></li>
     </ul>
    </section>
@@ -332,6 +322,4 @@
 
  {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p>This page does not exist.</p>{@render back('Go to the shop')}</div>{/if}
 </Frame>
- {#if callable&&!calling&&sub!=='p'}<button type="button" class="fixed right-4 bottom-4 z-40 inline-flex items-center gap-2 rounded-full bg-black px-4 py-3 text-sm font-medium text-white shadow-lg hover:bg-black/85" onclick={()=>calling={video:true,productId:'',about:''}}><Video class="size-4"/>Live video call</button>{/if}
- {#if calling}<VisitorCall seller={page.seller.name} video={calling.video} about={calling.about} name={buyer.name||visitor?.name||''} phone={buyer.phone} {askable} start={ring} close={()=>calling=null}/>{/if}
 {/if}

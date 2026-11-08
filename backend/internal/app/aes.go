@@ -352,13 +352,18 @@ func sharedCompany(c Company) Company {
 	return out
 }
 
-// listAES lists the invoices Annex users have sent this company, newest first.
+// listAES lists the invoices, payments and purchase orders Annex users have sent this company, newest first (limit:
+// 15 unless asked, up to 500), and the processes they make for it (processes, see aesProcesses).
 // ponytail: the newest 500 in one reply; page it if a company receives more.
 func (a *App) listAES(c *gin.Context) {
+	limit, good := listLimit(c, 500)
+	if !good {
+		return
+	}
 	ctx := c.Request.Context()
 	bills := []Record{}
 	for _, kind := range aesKinds {
-		rows, err := a.findRecords(ctx, kind, bson.M{"aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
+		rows, err := a.findRecords(ctx, kind, bson.M{"aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(limit))
 		if err != nil {
 			dbError(c, err)
 			return
@@ -366,7 +371,7 @@ func (a *App) listAES(c *gin.Context) {
 		bills = append(bills, rows...)
 	}
 	slices.SortFunc(bills, func(x, y Record) int { return cmp.Or(y.AESAt.Compare(x.AESAt), cmp.Compare(x.ID, y.ID)) })
-	bills = bills[:min(len(bills), 500)]
+	bills = bills[:min(int64(len(bills)), limit)]
 	a.withNames(ctx, bills)
 	// Sellers and their customers in one query each, not one per bill.
 	sellerIDs, partyIDs := make([]string, 0, len(bills)), make([]string, 0, len(bills))
@@ -404,7 +409,142 @@ func (a *App) listAES(c *gin.Context) {
 		shared.AESAdded = b.AESAdded
 		rows = append(rows, aesInvoice{shared, sellers[b.TenantID], parties[b.CustomerID]})
 	}
-	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows})
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows, "limit": limit})
+}
+
+// aesJob is one product process (step) another company on AnnexPrime makes for this one, which is its customer on
+// AES: the step, how far it is, what it costs (the customer's rate) and when it finished. Who does it and what that
+// worker is paid stay with the maker.
+type aesJob struct {
+	ID          string     `json:"id"`
+	Code        string     `json:"code"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"` // pending, in-process or done
+	RatePaise   int64      `json:"ratePaise"`
+	CreatedAt   time.Time  `json:"createdAt,omitzero"`
+	CompletedAt *time.Time `json:"completedAt,omitzero"`
+	Product     Record     `json:"product"` // its code, name and metal
+	From        Company    `json:"from"`
+}
+
+// aesParties are the customers of other companies that are this company on AES, as their invoices would reach it:
+// by a team member's username, or by its GSTIN once the seller confirmed it (aesTarget, sure).
+func (a *App) aesParties(ctx context.Context, company Company) ([]Record, error) {
+	if settingsOf(company).AESReceiveOff {
+		return nil, nil
+	}
+	cur, err := a.db.Collection("users").Find(ctx, bson.M{"$or": bson.A{bson.M{"tid": company.ID}, bson.M{"firms": company.ID}}, "active": true, "uname": bson.M{"$gt": ""}}, options.Find().SetProjection(bson.M{"uname": 1}))
+	if err != nil {
+		return nil, err
+	}
+	var members []User
+	if err = cur.All(ctx, &members); err != nil {
+		return nil, err
+	}
+	match := bson.A{}
+	if company.GSTIN != "" {
+		match = append(match, bson.M{"gstin": company.GSTIN})
+	}
+	for _, u := range members {
+		match = append(match, bson.M{"uname": u.Username})
+	}
+	if len(match) == 0 {
+		return nil, nil
+	}
+	found, err := a.findRecords(ctx, "customers", bson.M{"tid": bson.M{"$ne": company.ID}, "is_delete": bson.M{"$ne": true}, "$or": match})
+	if err != nil {
+		return nil, err
+	}
+	parties := []Record{}
+	for _, p := range found {
+		to, sure, e := a.aesTarget(ctx, p.TenantID, p)
+		if e != nil {
+			return nil, e
+		}
+		if sure && to.ID == company.ID {
+			parties = append(parties, p)
+		}
+	}
+	return parties, nil
+}
+
+// aesProcesses are the product processes other companies make for this one, newest first, up to limit: what each
+// is, whether it is pending, in process or done, and its cost. They live on the makers' products (Record.Processes),
+// so a step the maker finishes or reprices shows here at once.
+func (a *App) aesProcesses(ctx context.Context, tid string, limit int64) ([]aesJob, error) {
+	jobs := []aesJob{}
+	var company Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+		return jobs, err
+	}
+	parties, err := a.aesParties(ctx, company)
+	if err != nil || len(parties) == 0 {
+		return jobs, err
+	}
+	makers := map[string]Company{}
+	for _, p := range parties {
+		maker, known := makers[p.TenantID]
+		if !known {
+			var c Company
+			if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": p.TenantID}).Decode(&c); err != nil {
+				return jobs, err
+			}
+			maker = sharedCompany(c)
+			makers[p.TenantID] = maker
+		}
+		products, err := a.findRecords(ctx, "products", bson.M{"tid": p.TenantID, "prc.cus_id": p.ID, "is_delete": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"code": 1, "name": 1, "c": 1, "prc": 1}))
+		if err != nil {
+			return jobs, err
+		}
+		for _, product := range products {
+			shown := Record{ID: product.ID, Kind: "products", Code: product.Code, Name: product.Name, Metal: product.Metal}
+			for _, s := range product.Processes {
+				if s.CustomerID == p.ID {
+					jobs = append(jobs, aesJob{ID: s.ID, Code: s.Code, Name: s.Name, Status: s.Status, RatePaise: s.RatePaise, CreatedAt: s.CreatedAt, CompletedAt: s.CompletedAt, Product: shown, From: maker})
+				}
+			}
+		}
+	}
+	slices.SortFunc(jobs, func(x, y aesJob) int { return cmp.Or(y.CreatedAt.Compare(x.CreatedAt), cmp.Compare(x.Code, y.Code)) })
+	return jobs[:min(int64(len(jobs)), limit)], nil
+}
+
+// processNotice tells the company a product's steps are made for, when it is on AES, that the maker finished them
+// and what they cost. It runs after the save (a moment later, so the save has committed), reads the product
+// again and tells only of steps still done; each finish is told once, though a retried save may ask twice.
+func (a *App) processNotice(tid, productID string, steps []string) {
+	time.Sleep(2 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	product, err := a.getRecord(ctx, tid, "products", productID)
+	if err != nil {
+		return
+	}
+	var maker Company
+	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&maker); err != nil {
+		return
+	}
+	for _, s := range product.Processes {
+		if !slices.Contains(steps, s.ID) || s.Status != "done" || s.CompletedAt == nil {
+			continue
+		}
+		if fresh, e := a.redis.SetNX(ctx, fmt.Sprintf("annexprime:prc-done:%s:%d", s.ID, s.CompletedAt.UnixMilli()), 1, 24*time.Hour).Result(); e != nil || !fresh {
+			continue
+		}
+		party, e := a.getRecord(ctx, tid, "customers", s.CustomerID)
+		if e != nil {
+			continue
+		}
+		to, sure, e := a.aesTarget(ctx, tid, party)
+		if e != nil || !sure || to.ID == "" {
+			continue
+		}
+		cost := ""
+		if s.RatePaise > 0 {
+			cost = " (" + rupees(s.RatePaise) + ")"
+		}
+		a.notice(ctx, to.ID, maker.Name+" finished "+s.Name+cost+" on "+product.Name+" "+product.Code, "/aes?tab=processes", false)
+	}
 }
 
 // markAdded records that a received invoice or payment is in this company's own books, or takes that back:
@@ -543,6 +683,10 @@ func (a *App) listMatches(c *gin.Context) {
 	if !requireWrite(c, "invoices") {
 		return
 	}
+	limit, good := listLimit(c, 500)
+	if !good {
+		return
+	}
 	ctx := c.Request.Context()
 	parties, err := a.findRecords(ctx, "customers", bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}, "gstin": bson.M{"$gt": ""}})
 	if err != nil {
@@ -585,6 +729,9 @@ func (a *App) listMatches(c *gin.Context) {
 			return
 		}
 		rows = append(rows, aesMatch{Record{ID: p.ID, Kind: p.Kind, Code: p.Code, Name: p.Name, GSTIN: p.GSTIN}, Company{ID: to.ID, Name: to.Name, Email: to.Email, Phone: to.Phone, City: to.City, State: to.State, GSTIN: to.GSTIN}, to.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), state, n})
+		if int64(len(rows)) == limit {
+			break
+		}
 	}
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d GSTIN matches", len(rows)), "data": rows})
 }
@@ -657,9 +804,13 @@ func (a *App) takenNotice(from, to string, n int64) {
 	a.notice(ctx, to, fmt.Sprintf("%s withdrew %d invoice%s", seller.Name, n, map[bool]string{true: "", false: "s"}[n == 1]), "/aes", false)
 }
 
-// listNotices is the company's latest notifications.
+// listNotices is the company's latest notifications (limit: 15 unless asked, up to 100).
 func (a *App) listNotices(c *gin.Context) {
-	cur, err := a.db.Collection("notices").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(50))
+	limit, good := listLimit(c, 100)
+	if !good {
+		return
+	}
+	cur, err := a.db.Collection("notices").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return

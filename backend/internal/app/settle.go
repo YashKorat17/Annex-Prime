@@ -98,11 +98,15 @@ func (a *App) listSettlements(c *gin.Context) {
 	if !requireRead(c, c.Query("type")) {
 		return
 	}
+	limit, good := listLimit(c, 500)
+	if !good {
+		return
+	}
 	filter := bson.M{"tid": tenant(c), "type": c.Query("type"), "is_delete": bson.M{"$ne": true}}
 	if party := c.Query("party"); party != "" {
 		filter["cus_id"] = party
 	}
-	rows, err := a.findRecords(c.Request.Context(), "settlements", filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(500))
+	rows, err := a.findRecords(c.Request.Context(), "settlements", filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return

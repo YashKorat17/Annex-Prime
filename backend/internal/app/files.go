@@ -78,9 +78,58 @@ func cleanFileName(name string) string {
 	return strings.TrimSpace(name)
 }
 
-// listFiles sends every file and folder; the page shows one folder at a time and searches them all.
+// Files and folders are one API, /files: POST takes a file as a form (file, folder) or makes a folder from
+// {type: "folder", name, parent}; PATCH /files/:id moves a file ({parent}) or renames and moves a folder ({name,
+// parent}); DELETE /files/:id removes either. IDs are UUIDs, so one names a file or a folder, never both.
+
+// addFile uploads a file, or makes a folder when the body is JSON.
+func (a *App) addFile(c *gin.Context) {
+	if strings.HasPrefix(c.ContentType(), "multipart/") {
+		a.uploadFile(c)
+		return
+	}
+	a.saveFolder(c, "")
+}
+
+// isFolder says whether an ID names one of the company's folders.
+func (a *App) isFolder(c *gin.Context, id string) (bool, error) {
+	n, err := a.db.Collection("folders").CountDocuments(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}, options.Count().SetLimit(1))
+	return n > 0, err
+}
+
+// changeFile moves a file, or renames and moves a folder.
+func (a *App) changeFile(c *gin.Context) {
+	folder, err := a.isFolder(c, c.Param("id"))
+	switch {
+	case err != nil:
+		dbError(c, err)
+	case folder:
+		a.saveFolder(c, c.Param("id"))
+	default:
+		a.moveFile(c)
+	}
+}
+
+// removeFile deletes a file or a folder.
+func (a *App) removeFile(c *gin.Context) {
+	folder, err := a.isFolder(c, c.Param("id"))
+	switch {
+	case err != nil:
+		dbError(c, err)
+	case folder:
+		a.deleteFolder(c)
+	default:
+		a.deleteFile(c)
+	}
+}
+
+// listFiles sends the newest files (limit, up to 1,000) and every folder; the page shows one folder at a time and searches them all.
 func (a *App) listFiles(c *gin.Context) {
-	cur, err := a.db.Collection("files").Find(c.Request.Context(), bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(1000))
+	limit, good := listLimit(c, 1000)
+	if !good {
+		return
+	}
+	cur, err := a.db.Collection("files").Find(c.Request.Context(), bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -104,7 +153,7 @@ func (a *App) listFiles(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": fmt.Sprintf("%d files", len(rows)), "data": rows, "folders": folders})
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d files", len(rows)), "data": rows, "folders": folders, "limit": limit})
 }
 
 // folders are all of a company's folders, by name.
@@ -138,11 +187,12 @@ func (a *App) findFolder(ctx context.Context, tid, id string, f *Folder) error {
 
 // saveFolder creates a folder (no id) or renames and moves one. Names are unique inside their folder,
 // and a folder cannot go inside itself or a folder within it.
-func (a *App) saveFolder(c *gin.Context) {
+func (a *App) saveFolder(c *gin.Context, id string) {
 	if !requireWrite(c, "files") {
 		return
 	}
 	var in struct {
+		Type   string `json:"type"`
 		Name   string `json:"name"`
 		Parent string `json:"parent"`
 	}
@@ -150,12 +200,15 @@ func (a *App) saveFolder(c *gin.Context) {
 		badBody(c, "Invalid folder", err)
 		return
 	}
+	if id == "" && in.Type != "folder" {
+		fail(c, 400, `Upload a file as a form, or send {"type": "folder", "name"} to make a folder`)
+		return
+	}
 	// Refused rather than cleaned like an uploaded file's name, which would turn "2026/27" into "27".
 	if in.Name = strings.TrimSpace(in.Name); in.Name == "" || in.Name == "." || in.Name == ".." || len(in.Name) > 100 || in.Name != cleanFileName(in.Name) {
 		fail(c, 400, `Folder name: 1–100 characters, without / \ : * ? " < > |`)
 		return
 	}
-	id := c.Param("id")
 	var saved Folder
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		all, e := a.folders(ctx, tenant(c))
@@ -236,13 +289,13 @@ func (a *App) deleteFolder(c *gin.Context) {
 	ok(c, 200, "Folder "+f.Name+" deleted; what it held moved up a level", nil)
 }
 
-// moveFile puts a file in another folder, or at the top (blank).
+// moveFile puts a file in another folder (parent), or at the top (blank).
 func (a *App) moveFile(c *gin.Context) {
 	if !requireWrite(c, "files") {
 		return
 	}
 	var in struct {
-		Folder string `json:"folder"`
+		Folder string `json:"parent"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid move", err)

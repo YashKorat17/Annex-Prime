@@ -15,12 +15,18 @@ import (
 func validRole(role string) bool {
 	return role == "admin" || role == "manager" || role == "accountant" || role == "staff" || role == "viewer"
 }
+
+// listTeam: GET /team?limit=, oldest first (15 unless asked, up to 200).
 func (a *App) listTeam(c *gin.Context) {
 	if !requireWrite(c, "team") {
 		return
 	}
+	limit, good := listLimit(c, 200)
+	if !good {
+		return
+	}
 	// A firm's team is its own people and the owner of the account it belongs to.
-	cur, err := a.db.Collection("users").Find(c.Request.Context(), bson.M{"$or": bson.A{bson.M{"tid": tenant(c)}, bson.M{"firms": tenant(c)}}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(200))
+	cur, err := a.db.Collection("users").Find(c.Request.Context(), bson.M{"$or": bson.A{bson.M{"tid": tenant(c)}, bson.M{"firms": tenant(c)}}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return

@@ -22,7 +22,7 @@
  import { searchRecords } from '$lib/api';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { oldestFirst, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { oldestFirst, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, canWrite, creditScore, marginTotals, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -150,9 +150,11 @@
    {@render stat('Work',money(sum(works)),`${works.length} since the last settlement`)}
    {@render stat('Paid',money(sum(wages)),`${wages.length} since the last settlement`)}
   </div>
-  <dl class="facts"><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div><div><dt>Address</dt><dd>{r.address||'—'}</dd></div></dl>
+  <dl class="facts"><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div><div><dt>Address</dt><dd>{r.address||'—'}</dd></div>
+   {#if isAffiliate(r)}<div><dt>Affiliate partner</dt><dd>{r.affInvoiceBps?`${percent(r.affInvoiceBps)} on invoices`:'No invoice commission'}</dd></div>
+    <div class="sm:col-span-2"><dt>Commission on works</dt><dd>{(r.affWorks??[]).map(x=>`${company.workTemplates?.find(t=>t.id===x.templateId)?.name??'A removed template'}: ${affRuleLabel(x)}`).join(' · ')||'None'}</dd></div>{/if}</dl>
   <Tabs.Root bind:value={partyView} class="grid gap-3">
-   {@render partyTabs([['open',`Works (${works.length})`],['paid',`Work payments (${wages.length})`],['processes',`Processes (${employeeSteps.length})`],['settled','Settled data']])}
+   {@render partyTabs([['open',`Works${isAffiliate(r)?' and commissions':''} (${works.length})`],['paid',`Work payments (${wages.length})`],['processes',`Processes (${employeeSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><WorkTable rows={works}/></Tabs.Content>
    <Tabs.Content value="processes"><ProcessJobs {store} rows={employeeSteps} writable={canWrite(store.user?.role??'','products')}/></Tabs.Content>
    <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead><tbody>
@@ -162,10 +164,17 @@
   </Tabs.Root>
  {:else if r.kind==='works'}
   {@const step=workProduct?.processes?.find(p=>p.id===r.processId)}
+  {#if isCommission(r)}{@const src=records.find(x=>x.id===r.affiliateSource)}
+  <dl class="facts"><div><dt>Affiliate partner</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Commission on</dt><dd>{#if src}<a class="hover:underline" href={`/${kindPath(src.kind)}/${src.id}`}>{src.code}</a>{:else}A bill or work no longer listed (deleted or settled){/if}</dd></div>
+   <div><dt>Amount</dt><dd>{money(r.amountPaise)}{r.affiliateBps?` · ${percent(r.affiliateBps)}`:''}{r.amountPaise<0?' (taken back)':''}</dd></div><div><dt>Date</dt><dd>{dateLabel(r.date)}</dd></div>
+   {#if r.balance}<div><dt>Partner balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
+  <p class="label">The commission follows its bill or work: change or delete that, and this entry follows. It is paid and settled with the partner's works.</p>
+  {:else}
   <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
    {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
    {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''}{:else}A process no longer on its product{/if}</dd></div>{/if}
-   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
+   {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {money(r.affiliatePaise??0)}{r.affiliateBps?` (${percent(r.affiliateBps)})`:''}</dd></div>{/if}
+   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>{/if}
  {:else if r.kind==='wages'}
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
@@ -243,7 +252,8 @@
  {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
   <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
-   {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}</dl>
+   {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
+   {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {percent(r.affiliateBps??0)} = {money(Math.abs(r.affiliatePaise??0))}{(r.affiliatePaise??0)<0?' taken back':''}</dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}

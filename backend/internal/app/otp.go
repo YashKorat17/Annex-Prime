@@ -94,7 +94,7 @@ func (a *App) sendOTP(c *gin.Context) {
 }
 
 // mailCode emails a 6-digit code for purpose ("register", "reset", "main" for a main device, "delete" for deleting
-// an account, "dump" for the whole-database download) and says so.
+// an account) and says so.
 func (a *App) mailCode(c *gin.Context, purpose, email string) {
 	ctx := c.Request.Context()
 	key := otpKey(purpose, email)
@@ -135,7 +135,7 @@ func (a *App) mailCode(c *gin.Context, purpose, email string) {
 		fail(c, 503, "Verification service unavailable; try again")
 		return
 	}
-	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password", "main": "make a device your main AnnexPrime device, the one that signs out your others", "delete": "delete your AnnexPrime account", "dump": "download the whole AnnexPrime database"}[purpose]
+	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password", "main": "make a device your main AnnexPrime device, the one that signs out your others", "delete": "delete your AnnexPrime account"}[purpose]
 	subject, text := "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
 	// Every code answers at once and is mailed in the background, so the page never waits for the mail server
 	// (which would also show a reset's address has an account). A failed email frees the minute's wait, so asking

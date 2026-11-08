@@ -502,6 +502,11 @@ var qrKinds = []string{"products", "racks"}
 // then records holding the typed text (MongoDB), then Qdrant's spelling-tolerant matches. Literal
 // matches keep Qdrant's order among themselves. kind narrows it to one module.
 func (a *App) searchRecords(c *gin.Context) {
+	// The best 15 unless the request asks for up to 60.
+	limit, good := listLimit(c, 60)
+	if !good {
+		return
+	}
 	q, kind := strings.TrimSpace(c.Query("q")), c.Query("kind")
 	if q == "" || len(q) > 100 {
 		fail(c, 400, "Enter a search of up to 100 characters")
@@ -537,7 +542,7 @@ func (a *App) searchRecords(c *gin.Context) {
 		}()
 		soon, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		defer cancel()
-		ids, err := a.index.search(soon, tid, kind, q, 30)
+		ids, err := a.index.search(soon, tid, kind, q, int(max(30, limit)))
 		vector <- vectorHit{ids, err}
 	}()
 	// find reads every searched module at once, each newest first; limit keeps the newest of them all.
@@ -587,7 +592,7 @@ func (a *App) searchRecords(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	literal, err := find(func(string) bson.M { return bson.M{"$or": or} }, 30)
+	literal, err := find(func(string) bson.M { return bson.M{"$or": or} }, max(30, limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -627,7 +632,7 @@ func (a *App) searchRecords(c *gin.Context) {
 	})
 	rows, seen := []Record{}, map[string]bool{}
 	for _, m := range slices.Concat(exact, literal, similar) {
-		if !seen[m.ID] {
+		if !seen[m.ID] && int64(len(rows)) < limit {
 			seen[m.ID] = true
 			rows = append(rows, m)
 		}

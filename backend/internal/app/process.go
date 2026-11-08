@@ -140,6 +140,17 @@ func (a *App) saveProcesses(ctx context.Context, c *gin.Context, before Record, 
 	if _, err := a.col("products").UpdateOne(ctx, bson.M{"_id": after.ID, "tid": tenant(c)}, setFields(bson.M{"prc": after.Processes, "u_at": after.UpdatedAt})); err != nil {
 		return err
 	}
+	// A customer on AES sees its processes there (aesProcesses) and hears when one is finished.
+	finished := []string{}
+	for _, p := range after.Processes {
+		if p.Status == "done" && p.CustomerID != "" && p.CustomerID != selfCustomer && !slices.ContainsFunc(before.Processes, func(b Process) bool { return b.ID == p.ID && b.Status == "done" }) {
+			finished = append(finished, p.ID)
+		}
+	}
+	if len(finished) > 0 {
+		tid, id := tenant(c), after.ID
+		a.spawn("process notice", func() { a.processNotice(tid, id, finished) })
+	}
 	return a.auditChange(ctx, c, "updated processes", "products", after.ID, after.Code, before, after)
 }
 

@@ -219,12 +219,16 @@ func (a *App) cleanReminder(ctx context.Context, tid string, in *reminderInput) 
 	return err
 }
 
-// listReminders: GET /reminders, the company's reminders, the soonest due first.
+// listReminders: GET /reminders?limit=, the company's reminders, the soonest due first (15 unless asked, up to maxReminders).
 func (a *App) listReminders(c *gin.Context) {
 	if !requireRead(c, "expenses") {
 		return
 	}
-	cur, err := a.db.Collection("reminders").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "due", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(maxReminders))
+	limit, good := listLimit(c, maxReminders)
+	if !good {
+		return
+	}
+	cur, err := a.db.Collection("reminders").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "due", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -334,16 +338,17 @@ func (a *App) payReminder(c *gin.Context) {
 		return
 	}
 	var in struct {
+		Undo        bool   `json:"undo"` // takes the last payment back
 		Date        string `json:"date"`
 		AmountPaise int64  `json:"amountPaise"`
 		Note        string `json:"note"`
 	}
-	undo := strings.HasSuffix(c.FullPath(), "/undo")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid payment", err)
+		return
+	}
+	undo := in.Undo
 	if !undo {
-		if err := c.ShouldBindJSON(&in); err != nil {
-			badBody(c, "Invalid payment", err)
-			return
-		}
 		if in.Note = strings.TrimSpace(in.Note); !validDay(in.Date) || in.AmountPaise < 0 || in.AmountPaise > maxMoney || len(in.Note) > 200 {
 			fail(c, 400, "Enter the date it was paid, an amount of zero or more and a note of up to 200 characters")
 			return

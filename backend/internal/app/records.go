@@ -106,7 +106,8 @@ func (a *App) listRecords(c *gin.Context) {
 		filter["$or"] = or
 	}
 	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
-	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", "100"), 10, 64)
+	// 15 a page unless the request asks for more (defaultLimit); the app asks for 500 and follows next.
+	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", strconv.Itoa(defaultLimit)), 10, 64)
 	kind := c.Param("kind")
 	// after: where the page before ended (its reply's next), blank for the first. The app loads whole lists so:
 	// a page starts where the last one ended, never stepping over the records before it, and needs no count.
@@ -628,8 +629,13 @@ func (a *App) createRecord(c *gin.Context) {
 		r.OpeningFine = nil
 	}
 	if kind != "employees" {
-		r.TemplateIDs = nil
+		r.TemplateIDs, r.EmployeeType, r.AffInvoiceBps, r.AffWorks = nil, "", 0, nil
 	}
+	// The partner a bill or work names; the commission and a commission entry's source are the API's own.
+	if !slices.Contains(affiliateKinds, kind) {
+		r.AffiliateID, r.AffiliateBps = "", 0
+	}
+	r.AffiliatePaise, r.AffSource = 0, ""
 	if kind != "works" {
 		r.TemplateID, r.PieceRows, r.WorkItems = "", nil, nil
 	}
@@ -763,6 +769,9 @@ func (a *App) createRecord(c *gin.Context) {
 			if r.TemplateIDs, e = a.employeeTemplates(ctx, tenant(c), r.TemplateIDs); e != nil {
 				return e
 			}
+			if e = a.cleanAffiliate(ctx, tenant(c), &r); e != nil {
+				return e
+			}
 		}
 		if r.CustomerID != "" {
 			customer, e := a.getRecord(ctx, tenant(c), partyOf(kind), r.CustomerID)
@@ -778,6 +787,9 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 		if kind == "invoices" || kind == "retail" || kind == "estimates" || kind == "orders" {
 			if e := a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if e := a.priceAffiliate(ctx, tenant(c), &r); e != nil {
 				return e
 			}
 		}
@@ -812,6 +824,9 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 		if kind == "works" {
 			if e := a.priceWork(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if e := a.priceAffiliate(ctx, tenant(c), &r); e != nil {
 				return e
 			}
 			if e := a.linkWork(ctx, c, nil, &r); e != nil {
@@ -856,6 +871,12 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.saveRecord(ctx, r); e != nil {
 			return e
 		}
+		// An affiliate partner's commission on it is their own work entry (affiliate.go).
+		more, e := a.syncCommission(ctx, c, r, true)
+		if e != nil {
+			return e
+		}
+		extra = append(extra, more...)
 		return a.auditChange(ctx, c, "created "+kind, kind, r.ID, r.Code, nil, r)
 	})
 	if err != nil {
@@ -947,7 +968,24 @@ func (a *App) updateRecord(c *gin.Context) {
 			if r.TemplateIDs, e = a.employeeTemplates(ctx, tenant(c), in.TemplateIDs); e != nil {
 				return e
 			}
+			// An affiliate partner's tag and commissions; one that bills or works still name stays a partner.
+			r.EmployeeType, r.AffInvoiceBps, r.AffWorks = in.EmployeeType, in.AffInvoiceBps, in.AffWorks
+			if e = a.cleanAffiliate(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if before.EmployeeType == "affiliate" && r.EmployeeType != "affiliate" {
+				used, e := a.affiliateInUse(ctx, tenant(c), r.ID)
+				if e != nil {
+					return e
+				}
+				if used {
+					return businessError(r.Name + " earns commission on bills or works; take them off those first")
+				}
+			}
 		case "works", "wages":
+			if e = commissionFixed(r); e != nil {
+				return e
+			}
 			// The old entry is reversed and the corrected one posted, in this one transaction.
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
@@ -964,7 +1002,11 @@ func (a *App) updateRecord(c *gin.Context) {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
 				r.TemplateID, r.PieceRows, r.WorkItems = in.TemplateID, in.PieceRows, in.WorkItems
 				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
+				r.AffiliateID, r.AffiliateBps = in.AffiliateID, in.AffiliateBps
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
+					return e
+				}
+				if e = a.priceAffiliate(ctx, tenant(c), &r); e != nil {
 					return e
 				}
 				if e = a.linkWork(ctx, c, &before, &r); e != nil {
@@ -1105,7 +1147,11 @@ func (a *App) updateRecord(c *gin.Context) {
 				return e
 			}
 			r.Name, r.BusinessName, r.Phones, r.City, r.Lines, r.Date, r.Notes, r.DiscountPaise = in.Name, in.BusinessName, in.Phones, in.City, in.Lines, in.Date, in.Notes, in.DiscountPaise
+			r.AffiliateID, r.AffiliateBps = in.AffiliateID, in.AffiliateBps
 			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if e = a.priceAffiliate(ctx, tenant(c), &r); e != nil {
 				return e
 			}
 			if _, e = a.postInvoice(ctx, c, r); e != nil {
@@ -1139,12 +1185,16 @@ func (a *App) updateRecord(c *gin.Context) {
 					return businessError("Choose sales, retail, purchase, sales return or purchase return")
 				}
 				r.Type, r.NoTax, r.DiscountPaise = typeOf(in.Type), in.NoTax, in.DiscountPaise
+				r.AffiliateID, r.AffiliateBps = in.AffiliateID, in.AffiliateBps
 			}
 			if kind == "orders" {
 				r.Type = orderType(in.Type)
 			}
 			r.Name, r.CustomerID, r.CustomerName, r.Lines, r.Date, r.DueDate, r.Notes = in.Name, customer.ID, customer.Name, in.Lines, in.Date, in.DueDate, in.Notes
 			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
+				return e
+			}
+			if e = a.priceAffiliate(ctx, tenant(c), &r); e != nil {
 				return e
 			}
 			if kind == "orders" {
@@ -1171,6 +1221,11 @@ func (a *App) updateRecord(c *gin.Context) {
 		if e = a.saveRecord(ctx, r); e != nil {
 			return e
 		}
+		more, e := a.syncCommission(ctx, c, r, true)
+		if e != nil {
+			return e
+		}
+		extra = append(extra, more...)
 		saved = r
 		return a.auditChange(ctx, c, "updated "+kind, kind, r.ID, r.Code, before, r)
 	})
@@ -1355,6 +1410,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 			}
 			message = ". Everything it posted (balance, invoice, metal stock) is reversed."
 		case kind == "works" || kind == "wages":
+			if e = commissionFixed(r); e != nil {
+				return e
+			}
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
 			}
@@ -1379,8 +1437,11 @@ func (a *App) archiveRecord(c *gin.Context) {
 				if kind == "customers" { // process steps made for them; products' own party is cus_id too
 					uses["products"] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}}
 				}
-				if kind == "employees" { // process steps given to them
+				if kind == "employees" { // process steps given to them, and bills and works they are the affiliate partner of
 					uses["products"] = bson.M{"prc.emp_id": r.ID}
+					for _, k := range affiliateKinds {
+						uses[k] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"aff_id": r.ID}}}
+					}
 				}
 			}
 			for k, used := range uses {
@@ -1404,6 +1465,14 @@ func (a *App) archiveRecord(c *gin.Context) {
 			return e
 		}
 		deleted = r
+		// Its affiliate partner's commission goes with it (or, settled, is taken back by a new entry).
+		if r.Kind == "works" || r.Kind == "retail" || (r.Kind == "invoices" && before.Status != "draft") {
+			more, e := a.syncCommission(ctx, c, r, false)
+			if e != nil {
+				return e
+			}
+			extra = append(extra, more...)
+		}
 		return a.auditChange(ctx, c, "deleted "+kind, kind, r.ID, r.Code+" · soft deleted", before, r)
 	})
 	if err != nil {
@@ -1423,6 +1492,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 		return
 	}
 	var issued Record
+	var commission []Record
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		r, e := a.getRecord(ctx, tenant(c), "invoices", c.Param("id"))
 		if e != nil {
@@ -1449,7 +1519,13 @@ func (a *App) issueInvoice(c *gin.Context) {
 		if e = a.shareInvoice(ctx, tenant(c), &after); e != nil {
 			return e
 		}
+		if e = a.priceAffiliate(ctx, tenant(c), &after); e != nil {
+			return e
+		}
 		if e = a.saveRecord(ctx, after); e != nil {
+			return e
+		}
+		if commission, e = a.syncCommission(ctx, c, after, true); e != nil {
 			return e
 		}
 		issued = after
@@ -1459,6 +1535,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.indexRecords(commission...)
 	a.spawn("invoice notice", func() { a.shareNotice("", issued) })
 	ok(c, 200, "Invoice issued. Stock and the customer balance are posted.", nil)
 }

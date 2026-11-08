@@ -14,7 +14,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, isAffiliate, affRuleLabel, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -227,6 +227,23 @@
  let lineRates=$derived(isDocument&&lineProduct?firstFew(recent(records.filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.ratePaise/100)):[]);
  // Employees: the templates they work on; their work offers only these (none ticked: all).
  let employeeTpl=$state<string[]>([...(start.templateIds??[])]);
+ // Employees: an affiliate partner (handled as an employee, tagged Affiliate) earns commission on the bills and works that name them: a
+ // percent of a bill by default, and per work template a percent of the work's amount or a fixed amount. Inputs show % and ₹.
+ let empType=$state<''|'affiliate'>(start.employeeType??'');
+ let affInvoice=$state<number|undefined>(start.affInvoiceBps?start.affInvoiceBps/100:undefined);
+ // The company's templates when the form opened (it opens afresh each time).
+ let affWork=$state((()=>(company.workTemplates??[]).map(t=>{const rule=start.affWorks?.find(x=>x.templateId===t.id);return {templateId:t.id,name:t.name,mode:(rule?.mode??'pct') as 'pct'|'amt',value:rule?rule.value/100:undefined as number|undefined}}))());
+ // A sales bill or a work names the partner who brought it (optional); the API works out the commission and makes it the partner's own
+ // work entry. A bill's percent starts at the partner's default; a work's commission is the partner's rule for its template.
+ let partners=$derived(records.filter(x=>isAffiliate(x)&&(inMetal(x,recordMetal)||x.id===start.affiliateId)));
+ let affiliateId=$state(start.affiliateId??'');let affiliatePct=$state<number|undefined>(start.affiliateBps?start.affiliateBps/100:undefined);
+ let partner=$derived(partners.find(x=>x.id===affiliateId));
+ function pickPartner(id:string){const p=partners.find(x=>x.id===id);if(p?.affInvoiceBps)affiliatePct=p.affInvoiceBps/100}
+ // Sales bills earn it (a sales return takes it back); purchases do not. Before tax, after the discount, as the API works it out.
+ let earnsOnBill=$derived(kind==='retail'||(kind==='invoices'&&['sales','retail','sales_return'].includes(invType)));
+ let billCommission=$derived(partner&&earnsOnBill?Math.round((subtotal-discountPaise)*Math.round((affiliatePct||0)*100)/10000):0);
+ let workRule=$derived(kind==='works'&&partner?partner.affWorks?.find(x=>x.templateId===templateId):undefined);
+ let workCommission=$derived(!workRule?0:workRule.mode==='amt'?workRule.value:Math.round((workOut?.amountPaise??0)*workRule.value/10000));
  let wageAmount=$state<number|undefined>(start.amountPaise?start.amountPaise/100:undefined);
  // Same signs as the API: work adds to what you owe the employee (negative), a payment takes off it.
  let afterWork=$derived(kind==='wages'?basePaise+Math.round((wageAmount||0)*100):basePaise-(workOut?.amountPaise??0));
@@ -338,7 +355,9 @@
   if(f.has('openingFine'))r.openingFine={...start.openingFine,[recordMetal]:scaled('openingFine',1000)};
   // A customer's opening amount is kept per metal: this one is the metal the form is in; the others stay.
   if(kind==='customers')r.openingAmounts={...start.openingAmounts,[recordMetal]:scaled('openingPaise',100)};
-  if(kind==='employees')r.templateIds=[...employeeTpl];
+  if(kind==='employees'){r.templateIds=[...employeeTpl];r.employeeType=empType;r.affInvoiceBps=0;r.affWorks=[];
+   if(empType==='affiliate'){if((affInvoice??0)<0||(affInvoice??0)>100||affWork.some(x=>(x.value??0)<0||(x.mode==='pct'&&(x.value??0)>100))){formError='Commissions are 0–100%, or an amount of zero or more.';return}
+    r.affInvoiceBps=Math.round((affInvoice||0)*100);r.affWorks=affWork.filter(x=>x.value).map(x=>({templateId:x.templateId,mode:x.mode,value:Math.round((x.value||0)*100)}))}}
   if(kind==='customers'){r.aesOk=aesOk;if(!editing)r.metals=[recordMetal]}
   if(kind==='products'){r.images=[...images];if(imit?stockLines.length>1||stockLines.some(x=>x.weightMg<0||(x.pieces??0)<0||(!editing&&x.weightMg+(x.pieces??0)<1)):stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError=imit?'Enter the stock as a weight and pieces of zero or more.':'Each stock line needs its own touch (0.01–100%) and a weight.';return}
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
@@ -370,8 +389,10 @@
    r.weightMg=workType==='multi'?workOut?.weightMg??0:workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
    if(workType==='piece'&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
    if(workType==='multi'&&(!r.workItems.length||r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000))){formError='Each product needs a name, a weight and a touch of 0–100%.';return}
-   r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;}
+   r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
+   r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
   if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='retail'?'retail':kind==='estimates'?'sales':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
+  if(isDocument){r.affiliateId='';r.affiliateBps=0;if(earnsOnBill&&partner){r.affiliateId=partner.id;r.affiliateBps=Math.round((affiliatePct||0)*100);if(r.affiliateBps<1||r.affiliateBps>10000){formError=`Enter the commission of ${partner.name} on this bill: 0.01–100%.`;return}}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;if(!isCheck&&r.weightMg<1){formError='Enter a weight above zero.';return}}
   if(r.dueDate&&r.date&&r.dueDate<r.date){formError='The due date cannot be before the date.';return}
   if(kind==='payments'){
@@ -689,6 +710,12 @@
      {#if kind==='invoices'&&noTax}<div class="sum-row"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(taxed,igst) as x}<div class="sum-row"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
      <div class="sum-row border-t pt-2 text-base font-semibold"><dt>Total</dt><dd>{money(total)}</dd></div>
     </dl>
+    {#if earnsOnBill&&partners.length}<div class="grid gap-2 border-t pt-3">
+     <label class="field"><span class="label">Affiliate partner who sold it (optional)</span><select class="select" aria-label="Affiliate partner" bind:value={affiliateId} onchange={e=>pickPartner(e.currentTarget.value)}><option value="">None</option>{#each partners as p (p.id)}<option value={p.id}>{p.name}{p.affInvoiceBps?` · ${percent(p.affInvoiceBps)}`:''}</option>{/each}</select></label>
+     {#if partner}<label class="sum-row items-center"><span>Commission (%)</span><Input class="h-8 w-24 text-right" type="number" min="0.01" max="100" step="0.01" inputmode="decimal" placeholder="0.00" bind:value={affiliatePct}/></label>
+      <div class="sum-row"><dt>{invType==='sales_return'?`Commission taken back from ${partner.name}`:`Commission to ${partner.name}`}</dt><dd>{money(billCommission)}</dd></div>
+      <p class="label">Of the bill before tax. It goes on {partner.name}'s balance as their own entry, and follows this bill when it changes.</p>{/if}
+    </div>{/if}
     {#if kind==='invoices'&&customer}<BalanceChange fine={!imit} entry={own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine}/>{:else if kind==='invoices'&&!isRetail}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'} now and after this bill.</p>{/if}
     <p class="label">{entry==='full'?'Amount = net (g) × rate ÷ 1000, or pieces × rate. ':''}{isRetail?'Saving issues the bill and removes stock, then asks how it was paid: cash or UPI. ':''}{isRetail?'':kind==='invoices'&&own?'This invoice is issued: saving reverses its stock and balance and posts the corrected one.':kind==='invoices'?`Saving issues it at once: it ${docSign>0?`removes stock and adds the ${entry==='tax'||imit?'':'fine and '}amount to`:`adds stock and takes the ${entry==='tax'||imit?'':'fine and '}amount off`} the ${isVendor?'supplier':'customer'}'s balance.`:kind==='orders'?'An order changes no stock or balance. When it is ready, invoice it to make a draft sales invoice from these lines.':'An estimate changes no stock or balance.'}{entry==='tax'?' A With Tax bill is in rupees, so no fine moves.':''}</p>
    </aside>
@@ -758,6 +785,15 @@
     <label class="field"><span class="label">Opening amount (₹)</span><Input name="openingPaise" type="number" step="0.01" value={start.openingPaise/100}/></label>
    </section>
    <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={3} value={start.notes}/></section>
+   <section class="form-card md:col-span-2">{@render head(Percent,'Employee or affiliate partner','An affiliate partner shows under Employees with an Affiliate tag, and is paid and settled like any employee. They earn commission on the sales bills and works that name them: each commission is their own work entry, which follows its bill or work.')}
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Employee or affiliate partner">{#each [['','Employee'],['affiliate','Affiliate partner']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={empType}/>{label}</label>{/each}</div>
+    {#if empType==='affiliate'}
+     <label class="field max-w-xs"><span class="label">Commission on invoices (%), unless a bill sets its own</span><Input type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="0.00" bind:value={affInvoice}/></label>
+     {#if affWork.length}<div class="field"><span class="label">Commission on works, by template: a percent of the work's amount, or an amount for each work. Blank: none.</span>
+      <div class="grid gap-2 sm:grid-cols-2">{#each affWork as w (w.templateId)}<div class="grid grid-cols-[minmax(0,1fr)_7.5rem_6.5rem] items-center gap-2 rounded-md border px-3 py-2"><span class="truncate font-medium">{w.name}</span><select class="select h-8" aria-label={`How commission on ${w.name} works`} bind:value={w.mode}><option value="pct">% of amount</option><option value="amt">₹ a work</option></select><Input class="h-8 text-right" type="number" min="0" max={w.mode==='pct'?100:undefined} step="0.01" inputmode="decimal" aria-label={`Commission on ${w.name}`} placeholder="0" bind:value={w.value}/></div>{/each}</div></div>
+     {:else}<p class="label">No work templates yet: make them on the Works page to set a commission on works.</p>{/if}
+    {/if}
+   </section>
    <section class="form-card md:col-span-2">{@render head(Hammer,'Work templates','The templates this employee works on are the ones offered on their work. Picking the employee on a new work picks one for you (the one of their latest work, else the first ticked) and fills in the rates of their last work on it. None ticked: all of them. Templates are made on the Works page.')}
     {#if company.workTemplates?.length}<div class="flex flex-wrap gap-2" role="group" aria-label="Work templates">{#each company.workTemplates as t (t.id)}<label class="choice"><input type="checkbox" class="sr-only" checked={employeeTpl.includes(t.id)} onchange={e=>employeeTpl=e.currentTarget.checked?[...employeeTpl,t.id]:employeeTpl.filter(x=>x!==t.id)}/>{t.name} · {workTypes[t.type]?.label}</label>{/each}</div>
     {:else}<p class="label">No work templates yet. Make them on the Works page with Templates.</p>{/if}
@@ -772,6 +808,10 @@
     {#if !templates.length||!templateId}<div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Work type">{#each Object.entries(workTypes) as [value,t] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={workType} onchange={()=>templateId=''}/>{t.label}</label>{/each}</div>
      <span class="label">{templates.length?'Or choose a type without a template.':'No templates yet: choose a type, or make templates on the Works page.'}</span>{/if}
    </div>
+   {#if partners.some(p=>p.id!==customerId)}<div class="grid gap-2 sm:grid-cols-[minmax(0,20rem)_1fr] sm:items-end">
+    <label class="field"><span class="label">Affiliate partner who brought it (optional)</span><select class="select" aria-label="Affiliate partner" bind:value={affiliateId}><option value="">None</option>{#each partners.filter(p=>p.id!==customerId) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select></label>
+    {#if partner}<p class={workRule?'label':'text-destructive text-sm'}>{workRule?`${partner.name} earns ${affRuleLabel(workRule)} on this template: ${money(workCommission)}, as their own entry.`:`${partner.name} has no commission on this template; set it on their page.`}</p>{/if}
+   </div>{/if}
    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
     {#each template?.fields??[] as f (f.key)}
      {#if f.worked}{@const out=workOut?.[f.key as 'netMg'|'diffMg'|'fineMg'|'amountPaise'|'weightMg']??0}{@const label=f.label}{@render worked(f.unit?`${label} (${f.unit})`:label,f.type==='grams'?grams(out):money(out))}

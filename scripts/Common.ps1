@@ -51,11 +51,13 @@ $EnvDefaults = [ordered]@{
     MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
     MONGODB_DOCKER_URI = 'mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true'
     DOMAIN = ''; MONGO_PASSWORD = ''; MONGO_KEY = ''
-    ICE_SERVERS = 'stun:stun.l.google.com:19302'; TURN_USERNAME = ''; TURN_PASSWORD = ''; TURN_SECRET = ''
 }
+# Settings that never stay blank: a new setup gets them like any missing one, and a .env that has the line with no
+# value gets the default written into it. ROOT_EMAIL is the root account of every new application (backups).
+$EnvRequired = @('ROOT_EMAIL')
 # Secrets made once when missing, as random bytes in base64 or hex (hex where the value goes into an address);
 # MONGO_KEY is a replica set key file, 1008 base64 characters.
-$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); TURN_SECRET = @(32, 'hex') }
+$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64') }
 function New-Secret([int]$size, [string]$format) {
     $bytes = New-Object byte[] $size
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -64,10 +66,21 @@ function New-Secret([int]$size, [string]$format) {
     return [Convert]::ToBase64String($bytes)
 }
 # The project's one .env holds every setting. A missing key is added from backend/.env (older setups) or its
-# default above, and missing secrets are made once (never printed). Values already set never change.
+# default above, and missing secrets are made once (never printed). Values already set never change, except a
+# required one ($EnvRequired) left blank, which takes its default in place.
 function Sync-Env {
     $path = Join-Path $root '.env'
     $settings = Read-EnvFile $path
+    $blank = @($EnvRequired | Where-Object { $settings.Contains($_) -and -not $settings[$_] })
+    if ($blank) {
+        $lines = [IO.File]::ReadAllLines($path)
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            foreach ($key in $blank) { if ($lines[$i] -match "^\s*$key\s*=\s*$") { $lines[$i] = "$key=$($EnvDefaults[$key])" } }
+        }
+        [IO.File]::WriteAllLines($path, $lines, (New-Object System.Text.UTF8Encoding $false))
+        foreach ($key in $blank) { $settings[$key] = $EnvDefaults[$key] }
+        Write-Host "Filled $($blank -join ', ') in .env"
+    }
     $legacy = Read-EnvFile (Join-Path $root 'backend\.env')
     $added = @()
     foreach ($entry in $EnvDefaults.GetEnumerator()) {

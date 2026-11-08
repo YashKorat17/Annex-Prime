@@ -29,6 +29,9 @@ var retiredIndexes = map[string][]string{
 	"invoices": {"tid_1_lines.pro_id_1"},                         // now with date, for a shop's top sellers
 }
 
+// retiredCollections belonged to features that are gone (calls, removed 2026-11-08); each is dropped at start-up.
+var retiredCollections = []string{"calls"}
+
 // indexModels lists every index by collection.
 func indexModels() map[string][]mongo.IndexModel {
 	// key builds an index on the company and the given fields (1 ascending, -1 descending).
@@ -96,9 +99,6 @@ func indexModels() map[string][]mongo.IndexModel {
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		// Annex Reminder lists a company's reminders soonest first.
 		"reminders": {{Keys: key("due", 1, "_id", 1)}},
-		// Calls list newest first, open live show invites by their end; the sweep finds calls left ringing or on,
-		// across companies.
-		"calls": {{Keys: key("c_at", -1)}, {Keys: key("status", 1, "exp", 1)}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "ring_at", Value: 1}}}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "ans_at", Value: 1}}}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are
@@ -122,6 +122,8 @@ func indexModels() map[string][]mongo.IndexModel {
 	reached := mongo.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: filled("aes_to")}
 	// The low stock and low rack checks read only what has a minimum.
 	minimum := mongo.IndexModel{Keys: key("min_wt", 1)}
+	// Bills and works an affiliate partner brought: deleting the partner, or making them an employee again, counts them.
+	partner := mongo.IndexModel{Keys: key("aff_id", 1), Options: filled("aff_id")}
 	for kind, more := range map[string][]mongo.IndexModel{
 		// A buyer on a shop is matched to a customer by GSTIN or phone.
 		"customers": {partyIfAny, names, {Keys: one("gstin"), Options: filled("gstin")}, {Keys: one("uname"), Options: filled("uname")}, {Keys: key("gstin", 1), Options: filled("gstin")}, {Keys: key("phones", 1)}},
@@ -130,9 +132,9 @@ func indexModels() map[string][]mongo.IndexModel {
 		"products": {partyIfAny, names, qr, qrFind, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}},
 		"racks":    {partyIfAny, names, qr, qrFind, {Keys: key("r_items.pro_id", 1)}, minimum},
 		// A shop's top sellers count the bills of its products over the last year.
-		"invoices":    {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, {Keys: key("date", 1)}},
+		"invoices": {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, {Keys: key("date", 1)}, partner},
 		// Retail bills (their own table) have no customer; the Retail page reads them by date.
-		"retail": {partyIfAny, {Keys: key("lines.pro_id", 1, "date", 1)}, {Keys: key("date", 1)}},
+		"retail":      {partyIfAny, {Keys: key("lines.pro_id", 1, "date", 1)}, {Keys: key("date", 1)}, partner},
 		"estimates":   {party, lines, converted},
 		"orders":      {party, lines, converted},
 		"payments":    {party, settled, reached},
@@ -140,7 +142,8 @@ func indexModels() map[string][]mongo.IndexModel {
 		"commodities": {partyIfAny, {Keys: key("pay_id", 1), Options: filled("pay_id")}, {Keys: key("c", 1, "date", 1)}},
 		"employees":   {partyIfAny, names},
 		// A product's step counts the works that name it (see releaseProcess).
-		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}},
+		// A bill's or work's affiliate commission entry is a work found by its source (aff_src, see affiliate.go).
+		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}, partner, {Keys: key("aff_src", 1), Options: filled("aff_src")}},
 		"wages": {party, settled},
 		// A settlement's party is in cus_id, the first field after the company here.
 		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},
@@ -194,6 +197,11 @@ func (a *App) buildIndexes(later map[string][]mongo.IndexModel) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
 	refused, built := map[string]bool{}, 0
+	for _, name := range retiredCollections {
+		if err := a.db.Collection(name).Drop(ctx); err != nil {
+			log.Printf("dropping the old collection %s failed: %v", name, err)
+		}
+	}
 	for name, models := range later {
 		for _, m := range models {
 			select {

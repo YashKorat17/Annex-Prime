@@ -13,3 +13,4 @@ backend/bin/
 uploads/
 backend/cmd/server/tmp/
 *.stackdump
+test/**

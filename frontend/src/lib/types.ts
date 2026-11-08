@@ -47,6 +47,12 @@ export interface ERPRecord {
  // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems; a difference work keeps weight − return in fineMg.
  // Employees: templateIds, the templates they work on (none: all of them).
  returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[];
+ // Employees: an affiliate partner (employeeType 'affiliate') earns commission on the bills and works that name them: affInvoiceBps of a
+ // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
+ // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
+ // (affiliatePaise, negative on a sales return). The commission is the partner's own work entry (type 'commission', affiliateSource its
+ // bill or work), which follows its source: it is never edited by hand. Mirrors the API's affiliate.go.
+ employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[]; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
  processId?: string; processProductId?: string; markDone?: boolean; processes?: Process[];
@@ -76,6 +82,15 @@ export type WorkType = 'weight'|'piece'|'diff'|'multi';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
 export interface WorkItem { name: string; weightMg: number; touchBps: number }
 export interface WorkTemplate { id: string; name: string; type: WorkType }
+// An affiliate partner's commission on the works of one template: a percent of the work's amount (mode pct, value in hundredths of a
+// percent) or a fixed amount for each work (mode amt, value in paise).
+export interface AffRule { templateId: string; mode: 'pct'|'amt'; value: number }
+export const isAffiliate = (r?: Pick<ERPRecord,'kind'|'employeeType'>) => r?.kind === 'employees' && r.employeeType === 'affiliate';
+// A partner's commission entry follows its bill or work; it is never edited or deleted by hand.
+export const commissionType = 'commission';
+export const isCommission = (r: Pick<ERPRecord,'kind'|'type'>) => r.kind === 'works' && r.type === commissionType;
+// What a partner earns on a work of a template, in words: 2.5% of the amount, or ₹50 a work.
+export const affRuleLabel = (rule?: AffRule) => !rule ? '' : rule.mode === 'amt' ? `${money(rule.value)} a work` : `${percent(rule.value)} of the amount`;
 export type WorkKey = 'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes';
 export interface WorkField { key:WorkKey; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean; need?:boolean }
 export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
@@ -97,7 +112,11 @@ export const workTypes: Record<WorkType,WorkTypeDef> = {
  multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,{...wf.net,need:true},wf.diff,wf.rate,wf.amount,wf.comment],
   price:w=>{const weightMg=w.workItems.reduce((s,p)=>s+p.weightMg,0);return worked({...w,weightMg},{amountPaise:perGram(w.netMg??0,w.ratePaise)})} },
 };
-export const workTypeOf = (r: Pick<ERPRecord,'type'>) => workTypes[r.type as WorkType];
+// An affiliate partner's commission entries are works of their own kind: a group of their own in work tables and statements.
+export const commissionWork: WorkTypeDef = { label:'Affiliate commission', fields:[wf.date,{...wf.name,label:'Commission on'},wf.amount], price:w=>worked(w,{}) };
+// Every group work tables and statements show: the four work types, then commissions.
+export const workGroups = (): [string, WorkTypeDef][] => [...Object.entries(workTypes), [commissionType, commissionWork]];
+export const workTypeOf = (r: Pick<ERPRecord,'type'>) => r.type === commissionType ? commissionWork : workTypes[r.type as WorkType];
 export const workTypeLabel = (type?: string) => type ? workTypes[type as WorkType]?.label ?? type : '';
 // Annex Enterprise's works as templates on AnnexPrime's four types, added together from Work templates: Wax by weight, Diamond Sitting,
 // Filing & Buff and Tree Work by pieces, Melting by difference (the loss) + rate on the weight given, plating, solder and nachak by net weight.
@@ -106,7 +125,7 @@ export const enterpriseWorks: { name: string; type: WorkType }[] = [
  { name:'Gold Plating', type:'weight' }, { name:'Solder', type:'weight' }, { name:'Nachak Cutting', type:'weight' }, { name:'Other Work', type:'piece' },
 ];
 // A work's template name for lists, while that template exists; else its type.
-export const workLabel = (r: ERPRecord, c: Company) => c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
+export const workLabel = (r: ERPRecord, c: Company) => isCommission(r) ? 'Affiliate commission' : c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
 // One figure of a saved work entry; the difference is worked out, as it is not stored.
 export const workValue = (r: ERPRecord, key: WorkKey) => key === 'diffMg' ? diffOf(r.weightMg, r) : r[key];
 // One field of a work entry as text, in the screen's or the PDF's formats.
@@ -207,6 +226,9 @@ export const metalName = /^[A-Za-z][A-Za-z0-9 -]{1,29}$/;
 export type AesInvoice = ERPRecord & { from: Company; party: ERPRecord };
 // A customer whose GSTIN a company on AnnexPrime holds. Nothing goes there until the seller confirms it: state ask, yes or no.
 export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>; company: Company; joined: string; state: 'ask'|'yes'|'no'; invoices: number }
+// A product process another company on AnnexPrime makes for this one (its customer on AES): the step, how far it is, and its cost
+// (the customer's rate). Who makes it and what that worker is paid stay with the maker. Mirrors the API's aesJob.
+export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
 // One entry in the company's notifications; link is the page it opens.
 export interface Notice { id: string; text: string; link: string; read: boolean; at: string }
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
@@ -267,7 +289,8 @@ export interface Device { id: string; name: string; ip: string; signedInAt: stri
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; thisPin: boolean; canPin: boolean }
 // What the sign-in page learns of this device's M-Pin: whose it is and how many digits it has.
 export interface PinStatus { set: boolean; name?: string; company?: string; length?: number }
-export interface Backup { id: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
+// A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
+export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[] }
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
@@ -459,7 +482,7 @@ export const fineLabel = (lines: Line[]) => Object.entries(fineByMetal(lines)).f
 export const docFine = (r: ERPRecord) => fineByMetal(r.lines)[r.metal] ?? 0;
 // Every record can be edited and deleted; the API reverses what a posted one (an issued invoice, a payment)
 // changed and posts the corrected one. These say why not, or '' when it can.
-export const editLock = (r: ERPRecord) => r.kind === 'invoices' && r.paidPaise > 0 ? 'Payments are set against this invoice: edit or delete those payments first' : r.kind === 'retail' && r.pays?.length ? 'Payments are taken on this bill: take them back first' : '';
+export const editLock = (r: ERPRecord) => isCommission(r) ? 'An affiliate commission follows its bill or work: change that instead' : r.kind === 'invoices' && r.paidPaise > 0 ? 'Payments are set against this invoice: edit or delete those payments first' : r.kind === 'retail' && r.pays?.length ? 'Payments are taken on this bill: take them back first' : '';
 // Mirrors the API's canSoftDelete; customers and products used by documents are kept too (the API says so).
 export const deleteLock = (r: ERPRecord) => editLock(r) || (r.kind === 'commodities' && r.paymentId ? 'Made by a fine payment: edit or delete that payment instead' : '');
 export const canEdit = (r: ERPRecord) => !editLock(r);
@@ -599,19 +622,3 @@ export type ReminderState = 'overdue'|'today'|'soon'|'later'|'done';
 export const reminderState = (r: Reminder, from = today()): ReminderState => { if (r.done) return 'done'; const d = daysUntil(r.dueDate, from); return d < 0 ? 'overdue' : d === 0 ? 'today' : d <= r.remindDays ? 'soon' : 'later'; };
 export const reminderDue = (r: Reminder) => ['overdue','today','soon'].includes(reminderState(r));
 export const reminderWhen = (r: Reminder, from = today()) => { if (r.done) return 'Closed'; const d = daysUntil(r.dueDate, from); return d < 0 ? `${-d} day${d === -1 ? '' : 's'} overdue` : d === 0 ? 'Due today' : d === 1 ? 'Due tomorrow' : `Due in ${d} days`; };
-// Calls (calls.go): voice and video between two browsers, rung through the API. A party is a team member (id: their user ID) or a
-// visitor, a customer calling from a shopping link or a live show invite. An invite (status invite) is not a call: its page lets one
-// customer ring the company, and token is its key. side a rang, side b answered.
-export interface CallParty { type: 'team'|'visitor'; id?: string; name: string; phone?: string }
-export type CallStatus = 'invite'|'ringing'|'active'|'ended'|'missed'|'declined';
-export interface Call { id: string; video: boolean; status: CallStatus; from: CallParty; to: CallParty; linkId?: string; linkName?: string; productId?: string; product?: string; productIds?: string[]; note?: string; inviteId?: string; token?: string; createdAt: string; rangAt?: string; answeredAt?: string; endedAt?: string; expiresAt?: string }
-export interface CallPerson { id: string; name: string; role: string; online: boolean }
-export interface CallsData { calls: Call[]; invites: Call[]; people: CallPerson[] }
-// What joining a call gives one side: its key, which side it is, and the STUN and TURN servers to reach the other.
-export interface CallJoin { id: string; key: string; side: 'a'|'b'; video: boolean; ice: RTCIceServer[] }
-// A live show invite as its customer sees it.
-export interface InvitePage { seller: LinkSeller; name: string; phone?: string; by: string; video: boolean; note?: string; expiresAt: string; products: ShopProduct[] }
-export const callSeconds = (c: Pick<Call,'answeredAt'|'endedAt'>) => c.answeredAt && c.endedAt ? Math.max(0, Math.round((new Date(c.endedAt).getTime() - new Date(c.answeredAt).getTime()) / 1000)) : 0;
-export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
-// The address a live show invite opens at; its key rides after #, so it never reaches a server's logs.
-export const invitePath = (c: Pick<Call,'id'|'token'>) => `/live/${c.id}#${c.token}`;

@@ -3,6 +3,7 @@ package app
 import (
 	"archive/zip"
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,35 +23,31 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// A backup is a zip holding manifest.json, one <collection>.jsonl per collection (MongoDB
-// canonical extended JSON, so dates survive), each kind of record in its own, and uploads/<path> for each
-// image and file except videos. Version 3 is the first with a collection per kind; older ones do not restore.
+// Backups are of the whole database, every company's, and only the root account sees them (see claimRoot). A backup
+// is a zip holding manifest.json, one <collection>.jsonl per collection (MongoDB canonical extended JSON, so dates
+// survive) and uploads/<path> for each image and file except videos. Version 4 is the whole database; version 3 is
+// one company's, as backups were made before (BACKUP_DIR/<company>/<id>.zip), and such a backup still restores that
+// company. Older ones do not restore.
 const (
 	maxBackupUpload = 1 << 30
-	backupVersion   = 3
+	backupVersion   = 4
+	companyBackup   = 3
 	keepAutoBackups = 7
-	// What a backup may unpack to. An uploaded zip is untrusted: a few MB of zip can claim terabytes, and
-	// its documents are read into memory, so one company could otherwise stop the server for all of them.
+	// What a backup may unpack to. An uploaded zip is untrusted: a few MB of zip can claim terabytes.
 	maxBackupDocs  = 1 << 30
 	maxBackupBytes = 8 << 30
 )
 
-// backupCollections are the company's documents, by the field that holds its ID. Links, web orders, care
-// tickets and reminders are copied for safekeeping; a restore leaves them as they are, as it does the team.
-var backupCollections = func() []struct{ name, key string } {
-	out := []struct{ name, key string }{{"companies", "_id"}, {"users", "tid"}}
-	for _, kind := range recordKinds {
-		out = append(out, struct{ name, key string }{kind, "tid"})
-	}
-	for _, name := range []string{"images", "files", "folders", "audit", "links", "web_orders", "tickets", "reminders"} {
-		out = append(out, struct{ name, key string }{name, "tid"})
-	}
-	return out
-}()
+// notBackedUp are the collections a backup leaves out: the list of backups itself, and M-Pins, whose short PINs
+// would fall to a guess offline; a restore keeps both as they are.
+var notBackedUp = []string{"backups", "mpins"}
 
-// backupDoc is what a backup keeps of one document: everything but password hashes. An administrator can
-// download a backup, and a hash in it could be cracked offline to take over the owner's account. A
-// restore keeps accounts as they are, so nothing needs them.
+// keptHashes are the collections whose password hashes stay on the server: a backup can be downloaded, and a
+// hash in it could be cracked offline to take over an account or a customer link. A restore keeps the hash each
+// account and link has now.
+var keptHashes = []string{"users", "links"}
+
+// backupDoc is what a backup keeps of one document: everything but a password hash.
 func backupDoc(raw bson.Raw) (any, error) {
 	if _, err := raw.LookupErr("pwd_h"); err != nil {
 		return raw, nil
@@ -63,38 +60,61 @@ func backupDoc(raw bson.Raw) (any, error) {
 }
 
 type backupManifest struct {
-	Version   int              `json:"version"`
-	CompanyID string           `json:"companyId"`
-	Company   string           `json:"company"`
-	CreatedAt time.Time        `json:"createdAt"`
-	Counts    map[string]int64 `json:"counts"`
+	Version     int              `json:"version"`
+	CompanyID   string           `json:"companyId,omitempty"` // a company backup (version 3)
+	Company     string           `json:"company,omitempty"`
+	Database    string           `json:"database,omitempty"` // a whole-database backup: the database it was taken of
+	Collections []string         `json:"collections,omitempty"`
+	CreatedAt   time.Time        `json:"createdAt"`
+	Counts      map[string]int64 `json:"counts"`
 }
 
-func (a *App) backupPath(tid, id string) string {
-	return filepath.Join(a.cfg.BackupDir, tid, id+".zip")
+// backupPath is where a backup's zip lives: BACKUP_DIR/database/<id>.zip, or BACKUP_DIR/<company>/<id>.zip for a
+// company backup made before.
+func (a *App) backupPath(b Backup) string {
+	if b.Whole {
+		return filepath.Join(a.cfg.BackupDir, "database", b.ID+".zip")
+	}
+	return filepath.Join(a.cfg.BackupDir, b.TenantID, b.ID+".zip")
 }
 
 // runBackup writes the zip for a backup document that is already saved as running.
 func (a *App) runBackup(ctx context.Context, b Backup) Backup {
-	counts, size, err := a.writeBackup(ctx, b.TenantID, a.backupPath(b.TenantID, b.ID))
+	counts, size, err := a.writeBackup(ctx, a.backupPath(b))
 	b.Status, b.Size, b.Counts = "ready", size, bson.M{}
 	for k, v := range counts {
 		b.Counts[k] = v
 	}
 	if err != nil {
-		log.Printf("backup %s for company %s failed: %v", b.ID, b.TenantID, err)
+		log.Printf("backup %s failed: %v", b.ID, err)
 		b.Status, b.Error = "failed", "The backup could not be written; see the API log"
 	}
 	if _, e := a.db.Collection("backups").ReplaceOne(context.Background(), bson.M{"_id": b.ID}, b); e != nil {
 		log.Printf("backup %s: saving its status failed: %v", b.ID, e)
 	}
-	a.changed(b.TenantID, "backups", "")
+	a.changed(b.TenantID, "backups", "") // the root account's company, when root started it
 	return b
 }
 
-func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int64, int64, error) {
+// backedUp are the database's collections a backup holds, by name.
+func (a *App) backedUp(ctx context.Context) ([]string, error) {
+	names, err := a.db.ListCollectionNames(ctx, bson.M{})
+	if err != nil {
+		return nil, err
+	}
+	names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(notBackedUp, n) || strings.HasPrefix(n, "system.") })
+	slices.Sort(names)
+	return names, nil
+}
+
+// writeBackup writes every collection of the database, and the uploads its images and files name, to one zip.
+func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, int64, error) {
 	counts := map[string]int64{}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	names, err := a.backedUp(ctx)
+	if err != nil {
+		return counts, 0, err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return counts, 0, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".backup-*")
@@ -103,13 +123,12 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 	}
 	defer os.Remove(tmp.Name())
 	z := zip.NewWriter(tmp)
-	var company Company
-	for _, col := range backupCollections {
-		w, err := z.Create(col.name + ".jsonl")
+	for _, name := range names {
+		w, err := z.Create(name + ".jsonl")
 		if err != nil {
 			return counts, 0, err
 		}
-		cur, err := a.db.Collection(col.name).Find(ctx, bson.M{col.key: tid})
+		cur, err := a.db.Collection(name).Find(ctx, bson.M{})
 		if err != nil {
 			return counts, 0, err
 		}
@@ -130,18 +149,15 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 				cur.Close(ctx)
 				return counts, 0, err
 			}
-			if col.name == "companies" {
-				_ = bson.Unmarshal(cur.Current, &company)
-			}
-			if col.name == "files" || col.name == "images" {
+			if name == "files" || name == "images" {
 				rel, _ := cur.Current.Lookup("path").StringValueOK()
 				// ponytail: videos stay in UPLOAD_DIR only, or seven daily zips would each hold
 				// another copy of them; a move to a new server copies that folder by hand.
-				if kind, _ := cur.Current.Lookup("type").StringValueOK(); !strings.HasPrefix(kind, "video/") {
+				if kind, _ := cur.Current.Lookup("type").StringValueOK(); rel != "" && !strings.HasPrefix(kind, "video/") {
 					uploads = append(uploads, rel)
 				}
 			}
-			counts[col.name]++
+			counts[name]++
 		}
 		if err = cur.Err(); err != nil {
 			cur.Close(ctx)
@@ -154,7 +170,7 @@ func (a *App) writeBackup(ctx context.Context, tid, path string) (map[string]int
 			}
 		}
 	}
-	manifest, _ := json.MarshalIndent(backupManifest{Version: backupVersion, CompanyID: tid, Company: company.Name, CreatedAt: time.Now().UTC(), Counts: counts}, "", "  ")
+	manifest, _ := json.MarshalIndent(backupManifest{Version: backupVersion, Database: a.cfg.Database, Collections: names, CreatedAt: time.Now().UTC(), Counts: counts}, "", "  ")
 	w, err := z.Create("manifest.json")
 	if err == nil {
 		_, err = w.Write(manifest)
@@ -190,11 +206,16 @@ func (a *App) zipUpload(z *zip.Writer, rel string) error {
 	return err
 }
 
+// listBackups: GET /backups?limit=, every backup on the server, newest first (15 unless asked, up to 200).
 func (a *App) listBackups(c *gin.Context) {
 	if !a.requireRoot(c) {
 		return
 	}
-	cur, err := a.db.Collection("backups").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(200))
+	limit, good := listLimit(c, 200)
+	if !good {
+		return
+	}
+	cur, err := a.db.Collection("backups").Find(c.Request.Context(), bson.M{}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -204,41 +225,51 @@ func (a *App) listBackups(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": fmt.Sprintf("%d backups", len(rows)), "data": rows})
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d backups", len(rows)), "data": rows, "limit": limit})
 }
 
-// createBackup starts a backup in the background; the list shows it as running until it is ready.
+// addBackup is POST /backups: a form with a file keeps that uploaded backup; anything else backs the whole
+// database up now.
+func (a *App) addBackup(c *gin.Context) {
+	if strings.HasPrefix(c.ContentType(), "multipart/") {
+		a.uploadBackup(c)
+		return
+	}
+	a.createBackup(c)
+}
+
+// createBackup starts a backup of the whole database in the background; the list shows it as running until it is ready.
 func (a *App) createBackup(c *gin.Context) {
 	if !a.requireRoot(c) {
 		return
 	}
 	ctx := c.Request.Context()
-	if n, err := a.db.Collection("backups").CountDocuments(ctx, bson.M{"tid": tenant(c), "status": "running", "c_at": bson.M{"$gt": time.Now().Add(-30 * time.Minute)}}); err != nil || n > 0 {
+	if n, err := a.db.Collection("backups").CountDocuments(ctx, bson.M{"status": "running", "c_at": bson.M{"$gt": time.Now().Add(-30 * time.Minute)}}); err != nil || n > 0 {
 		fail(c, 409, "A backup is already running; wait for it to finish")
 		return
 	}
-	b := Backup{ID: uuid.NewString(), TenantID: tenant(c), Status: "running", Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name}
+	b := Backup{ID: uuid.NewString(), TenantID: tenant(c), Whole: true, Status: "running", Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name}
 	err := a.tx(ctx, func(ctx context.Context) error {
 		if _, e := a.db.Collection("backups").InsertOne(ctx, b); e != nil {
 			return e
 		}
-		return a.auditChange(ctx, c, "created backup", "backups", b.ID, "Backup of all data and files", nil, b)
+		return a.auditChange(ctx, c, "created backup", "backups", b.ID, "Backup of the whole database", nil, b)
 	})
 	if err != nil {
 		dbError(c, err)
 		return
 	}
 	a.spawn("backup", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
 		a.runBackup(ctx, b)
 	})
-	ok(c, 202, "Backup started. It appears as ready in a moment.", b)
+	ok(c, 202, "Backup of the whole database started. It appears as ready in a moment.", b)
 }
 
 func (a *App) findBackup(c *gin.Context) (Backup, bool) {
 	var b Backup
-	if err := a.db.Collection("backups").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&b); err != nil {
+	if err := a.db.Collection("backups").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id")}).Decode(&b); err != nil {
 		dbError(c, err)
 		return b, false
 	}
@@ -257,18 +288,23 @@ func (a *App) downloadBackup(c *gin.Context) {
 	if !found {
 		return
 	}
-	f, err := os.Open(a.backupPath(b.TenantID, b.ID))
+	f, err := os.Open(a.backupPath(b))
 	if err != nil {
 		fail(c, 404, "The backup file is missing from storage")
 		return
 	}
 	defer f.Close()
+	what := "database"
+	if !b.Whole {
+		what = "company"
+	}
 	c.Header("Content-Type", "application/zip")
-	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "AnnexPrime-backup-" + b.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02-1504") + ".zip"}))
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "AnnexPrime-" + what + "-backup-" + b.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02-1504") + ".zip"}))
 	_, _ = io.Copy(c.Writer, f)
 }
 
-// uploadBackup adds a downloaded backup of this company back to the list, for example on a new server.
+// uploadBackup adds a downloaded backup back to the list, for example on a new server: one of the whole database,
+// or one company's from before.
 func (a *App) uploadBackup(c *gin.Context) {
 	if !a.requireRoot(c) {
 		return
@@ -284,16 +320,29 @@ func (a *App) uploadBackup(c *gin.Context) {
 		return
 	}
 	defer src.Close()
-	b := Backup{ID: uuid.NewString(), TenantID: tenant(c), Status: "ready", Size: header.Size, Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name + " (uploaded)"}
-	path := a.backupPath(b.TenantID, b.ID)
+	b := Backup{ID: uuid.NewString(), TenantID: tenant(c), Whole: true, Status: "ready", Size: header.Size, Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: actor(c).Name + " (uploaded)"}
+	// Stored as a whole-database backup until its manifest says otherwise, then moved beside its company's.
+	path := a.backupPath(b)
 	if err = writeFile(path, src); err != nil {
 		fail(c, 500, "The backup could not be stored")
 		return
 	}
 	m, err := readManifest(path)
-	if err != nil || m.CompanyID != b.TenantID {
+	if err == nil && m.Version == companyBackup {
+		b.Whole, b.TenantID, b.Company = false, m.CompanyID, m.Company
+		moved := a.backupPath(b)
+		if m.CompanyID == "" || strings.ContainsAny(m.CompanyID, `/\.:`) {
+			err = errors.New("no company")
+		} else if err = os.MkdirAll(filepath.Dir(moved), 0o750); err == nil {
+			err = os.Rename(path, moved)
+		}
+		if err == nil {
+			path = moved
+		}
+	}
+	if err != nil {
 		_ = os.Remove(path)
-		fail(c, 400, "This is not an AnnexPrime backup of this company")
+		fail(c, 400, "This is not an AnnexPrime backup")
 		return
 	}
 	for k, v := range m.Counts {
@@ -312,6 +361,8 @@ func (a *App) uploadBackup(c *gin.Context) {
 	}
 	ok(c, 201, "Backup uploaded. You can restore it from the list.", b)
 }
+
+// readManifest reads a backup's manifest: a whole-database backup, or a company's from before.
 func readManifest(path string) (backupManifest, error) {
 	var m backupManifest
 	z, err := zip.OpenReader(path)
@@ -324,16 +375,17 @@ func readManifest(path string) (backupManifest, error) {
 		return m, err
 	}
 	defer f.Close()
-	if err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m); err == nil && m.Version != backupVersion {
+	if err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m); err == nil && m.Version != backupVersion && m.Version != companyBackup {
 		err = errors.New("unsupported backup version")
 	}
 	return m, err
 }
 
-// restoreBackup replaces the company's records, images and files with a backup's. A safety backup
-// of the current data is taken first. Team accounts, business details and the activity log are kept.
-// ponytail: not one transaction (restores can outgrow MongoDB's 60 s transaction limit); a failed
-// restore is undone by restoring the safety backup.
+// restoreBackup puts a backup back: a whole-database backup replaces every collection it holds, every company's;
+// a company backup from before replaces that company's records, images and files. A safety backup of the whole
+// database is taken first. Accounts keep their passwords, and M-Pins and the list of backups stay as they are.
+// ponytail: not one transaction (restores can outgrow MongoDB's 60 s transaction limit); a failed restore is undone
+// by restoring the safety backup.
 func (a *App) restoreBackup(c *gin.Context) {
 	if !a.requireRoot(c) {
 		return
@@ -349,14 +401,14 @@ func (a *App) restoreBackup(c *gin.Context) {
 	if !found {
 		return
 	}
-	path := a.backupPath(b.TenantID, b.ID)
+	path := a.backupPath(b)
 	m, err := readManifest(path)
-	if err != nil || m.CompanyID != tenant(c) {
-		fail(c, 400, "This backup cannot be read or belongs to another company")
+	if err != nil || (!b.Whole && m.CompanyID != b.TenantID) {
+		fail(c, 400, "This backup cannot be read")
 		return
 	}
 	ctx := c.Request.Context()
-	safety := Backup{ID: uuid.NewString(), TenantID: tenant(c), Status: "running", Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: "Before restore by " + actor(c).Name}
+	safety := Backup{ID: uuid.NewString(), TenantID: tenant(c), Whole: true, Status: "running", Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID, ByName: "Before restore by " + actor(c).Name}
 	if _, err = a.db.Collection("backups").InsertOne(ctx, safety); err != nil {
 		dbError(c, err)
 		return
@@ -365,20 +417,234 @@ func (a *App) restoreBackup(c *gin.Context) {
 		fail(c, 500, "The safety backup failed, so nothing was restored")
 		return
 	}
-	counts, err := a.restoreFrom(ctx, tenant(c), path)
+	var counts map[string]int
+	var companies []string
+	if b.Whole {
+		counts, companies, err = a.restoreDatabase(ctx, path)
+	} else {
+		companies = []string{b.TenantID}
+		counts, err = a.restoreFrom(ctx, b.TenantID, path)
+	}
 	if err != nil {
 		log.Printf("restore of backup %s failed: %v", b.ID, err)
 		fail(c, 500, "The restore stopped part-way. Restore the safety backup made just before it.")
 		return
 	}
-	if err = a.auditChange(ctx, c, "restored backup", "backups", b.ID, fmt.Sprintf("Restored the backup of %s; safety backup %s", m.CreatedAt.Format(time.DateTime), safety.ID), nil, counts); err != nil {
+	what := "the whole database"
+	if !b.Whole {
+		what = "company " + cmp.Or(m.Company, b.TenantID)
+	}
+	if err = a.auditChange(ctx, c, "restored backup", "backups", b.ID, fmt.Sprintf("Restored %s from the backup of %s; safety backup %s", what, m.CreatedAt.Format(time.DateTime), safety.ID), nil, counts); err != nil {
 		log.Printf("restore audit failed: %v", err)
 	}
-	tid := tenant(c)
-	a.spawn("search resync", func() { a.resyncCompany(tid) })
-	ok(c, 200, "Backup restored. A safety backup of the earlier data was saved first.", counts)
+	if b.Whole {
+		a.claimRoot(ctx) // the root claim came back with the meta collection
+		a.spawn("search resync", a.syncSearchIndex)
+	} else {
+		tid := b.TenantID
+		a.spawn("search resync", func() { a.resyncCompany(tid) })
+	}
+	// Every company restored reloads its pages; this one hears it from announce.
+	for _, tid := range companies {
+		if tid != tenant(c) {
+			a.changed(tid, "all", "")
+		}
+	}
+	ok(c, 200, "Backup restored. A safety backup of the database was saved first.", counts)
 }
 
+// backupSize refuses a zip that unpacks to more than this server accepts. Go's zip reader stops with an error at
+// a file longer than it claims, so the sizes can be trusted.
+func backupSize(z *zip.ReadCloser) error {
+	var total uint64
+	for _, f := range z.File {
+		total += f.UncompressedSize64
+		if total > maxBackupBytes || (strings.HasSuffix(f.Name, ".jsonl") && f.UncompressedSize64 > maxBackupDocs) {
+			return errors.New("the backup unpacks to more than this server accepts")
+		}
+	}
+	return nil
+}
+
+// restoreDatabase replaces every collection a whole-database backup holds with its documents, and writes back the
+// uploads it carries. Accounts and links keep the password hash they have now (a backup holds none); one the backup
+// brings back that is no longer here has none, and signs in after an emailed reset. It answers the companies in it.
+func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int, []string, error) {
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer z.Close()
+	counts := map[string]int{}
+	if err = backupSize(z); err != nil {
+		return counts, nil, err
+	}
+	names := []string{}
+	for _, f := range z.File {
+		if name, found := strings.CutSuffix(f.Name, ".jsonl"); found && !strings.Contains(name, "/") && validCollection(name) && !slices.Contains(notBackedUp, name) {
+			names = append(names, name)
+		}
+	}
+	if !slices.Contains(names, "companies") || !slices.Contains(names, "users") {
+		return counts, nil, errors.New("the backup holds no companies or accounts")
+	}
+	// An uploaded zip is untrusted: every upload path must stay inside its own company's folder. Checked for
+	// every one before anything is replaced.
+	for _, name := range []string{"files", "images"} {
+		if err = eachDoc(z, name, func(d bson.D) error {
+			if rel, _ := docField(d, "path").(string); rel != "" {
+				if tid, _ := docField(d, "tid").(string); !validUpload(tid, rel) {
+					return errors.New("the backup holds an upload outside its company's folder")
+				}
+			}
+			return nil
+		}); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return counts, nil, err
+		}
+	}
+	hashes := map[string]map[string]any{}
+	for _, name := range keptHashes {
+		if hashes[name], err = a.passwordHashes(ctx, name); err != nil {
+			return counts, nil, err
+		}
+	}
+	// The root account, its company and the root claim as they are now: a backup from before root signed up would
+	// otherwise take them away, and with them the only way back to Backups and the safety backup.
+	keep := map[string][]bson.Raw{}
+	if id := a.claimRoot(ctx); id != "" {
+		var u User
+		if raw, e := a.db.Collection("users").FindOne(ctx, bson.M{"_id": id}).Raw(); e == nil && bson.Unmarshal(raw, &u) == nil {
+			keep["users"] = append(keep["users"], raw)
+			if co, e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Raw(); e == nil {
+				keep["companies"] = append(keep["companies"], co)
+			}
+		}
+		if meta, e := a.db.Collection("meta").FindOne(ctx, bson.M{"_id": "root"}).Raw(); e == nil {
+			keep["meta"] = append(keep["meta"], meta)
+		}
+	}
+	companies := []string{}
+	for _, name := range names {
+		col := a.db.Collection(name)
+		if _, err = col.DeleteMany(ctx, bson.M{}); err != nil {
+			return counts, companies, err
+		}
+		batch := []any{}
+		flush := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			_, e := col.InsertMany(ctx, batch)
+			batch = batch[:0]
+			return e
+		}
+		err = eachDoc(z, name, func(d bson.D) error {
+			if slices.Contains(keptHashes, name) {
+				d = slices.DeleteFunc(d, func(e bson.E) bool { return e.Key == "pwd_h" }) // a backup never sets a password
+				if hash, kept := hashes[name][fmt.Sprint(docField(d, "_id"))]; kept {
+					d = append(d, bson.E{Key: "pwd_h", Value: hash})
+				}
+			}
+			if name == "companies" {
+				companies = append(companies, fmt.Sprint(docField(d, "_id")))
+			}
+			if rel, _ := docField(d, "path").(string); (name == "files" || name == "images") && rel != "" {
+				if f, e := z.Open("uploads/" + rel); e != nil {
+					counts["missingFiles"]++
+				} else {
+					e = writeFile(a.uploadPath(rel), f)
+					f.Close()
+					if e != nil {
+						return e
+					}
+				}
+			}
+			counts[name]++
+			if batch = append(batch, d); len(batch) == 500 {
+				return flush()
+			}
+			return nil
+		})
+		if err == nil {
+			err = flush()
+		}
+		if err != nil {
+			return counts, companies, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	for name, docs := range keep {
+		for _, doc := range docs {
+			id := doc.Lookup("_id")
+			if n, e := a.db.Collection(name).CountDocuments(ctx, bson.M{"_id": id}); e != nil {
+				return counts, companies, e
+			} else if n > 0 {
+				continue // the backup brought it back
+			}
+			if _, e := a.db.Collection(name).InsertOne(ctx, doc); e != nil {
+				return counts, companies, fmt.Errorf("keeping the root account: %w", e)
+			}
+			if tid, isText := id.StringValueOK(); isText && name == "companies" {
+				companies = append(companies, tid)
+			}
+		}
+	}
+	// Each company's metals and metal stock follow its restored records.
+	for _, tid := range companies {
+		if err = a.restoredBooks(ctx, tid); err != nil {
+			return counts, companies, err
+		}
+	}
+	return counts, companies, nil
+}
+
+// validCollection: a collection name from an uploaded backup is plain letters, digits and _ only.
+func validCollection(name string) bool {
+	return name != "" && len(name) <= 60 && strings.IndexFunc(name, func(r rune) bool {
+		return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	}) < 0
+}
+
+// passwordHashes reads the password hash of every document in a collection that has one, by its ID.
+func (a *App) passwordHashes(ctx context.Context, name string) (map[string]any, error) {
+	cur, err := a.db.Collection(name).Find(ctx, bson.M{"pwd_h": bson.M{"$exists": true}}, options.Find().SetProjection(bson.M{"pwd_h": 1}))
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	out := map[string]any{}
+	for cur.Next(ctx) {
+		var d bson.D
+		if err = bson.Unmarshal(cur.Current, &d); err != nil {
+			return nil, err
+		}
+		out[fmt.Sprint(docField(d, "_id"))] = docField(d, "pwd_h")
+	}
+	return out, cur.Err()
+}
+
+// eachDoc reads one collection of a backup line by line, so a large one never sits in memory whole.
+func eachDoc(z *zip.ReadCloser, name string, fn func(bson.D) error) error {
+	f, err := z.Open(name + ".jsonl")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 1<<20), 64<<20)
+	for scanner.Scan() {
+		var d bson.D
+		if err = bson.UnmarshalExtJSON(scanner.Bytes(), true, &d); err != nil {
+			return err
+		}
+		if err = fn(d); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+// restoreFrom puts back one company's records, images, files and folders from a company backup made before
+// backups held the whole database. Team accounts, business details and the activity log stay as they are.
 func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int, error) {
 	z, err := zip.OpenReader(path)
 	if err != nil {
@@ -386,13 +652,8 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 	}
 	defer z.Close()
 	counts := map[string]int{}
-	// The sizes in a zip can be trusted: Go's reader stops with an error at a file longer than it claims.
-	var total uint64
-	for _, f := range z.File {
-		total += f.UncompressedSize64
-		if total > maxBackupBytes || (strings.HasSuffix(f.Name, ".jsonl") && f.UncompressedSize64 > maxBackupDocs) {
-			return counts, errors.New("the backup unpacks to more than this server accepts")
-		}
+	if err = backupSize(z); err != nil {
+		return counts, err
 	}
 	uploads := []string{"images", "files", "folders"}
 	names := append(slices.Clone(recordKinds), uploads...)
@@ -439,25 +700,29 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 			}
 		}
 	}
-	if err = a.restoredMetals(ctx, tid); err != nil {
-		return counts, err
+	return counts, a.restoredBooks(ctx, tid)
+}
+
+// restoredBooks keeps a company in step with its restored records: its metals, and its metal stock balances,
+// which are the sum of its metal stock entries (stock checks move nothing).
+func (a *App) restoredBooks(ctx context.Context, tid string) error {
+	if err := a.restoredMetals(ctx, tid); err != nil {
+		return err
 	}
-	// Metal stock balances belong to the restored metal entries.
-	cur, aggErr := a.col("commodities").Aggregate(ctx, bson.A{
+	cur, err := a.col("commodities").Aggregate(ctx, bson.A{
 		bson.M{"$match": bson.M{"tid": tid, "dir": bson.M{"$ne": "check"}, "is_delete": bson.M{"$ne": true}}},
 		bson.M{"$group": bson.M{"_id": "$c", "wt": bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{"$dir", "out"}}, bson.M{"$multiply": bson.A{"$wt", -1}}, "$wt"}}}}},
 	})
-	if aggErr != nil {
-		return counts, aggErr
+	if err != nil {
+		return err
 	}
 	var sums []struct {
 		Metal Metal `bson:"_id"`
 		Wt    int64 `bson:"wt"`
 	}
 	if err = cur.All(ctx, &sums); err != nil {
-		return counts, err
+		return err
 	}
-	// Metal stock is the sum of its entries; stock checks move nothing.
 	set := bson.M{"fg": int64(0), "fs": int64(0), "fx": bson.M{}}
 	for _, s := range sums {
 		if s.Metal == "Gold" || s.Metal == "Silver" {
@@ -467,7 +732,7 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 		}
 	}
 	_, err = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, setFields(set))
-	return counts, err
+	return err
 }
 
 // restoredMetals keeps the company's metals in step with restored records: a metal removed since the
@@ -502,26 +767,16 @@ func (a *App) restoredMetals(ctx context.Context, tid string) error {
 	return nil
 }
 
-// readDocs reads one collection from a backup, keeping only documents of this company.
+// readDocs reads one collection from a company backup, keeping only documents of this company.
 func readDocs(z *zip.ReadCloser, name, tid string) ([]any, error) {
-	f, err := z.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	docs := []any{}
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1<<20), 64<<20)
-	for scanner.Scan() {
-		var d bson.D
-		if err = bson.UnmarshalExtJSON(scanner.Bytes(), true, &d); err != nil {
-			return nil, err
-		}
-		if tid == "" || docField(d, "tid") == tid {
+	err := eachDoc(z, strings.TrimSuffix(name, ".jsonl"), func(d bson.D) error {
+		if docField(d, "tid") == tid {
 			docs = append(docs, d)
 		}
-	}
-	return docs, scanner.Err()
+		return nil
+	})
+	return docs, err
 }
 
 func docField(d bson.D, key string) any {
@@ -539,7 +794,7 @@ func (a *App) deleteBackup(c *gin.Context) {
 	}
 	var b Backup
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
-		if e := a.db.Collection("backups").FindOneAndDelete(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c), "status": bson.M{"$ne": "running"}}).Decode(&b); e != nil {
+		if e := a.db.Collection("backups").FindOneAndDelete(ctx, bson.M{"_id": c.Param("id"), "status": bson.M{"$ne": "running"}}).Decode(&b); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "deleted backup", "backups", b.ID, "Backup of "+b.CreatedAt.Format(time.DateTime), b, nil)
@@ -548,11 +803,11 @@ func (a *App) deleteBackup(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	_ = os.Remove(a.backupPath(b.TenantID, b.ID))
+	_ = os.Remove(a.backupPath(b))
 	ok(c, 200, "Backup deleted", nil)
 }
 
-// autoBackups backs up every company once a day and keeps its newest seven automatic backups.
+// autoBackups backs the whole database up once a day and keeps the newest seven automatic backups.
 func (a *App) autoBackups() {
 	time.Sleep(time.Minute)
 	for {
@@ -561,37 +816,39 @@ func (a *App) autoBackups() {
 	}
 }
 func (a *App) backupDue() {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
-	ids, err := a.db.Collection("companies").Distinct(ctx, "_id", bson.M{}).Raw()
-	if err != nil {
-		log.Printf("automatic backups: %v", err)
+	var last Backup
+	err := a.db.Collection("backups").FindOne(ctx, bson.M{"auto": true, "all": true, "status": "ready"}, options.FindOne().SetSort(bson.D{{Key: "c_at", Value: -1}})).Decode(&last)
+	if err == nil && time.Since(last.CreatedAt) < 24*time.Hour {
 		return
 	}
-	values, _ := ids.Values()
-	for _, v := range values {
-		tid := v.StringValue()
-		var last Backup
-		err := a.db.Collection("backups").FindOne(ctx, bson.M{"tid": tid, "auto": true, "status": "ready"}, options.FindOne().SetSort(bson.D{{Key: "c_at", Value: -1}})).Decode(&last)
-		if err == nil && time.Since(last.CreatedAt) < 24*time.Hour {
-			continue
-		}
-		b := Backup{ID: uuid.NewString(), TenantID: tid, Status: "running", Auto: true, Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), ByName: "Automatic"}
-		if _, err = a.db.Collection("backups").InsertOne(ctx, b); err != nil {
-			log.Printf("automatic backup for %s: %v", tid, err)
-			continue
-		}
-		a.runBackup(ctx, b)
-		cur, err := a.db.Collection("backups").Find(ctx, bson.M{"tid": tid, "auto": true}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetSkip(keepAutoBackups))
+	b := Backup{ID: uuid.NewString(), Whole: true, Status: "running", Auto: true, Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), ByName: "Automatic"}
+	if _, err = a.db.Collection("backups").InsertOne(ctx, b); err != nil {
+		log.Printf("automatic backup: %v", err)
+		return
+	}
+	if b = a.runBackup(ctx, b); b.Status != "ready" {
+		return
+	}
+	// The newest seven automatic backups stay; the daily company backups made before go once one of the whole
+	// database is ready, as it holds them all.
+	old := []Backup{}
+	for _, kept := range []struct {
+		filter bson.M
+		skip   int64
+	}{{bson.M{"auto": true, "all": true}, keepAutoBackups}, {bson.M{"auto": true, "all": bson.M{"$ne": true}}, 0}} {
+		cur, err := a.db.Collection("backups").Find(ctx, kept.filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetSkip(kept.skip))
 		if err != nil {
 			continue
 		}
-		var old []Backup
-		_ = cur.All(ctx, &old)
-		for _, o := range old {
-			if _, err = a.db.Collection("backups").DeleteOne(ctx, bson.M{"_id": o.ID}); err == nil {
-				_ = os.Remove(a.backupPath(o.TenantID, o.ID))
-			}
+		var rows []Backup
+		_ = cur.All(ctx, &rows)
+		old = append(old, rows...)
+	}
+	for _, o := range old {
+		if _, err = a.db.Collection("backups").DeleteOne(ctx, bson.M{"_id": o.ID}); err == nil {
+			_ = os.Remove(a.backupPath(o))
 		}
 	}
 }

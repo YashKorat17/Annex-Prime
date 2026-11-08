@@ -260,11 +260,16 @@ func (a *App) ownHost(c *gin.Context, host string) bool {
 }
 
 // listTickets is the team's list, newest first.
+// listTickets: GET /care?limit=, newest first (15 unless asked, up to 500).
 func (a *App) listTickets(c *gin.Context) {
 	if !requireWrite(c, "customers") {
 		return
 	}
-	cur, err := a.db.Collection("tickets").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(500))
+	limit, good := listLimit(c, 500)
+	if !good {
+		return
+	}
+	cur, err := a.db.Collection("tickets").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
