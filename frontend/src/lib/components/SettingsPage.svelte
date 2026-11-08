@@ -57,6 +57,8 @@
  // What this browser sees holding a saved metal: its records, a party's amount or fine in it, metal stock. The API also counts deleted records.
  const holds=(r:ERPRecord,name:string)=>r.metal===name||!!r.metals?.includes(name)||(r.kind==='customers'||r.kind==='employees')&&[fineOf(r,name),fineOf(r,name,true),r.openingAmounts?.[name],r.closingAmounts?.[name]].some(Boolean);
  const inUse=(name:string)=>saved.metals.some(m=>m.name===name)&&(metalStock(c,name)!==0||store.data.records.some(r=>holds(r,name)));
+ // Each metal's default rates (₹ a gram) and wastages (%), for Statistics' profit where a product has none; stored in paise and hundredths of a percent.
+ const profitKeys=[['saleRatePaise','Sale rate (₹ / g)'],['purchaseRatePaise','Purchase rate (₹ / g)'],['saleWastageBps','Sale wastage (%)'],['purchaseWastageBps','Purchase wastage (%)']] as const;
  function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  // Annex Ecosystem: invoices go to and come from other companies on AnnexPrime unless turned off.
@@ -188,6 +190,13 @@
    {#if mode==='both'}<div class="grid gap-1.5"><span class="label">The app opens in</span>
     <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="The app opens in">{#each metalNames as m (m)}<label class="choice"><input type="radio" class="sr-only" value={m} bind:group={opensIn}/><span class={['metal-dot',m.toLowerCase()]}></span>{m}</label>{/each}</div>
    </div>{/if}
+   <div class="grid gap-2"><div><span class="font-medium">Default rates for profit</span><p class="label">Statistics works out this financial year's profit from each product's sale and purchase rates and wastages: fine from sale wastage − purchase wastage, the amount from sale rate − purchase rate, on the net weight sold. A product without a rate or wastage of its own uses its metal's here.</p></div>
+    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Metal</th>{#each profitKeys as [,label] (label)}<th>{label}</th>{/each}</tr></thead><tbody>
+     {#each metalRows as m,i (i)}<tr><td class="font-medium whitespace-nowrap">{m.name||'New metal'}</td>
+      {#each profitKeys as [key,label] (key)}<td>{#if m.type==='imitation'&&key.endsWith('Bps')}<span class="label">No touch</span>{:else}<Input class="min-w-24" type="number" min="0" max={key.endsWith('Bps')?100:undefined} step="0.01" inputmode="decimal" aria-label={`${m.name}: ${label}`} placeholder="0" value={m[key]?m[key]!/100:undefined} onchange={e=>m[key]=Math.round(Number(e.currentTarget.value||0)*100)}/>{/if}</td>{/each}
+     </tr>{/each}
+    </tbody></table></div>
+   </div>
   </fieldset>
   {#if setError&&tab==='working'}<p class="text-destructive" role="alert">{setError}</p>{/if}
   {#if canEdit}<Button class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" onclick={saveSettings} disabled={setBusy}><Save data-icon="inline-start"/>{setBusy?'Saving…':'Save'}</Button>{:else}{@render onlyAdmins('these settings')}{/if}

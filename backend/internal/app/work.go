@@ -12,7 +12,10 @@ import (
 
 // workTypes work out an entry from what was typed in. A company names its own templates (Company.WorkTemplates),
 // each on one of these; the frontend's workTypes says which fields each form and table shows.
-var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "diff": diffWork, "multi": multiWork}
+var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "both": bothWork, "diff": diffWork, "multi": multiWork}
+
+// hasPieces: the types whose works keep rows of pieces × rate.
+func hasPieces(t string) bool { return t == "piece" || t == "both" }
 
 // weighed checks weight and return weight.
 func weighed(r *Record, need bool) error {
@@ -81,6 +84,27 @@ func pieceWork(r *Record) error {
 	return nil
 }
 
+// bothWork: pieces × rate and net weight × rate at once (Wax: the pieces made and the wax by weight).
+// amount = Σ pieces × rate per piece of its rows + net weight (typed) × rate per gram.
+func bothWork(r *Record) error {
+	if err := returned(r, true); err != nil {
+		return err
+	}
+	rate := r.RatePaise
+	if err := pieceWork(r); err != nil { // pieceWork clears the rate: a piece work has none of its own
+		return err
+	}
+	r.RatePaise = rate
+	byWeight, err := perGram(r.NetMg, rate)
+	if err != nil {
+		return err
+	}
+	if r.AmountPaise += byWeight; r.AmountPaise > maxMoney {
+		return businessError("The amount is outside the supported range")
+	}
+	return nil
+}
+
 // diffWork: difference + rate. fine = weight − return weight; amount = weight × rate per gram.
 func diffWork(r *Record) (err error) {
 	if err = weighed(r, true); err != nil {
@@ -129,7 +153,7 @@ func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 	if !ok {
 		return businessError("Choose a work template")
 	}
-	if r.Type != "piece" {
+	if !hasPieces(r.Type) {
 		r.PieceRows = nil
 	}
 	if r.Type != "multi" {

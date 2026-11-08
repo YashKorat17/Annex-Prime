@@ -95,6 +95,11 @@ type MetalSetting struct {
 	Type     string `bson:"type,omitempty" json:"type"` // precious or imitation
 	Unit     string `bson:"unit,omitempty" json:"unit"`
 	Decimals int    `bson:"w_dec,omitempty" json:"decimals"`
+	// The metal's default rates (₹ a gram) and wastages, for Statistics' profit where a product has none of its own.
+	SaleRatePaise      int64 `bson:"s_rate,omitempty" json:"saleRatePaise,omitempty"`
+	PurchaseRatePaise  int64 `bson:"p_rate,omitempty" json:"purchaseRatePaise,omitempty"`
+	SaleWastageBps     int64 `bson:"s_wst,omitempty" json:"saleWastageBps,omitempty"`
+	PurchaseWastageBps int64 `bson:"p_wst,omitempty" json:"purchaseWastageBps,omitempty"`
 }
 
 // Settings: the metal the app opens in (OneMetal: the company works only in it, so there is no

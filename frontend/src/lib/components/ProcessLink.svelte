@@ -1,10 +1,10 @@
 <script lang="ts">
  import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, type Company, type ERPRecord, type Metal } from '$lib/types';
- // A work's optional link to a product's process, as in Annex Enterprise. Saving the work finishes the process, unless "Mark this process
- // as finished" is unticked: a process split among workers (two employees each doing part of a wax job's pieces) stays in process for
- // the next worker's work. Only products of the work's metal with a step still open are offered, and only their open steps, those on the
+ // A work's optional link to a product's process, as in Annex Enterprise. Picking the process starts it: saving the work puts it in
+ // process. Ticking "Finished" finishes it; left unticked (a process split among workers, two employees each doing part of a wax job's
+ // pieces) it stays in process for the next worker's work. Only products of the work's metal with a step still open are offered, and only their open steps, those on the
  // work's template first; the step the work is already linked to always shows.
- let { records, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(true) }:
+ let { records, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false) }:
   { records: ERPRecord[]; company: Company; metal: Metal; templateId: string; linked?: string; workId?: string; processId?: string; productId?: string; markDone?: boolean } = $props();
  let products = $derived(records.filter(r => r.kind === 'products' && r.metal === metal && (r.id === productId || (r.processes ?? []).some(p => p.status !== 'done'))));
  let product = $derived(products.find(p => p.id === productId));
@@ -28,7 +28,7 @@
    <option value="">None</option>
    {#each products as p (p.id)}{@const g=processProgress(p)}<option value={p.id}>{p.name} · {p.code} ({g.done}/{g.total} done)</option>{/each}
   </select></label>
-  {#if product}<label class="field"><span class="label">Process to complete</span><select class="select" bind:value={processId}>
+  {#if product}<label class="field"><span class="label">Process</span><select class="select" bind:value={processId}>
    <option value="">None</option>
    {#each steps as p (p.id)}<option value={p.id}>{p.code ? `${p.code} · ` : ''}{p.name}{templateName(p.templateId) ? ` · ${templateName(p.templateId)}` : ''}{customerName(p.customerId) ? ` · for ${customerName(p.customerId)}` : ''} · {processStatuses[p.status]}</option>{/each}
   </select>{#if !steps.length}<span class="label">No open processes on this product.</span>{/if}</label>{/if}
@@ -47,7 +47,7 @@
    </div>
    {#if mismatch}<p class="text-xs font-medium text-amber-700">⚠ This process is on the “{templateName(step.templateId)}” template, not this work's. Check it is the right one.</p>{/if}
    <label class="flex cursor-pointer items-start gap-2 text-xs"><input type="checkbox" class="mt-0.5" bind:checked={markDone}/>
-    <span><span class="font-medium">Mark this process as finished</span><span class="label block">{markDone ? 'Saving marks the process done.' : 'Leave unticked when the process is split among workers: it stays in process so another work can link here too.'}</span></span></label>
+    <span><span class="font-medium">Finished</span><span class="label block">{markDone ? 'Saving marks the process done.' : 'Saving starts the process: it stays in process, so the next work (another worker’s too) can link here and finish it.'}</span></span></label>
   </div>
  {/if}
 </div>

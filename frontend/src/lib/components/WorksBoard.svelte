@@ -1,0 +1,146 @@
+<script lang="ts">
+ import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2 } from '@lucide/svelte';
+ import { Button } from '$lib/components/ui/button';
+ import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, selfCustomer, selfLabel, isCommission, commissionType, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
+ // Works as in Annex Enterprise: a tab for each work template with its type's own columns, and two views. Records: one row a work.
+ // Grouped: one row a job (a product made for one customer) and employee, with the entries, weight, pieces and amount added up, opening to
+ // the works it holds; Return adds the next work to it with the employee, template and process filled in. Works on no process group by
+ // employee alone. Groups are worked out from the works, never stored, so an edit or delete can never leave a stale total.
+ let { rows, records, company, writable, remove }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void } = $props();
+ const size = 15;
+ let tab = $state('all'); let view = $state<'records' | 'grouped'>('records'); let page = $state(1); let open = $state<Record<string, boolean>>({});
+ let templates = $derived(company.workTemplates ?? []);
+ const noTemplate = (r: ERPRecord) => !isCommission(r) && !templates.some(t => t.id === r.templateId);
+ const inTab = (r: ERPRecord, id: string) => id === 'all' || (id === commissionType ? isCommission(r) : id === 'none' ? noTemplate(r) : !isCommission(r) && r.templateId === id);
+ let tabs = $derived([
+  { id: 'all', label: 'All' }, ...templates.map(t => ({ id: t.id, label: t.name })),
+  ...(rows.some(isCommission) ? [{ id: commissionType, label: 'Commissions' }] : []), ...(rows.some(noTemplate) ? [{ id: 'none', label: 'No template' }] : []),
+ ].map(t => ({ ...t, count: rows.filter(r => inTab(r, t.id)).length })));
+ let list = $derived(rows.filter(r => inTab(r, tab)));
+ // A template's tab shows its type's own columns; date, name, comment and amount have places of their own. Other tabs show one Work column.
+ let template = $derived(templates.find(t => t.id === tab));
+ let fields = $derived(template ? (workTypes[template.type]?.fields ?? []).filter(f => !['date', 'name', 'notes', 'amountPaise'].includes(f.key)) : []);
+ const show = { date: dateLabel, grams, rupees: money };
+ const align = (type: string) => type === 'grams' || type === 'rupees' ? 'num' : '';
+ // The product step a work is linked to, and its job: the product and the customer it is made for.
+ const productOf = (r: ERPRecord) => r.processProductId ? records.find(x => x.id === r.processProductId) : undefined;
+ const stepOf = (r: ERPRecord): Process | undefined => productOf(r)?.processes?.find(p => p.id === r.processId);
+ const customerName = (id?: string) => id === selfCustomer ? selfLabel : id ? records.find(x => x.kind === 'customers' && x.id === id)?.name ?? '' : '';
+ const piecesOf = (r: ERPRecord) => (r.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0);
+ // The weight a work is billed on: its net weight, else the weight given (difference work).
+ const weightOf = (r: ERPRecord) => r.netMg || r.weightMg || 0;
+ const tone = (s?: ProcessStatus) => s === 'done' ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700' : s === 'in-process' ? 'border-amber-500/50 bg-amber-500/15 text-amber-800' : 'bg-white';
+ interface Group { key: string; product?: ERPRecord; customerId: string; employeeId: string; employee: string; works: ERPRecord[]; weight: number; pieces: number; amount: number; running: number; done: number; first: string; last: string }
+ let groups = $derived.by(() => {
+  const out = new Map<string, Group>();
+  for (const r of list) {
+   const product = productOf(r), step = stepOf(r), key = `${product?.id ?? ''}|${step?.customerId ?? ''}|${r.customerId}`;
+   let g = out.get(key);
+   if (!g) out.set(key, g = { key, product, customerId: step?.customerId ?? '', employeeId: r.customerId, employee: r.customerName, works: [], weight: 0, pieces: 0, amount: 0, running: 0, done: 0, first: r.date, last: r.date });
+   g.works.push(r); g.weight += weightOf(r); g.pieces += piecesOf(r); g.amount += r.amountPaise;
+   if (r.date < g.first) g.first = r.date; if (r.date > g.last) g.last = r.date;
+  }
+  // A group's steps, each once: how many are in process and done. Newest work first.
+  for (const g of out.values()) {
+   const steps = new Map<string, Process>();
+   for (const w of g.works) { const s = stepOf(w); if (s) steps.set(s.id, s); }
+   for (const s of steps.values()) { if (s.status === 'done') g.done++; else if (s.status === 'in-process') g.running++; }
+   g.works.sort((a, b) => b.date.localeCompare(a.date));
+  }
+  // Groups still at work first (every step done: finished), the latest work first within.
+  const finished = (g: Group) => g.done > 0 && !g.running;
+  return [...out.values()].sort((a, b) => Number(finished(a)) - Number(finished(b)) || b.last.localeCompare(a.last));
+ });
+ let count = $derived(view === 'grouped' ? groups.length : list.length);
+ let shown = $derived(Math.min(page, Math.max(1, Math.ceil(count / size))));
+ let pageRows = $derived(list.slice((shown - 1) * size, shown * size));
+ let pageGroups = $derived(groups.slice((shown - 1) * size, shown * size));
+ let totals = $derived({ weight: list.reduce((s, r) => s + weightOf(r), 0), pieces: list.reduce((s, r) => s + piecesOf(r), 0), amount: list.reduce((s, r) => s + r.amountPaise, 0) });
+ // Return: the group's next work, with its employee, its latest work's template and, while that step is open, its process.
+ function returnHref(g: Group) {
+  const latest = g.works[0], step = stepOf(latest), q = new URLSearchParams({ employee: g.employeeId });
+  if (latest.templateId && !isCommission(latest)) q.set('template', latest.templateId);
+  if (g.product) q.set('product', g.product.id);
+  if (step && step.status !== 'done') q.set('process', step.id);
+  return `/works/new?${q}`;
+ }
+ const span = (g: Group) => g.first === g.last ? dateLabel(g.last) : `${dateLabel(g.first)} – ${dateLabel(g.last)}`;
+ function pick(id: string) { tab = id; page = 1; }
+</script>
+{#snippet job(r: ERPRecord)}{@const product=productOf(r)}{@const step=stepOf(r)}
+ {#if product && step}<a class="font-medium hover:underline" href={`/products/${product.id}`}>{product.name}</a><div class="label">{step.code ? `${step.code} · ` : ''}{step.name}{customerName(step.customerId) ? ` · for ${customerName(step.customerId)}` : ''}</div>
+ {:else}<span class="label">—</span>{/if}
+{/snippet}
+{#snippet status(r: ERPRecord)}{@const step=stepOf(r)}
+ {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
+{/snippet}
+{#snippet actions(r: ERPRecord)}<div class="flex justify-end gap-0.5">
+ <Button variant="ghost" size="icon-sm" href={`/works/${r.id}`} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
+ {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`} title="Edit"><Pencil/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be edited`} title={writable ? editLock(r) : 'Your role cannot edit'}><Pencil/></Button>{/if}
+ {#if writable && canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} title="Delete" onclick={() => remove(r)}><Trash2/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be deleted`} title={writable ? deleteLock(r) : 'Your role cannot delete'}><Trash2/></Button>{/if}
+</div>{/snippet}
+
+<div class="mt-4 grid gap-3">
+ <div class="no-print flex flex-wrap items-center justify-between gap-2">
+  <div class="no-scrollbar flex gap-1 overflow-x-auto border-b" role="tablist" aria-label="Work templates">
+   {#each tabs as t (t.id)}<button type="button" role="tab" aria-selected={tab === t.id} class={['-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-medium', tab === t.id ? 'border-black text-black' : 'border-transparent text-muted-foreground hover:text-black']} onclick={() => pick(t.id)}>{t.label} <span class="label tabular-nums">{t.count}</span></button>{/each}
+  </div>
+  <div class="flex items-center gap-2">
+   <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="View">{#each [['records', 'Records'], ['grouped', 'Grouped']] as [v, label] (v)}<button type="button" role="radio" aria-checked={view === v} class={['rounded-md px-2.5 py-1 text-sm font-medium', view === v ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => { view = v as typeof view; page = 1; }}>{label}</button>{/each}</div>
+   {#if writable}<Button href={template ? `/works/new?template=${template.id}` : '/works/new'}><Plus data-icon="inline-start"/>New {template?.name ?? 'work'}</Button>{/if}
+  </div>
+ </div>
+
+ {#if view === 'records'}
+  <!-- Phones: a card a work; wider screens and printing: the table. -->
+  {#if pageRows.length}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{@const step=stepOf(r)}
+   <article class="record-card">
+    <div class="flex items-start justify-between gap-3"><div class="min-w-0"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
+    <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>
+    {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
+   </article>{/each}</div>{/if}
+  <div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
+   {#if pageRows.length}<table class="data-table w-full"><thead><tr>
+    <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
+    {#if template}{#each fields as f (f.key)}<th class={align(f.type)}>{f.label}{f.unit ? ` (${f.unit})` : ''}</th>{/each}{:else}<th>Work</th>{/if}
+    <th class="num">Amount</th><th>Status</th><th class="no-print text-right">Actions</th>
+   </tr></thead><tbody>
+    {#each pageRows as r (r.id)}<tr>
+     <td><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a><div class="label">{r.name}</div></td>
+     <td class="whitespace-nowrap">{dateLabel(r.date)}</td>
+     <td class="font-medium">{r.customerName || '—'}{#if r.notes}<div class="label max-w-56 truncate font-normal">{r.notes}</div>{/if}</td>
+     <td class="min-w-40">{@render job(r)}</td>
+     {#if template}{#each fields as f (f.key)}<td class={align(f.type)}>{workCell(r, f, show)}</td>{/each}{:else}<td class="min-w-48">{workDetail(r)}</td>{/if}
+     <td class="num font-semibold">{money(r.amountPaise)}</td><td>{@render status(r)}</td><td class="no-print">{@render actions(r)}</td>
+    </tr>{/each}
+   </tbody></table>
+   {:else}<p class="label px-4 py-12 text-center">No {template?.name ?? ''} works{rows.length ? ' here' : ' yet'}.</p>{/if}
+  </div>
+ {:else}
+  <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
+  <div class="overflow-x-auto rounded-lg border px-2">
+   {#if pageGroups.length}<table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+    {#each pageGroups as g (g.key)}
+     <tr>
+      <td><Button variant="ghost" size="icon-sm" aria-expanded={!!open[g.key]} aria-label={open[g.key] ? 'Close group' : 'Open group'} onclick={() => open[g.key] = !open[g.key]}>{#if open[g.key]}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button></td>
+      <td class="min-w-40">{#if g.product}<a class="font-medium hover:underline" href={`/products/${g.product.id}`}>{g.product.name}</a><div class="label">{g.product.code}{customerName(g.customerId) ? ` · for ${customerName(g.customerId)}` : ''}</div>{:else}<span class="font-medium">No job</span>{/if}<div class="label">{span(g)}</div></td>
+      <td class="font-medium">{g.employee || '—'}</td>
+      <td class="num">{g.works.length}</td><td class="num">{grams(g.weight)}</td><td class="num">{g.pieces.toLocaleString('en-IN')}</td><td class="num font-semibold">{money(g.amount)}</td>
+      <td><div class="flex flex-wrap gap-1">{#if g.running}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium', tone('in-process')]}>{g.running} in process</span>{/if}{#if g.done}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium', tone('done')]}>{g.done} done</span>{/if}{#if !g.running && !g.done}<span class="label">{g.product ? 'Pending' : 'Not linked'}</span>{/if}</div></td>
+      <td class="no-print text-right">{#if writable}<Button variant="outline" size="sm" href={returnHref(g)} title="Add the next work to this group"><Plus data-icon="inline-start"/>Return</Button>{/if}</td>
+     </tr>
+     {#if open[g.key]}<tr class="bg-muted/40"><td></td><td colspan="8" class="p-2"><div class="grid gap-1">
+      {#each g.works as r (r.id)}<div class="grid grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto] items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm">
+       <span class="label whitespace-nowrap">{dateLabel(r.date)}</span><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
+       <span class="min-w-0 truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}{r.notes ? ` · ${r.notes}` : ''}</span>
+       {@render status(r)}<span class="num font-semibold">{money(r.amountPaise)}</span>
+       {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{:else}<span></span>{/if}
+      </div>{/each}
+     </div></td></tr>{/if}
+    {/each}
+   </tbody><tfoot><tr class="font-semibold"><td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td colspan="2"></td></tr></tfoot></table>
+   {:else}<p class="label px-4 py-12 text-center">Nothing to group yet: works you save show up here, added up by job and employee.</p>{/if}
+  </div>
+ {/if}
+ <div class="no-print flex flex-wrap items-center justify-between gap-2"><span class="label">{count ? `${(shown - 1) * size + 1}–${Math.min(shown * size, count)} of ${count} ${view === 'grouped' ? 'groups' : 'works'}` : '0 records'}{view === 'records' && list.length ? ` · ${money(totals.amount)} in all` : ''}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown === 1} onclick={() => page = shown - 1}>Previous</Button><Button variant="outline" size="sm" disabled={shown * size >= count} onclick={() => page = shown + 1}>Next</Button></div></div>
+</div>

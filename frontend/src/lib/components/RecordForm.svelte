@@ -14,7 +14,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, employeeTemplates, isAffiliate, affRuleLabel, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, employeeTemplates, isAffiliate, affRuleLabel, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -174,15 +174,17 @@
  let workIn=$state<Record<string,number|undefined>>({weightMg:start.weightMg?start.weightMg/1000:undefined,returnMg:start.returnMg?start.returnMg/1000:undefined,netMg:start.netMg?start.netMg/1000:undefined,ratePaise:start.ratePaise?start.ratePaise/100:undefined});
  // What the type's inputs hold, in the record's units; a field the type does not show counts as nothing.
  let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
- function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastWorks(employee).find(w=>w.templateId===t.id))}
+ function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastOf(t.id,employee))}
  let pieceRows=$state((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces as number|undefined,rate:p.ratePaise/100 as number|undefined})));
  let itemRows=$state((start.workItems??[]).map(p=>({name:p.name,weight:p.weightMg/1000 as number|undefined,touch:(p.touchBps?p.touchBps/100:undefined) as number|undefined})));
- $effect(()=>{if(workType==='piece'&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({name:'',weight:undefined,touch:undefined})});
+ $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({name:'',weight:undefined,touch:undefined})});
  const pieceOut=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim()).map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100)}));
  const itemOut=()=>itemRows.filter(p=>p.weight||p.name.trim()).map(p=>({name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:Math.round((p.touch||0)*100)}));
- let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:workType==='piece'?pieceOut():[],workItems:itemOut()}));
+ let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[],workItems:itemOut()}));
  // An employee's works in this metal, newest first: their last figures fill a new work (see pickEmployee).
  const lastWorks=(employee:string)=>!employee?[]:records.filter(x=>x.kind==='works'&&x.customerId===employee&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date));
+ // The last work on a template: the employee's own, else anyone's, so a template's rate fills in before the employee has worked on it.
+ const lastOf=(tid:string,employee:string)=>{const all=records.filter(x=>x.kind==='works'&&x.templateId===tid&&x.type!=='commission'&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date));return all.find(x=>x.customerId===employee)??all[0]};
  // A new work takes what the employee's last work of the template had that stays the same from work to work: the rate, the work's name
  // and its rows' names and rates (their pieces are typed new). Weights are never copied, and nothing already typed is replaced. An edit
  // keeps what was saved. auto: what the last fill put in, so picking another employee takes it out again where it was not changed since.
@@ -210,12 +212,14 @@
   const t=pool.find(x=>x.id===last?.templateId)??(own.length?own[0]:pool.length===1?pool[0]:undefined);
   if(t)pickTemplate(t,id);else if(!workName.trim())workName=all.find(x=>x.id===templateId)?.name??'';
  }
- // A work's link to a product's process; markDone starts as whether this work finished it (a new work finishes it).
- let processId=$state(start.processId??'');let processProduct=$state(start.processProductId??'');
+ // A work's link to a product's process: picking the process starts it (in process); ticking Finished finishes it. markDone starts as
+ // whether this work finished it, so a new work leaves it unticked.
+ // Return on a grouped works row opens a new work with the group's process (?process, ?product) and template (?template).
+ let processId=$state(start.processId||(!start.id&&route.query.get('process'))||'');let processProduct=$state(start.processProductId||(!start.id&&route.query.get('product'))||'');
  const startStep=(()=>records.find(x=>x.id===start.processProductId)?.processes?.find(p=>p.id===start.processId))();
- let markDone=$state(!start.processId||!startStep||startStep.workId===start.id);
+ let markDone=$state(!!startStep&&startStep.workId===start.id);
  // "Add work" on an employee's page opens with the employee named, so their template is picked at once.
- (()=>{if(kind==='works'&&!start.id&&customerId)pickEmployee(customerId)})();
+ (()=>{if(kind!=='works'||start.id)return;if(customerId)pickEmployee(customerId);const t=(company.workTemplates??[]).find(x=>x.id===route.query.get('template'));if(t)pickTemplate(t)})();
  // Suggestions from earlier entries, newest first and this party's own first: rates of the same template (or type) and piece rates
  // on work, product names for its rows, and a bill line's rate for the same product and kind of rate.
  const recent=(rows:ERPRecord[])=>rows.sort((a,b)=>Number(b.customerId===customerId)-Number(a.customerId===customerId));
@@ -303,8 +307,8 @@
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
-  if(kind==='works'&&(workType==='piece'||workType==='multi')){
-   const rows=workType==='piece'?pieceRows:itemRows;
+  if(kind==='works'&&(hasPieces(workType)||workType==='multi')){
+   const rows=hasPieces(workType)?pieceRows:itemRows;
    if(e.code==='KeyA'&&hit(true,()=>void addWorkRow()))return;
    if(e.code==='KeyD'&&hit(rows.length>0,()=>{rows.pop()}))return;
   }
@@ -336,7 +340,7 @@
  function editLine(i:number){const l=lines[i];editIndex=i;lineProduct=l.productId;lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // A new piece or product row on work, with its name ready to type in.
- async function addWorkRow(){if(workType==='piece')pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>('input[aria-label="Piece name"],input[aria-label="Product name"]');names?.[names.length-1]?.focus()}
+ async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>('input[aria-label="Piece name"],input[aria-label="Product name"]');names?.[names.length-1]?.focus()}
  // A new payment row, with its first field ready to type in.
  async function addRow(mode:PayPart['mode']){payRows.push({mode,method:'Cash'});await tick();formEl?.querySelector<HTMLInputElement>(`[data-pay-row="${payRows.length-1}"] input`)?.focus()}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;uploading=true;formError='';try{for(const file of [...input.files||[]].slice(0,8-images.length))images.push(await addImage(file))}catch(err){formError=(err as Error).message}finally{uploading=false;input.value=''}}
@@ -385,9 +389,9 @@
    if((workOut?.weightMg??0)<returnMg){formError='The return weight cannot be more than the weight.';return}
    if(template?.fields.some(f=>f.key==='netMg')&&(workOut?.netMg??0)>(returnMg||(workOut?.weightMg??0))){formError='The net weight cannot be more than the return weight (the weight, when nothing came back).';return}
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
-   r.pieceRows=workType==='piece'?pieceOut():[];r.workItems=workType==='multi'?itemOut():[];
+   r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=workType==='multi'?itemOut():[];
    r.weightMg=workType==='multi'?workOut?.weightMg??0:workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
-   if(workType==='piece'&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
+   if(hasPieces(workType)&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
    if(workType==='multi'&&(!r.workItems.length||r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000))){formError='Each product needs a name, a weight and a touch of 0–100%.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
    r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
@@ -828,7 +832,7 @@
     {/each}
    </div>
   </section>
-  <section class="form-card">{@render head(Workflow,'Product process','Optional. Link the work to a step on a product’s processes; saving it finishes that step, or keeps it in process when the work is split among workers.')}
+  <section class="form-card">{@render head(Workflow,'Product process','Optional. Pick a step on a product’s processes: saving the work starts it (in process). Tick Finished when this work completes it.')}
    <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone/>
   </section>
  {:else if kind==='wages'}

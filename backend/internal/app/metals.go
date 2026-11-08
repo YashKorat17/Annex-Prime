@@ -177,6 +177,12 @@ func cleanMetals(in []MetalSetting) ([]MetalSetting, error) {
 		if m.Decimals < 0 || m.Decimals > 3 {
 			return nil, businessError("Weights show 0 to 3 decimals")
 		}
+		if m.SaleRatePaise < 0 || m.SaleRatePaise > maxMoney || m.PurchaseRatePaise < 0 || m.PurchaseRatePaise > maxMoney || m.SaleWastageBps < 0 || m.SaleWastageBps > 10000 || m.PurchaseWastageBps < 0 || m.PurchaseWastageBps > 10000 {
+			return nil, businessError("Default rates of " + m.Name + " are zero or more, and wastages 0–100%")
+		}
+		if m.Type == "imitation" { // no touch, so no wastage
+			m.SaleWastageBps, m.PurchaseWastageBps = 0, 0
+		}
 		out = append(out, m)
 	}
 	return out, nil

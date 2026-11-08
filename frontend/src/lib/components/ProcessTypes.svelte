@@ -4,10 +4,9 @@
  import * as Card from '$lib/components/ui/card';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
- import { Badge } from '$lib/components/ui/badge';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { titleWords } from '$lib/validate';
- import { money, workTypes, processTemplate, type ProcessType } from '$lib/types';
+ import { money, workTypes, processTemplate, processProfit, type ProcessType } from '$lib/types';
  // Process types, as in Annex Enterprise: a reusable catalogue of making steps (Wax, Diamond Sitting, Filing & Buff…), each optionally
  // linked to the work template that does it (Wax on net weight × rate) and with its usual price. Products get their steps from it; removing
  // one leaves products as they are.
@@ -16,8 +15,9 @@
  let name = $state(''); let templateId = $state(''); let price = $state<number | undefined>(); let cost = $state<number | undefined>(); let error = $state(''); let busy = $state(false);
  // A template of the same name (Wax for Wax) when none is picked.
  const sameName = (n: string) => (store.company.workTemplates ?? []).find(w => w.name.toLowerCase() === n.toLowerCase())?.id ?? '';
- // How many products hold a step of this name.
- const onProducts = (t: ProcessType) => store.records.filter(r => r.kind === 'products' && r.processes?.some(p => p.name === t.name)).length;
+ // The steps of this name on products, and how many are pending, in process and done.
+ const stepsOf = (t: ProcessType) => store.records.filter(r => r.kind === 'products').flatMap(r => (r.processes ?? []).filter(p => p.name === t.name));
+ const tally = (t: ProcessType) => { const all = stepsOf(t); return { all: all.length, running: all.filter(p => p.status === 'in-process').length, done: all.filter(p => p.status === 'done').length }; };
  async function save(list: ProcessType[], done?: () => void) {
   busy = true; error = '';
   try { toast.success((await store.saveProcessTypes(list)).message); done?.(); } catch (e) { error = (e as Error).message; } finally { busy = false; }
@@ -45,15 +45,19 @@
    <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add type</Button>
   </form>{/if}
   {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
-  <div class="flex flex-wrap gap-2">
-   {#each types as t (t.id)}
-    <span class="inline-flex items-center gap-1.5 rounded-full border bg-muted px-3 py-1.5 text-sm font-medium" title={onProducts(t) ? `On ${onProducts(t)} product(s)` : undefined}>
-     {t.name}
-     {#if processTemplate(store.company, t)}<Badge variant="secondary">{processTemplate(store.company, t)?.name}</Badge>{/if}
-     {#if t.ratePaise}<Badge title="Customer rate">{money(t.ratePaise)}</Badge>{/if}{#if t.employeeRatePaise}<Badge variant="outline" title="Employee rate">Emp {money(t.employeeRatePaise)}</Badge>{/if}
-     {#if writable}<Button type="button" variant="ghost" size="icon-xs" class="-mr-1 text-muted-foreground hover:text-destructive" aria-label={`Remove ${t.name}`} disabled={busy} onclick={() => remove(t)}><X/></Button>{/if}
-    </span>
-   {:else}<p class="label">No process types yet.</p>{/each}
-  </div>
+  <!-- A table of the catalogue: each type's work template, usual rates and what it earns, and its steps on products by status. -->
+  {#if types.length}<div class="overflow-x-auto rounded-lg border px-2"><table class="data-table w-full"><thead><tr>
+   <th>Process type</th><th>Work template</th><th class="num">Customer rate</th><th class="num">Employee rate</th><th class="num">Profit</th><th class="num">Steps</th><th class="num">In process</th><th class="num">Done</th>{#if writable}<th class="no-print"></th>{/if}
+  </tr></thead><tbody>
+   {#each types as t (t.id)}{@const n = tally(t)}{@const tpl = processTemplate(store.company, t)}<tr>
+    <td class="font-medium">{t.name}</td>
+    <td>{#if tpl}{tpl.name}<div class="label">{workTypes[tpl.type]?.label ?? tpl.type}</div>{:else}<span class="label">None</span>{/if}</td>
+    <td class="num">{t.ratePaise ? money(t.ratePaise) : '—'}</td><td class="num">{t.employeeRatePaise ? money(t.employeeRatePaise) : '—'}</td>
+    <td class="num">{t.ratePaise || t.employeeRatePaise ? money(processProfit(t)) : '—'}</td>
+    <td class="num">{n.all}</td><td class="num">{n.running}</td><td class="num">{n.done}</td>
+    {#if writable}<td class="no-print text-right"><Button type="button" variant="ghost" size="icon-sm" class="text-muted-foreground hover:text-destructive" aria-label={`Remove ${t.name}`} title={n.all ? `Products keep their ${n.all} step(s)` : 'Remove'} disabled={busy} onclick={() => remove(t)}><X/></Button></td>{/if}
+   </tr>{/each}
+  </tbody></table></div>
+  {:else}<p class="label">No process types yet.</p>{/if}
  </Card.Content>
 </Card.Root>

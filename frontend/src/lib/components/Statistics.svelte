@@ -1,8 +1,8 @@
 <script lang="ts">
- import { Clock, FileDown, PackageX, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
+ import { Clock, Coins, FileDown, Hammer, PackageX, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, dateLabel, metalSetting, processProfit, selfCustomer, type ERPRecord, type Company, type Metal } from '$lib/types';
  // Sales statistics for the metal the app works in, from the bills the app holds. Settled bills are in no list, so they do not count.
  let {records, company, metal}:{records:ERPRecord[];company:Company;metal:Metal}=$props();
  type Measure='amount'|'weight';
@@ -73,6 +73,34 @@
  let low=$derived(lowStock(products));
  let settings=$derived(settingsOf(company));
  let lowRacks=$derived(records.filter(r=>isLowRack(r,settings)).sort((a,b)=>a.weightMg-b.weightMg));
+ // Profit this financial year (1 April to 31 March) on the net weight of each product sold, from the bills above (sales and retail, less
+ // sales returns): fine = net × (sale wastage − purchase wastage), amount = net × (sale rate − purchase rate per gram), each the product's
+ // own or, where it has none, its metal's default in Settings. Works: what customers' process steps finished this year earn less the
+ // employees' rates; the company's own steps (Self) are a cost of its stock, not a sale, so they are left out.
+ const fyStart=(()=>{const [y,m]=day.split('-').map(Number);return `${m>=4?y:y-1}-04-01`})();
+ const fyLabel=`FY ${fyStart.slice(0,4)}–${String(Number(fyStart.slice(0,4))+1).slice(2)}`;
+ let imit=$derived(isImitation(settings,metal));
+ let defaults=$derived(metalSetting(settings,metal));
+ type Profit={id:string;name:string;sub:string;href:string;net:number;fine:number;amount:number;fallback:boolean};
+ let profits=$derived.by(()=>{const rows=new Map<string,Profit>();
+  for(const x of bills)if(x.date>=fyStart)for(const l of x.lines){if(!l.productId)continue;const p=byId.get(l.productId);
+   const sw=p?.saleWastageBps||defaults.saleWastageBps||0,pw=p?.purchaseWastageBps||defaults.purchaseWastageBps||0,sr=p?.saleRatePaise||defaults.saleRatePaise||0,pr=p?.purchaseRatePaise||defaults.purchaseRatePaise||0;
+   const net=s(x)*l.netWeightMg,r=rows.get(l.productId)??{...productOf(l.productId,l.description),net:0,fine:0,amount:0,fallback:false};
+   r.net+=net;r.fine+=imit?0:Math.round(net*(sw-pw)/10000);r.amount+=Math.round(net*(sr-pr)/1000);
+   r.fallback||=(!imit&&(!p?.saleWastageBps||!p?.purchaseWastageBps))||!p?.saleRatePaise||!p?.purchaseRatePaise;rows.set(l.productId,r)}
+  return [...rows.values()].sort((a,b)=>b.amount-a.amount||b.fine-a.fine)});
+ type WorkProfit={name:string;steps:number;earned:number;cost:number;profit:number};
+ let workProfits=$derived.by(()=>{const rows=new Map<string,WorkProfit>();
+  for(const p of products)for(const step of p.processes??[]){if(step.status!=='done'||!step.customerId||step.customerId===selfCustomer||(step.completedAt??'').slice(0,10)<fyStart)continue;
+   const r=rows.get(step.name)??{name:step.name,steps:0,earned:0,cost:0,profit:0};r.steps++;r.earned+=step.ratePaise??0;r.cost+=step.employeeRatePaise??0;r.profit+=processProfit(step);rows.set(step.name,r)}
+  return [...rows.values()].sort((a,b)=>b.profit-a.profit)});
+ const sum=<T,>(list:T[],key:(x:T)=>number)=>list.reduce((t,x)=>t+key(x),0);
+ let profitTiles=$derived([
+  ...(imit?[]:[{label:`Fine ${metal.toLowerCase()} profit`,value:grams(sum(profits,x=>x.fine)),sub:'Sale wastage − purchase wastage'}]),
+  {label:'Amount profit',value:money(sum(profits,x=>x.amount)),sub:'Sale rate − purchase rate'},
+  {label:'Works profit',value:money(sum(workProfits,x=>x.profit)),sub:`${sum(workProfits,x=>x.steps)} finished process step${sum(workProfits,x=>x.steps)===1?'':'s'}`},
+  {label:'Amount and works',value:money(sum(profits,x=>x.amount)+sum(workProfits,x=>x.profit)),sub:imit?'In rupees':'In rupees, besides the fine'},
+ ]);
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
 </script>
 
@@ -100,6 +128,27 @@
  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
   {#each tiles as t (t.label)}<div class="rounded-lg border p-4"><div class="label">{t.label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{t.value}</div><div class="label mt-1">{t.sub}</div></div>{/each}
  </div>
+
+ <section class="min-w-0 rounded-lg border">
+  <div class="border-b px-4 py-3">{@render head(Coins,`Profit · ${fyLabel}`,`This financial year, from ${dateLabel(fyStart)}: on the net weight of each product sold, less returns. A product without its own rates or wastages uses ${metal}'s defaults in Settings, Metal and weights.`)}</div>
+  <div class="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
+   {#each profitTiles as t (t.label)}<div class="rounded-lg border p-4"><div class="label">{t.label}</div><div class={['mt-1 text-2xl font-semibold tabular-nums',t.value.startsWith('-')||t.value.startsWith('−')?'text-destructive':'']}>{t.value}</div><div class="label mt-1">{t.sub}</div></div>{/each}
+  </div>
+  <div class="grid gap-6 border-t p-4 lg:grid-cols-2">
+   <div class="min-w-0"><h3 class="mb-2 font-medium">By product</h3>
+    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th class="num">Net sold</th>{#if !imit}<th class="num">Fine profit</th>{/if}<th class="num">Amount profit</th></tr></thead><tbody>
+     {#each cap('profit',profits) as r (r.id)}<tr><td>{#if r.href}<a href={r.href} class="font-medium hover:underline">{r.name}</a>{:else}<span class="font-medium">{r.name}</span>{/if}<div class="label">{r.sub}{r.fallback?`${r.sub?' · ':''}uses defaults`:''}</div></td><td class="num">{grams(r.net)}</td>{#if !imit}<td class="num">{grams(r.fine)}</td>{/if}<td class="num">{money(r.amount)}</td></tr>
+     {:else}<tr><td colspan="4" class="label">No sales this financial year.</td></tr>{/each}
+    </tbody></table></div>{@render more('profit',profits.length)}
+   </div>
+   <div class="min-w-0"><h3 class="mb-2 flex items-center gap-1.5 font-medium"><Hammer class="size-4"/>Works, by process</h3>
+    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Process</th><th class="num">Done</th><th class="num">Customers pay</th><th class="num">Employees get</th><th class="num">Profit</th></tr></thead><tbody>
+     {#each cap('works',workProfits) as r (r.name)}<tr><td class="font-medium">{r.name}</td><td class="num">{r.steps}</td><td class="num">{money(r.earned)}</td><td class="num">{money(r.cost)}</td><td class="num">{money(r.profit)}</td></tr>
+     {:else}<tr><td colspan="5" class="label">No customer's process step finished this financial year.</td></tr>{/each}
+    </tbody></table></div>{@render more('works',workProfits.length)}
+   </div>
+  </div>
+ </section>
 
  <section class="min-w-0 rounded-lg border">
   <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">

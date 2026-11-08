@@ -15,6 +15,7 @@
  import Settlements from './Settlements.svelte';
  import CreditScore from './CreditScore.svelte';
  import WorkTemplates from './WorkTemplates.svelte';
+ import WorksBoard from './WorksBoard.svelte';
  import { money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, lowGroups, inGroup, imageSrc, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
@@ -139,6 +140,8 @@
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
 {#if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r}/>
+<!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
+{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r}/>
 {:else if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
 {:else}
 <!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
@@ -151,7 +154,7 @@
   {:else if kind==='employees'}<th>Employee</th><th>Phone</th><th>Address</th><th class="num">Balance</th>
   {:else if kind==='products'}<th>Product</th><th>Group</th><th>Category · HSN</th><th>{imit?'Stock':'Stock by touch'}</th><th>Racks</th><th class="num">Total</th><th class="num">Sale rate / g</th>
   {:else if kind==='racks'}<th>Rack</th><th>Group</th><th>QR code</th><th>Products</th><th class="num">Weight</th>
-  {:else}<th>Reference</th><th>{kind==='expenses'?'Description':kind==='works'||kind==='wages'?'Employee':'Customer'}</th><th>{kind==='orders'?'Due':'Date'}</th>{#if kind==='works'}<th>Work</th>{/if}{#if lined&&!imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th class="num">Amount</th>{#if posted}<th class="num">Balance before</th><th class="num">Balance after</th>{/if}{/if}
+  {:else}<th>Reference</th><th>{kind==='expenses'?'Description':kind==='wages'?'Employee':'Customer'}</th><th>{kind==='orders'?'Due':'Date'}</th>{#if lined&&!imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th class="num">Amount</th>{#if posted}<th class="num">Balance before</th><th class="num">Balance after</th>{/if}{/if}
   <th>Status</th><th class="no-print text-right">Actions</th>
  </tr></thead><tbody>
  {#each rows as r (r.id)}<tr>
@@ -162,7 +165,7 @@
   {:else if kind==='products'}<td>{r.group||'—'}</td><td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
    <td class="num">{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</td><td class="num">{money(r.saleRatePaise)}</td>
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
-  {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if kind==='works'}<td>{workDetail(r)}</td>{/if}{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{/if}<td class="num">{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
+  {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{/if}<td class="num">{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
    {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{owed(paise??0,money)}{#if !imit}<div class="label">{owed(fine??0,grams)} fine</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
   <td>{#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{#if kind==='products'&&lowGroups(r).length}<div class="label">{lowGroups(r).map(g=>g.name).join(', ')}</div>{/if}{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}</td>
   <td class="no-print"><div class="flex justify-end gap-0.5">

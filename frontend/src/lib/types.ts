@@ -76,9 +76,11 @@ export const normalizeSettlement = (s: Settlement): Settlement => ({ ...s, custo
 export const settleKinds: Partial<Record<Kind,Kind[]>> = { customers:['invoices','payments'], employees:['works','wages'] };
 export const canSettle = (role: string, kind: Kind) => !!settleKinds[kind] && [kind, ...settleKinds[kind]!].every(k => canWrite(role, k));
 // A work type: how a work is worked out. fields are what its form asks for and its tables show, in order; worked ones come from price;
-// need ones must be filled. Mirrors the API's workTypes: AnnexPrime's four. A company names its own templates (Company.workTemplates),
-// each on one type (Wax on net weight × rate, Diamond Sitting on pieces × rate…); employees link to theirs.
-export type WorkType = 'weight'|'piece'|'diff'|'multi';
+// need ones must be filled. Mirrors the API's workTypes. A company names its own templates (Company.workTemplates), each on one type
+// (Wax on pieces × rate and net weight × rate at once, Diamond Sitting on pieces × rate…); employees link to theirs.
+export type WorkType = 'weight'|'piece'|'both'|'diff'|'multi';
+// The types whose works keep rows of pieces × rate.
+export const hasPieces = (t: string) => t === 'piece' || t === 'both';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
 export interface WorkItem { name: string; weightMg: number; touchBps: number }
 export interface WorkTemplate { id: string; name: string; type: WorkType }
@@ -107,6 +109,9 @@ export const workTypes: Record<WorkType,WorkTypeDef> = {
   price:w=>worked(w,{amountPaise:perGram(w.netMg??0,w.ratePaise)}) },
  piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
   price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
+ // Both at once: the pieces made and the weight (Wax). amount = Σ pieces × rate + net weight × rate per gram.
+ both: { label:'Pieces × rate + net weight × rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,{...wf.net,need:true},wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.rate,wf.amount,wf.comment],
+  price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)+perGram(w.netMg??0,w.ratePaise)}) },
  diff: { label:'Difference + rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
   price:w=>worked(w,{netMg:0,diffMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
  multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,{...wf.net,need:true},wf.diff,wf.rate,wf.amount,wf.comment],
@@ -114,15 +119,15 @@ export const workTypes: Record<WorkType,WorkTypeDef> = {
 };
 // An affiliate partner's commission entries are works of their own kind: a group of their own in work tables and statements.
 export const commissionWork: WorkTypeDef = { label:'Affiliate commission', fields:[wf.date,{...wf.name,label:'Commission on'},wf.amount], price:w=>worked(w,{}) };
-// Every group work tables and statements show: the four work types, then commissions.
+// Every group work tables and statements show: the work types, then commissions.
 export const workGroups = (): [string, WorkTypeDef][] => [...Object.entries(workTypes), [commissionType, commissionWork]];
 export const workTypeOf = (r: Pick<ERPRecord,'type'>) => r.type === commissionType ? commissionWork : workTypes[r.type as WorkType];
 export const workTypeLabel = (type?: string) => type ? workTypes[type as WorkType]?.label ?? type : '';
-// Annex Enterprise's works as templates on AnnexPrime's four types, added together from Work templates: Wax by weight, Diamond Sitting,
-// Filing & Buff and Tree Work by pieces, Melting by difference (the loss) + rate on the weight given, plating, solder and nachak by net weight.
+// Annex Enterprise's works as templates, added together from Work templates: Wax by pieces × rate and weight × rate at once; Diamond
+// Sitting, Tree Work, Nachak Cutting and Filing & Buff by pieces × rate; Melting, Gold Plating and Solder by net weight × rate.
 export const enterpriseWorks: { name: string; type: WorkType }[] = [
- { name:'Wax', type:'weight' }, { name:'Diamond Sitting', type:'piece' }, { name:'Filing & Buff', type:'piece' }, { name:'Tree Work', type:'piece' }, { name:'Melting', type:'diff' },
- { name:'Gold Plating', type:'weight' }, { name:'Solder', type:'weight' }, { name:'Nachak Cutting', type:'weight' }, { name:'Other Work', type:'piece' },
+ { name:'Wax', type:'both' }, { name:'Diamond Sitting', type:'piece' }, { name:'Tree Work', type:'piece' }, { name:'Melting', type:'weight' }, { name:'Nachak Cutting', type:'piece' },
+ { name:'Filing & Buff', type:'piece' }, { name:'Gold Plating', type:'weight' }, { name:'Solder', type:'weight' }, { name:'Other Work', type:'piece' },
 ];
 // A work's template name for lists, while that template exists; else its type.
 export const workLabel = (r: ERPRecord, c: Company) => isCommission(r) ? 'Affiliate commission' : c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
@@ -208,7 +213,8 @@ export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: num
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or stock groups; its stock and racks hold weight and pieces.
-export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number }
+// Its default rates (paise a gram) and wastages count in Statistics' profit where a product has none of its own.
+export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number }
 // The company's metals in its order; before they are first saved, Gold and Silver. Gold and Silver can be removed while nothing holds them. Mirrors the API's metalsOf.
 export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
  const saved = s?.metals ?? [], decimals = s?.weightDecimals ?? 3;
