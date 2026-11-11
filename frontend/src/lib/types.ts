@@ -1,5 +1,5 @@
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
-export type Page = 'overview' | Kind | 'files' | 'backups' | 'team' | 'activity' | 'settings';
+export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settings';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
 // A line's bag rows are a number of bags of one bag weight; bag count and bag weight are their totals.
 // Net weight = weight − bag weight. Rate is labour per kg of net weight, or per piece when rateType is 'piece'.
@@ -52,10 +52,10 @@ export interface ERPRecord {
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
  // (affiliatePaise, negative on a sales return). The commission is the partner's own work entry (type 'commission', affiliateSource its
  // bill or work), which follows its source: it is never edited by hand. Mirrors the API's affiliate.go.
- employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[]; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string;
+ employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[]; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
- processId?: string; processProductId?: string; markDone?: boolean; processes?: Process[];
+ processId?: string; processProductId?: string; processCustomerId?: string; processCustomerAmountPaise?: number; markDone?: boolean; processes?: Process[];
  // Customers and employees: fine in the metals the company added, by name (Gold and Silver have their own fields).
  openingFine?: Record<string,number>; closingFine?: Record<string,number>;
  // Customers: the amount in each metal, by name (openingPaise and closingPaise are their sum), since one metal's bills never show in another.
@@ -148,15 +148,61 @@ export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const a
 // jobs) or for the company itself (selfCustomer), and given to an employee at the employee's rate: the difference is the company's profit
 // (customer pays ₹0.12, employee gets ₹0.10, the company keeps ₹0.02). A work naming a step (processId) finishes it, or leaves it in process
 // when markDone is false, and makes its employee the step's. Mirrors the API's process.go.
-export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number; employeeRatePaise?: number }
+// Rates are in the unit of the template's work type (rateBasis): ratePaise a gram (or the whole step on no template), pieceRatePaise a
+// piece; employee… the same for the employee. A step is given to a group of employees (employeeIds; employeeId: one, saved before groups).
+export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number; employeeRatePaise?: number; pieceRatePaise?: number; employeePieceRatePaise?: number }
 export type ProcessStatus = 'pending'|'in-process'|'done';
-export interface Process { id: string; code: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; status: ProcessStatus; employeeId?: string; employeeRatePaise?: number; workId?: string; createdAt?: string; completedAt?: string }
-// A step to add: its process type's name; a template or rate left out comes from the process type.
-export type ProcessStep = { name: string; templateId?: string; customerId?: string; ratePaise?: number; employeeId?: string; employeeRatePaise?: number };
+export interface Process { id: string; code: string; processName?: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; pieceRatePaise?: number; status: ProcessStatus; employeeId?: string; employeeIds?: string[]; employeeRatePaise?: number; employeePieceRatePaise?: number; workId?: string; createdAt?: string; completedAt?: string }
+// A step to add, or with id one to change (a job's save): its process type's name; a template or rate left out comes from the process type.
+export type ProcessStep = { id?: string; processName?: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; pieceRatePaise?: number; employeeIds?: string[]; employeeRatePaise?: number; employeePieceRatePaise?: number };
+// A step's group: the employees it is given to.
+export const stepEmployees = (p: Pick<Process,'employeeId'|'employeeIds'>) => p.employeeIds?.length ? p.employeeIds : p.employeeId ? [p.employeeId] : [];
+// What a step's rates are per, from its work template's type: a gram of net weight (the weight on a difference work) for every type but
+// pieces, a piece for pieces and both (Wax); on no template (or a removed one) the rates are for the whole step. Mirrors the API's rateBasis.
+export interface RateBasis { grams: boolean; pieces: boolean }
+export const rateBasis = (c: Company, p: Pick<Process,'templateId'>): RateBasis => { const t = processTemplate(c, p)?.type; return { grams: !!t && t !== 'piece', pieces: !!t && hasPieces(t) }; };
+export const flatRate = (b: RateBasis) => !b.grams && !b.pieces;
+// A step's rates in words: "₹0.12 / g", "₹5 / piece", both, or the step's price.
+export const rateText = (b: RateBasis, gram = 0, piece = 0) => flatRate(b) ? money(gram) : [b.grams ? `${money(gram)} / g` : '', b.pieces ? `${money(piece)} / pc` : ''].filter(Boolean).join(' + ');
+// What a work did, that a step's rates are per: its net weight (its weight on a difference work) and its pieces.
+export const workUnits = (w: Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'>) => ({ mg: w.type === 'diff' ? w.weightMg : w.netMg ?? 0, pcs: (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0) });
+// Rates × units, in paise.
+export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, perGram = 0, perPiece = 0) => (b.grams ? Math.round(u.mg * perGram / 1000) : 0) + (b.pieces ? u.pcs * perPiece : 0);
+// The works linked to each step, by step ID: built once for a page, not once a step.
+export const worksByStep = (records: ERPRecord[]) => { const by = new Map<string, ERPRecord[]>(); for (const w of records) if (w.kind === 'works' && w.processId) { const list = by.get(w.processId) ?? []; list.push(w); by.set(w.processId, list); } return by; };
+// A step's actual figures, from the works linked to it: cost is what its employees' works come to (a step on no template with no work
+// yet: its employee's flat rate, planned); value is what the customer pays (the customer's rate × what the works did; on no template the
+// step's price), billed the same less the company's own steps (Self), which bill nobody; profit is billed less cost. Mirrors stepBilled.
+export interface StepFigures { works: ERPRecord[]; basis: RateBasis; valuePaise: number; billedPaise: number; costPaise: number; profitPaise: number; planned: boolean }
+export const stepFigures = (c: Company, p: Process, works: ERPRecord[] = []): StepFigures => {
+ const basis = rateBasis(c, p), flat = flatRate(basis);
+ const valuePaise = flat ? p.ratePaise ?? 0 : works.reduce((s, w) => s + unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise), 0);
+ const billedPaise = p.customerId === selfCustomer ? 0 : valuePaise;
+ const costPaise = works.length ? works.reduce((s, w) => s + w.amountPaise, 0) : flat ? p.employeeRatePaise ?? 0 : 0;
+ return { works, basis, valuePaise, billedPaise, costPaise, profitPaise: billedPaise - costPaise, planned: !works.length };
+};
+// One work's share of its step, for its own profit: on a template, the customer's rates × what this work did; on none, the step's price
+// shared among its works by their amounts. Profit is that less the work's amount.
+export const workBilled = (c: Company, p: Process, w: ERPRecord, stepWorks: ERPRecord[]) => {
+ if (p.customerId === selfCustomer) return 0;
+ const basis = rateBasis(c, p);
+ if (!flatRate(basis)) return unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise);
+ const all = stepWorks.length ? stepWorks : [w], total = all.reduce((s, x) => s + x.amountPaise, 0);
+ return Math.round((p.ratePaise ?? 0) * (total ? w.amountPaise / total : 1 / all.length));
+};
+// A work's step and job, and what it earns: billed (its share of what the customer pays) less its own amount.
+export const workProcess = (c: Company, records: ERPRecord[], w: ERPRecord) => {
+ if (!w.processId) return undefined;
+ const product = records.find(x => x.kind === 'products' && x.id === w.processProductId), step = product?.processes?.find(p => p.id === w.processId);
+ if (!product || !step) return undefined;
+ const billedPaise = workBilled(c, step, w, records.filter(x => x.kind === 'works' && x.processId === step.id));
+ return { product, step, billedPaise, profitPaise: billedPaise - w.amountPaise, self: step.customerId === selfCustomer };
+};
 // The customer of a step the company makes for itself (its own work); the API's selfCustomer.
 export const selfCustomer = 'self';
 export const selfLabel = 'Self (company)';
-// What a step earns the company: the customer's rate less the employee's. A step for the company itself earns nothing, it costs the employee's rate.
+// The margin in a step's rates (a gram's, or the whole step's on no template): the customer's rate less the employee's. A step for the
+// company itself earns nothing, it costs the employee's rate. What a step actually earns is stepFigures', from its works.
 export const processProfit = (p: Pick<Process,'customerId'|'ratePaise'|'employeeRatePaise'>) => (p.customerId === selfCustomer ? 0 : p.ratePaise ?? 0) - (p.employeeRatePaise ?? 0);
 export const processStatuses: Record<ProcessStatus,string> = { pending:'Pending', 'in-process':'In process', done:'Done' };
 export const processProgress = (p: Pick<ERPRecord,'processes'>) => { const all = p.processes ?? []; const done = all.filter(x => x.status === 'done').length; return { total: all.length, done, running: all.filter(x => x.status === 'in-process').length, percent: all.length ? Math.round(done / all.length * 100) : 0 }; };
@@ -167,18 +213,22 @@ export const processTemplateLabel = (c: Company, p: Pick<Process,'templateId'>) 
 export interface ProcessRow { product: ERPRecord; step: Process; index: number }
 export const processRows = (records: ERPRecord[]): ProcessRow[] => records.filter(r => r.kind === 'products').flatMap(product => (product.processes ?? []).map((step, index) => ({ product, step, index })));
 // Steps grouped as Annex Enterprise's jobs: one product made for one customer (or for the company itself, or with none, for stock). A job is
-// done when every step is, in process once one has started, else pending; its total is its steps' customer rates (none for the company
-// itself), its cost their employee rates and its profit the difference. Unfinished jobs first, the newest step first within.
-export interface ProcessJob { key: string; product: ERPRecord; customerId: string; steps: Process[]; done: number; running: number; totalPaise: number; donePaise: number; costPaise: number; profitPaise: number; status: ProcessStatus; latest: string }
-export const processJobs = (rows: ProcessRow[]): ProcessJob[] => {
- const jobs = new Map<string, ProcessJob>();
+// done when every step is, in process once one has started, else pending. Its figures are actual (stepFigures): total what the customer
+// pays for what its works did (none for the company itself), cost what those works come to, profit the difference; employees are every
+// step's group and whoever worked on it. Unfinished jobs first, the newest step first within. href: the job's own page.
+export interface ProcessJob { key: string; href: string; name: string; product: ERPRecord; customerId: string; steps: Process[]; figures: Map<string, StepFigures>; employees: string[]; works: number; done: number; running: number; totalPaise: number; donePaise: number; costPaise: number; profitPaise: number; status: ProcessStatus; latest: string }
+export const processHref = (productId: string, customerId = '') => `/processes/${productId}/${customerId || 'stock'}`;
+export const processJobs = (rows: ProcessRow[], company: Company, records: ERPRecord[]): ProcessJob[] => {
+ const jobs = new Map<string, ProcessJob>(), byStep = worksByStep(records);
  for (const { product, step } of rows) {
   const key = `${product.id}|${step.customerId ?? ''}`;
   let j = jobs.get(key);
-  if (!j) jobs.set(key, j = { key, product, customerId: step.customerId ?? '', steps: [], done: 0, running: 0, totalPaise: 0, donePaise: 0, costPaise: 0, profitPaise: 0, status: 'pending', latest: '' });
-  const earns = step.customerId === selfCustomer ? 0 : step.ratePaise ?? 0;
-  j.steps.push(step); j.totalPaise += earns; j.costPaise += step.employeeRatePaise ?? 0; j.profitPaise += processProfit(step);
-  if (step.status === 'done') { j.done++; j.donePaise += earns; } else if (step.status === 'in-process') j.running++;
+  if (!j) jobs.set(key, j = { key, href: processHref(product.id, step.customerId), name: step.processName || product.name, product, customerId: step.customerId ?? '', steps: [], figures: new Map(), employees: [], works: 0, done: 0, running: 0, totalPaise: 0, donePaise: 0, costPaise: 0, profitPaise: 0, status: 'pending', latest: '' });
+  if (step.processName && j.name === product.name) j.name = step.processName;
+  const f = stepFigures(company, step, byStep.get(step.id));
+  j.steps.push(step); j.figures.set(step.id, f); j.works += f.works.length; j.totalPaise += f.billedPaise; j.costPaise += f.costPaise; j.profitPaise += f.profitPaise;
+  for (const id of [...stepEmployees(step), ...f.works.map(w => w.customerId)]) if (id && !j.employees.includes(id)) j.employees.push(id);
+  if (step.status === 'done') { j.done++; j.donePaise += f.billedPaise; } else if (step.status === 'in-process') j.running++;
   if ((step.createdAt ?? '') > j.latest) j.latest = step.createdAt ?? '';
  }
  for (const j of jobs.values()) j.status = j.done === j.steps.length ? 'done' : j.done || j.running ? 'in-process' : 'pending';
@@ -234,7 +284,8 @@ export type AesInvoice = ERPRecord & { from: Company; party: ERPRecord };
 export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>; company: Company; joined: string; state: 'ask'|'yes'|'no'; invoices: number }
 // A product process another company on AnnexPrime makes for this one (its customer on AES): the step, how far it is, and its cost
 // (the customer's rate). Who makes it and what that worker is paid stay with the maker. Mirrors the API's aesJob.
-export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
+// ratePaise/pieceRatePaise are per unit ('g', 'piece', 'both'; blank: the whole step); amountPaise is what it costs so far, from the maker's works.
+export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; pieceRatePaise?: number; unit?: ''|'g'|'piece'|'both'; amountPaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
 // One entry in the company's notifications; link is the page it opens.
 export interface Notice { id: string; text: string; link: string; read: boolean; at: string }
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
@@ -270,7 +321,9 @@ export interface PublicTicket { code: string; topic: string; status: string; nam
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
 // How documents print, shared by the company: page size, copies on one sheet, which copies, which details, the signature.
 // One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered.
-export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean }
+// ownPassword: a firm with a password of its own (the registered company opens with the account's); open: this sign-in
+// switches to it without a password; pin: digits of this device's M-Pin for it (0: none).
+export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; ownPassword: boolean; open: boolean; pin: number }
 export const maxFirms = 5;
 export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string }
 export const pageSizes = ['A4','A5','Letter','Legal'] as const;
@@ -285,16 +338,18 @@ export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, co
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
-export interface FileMeta { id: string; name: string; type: string; size: number; createdAt: string; createdByName: string; folder: string }
-// A folder on the Files page; parent is blank at the top.
-export interface Folder { id: string; name: string; parent: string; createdAt: string }
+// Files and folders removed
 // A browser signed in to your account (a session); only the main device signs out the others.
-// pinId: the M-Pin saved on the device (none: blank); signedOut: a device listed only because it keeps an M-Pin.
-export interface Device { id: string; name: string; ip: string; signedInAt: string; lastSeen: string; current: boolean; main: boolean; pinId?: string; signedOut?: boolean }
-// thisPin: this device has an M-Pin; canPin: this device can save one (a session from before devices cannot).
-export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; thisPin: boolean; canPin: boolean }
-// What the sign-in page learns of this device's M-Pin: whose it is and how many digits it has.
-export interface PinStatus { set: boolean; name?: string; company?: string; length?: number }
+// pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
+export interface DevicePin { id: string; company: string; companyId: string }
+export interface Device { id: string; name: string; ip: string; signedInAt: string; lastSeen: string; current: boolean; main: boolean; pins?: DevicePin[]; signedOut?: boolean }
+// thisPin: this device has an M-Pin for the company worked in now (company); canPin: this device can save one (a session from
+// before devices cannot).
+export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; thisPin: boolean; canPin: boolean; company?: string }
+// What the sign-in page learns of this device's M-Pins: whose they are, and each company's with how many digits it has
+// (the company worked in last first; company and length are that one's).
+export interface PinCompany { id: string; name: string; length: number }
+export interface PinStatus { set: boolean; name?: string; company?: string; length?: number; companies?: PinCompany[] }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
 export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[] }
@@ -336,7 +391,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
 export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 export const canRead = (role: string, kind: string) => (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind);
-export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages','files'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders','files'].includes(kind));
+export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders'].includes(kind));
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
 // Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
 export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);
@@ -606,7 +661,8 @@ export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utili
 // on its due day and once when overdue; mailedAt is the last email.
 export type ReminderRepeat = 'once'|'daily'|'weekly'|'biweekly'|'monthly'|'bimonthly'|'quarterly'|'halfyearly'|'yearly'|'custom';
 export type ReminderUnit = 'day'|'week'|'month'|'year';
-export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string }
+// expenseId: the expense the payment was filed as under Expenses (none: it was kept out).
+export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string; expenseId?: string }
 export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[] }
 export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
 export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other' };

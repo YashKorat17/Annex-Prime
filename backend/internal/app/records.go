@@ -612,6 +612,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.Username, r.AESNo = strings.ToLower(strings.TrimSpace(r.Username)), ""
 	r.Marginers = nil // saved only by saveMarginers
 	r.Processes = nil // changed only through process.go
+	r.ReminderID = "" // set only by a payment marked on a reminder
 	if kind != "works" {
 		r.ProcessID, r.ProcessProduct = "", ""
 	}
@@ -832,6 +833,9 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.linkWork(ctx, c, nil, &r); e != nil {
 				return e
 			}
+			if _, e := a.postProcessCustomer(ctx, c, &r, 1); e != nil {
+				return e
+			}
 		}
 		if kind == "works" || kind == "wages" {
 			balance, e := a.postWork(ctx, c, r, 1)
@@ -990,6 +994,11 @@ func (a *App) updateRecord(c *gin.Context) {
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
 			}
+			if kind == "works" {
+				if _, e = a.postProcessCustomer(ctx, c, &r, -1); e != nil {
+					return e
+				}
+			}
 			employee, e := a.getRecord(ctx, tenant(c), "employees", in.CustomerID)
 			if e != nil {
 				return businessError("Select an employee from this company")
@@ -1010,6 +1019,9 @@ func (a *App) updateRecord(c *gin.Context) {
 					return e
 				}
 				if e = a.linkWork(ctx, c, &before, &r); e != nil {
+					return e
+				}
+				if _, e = a.postProcessCustomer(ctx, c, &r, 1); e != nil {
 					return e
 				}
 			} else {
@@ -1416,10 +1428,15 @@ func (a *App) archiveRecord(c *gin.Context) {
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
 			}
+			if kind == "works" {
+				if _, e = a.postProcessCustomer(ctx, c, &r, -1); e != nil {
+					return e
+				}
+			}
 			if e = a.linkWork(ctx, c, &r, nil); e != nil {
 				return e
 			}
-			message = ". The employee's balance is reversed."
+			message = ". The employee and customer balances are reversed."
 		}
 		if kind == "customers" || kind == "products" || kind == "employees" {
 			// What may point at it, each by an index: a party (cus_id) from any kind of record, a product from the
@@ -1438,7 +1455,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 					uses["products"] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}}
 				}
 				if kind == "employees" { // process steps given to them, and bills and works they are the affiliate partner of
-					uses["products"] = bson.M{"prc.emp_id": r.ID}
+					uses["products"] = bson.M{"$or": bson.A{bson.M{"prc.emp_id": r.ID}, bson.M{"prc.emp_ids": r.ID}}}
 					for _, k := range affiliateKinds {
 						uses[k] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"aff_id": r.ID}}}
 					}

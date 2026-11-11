@@ -413,18 +413,22 @@ func (a *App) listAES(c *gin.Context) {
 }
 
 // aesJob is one product process (step) another company on AnnexPrime makes for this one, which is its customer on
-// AES: the step, how far it is, what it costs (the customer's rate) and when it finished. Who does it and what that
-// worker is paid stay with the maker.
+// AES: the step, how far it is, its rates and what it costs so far (AmountPaise: the rates × what the maker's works
+// on it did, see stepBilled) and when it finished. Unit says what the rates are per: g, piece, both (RatePaise a
+// gram, PieceRatePaise a piece) or blank, the whole step. Who does it and what that worker is paid stay with the maker.
 type aesJob struct {
-	ID          string     `json:"id"`
-	Code        string     `json:"code"`
-	Name        string     `json:"name"`
-	Status      string     `json:"status"` // pending, in-process or done
-	RatePaise   int64      `json:"ratePaise"`
-	CreatedAt   time.Time  `json:"createdAt,omitzero"`
-	CompletedAt *time.Time `json:"completedAt,omitzero"`
-	Product     Record     `json:"product"` // its code, name and metal
-	From        Company    `json:"from"`
+	ID             string     `json:"id"`
+	Code           string     `json:"code"`
+	Name           string     `json:"name"`
+	Status         string     `json:"status"` // pending, in-process or done
+	RatePaise      int64      `json:"ratePaise"`
+	PieceRatePaise int64      `json:"pieceRatePaise,omitempty"`
+	Unit           string     `json:"unit,omitempty"`
+	AmountPaise    int64      `json:"amountPaise"`
+	CreatedAt      time.Time  `json:"createdAt,omitzero"`
+	CompletedAt    *time.Time `json:"completedAt,omitzero"`
+	Product        Record     `json:"product"` // its code, name and metal
+	From           Company    `json:"from"`
 }
 
 // aesParties are the customers of other companies that are this company on AES, as their invoices would reach it:
@@ -481,7 +485,7 @@ func (a *App) aesProcesses(ctx context.Context, tid string, limit int64) ([]aesJ
 	if err != nil || len(parties) == 0 {
 		return jobs, err
 	}
-	makers := map[string]Company{}
+	makers, full := map[string]Company{}, map[string]Company{}
 	for _, p := range parties {
 		maker, known := makers[p.TenantID]
 		if !known {
@@ -490,9 +494,21 @@ func (a *App) aesProcesses(ctx context.Context, tid string, limit int64) ([]aesJ
 				return jobs, err
 			}
 			maker = sharedCompany(c)
-			makers[p.TenantID] = maker
+			makers[p.TenantID], full[p.TenantID] = maker, c
 		}
 		products, err := a.findRecords(ctx, "products", bson.M{"tid": p.TenantID, "prc.cus_id": p.ID, "is_delete": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"code": 1, "name": 1, "c": 1, "prc": 1}))
+		if err != nil {
+			return jobs, err
+		}
+		ids := []string{}
+		for _, product := range products {
+			for _, s := range product.Processes {
+				if s.CustomerID == p.ID {
+					ids = append(ids, s.ID)
+				}
+			}
+		}
+		works, err := a.stepWorks(ctx, p.TenantID, ids)
 		if err != nil {
 			return jobs, err
 		}
@@ -500,7 +516,13 @@ func (a *App) aesProcesses(ctx context.Context, tid string, limit int64) ([]aesJ
 			shown := Record{ID: product.ID, Kind: "products", Code: product.Code, Name: product.Name, Metal: product.Metal}
 			for _, s := range product.Processes {
 				if s.CustomerID == p.ID {
-					jobs = append(jobs, aesJob{ID: s.ID, Code: s.Code, Name: s.Name, Status: s.Status, RatePaise: s.RatePaise, CreatedAt: s.CreatedAt, CompletedAt: s.CompletedAt, Product: shown, From: maker})
+					grams, pieces := rateBasis(full[p.TenantID], s.TemplateID)
+					unit := map[[2]bool]string{{true, false}: "g", {false, true}: "piece", {true, true}: "both"}[[2]bool{grams, pieces}]
+					job := aesJob{ID: s.ID, Code: s.Code, Name: s.Name, Status: s.Status, RatePaise: s.RatePaise, Unit: unit, AmountPaise: stepBilled(full[p.TenantID], s, works[s.ID]), CreatedAt: s.CreatedAt, CompletedAt: s.CompletedAt, Product: shown, From: maker}
+					if pieces {
+						job.PieceRatePaise = s.PieceRate
+					}
+					jobs = append(jobs, job)
 				}
 			}
 		}
@@ -524,6 +546,10 @@ func (a *App) processNotice(tid, productID string, steps []string) {
 	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&maker); err != nil {
 		return
 	}
+	works, err := a.stepWorks(ctx, tid, steps)
+	if err != nil {
+		return
+	}
 	for _, s := range product.Processes {
 		if !slices.Contains(steps, s.ID) || s.Status != "done" || s.CompletedAt == nil {
 			continue
@@ -540,8 +566,8 @@ func (a *App) processNotice(tid, productID string, steps []string) {
 			continue
 		}
 		cost := ""
-		if s.RatePaise > 0 {
-			cost = " (" + rupees(s.RatePaise) + ")"
+		if v := stepBilled(maker, s, works[s.ID]); v > 0 {
+			cost = " (" + rupees(v) + ")"
 		}
 		a.notice(ctx, to.ID, maker.Name+" finished "+s.Name+cost+" on "+product.Name+" "+product.Code, "/aes?tab=processes", false)
 	}

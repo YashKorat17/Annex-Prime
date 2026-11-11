@@ -319,6 +319,10 @@ func (a *App) claimRoot(ctx context.Context) string {
 }
 
 func (a *App) requireRoot(c *gin.Context) bool {
+	if a.isRoot(actor(c)) && !fullAccess(c) {
+		fail(c, 403, "Sign in with your account's password to use backups")
+		return false
+	}
 	if !a.isRoot(actor(c)) {
 		fail(c, 403, "Only the root account of AnnexPrime can use backups")
 		return false

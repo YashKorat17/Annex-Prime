@@ -1,5 +1,5 @@
 <script lang="ts">
- import { CornerDownLeft, Plus, ScanLine, Search } from '@lucide/svelte';
+ import { CornerDownLeft, Plus, ScanLine, Search, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -7,7 +7,7 @@
  import QrScanner from './QrScanner.svelte';
  import { go } from '$lib/router.svelte';
  import { menu, apps, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
- import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, type ERPRecord, type User } from '$lib/types';
+ import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, processHref, selfCustomer, selfLabel, type ERPRecord, type User } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Search everything: pages, settings tabs, "New …" shortcuts, and every record of both metals. Records the app holds match at
  // once; the API's spelling-tolerant vector search adds what that misses. Arrow keys move, Enter opens, a scanned QR opens its record.
@@ -17,13 +17,14 @@
  // The sidebar's pages and those on More apps.
  let sections=$derived([...menu(user),...apps(user)]);
  let icons=$derived(Object.fromEntries(sections.flatMap(s=>s.items).map(i=>[i.href,i.icon])) as Record<string,MenuItem['icon']>);
- // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out.
+ // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out. A page both the
+ // sidebar and More apps list (AI insights) comes once: the results are a keyed list, and a key twice stops it from opening at all.
  let pages=$derived<Hit[]>([
   ...sections.flatMap(s=>s.items.map(i=>({key:i.href,group:s.title||'Go to',title:i.label,sub:s.title,href:i.href,icon:i.icon}))),
   ...searchPages.map(i=>({key:i.href,group:i.section,title:i.label,sub:i.section,href:i.href,icon:i.icon})),
   ...settingsTabsFor(user).map(([v,label,icon])=>({key:`tab-${v}`,group:'Settings',title:label,sub:'Settings',href:`/settings?tab=${v}`,icon})),
   ...kinds.filter(k=>canWrite(user.role,k)&&icons[`/${kindPath(k)}`]).map(k=>({key:`new-${k}`,group:'New',title:`New ${kindLabels[k].one.toLowerCase()}`,sub:kindLabels[k].many,href:`/${kindPath(k)}/new`,icon:Plus})),
- ]);
+ ].filter((h,i,all)=>all.findIndex(x=>x.key===h.key)===i));
  const documents=['invoices','retail','estimates','orders','payments','expenses','commodities','works','wages'];
  const words=(r:ERPRecord)=>[r.name,r.code,r.qrCode,r.businessName,r.customerName,r.gstin,r.email,r.username,r.city,r.group,r.category,r.purity,...r.phones].join(' ').toLowerCase();
  // Labels printed before QR codes were editable hold "annexprime:v1:<company>:<record id>".
@@ -41,7 +42,14 @@
   // At most 6 of each kind, kinds in the order of their best match.
   const seen=new Set<string>(),byKind=new Map<string,Hit[]>();
   for(const r of [...local,...found]){if(seen.has(r.id))continue;seen.add(r.id);const list=byKind.get(r.kind)??[];if(list.length<6)list.push(hitOf(r));byKind.set(r.kind,list)}
-  return [...pageHits,...[...byKind.values()].flat()]});
+  // Processes: a job (a product made for one customer) whose product, customer or steps hold every word opens its own page.
+  const jobs:Hit[]=[];
+  for(const p of store.view)if(p.kind==='products'&&p.processes?.length)for(const cid of new Set(p.processes.map(s=>s.customerId??''))){
+   const steps=p.processes.filter(s=>(s.customerId??'')===cid),who=cid===selfCustomer?selfLabel:cid?store.records.find(x=>x.kind==='customers'&&x.id===cid)?.name??'':'For stock';
+   if(jobs.length<6&&parts.every(w=>`${p.name} ${p.code} ${who} ${steps.map(s=>`${s.name} ${s.code}`).join(' ')}`.toLowerCase().includes(w)))jobs.push({key:`job-${p.id}-${cid}`,group:'Processes',title:p.name,sub:[who,steps.map(s=>s.name).join(' → ')].filter(Boolean).join(' · '),href:processHref(p.id,cid),icon:Workflow,metal:p.metal})}
+  if(jobs.length)byKind.set('processes',jobs);
+  // A record and a page never share a key, but keep each key once whatever the lists hold.
+  return [...pageHits,...[...byKind.values()].flat()].filter((h,i,all)=>all.findIndex(x=>x.key===h.key)===i)});
  $effect(()=>{const t=q.trim();if(!t){found=[];return}const timer=setTimeout(()=>store.search(t).then(r=>{if(q.trim()===t)found=r.slice(0,12)}).catch(()=>found=[]),250);return()=>clearTimeout(timer)});
  $effect(()=>{if(!open)scanning=false});
  function choose(h:Hit){open=false;q='';found=[];go(h.href)}

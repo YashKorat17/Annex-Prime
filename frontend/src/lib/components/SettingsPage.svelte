@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { ArrowLeft, Building, Check, ChevronRight, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
+ import { ArrowLeft, Building, Check, ChevronRight, KeyRound, LockKeyhole, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
  import { cn } from '$lib/utils';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -36,13 +36,20 @@
  let pass=$state({current:'',next:'',again:''});let passBusy=$state(false);let passError=$state('');
  async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);pass={current:'',next:'',again:''}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
- // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books.
+ // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books,
+ // and its own password (the registered company's is the account's) and M-Pin on each device.
  let firmBusy=$state(false);let firmError=$state('');
  async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
- async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const f=Object.fromEntries(new FormData(form)) as Record<string,string>;
+ async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const {confirm:again,...f}=Object.fromEntries(new FormData(form)) as Record<string,string>;
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
-  firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void switchTo(reply.data.id)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
+  if(f.password!==again){firmError='The two passwords do not match.';return}
+  firmBusy=true;try{const reply=await store.addFirm({...f,password:f.password});for(const n of ['name','gstin','pan','password','confirm'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void switchTo(reply.data.id)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
+ // A firm's own password, set or changed with the account's password; its M-Pins on other devices go with the old one.
+ let firmPass=$state({id:'',current:'',next:'',again:'',busy:false,error:''});
+ const passFor=(id:string)=>{firmPass={id:firmPass.id===id?'':id,current:'',next:'',again:'',busy:false,error:''}};
+ async function saveFirmPassword(e:SubmitEvent){e.preventDefault();firmPass.error='';if(firmPass.next!==firmPass.again){firmPass.error='The two new passwords do not match.';return}
+  firmPass.busy=true;try{toast.success((await store.setFirmPassword(firmPass.id,firmPass.next,firmPass.current)).message);passFor('')}catch(err){firmPass.error=(err as Error).message}finally{firmPass.busy=false}}
  // Print settings belong to the company: everyone's printouts and PDFs follow them.
  let ps=$state((()=>printOf(store.company))());let printBusy=$state(false);let printError=$state('');
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
@@ -134,10 +141,22 @@
  </Tabs.Content>
 
  <Tabs.Content value="companies" class="grid min-w-0 gap-5 rounded-lg border p-4 sm:p-5">
-  <div><h2 class="font-semibold">Companies</h2><p class="label">Your account runs up to {maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. You sign in once and switch company from the top of the sidebar.</p></div>
-  <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label truncate">{[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</div></div>{#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}>Switch</Button>{/if}</li>{/each}</ul>
+  <div><h2 class="font-semibold">Companies</h2><p class="label">Your account runs up to {maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books, and its own password and M-Pin. Signing in with a company's password opens that company; signing in again starts in the company you were last working in. Switch company from the top of the sidebar: one you have not opened since signing in asks for its password or M-Pin.</p></div>
+  <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
+   <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label truncate">{[f.gstin||'No GSTIN',f.city,f.main?'Opens with your account’s password':f.ownPassword?'Has its own password':'Opens with your account’s password until you give it its own',f.pin?'M-Pin on this device':''].filter(Boolean).join(' · ')}</div></div>
+    {#if !f.main}<Button size="sm" variant="ghost" aria-expanded={firmPass.id===f.id} onclick={()=>passFor(f.id)}><KeyRound data-icon="inline-start"/>{f.ownPassword?'Change password':'Set password'}</Button>{/if}
+    {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}>{#if !f.open}<LockKeyhole data-icon="inline-start"/>{/if}Switch</Button>{/if}</div>
+   {#if firmPass.id===f.id}<form class="grid gap-3 border-t pt-3 sm:grid-cols-3" onsubmit={saveFirmPassword}>
+    <label class="grid gap-1.5"><span class="label">Your account’s password</span><Input type="password" bind:value={firmPass.current} required maxlength={72} autocomplete="current-password"/></label>
+    <label class="grid gap-1.5"><span class="label">New password of {f.name}</span><Input type="password" bind:value={firmPass.next} required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+    <label class="grid gap-1.5"><span class="label">Confirm it</span><Input type="password" bind:value={firmPass.again} required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+    <p class="label sm:col-span-3">Your other devices then need the new password to open {f.name}; its M-Pins on them are removed, and a device working in it is signed out.</p>
+    {#if firmPass.error}<p class="text-destructive sm:col-span-3" role="alert">{firmPass.error}</p>{/if}
+    <div class="flex gap-2 sm:col-span-3"><Button type="submit" disabled={firmPass.busy}>{firmPass.busy?'Saving…':'Save password'}</Button><Button type="button" variant="ghost" onclick={()=>passFor('')}>Cancel</Button></div>
+   </form>{/if}
+  </li>{/each}</ul>
   {#if store.firms.length<maxFirms}<form class="grid gap-4 border-t pt-4" onsubmit={register}>
-   <div><h3 class="font-medium">Register another company</h3><p class="label">It starts empty with the default settings; switch to it to add its logo, settings, team and records.</p></div>
+   <div><h3 class="font-medium">Register another company</h3><p class="label">It starts empty with the default settings; switch to it to add its logo, settings, team and records. Sign in with its password (and your email or username) to open it alone.</p></div>
    <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
     <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
     <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" name="businessType">{#each businessTypes as t}<option selected={t===c.businessType}>{t}</option>{/each}</select></label>
@@ -149,6 +168,8 @@
     <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
     <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
     <label class="grid gap-1.5"><span class="label">State</span><Input name="state" required minlength={2} maxlength={80} oninput={title} value={c.state??''}/></label>
+    <label class="grid gap-1.5"><span class="label">Company password (8–72 characters, its own)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+    <label class="grid gap-1.5"><span class="label">Confirm company password</span><Input name="confirm" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
    </fieldset>
    {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
    <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>

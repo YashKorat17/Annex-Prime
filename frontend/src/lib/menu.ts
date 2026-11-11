@@ -1,4 +1,4 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, FolderOpen, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing } from '@lucide/svelte';
+import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing } from '@lucide/svelte';
 import { canRead, canWrite, type User } from './types';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
@@ -11,14 +11,14 @@ const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'w
 const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => !hidden[i.href] || canRead(user.role, hidden[i.href])) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
- { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, { href: '/ai', label: 'AI insights', icon: Sparkles }, moreApps] },
+ { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
  { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: Gem }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses', icon: ArrowDownLeft }] },
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
 ]);
-// More apps: AI insights, Statistics, Scanner, Orders, Racks, Annex Reminder, all of Work, Online, Files, Team, Backups and the Activity log.
+// More apps: AI insights, Statistics, Scanner, Orders, Racks, Annex Reminder, all of Work, Online, Team, Backups and the Activity log.
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
@@ -28,7 +28,7 @@ export const apps = (user: User): MenuSection[] => {
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills and payments due' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },
   { title: 'Online', items: [...(canWrite(user.role, 'links') || canWrite(user.role, 'orders') ? [{ href: '/links', label: 'Links', icon: Link2, about: 'Shopping and customer links' }] : []), ...(canWrite(user.role, 'customers') ? [{ href: '/care', label: 'Customer care', icon: LifeBuoy, about: 'Reports from your customers' }] : [])] },
-  { title: 'Workspace', items: [{ href: '/files', label: 'Files', icon: FolderOpen, about: 'Documents in folders' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, ...(user.root ? [{ href: '/backups', label: 'Backups', icon: DatabaseBackup, about: 'Copies of every company' }] : []), { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
+  { title: 'Workspace', items: [...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, ...(user.root ? [{ href: '/backups', label: 'Backups', icon: DatabaseBackup, about: 'Copies of every company' }] : []), { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
  ]);
 };
 // Phones and tablets: the tab bar at the bottom holds the everyday pages; its Menu button opens the sidebar with the rest.

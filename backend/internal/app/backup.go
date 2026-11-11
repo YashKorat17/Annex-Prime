@@ -42,10 +42,10 @@ const (
 // would fall to a guess offline; a restore keeps both as they are.
 var notBackedUp = []string{"backups", "mpins"}
 
-// keptHashes are the collections whose password hashes stay on the server: a backup can be downloaded, and a
+// keptHashes are the collections whose password hashes stay on the server (accounts, firms, links): a backup can be downloaded, and a
 // hash in it could be cracked offline to take over an account or a customer link. A restore keeps the hash each
 // account and link has now.
-var keptHashes = []string{"users", "links"}
+var keptHashes = []string{"users", "companies", "links"}
 
 // backupDoc is what a backup keeps of one document: everything but a password hash.
 func backupDoc(raw bson.Raw) (any, error) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -77,10 +78,17 @@ type Device struct {
 	Seen    time.Time `json:"lastSeen"`
 	Current bool      `json:"current"`
 	Main    bool      `json:"main"`
-	// PinID: the M-Pin saved on this device, to remove it; blank for none. A device signed out that keeps its
-	// M-Pin is listed too (SignedOut), since the M-Pin still signs it in.
-	PinID     string `json:"pinId,omitempty"`
-	SignedOut bool   `json:"signedOut,omitempty"`
+	// Pins: the M-Pins saved on this device, one a company, to remove them; none for none. A device signed out
+	// that keeps an M-Pin is listed too (SignedOut), since the M-Pin still signs it in.
+	Pins      []DevicePin `json:"pins,omitempty"`
+	SignedOut bool        `json:"signedOut,omitempty"`
+}
+
+// DevicePin is one M-Pin a device keeps: its ID (to remove it) and the company it opens.
+type DevicePin struct {
+	ID        string `json:"id"`
+	Company   string `json:"company"`
+	CompanyID string `json:"companyId"`
 }
 
 // sessionsOf reads a person's live sessions by their Redis key; ended ones leave the person's list.
@@ -121,23 +129,46 @@ func (a *App) listDevices(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	this := c.MustGet("session").(Session).Device
+	// Each company's M-Pin is named by its company.
+	names := map[string]string{}
+	if companies, e := a.firmCompanies(c.Request.Context(), u); e == nil {
+		for _, f := range companies {
+			names[f.ID] = f.Name
+		}
+	}
+	listOf := func(device string) []DevicePin {
+		out := []DevicePin{}
+		for _, p := range pins[device] {
+			out = append(out, DevicePin{ID: p.Ref, Company: cmp.Or(names[p.TenantID], "A removed company"), CompanyID: p.TenantID})
+		}
+		return out
+	}
+	s := c.MustGet("session").(Session)
+	this := s.Device
 	devices, listed := []Device{}, map[string]bool{}
 	for key, s := range sessions {
 		listed[s.Device] = true
-		devices = append(devices, Device{ID: strings.TrimPrefix(key, "annexprime:session:"), Name: deviceName(s.Agent), IP: s.IP, At: s.At, Seen: s.Seen, Current: key == mine, Main: u.MainDevice != "" && s.Device == u.MainDevice, PinID: pins[s.Device].Ref})
+		devices = append(devices, Device{ID: strings.TrimPrefix(key, "annexprime:session:"), Name: deviceName(s.Agent), IP: s.IP, At: s.At, Seen: s.Seen, Current: key == mine, Main: u.MainDevice != "" && s.Device == u.MainDevice, Pins: listOf(s.Device)})
 	}
-	for device, p := range pins {
-		if !listed[device] {
+	for device, list := range pins {
+		if !listed[device] && len(list) > 0 {
+			p := list[len(list)-1]
 			seen := p.Used
+			for _, x := range list {
+				if x.Used.After(seen) {
+					seen = x.Used
+				}
+			}
 			if seen.IsZero() {
 				seen = p.At
 			}
-			devices = append(devices, Device{Name: deviceName(p.Agent), IP: p.IP, At: p.At, Seen: seen, Main: device == u.MainDevice, PinID: p.Ref, SignedOut: true})
+			devices = append(devices, Device{Name: deviceName(p.Agent), IP: p.IP, At: p.At, Seen: seen, Main: device == u.MainDevice, Pins: listOf(device), SignedOut: true})
 		}
 	}
 	slices.SortFunc(devices, func(x, y Device) int { return y.Seen.Compare(x.Seen) })
-	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "thisPin": this != "" && pins[this].Ref != "", "canPin": this != ""})
+	// thisPin: this device has an M-Pin for the company the session works in, which Set M-Pin saves.
+	thisPin := this != "" && slices.ContainsFunc(pins[this], func(p MPin) bool { return p.TenantID == s.TenantID })
+	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "thisPin": thisPin, "canPin": this != "", "company": names[s.TenantID]})
 }
 
 // removeDevice signs one device out. Any device signs itself out; others only from the main device, once
@@ -167,7 +198,7 @@ func (a *App) removeDevice(c *gin.Context) {
 	// Signed out from another device, it loses its M-Pin too, or the M-Pin would sign it straight back in.
 	// Signing itself out keeps it.
 	if target.Device != "" && target.Device != s.Device {
-		if _, err = a.db.Collection("mpins").DeleteOne(c.Request.Context(), bson.M{"_id": target.Device, "uid": u.ID}); err != nil {
+		if _, err = a.db.Collection("mpins").DeleteMany(c.Request.Context(), bson.M{"dev": target.Device, "uid": u.ID}); err != nil {
 			dbError(c, err)
 			return
 		}

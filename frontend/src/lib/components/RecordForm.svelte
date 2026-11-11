@@ -1,5 +1,5 @@
 <script lang="ts">
- import { tick } from 'svelte';
+ import { tick, untrack } from 'svelte';
  import { Tabs } from 'bits-ui';
  import { Plus, Trash2, ImagePlus, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -14,7 +14,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, employeeTemplates, isAffiliate, affRuleLabel, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -218,6 +218,18 @@
  let processId=$state(start.processId||(!start.id&&route.query.get('process'))||'');let processProduct=$state(start.processProductId||(!start.id&&route.query.get('product'))||'');
  const startStep=(()=>records.find(x=>x.id===start.processProductId)?.processes?.find(p=>p.id===start.processId))();
  let markDone=$state(!!startStep&&startStep.workId===start.id);
+ // Picking a step on a new work takes the step's work template (when it has one) and fills the work's rates from the employee's rates set on
+ // the process, in the template's unit: the rate a gram, and each row's rate a piece. Once a step; an edit keeps what was saved.
+ let filledFor='';
+ $effect(()=>{const id=processId,step=records.find(x=>x.id===processProduct)?.processes?.find(p=>p.id===id);if(kind!=='works'||start.id||!step||filledFor===id)return;filledFor=id;untrack(()=>fillStep(step))});
+ function fillStep(step:Process){
+  const t=(company.workTemplates??[]).find(x=>x.id===step.templateId);if(t&&t.id!==templateId)pickTemplate(t);
+  const b=rateBasis(company,step);
+  if(b.grams&&step.employeeRatePaise)workIn.ratePaise=step.employeeRatePaise/100;
+  if(b.pieces&&step.employeePieceRatePaise){if(!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});for(const r of pieceRows)r.rate=step.employeePieceRatePaise/100}
+ }
+ // What this work did, that a step's rates are per, for the customer's side of its profit (see ProcessLink).
+ let workDid=$derived({mg:workType==='diff'?workOut?.weightMg??0:workOut?.netMg??0,pcs:hasPieces(workType)?pieceOut().reduce((s,p)=>s+p.pieces,0):0});
  // "Add work" on an employee's page opens with the employee named, so their template is picked at once.
  (()=>{if(kind!=='works'||start.id)return;if(customerId)pickEmployee(customerId);const t=(company.workTemplates??[]).find(x=>x.id===route.query.get('template'));if(t)pickTemplate(t)})();
  // Suggestions from earlier entries, newest first and this party's own first: rates of the same template (or type) and piece rates
@@ -833,7 +845,7 @@
    </div>
   </section>
   <section class="form-card">{@render head(Workflow,'Product process','Optional. Pick a step on a product’s processes: saving the work starts it (in process). Tick Finished when this work completes it.')}
-   <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone/>
+   <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} amountPaise={workOut?.amountPaise??0}/>
   </section>
  {:else if kind==='wages'}
   <section class="form-card">{@render head(HandCoins,'Pay money','The payment takes off what you owe the employee. Paying more leaves it as their advance.')}

@@ -6,7 +6,7 @@ export interface StatementEntry {
   date: string;
   reference: string;
   description: string;
-  type: 'invoice' | 'payment';
+  type: 'invoice' | 'payment' | 'work';
   debitPaise: number;
   creditPaise: number;
   balancePaise: number;
@@ -49,7 +49,8 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
   const invoiceIds = new Set(invoices.map(record => record.id));
   const candidates = oldestFirst(records).filter(record => !isDeleted(record) && (
     (record.kind === 'invoices' && invoiceIds.has(record.id)) ||
-    (record.kind === 'payments' && record.metal === metal && record.status === 'completed' && (record.customerId === customerId || invoiceIds.has(record.invoiceId)))
+    (record.kind === 'payments' && record.metal === metal && record.status === 'completed' && (record.customerId === customerId || invoiceIds.has(record.invoiceId))) ||
+    (record.kind === 'works' && record.metal === metal && record.processCustomerId === customerId && (record.processCustomerAmountPaise ?? 0) > 0)
   ));
 
   const seen = new Set<string>();
@@ -90,7 +91,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
     debitPaise += debit;
     creditPaise += credit;
     entries.push({ id: record.id, date, reference: record.code, description,
-      type: record.kind === 'invoices' ? 'invoice' : 'payment', debitPaise: debit, creditPaise: credit, balancePaise,
+      type: record.kind === 'invoices' ? 'invoice' : record.kind === 'works' ? 'work' : 'payment', debitPaise: debit, creditPaise: credit, balancePaise,
       fineMg, fineBalanceMg: fine,
     });
   }
@@ -100,6 +101,10 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
 /** Same signs as the API: invoices by type; payments received reduce, paid increase; a fine cut turns fine into an amount.
  * One payment can hold rows of cash, fine and fine cut: received cash is a credit and its fine cut a debit; paid is the reverse. */
 function movement(record: ERPRecord, invoices: ERPRecord[]) {
+  if (record.kind === 'works') {
+    const debit = record.processCustomerAmountPaise || 0;
+    return { debit, credit: 0, fineMg: 0, description: `Process work · ${record.code}` };
+  }
   if (record.kind === 'invoices') {
     const sign = invoiceSign[record.type || 'sales'] ?? 1;
     return { debit: sign > 0 ? record.amountPaise : 0, credit: sign < 0 ? record.amountPaise : 0, fineMg: sign * docFine(record),
@@ -118,7 +123,7 @@ export interface StatementPart { entries: StatementEntry[]; debitPaise: number; 
 /** A statement in its two parts, invoices and payments, each with its own totals. */
 export function statementParts(s: CustomerStatement): { invoices: StatementPart; payments: StatementPart } {
   const part = (type: StatementEntry['type']) => {
-    const entries = s.entries.filter(e => e.type === type);
+    const entries = s.entries.filter(e => type === 'invoice' ? (e.type === 'invoice' || e.type === 'work') : e.type === type);
     const sum = (key: 'debitPaise' | 'creditPaise' | 'fineMg') => entries.reduce((t, e) => t + e[key], 0);
     return { entries, debitPaise: sum('debitPaise'), creditPaise: sum('creditPaise'), fineMg: sum('fineMg') };
   };

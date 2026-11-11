@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Folder, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type FileMeta, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
+import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -21,8 +21,6 @@ export class WorkspaceStore {
  // Every company the API returns passes here, so its weight decimals and metal apply at once.
  // A saved choice of a metal that was since removed falls back to the company's.
  private setCompany(c: Company) { this.company = c; const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); }
- files = $state<FileMeta[]>([]);
- folders = $state<Folder[]>([]);
  devices = $state<Devices | null>(null);
  backups = $state<Backup[]>([]);
  aes = $state<AesInvoice[]>([]);
@@ -41,6 +39,9 @@ export class WorkspaceStore {
  company = $state<Company>(noCompany());
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
  firms = $state<Firm[]>([]);
+ // A company with a password of its own that this sign-in has not opened: switching to it waits for its password or its
+ // M-Pin on this device (FirmUnlock).
+ unlocking = $state<Firm | null>(null);
  settings = $derived(settingsOf(this.company));
  // Why the workspace last failed to load; blank once a load works. A list that fails (a server older than this
  // page, a busy or restarting server) keeps the person signed in: the page says so and loads again later.
@@ -53,10 +54,22 @@ export class WorkspaceStore {
   catch (e) { if ((e as { status?: number }).status === 401) return; throw e; }
   await this.authenticate(auth);
  }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.setCompany(auth.company); this.listen(); if (canRead(auth.user.role, 'expenses')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
- // The page starts afresh in the firm: its own records, metals, live updates and lists.
- async switchFirm(id: string) { await api<AuthResponse>(`/firms/${id}/switch`, 'POST'); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } location.assign('/'); }
- async addFirm(input: Partial<Company>) { const reply = await api<Reply<Company>>('/firms', 'POST', input); this.firms = (await api<Reply<Firm[]>>('/firms')).data; return reply; }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (canRead(auth.user.role, 'expenses')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ // The page starts afresh in the firm: its own records, metals, live updates and lists. Each company opens with its own
+ // password: one this sign-in has not opened asks for it, or for its M-Pin on this device, first (unlock).
+ async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
+  const firm = this.firms.find(f => f.id === id);
+  if (!unlock && firm && !firm.open) { this.unlocking = firm; return; }
+  try { await api<AuthResponse>(`/firms/${id}/switch`, 'POST', unlock ?? {}); }
+  catch (e) { if ((e as { status?: number }).status === 423 && firm && !unlock) { this.unlocking = firm; return; } throw e; }
+  this.unlocking = null;
+  try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ }
+  location.assign('/');
+ }
+ private async loadFirms() { this.firms = (await api<Reply<Firm[]>>('/firms')).data; }
+ async addFirm(input: Partial<Company> & { password: string }) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
+ // A firm's own password, set or changed with the account's.
+ async setFirmPassword(id: string, password: string, current: string) { const reply = await api<Reply>(`/firms/${id}`, 'PATCH', { password, current }); await this.loadFirms(); return reply; }
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
  // components that load their own (notifications). Lists a page loads itself reload only once it opened them.
@@ -87,7 +100,6 @@ export class WorkspaceStore {
   const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
   const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
   if (is('records', 'settlements', 'company', 'team', 'web-orders', 'aes')) quiet(this.refresh());
-  if (is('files', 'folders')) opened('files', () => this.loadFiles());
   if (is('backups')) opened('backups', () => this.loadBackups());
   if (is('links')) opened('links', () => this.loadLinks());
   if (is('web-orders', 'notices')) opened('webOrders', () => this.loadWebOrders());
@@ -121,7 +133,7 @@ export class WorkspaceStore {
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
- signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.files = []; this.folders = []; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -179,9 +191,10 @@ export class WorkspaceStore {
  // One address: no code emails one, the code makes this device the main one.
  mainDeviceCode() { return api<Reply>('/devices/main', 'POST', {}); }
  setMainDevice(code: string) { return this.withDevices(api('/devices/main', 'POST', { code })); }
- // An M-Pin signs this device in without the password; it works on this device alone (mpin.go).
- setPin(pin: string, password: string) { return this.withDevices(api<Reply>('/devices/mpin', 'POST', { pin, password })); }
- removePin(id: string) { return this.withDevices(api<Reply>(`/devices/pins/${id}`, 'DELETE')); }
+ // An M-Pin signs this device in without the password; it works on this device alone, for the company it was saved in,
+ // with that company's password (mpin.go).
+ async setPin(pin: string, password: string) { const reply = await this.withDevices(api<Reply>('/devices/mpin', 'POST', { pin, password })); quiet(this.loadFirms()); return reply; }
+ async removePin(id: string) { const reply = await this.withDevices(api<Reply>(`/devices/pins/${id}`, 'DELETE')); quiet(this.loadFirms()); return reply; }
  // The company is one API changed in parts, each named by its key: details, print, settings, templates, processTypes.
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', { details: input }); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { print: input }); this.setCompany(reply.data); return reply; }
@@ -192,28 +205,22 @@ export class WorkspaceStore {
  async saveProcessTypes(processTypes: ProcessType[]) { const reply = await api<Reply<Company>>('/company', 'PATCH', { processTypes }); this.setCompany(reply.data); return reply; }
  // A product's steps: added at the end (several at once, a customer's job), set pending, in process or done, given to a customer at a
  // price, or removed. Works linked to a step change it on the API. A step's template and price left out come from its process type.
- addProcesses(product: ERPRecord, steps: ProcessStep[]) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'POST', { steps }), r => this.put(r)); }
+ addProcesses(product: ERPRecord, steps: ProcessStep[], processName = '') { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'POST', { processName, steps }), r => this.put(r)); }
  setProcess(product: ERPRecord, id: string, status: ProcessStatus) { return this.changeProcess(product, id, { status }); }
- changeProcess(product: ERPRecord, id: string, change: Partial<Pick<Process,'status'|'customerId'|'ratePaise'|'employeeId'|'employeeRatePaise'|'templateId'>>) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'PATCH', change), r => this.put(r)); }
+ changeProcess(product: ERPRecord, id: string, change: Partial<Pick<Process,'status'|'customerId'|'processName'|'name'|'ratePaise'|'pieceRatePaise'|'employeeIds'|'employeeRatePaise'|'employeePieceRatePaise'|'templateId'>>) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'PATCH', change), r => this.put(r)); }
  removeProcess(product: ERPRecord, id: string) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes/${id}`, 'DELETE'), r => this.put(r)); }
+ // A job (one customer's steps on a product, customerId as it is: '' for stock) saved at once: steps with an id change, those without are
+ // added, the job's others go; no steps deletes the job.
+ saveJob(product: ERPRecord, customerId: string, steps: ProcessStep[], processName = '') { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'PUT', { processName, customerId, steps }), r => this.put(r)); }
  // A product's cost estimates (marginer versions) are saved apart from the product, all of them at once.
  // A new version has no saved time yet, and a blank one cannot be read as a time.
  saveMarginers(product: ERPRecord, marginers: Marginer[]) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/marginers`, 'PUT', { marginers: marginers.map(m => ({ ...m, updatedAt: m.updatedAt || undefined })) }), r => this.put(r)); }
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { settings: input }); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
- // Files and folders are one API, /files: a file goes up as a form, a folder is made as { type: 'folder', name, parent }, and an ID
- // names either for a move, a rename or a delete.
- async loadFiles() { this.opened.add('files'); const reply = await api<Reply<FileMeta[]> & { folders: Folder[] }>('/files?limit=1000'); this.files = reply.data; this.folders = reply.folders; }
- async uploadFile(file: File, folder: string, progress: (percent: number) => void) { const form = new FormData(); form.append('folder', folder); form.append('file', file); const reply = await sendFile('/files', form, progress); await this.loadFiles(); return reply; }
- async deleteFile(f: FileMeta) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }
- // Folders: blank parent or folder is the top of Files. Deleting a folder moves what it held up a level.
- async moveFile(f: FileMeta, folder: string) { const reply = await api(`/files/${f.id}`, 'PATCH', { parent: folder }); await this.loadFiles(); return reply; }
- async saveFolder(input: { name: string; parent: string }, id = '') { const reply = await api<Reply<Folder>>(id ? `/files/${id}` : '/files', id ? 'PATCH' : 'POST', id ? input : { type: 'folder', ...input }); await this.loadFiles(); return reply; }
- async deleteFolder(f: Folder) { const reply = await api(`/files/${f.id}`, 'DELETE'); await this.loadFiles(); return reply; }
  // Backups hold the whole database (the root account alone): back it up now, or upload a downloaded backup, both on POST /backups.
  async loadBackups() { this.opened.add('backups'); this.backups = (await api<Reply<Backup[]>>('/backups?limit=200')).data; }
  async backupNow() { const reply = await api('/backups', 'POST'); await this.loadBackups(); return reply; }
  async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups', 'POST', form); await this.loadBackups(); return reply; }
- async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups(), this.loadFiles()]); return reply; }
+ async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups()]); return reply; }
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
  // Annex Ecosystem: invoices other companies on AnnexPrime billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
  async loadAes() { this.opened.add('aes'); const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]> & { processes?: AesJob[] }>('/aes?limit=500'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches?limit=500') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesJobs = bills.processes ?? []; this.aesMatches = matches.data; }
@@ -244,8 +251,9 @@ export class WorkspaceStore {
  private async withReminders<T>(call: Promise<Reply<T>>) { const reply = await call; await this.loadReminders(); return reply; }
  saveReminder(input: ReminderInput, id = '') { return this.withReminders(api<Reply<Reminder>>(`/reminders${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
  deleteReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}`, 'DELETE')); }
- // Paid moves a repeating reminder to its next date and closes a one-time one; undo takes the last payment back.
- payReminder(r: Reminder, paid: { date: string; amountPaise: number; note: string }) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', paid)); }
+ // Paid moves a repeating reminder to its next date and closes a one-time one, and files the payment under Expenses (in
+ // the metal's book the app is in) unless expense is false; undo takes the last payment back, with its expense.
+ payReminder(r: Reminder, paid: { date: string; amountPaise: number; note: string; expense: boolean; method: string }) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', { ...paid, metal: this.metal })); }
  undoReminder(r: Reminder) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', { undo: true })); }
  // Email now: to the reminder's own addresses, else Settings → Notifications, whether or not it emails by itself.
  emailReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}/email`, 'POST')); }

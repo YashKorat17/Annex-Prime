@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,13 +14,16 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Processes, as in Annex Enterprise: the company keeps a catalogue of making steps (process types, each
 // optionally on a work template, with a usual price); a product gets steps from it, in order, each pending, in
 // process or done, and each optionally made for a customer at a price (Enterprise's jobs). A work that names a
 // product's step (Record.ProcessID) finishes it, or, when the step is split among workers, leaves it in process
-// for the next work. Steps live on the product (Record.Processes).
+// for the next work. Steps live on the product (Record.Processes). A step is given to a group of employees, and its
+// rates are per its template's unit: the works linked to it make its actual cost, and what they did × the
+// customer's rate what the customer pays (stepBilled); the difference is the company's actual profit.
 
 var processStatuses = []string{"pending", "in-process", "done"}
 
@@ -29,6 +33,91 @@ const selfCustomer = "self"
 
 // validRate checks a customer's or an employee's rate.
 func validRate(v *int64) bool { return v == nil || (*v >= 0 && *v <= maxMoney) }
+
+// employees are a step's group: the employees it is given to, or the one employee of a step saved before groups.
+func (p Process) employees() []string {
+	if len(p.EmployeeIDs) > 0 || p.EmployeeID == "" {
+		return p.EmployeeIDs
+	}
+	return []string{p.EmployeeID}
+}
+
+// setEmployees gives a step to these employees, each once, in a slice of its own (a step's copy never writes into
+// the product it was copied from).
+func (p *Process) setEmployees(ids []string) {
+	out := []string{}
+	for _, id := range ids {
+		if id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	p.EmployeeIDs, p.EmployeeID = out, ""
+}
+
+// rateBasis says what a step's rates are per, from the type of its work template: a gram (net weight; the weight on
+// a difference work) for every type but pieces, and a piece for pieces and both (Wax: pieces and weight at once). A
+// step on no template, or on one since removed, has flat rates for the whole step.
+func rateBasis(company Company, templateID string) (grams, pieces bool) {
+	i := slices.IndexFunc(company.WorkTemplates, func(t WorkTemplate) bool { return t.ID == templateID })
+	if templateID == "" || i < 0 {
+		return false, false
+	}
+	t := company.WorkTemplates[i].Type
+	return t != "piece", hasPieces(t)
+}
+
+// workUnits are what a work did, that a step's rates are per: its net weight (its weight on a difference work) and
+// its pieces.
+func workUnits(w Record) (mg, pcs int64) {
+	if mg = w.NetMg; w.Type == "diff" {
+		mg = w.WeightMg
+	}
+	for _, p := range w.PieceRows {
+		pcs += p.Pieces
+	}
+	return mg, pcs
+}
+
+// stepBilled is what the customer pays for a step: on a template, its rates × what the works linked to it did (per
+// gram, per piece); on none, its flat rate. The company's own steps (Self) bill nobody.
+func stepBilled(company Company, s Process, works []Record) int64 {
+	if s.CustomerID == selfCustomer {
+		return 0
+	}
+	grams, pieces := rateBasis(company, s.TemplateID)
+	if !grams && !pieces {
+		return s.RatePaise
+	}
+	var total int64
+	for _, w := range works {
+		mg, pcs := workUnits(w)
+		if grams {
+			v, err := perGram(mg, s.RatePaise)
+			if err != nil {
+				v = maxMoney
+			}
+			total += v
+		}
+		if pieces {
+			total += pcs * s.PieceRate
+		}
+	}
+	return min(total, maxMoney)
+}
+
+// stepWorks are the works linked to these steps, by step, with what stepBilled needs of them.
+func (a *App) stepWorks(ctx context.Context, tid string, ids []string) (map[string][]Record, error) {
+	by := map[string][]Record{}
+	if len(ids) == 0 {
+		return by, nil
+	}
+	works, err := a.findRecords(ctx, "works", bson.M{"tid": tid, "prc_id": bson.M{"$in": ids}, "is_delete": bson.M{"$ne": true}},
+		options.Find().SetProjection(bson.M{"prc_id": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "amt": 1}))
+	for _, w := range works {
+		by[w.ProcessID] = append(by[w.ProcessID], w)
+	}
+	return by, err
+}
 
 // saveProcessTypes replaces the company's process types: PUT /company/process-types {processTypes}.
 // Whoever can change products can name them. Products keep the steps they were given.
@@ -54,7 +143,7 @@ func (a *App) saveProcessTypes(c *gin.Context) {
 			fail(c, 400, "A process type's name is 2–60 characters")
 			return
 		}
-		if !validRate(&t.RatePaise) || !validRate(&t.EmployeeRatePaise) {
+		if !validRate(&t.RatePaise) || !validRate(&t.EmployeeRatePaise) || !validRate(&t.PieceRatePaise) || !validRate(&t.EmployeePieceRatePaise) {
 			fail(c, 400, "The rates of "+t.Name+" are outside the supported range")
 			return
 		}
@@ -191,26 +280,117 @@ func (a *App) processEmployee(ctx context.Context, c *gin.Context, product Recor
 	return a.sameBook(ctx, tenant(c), employee, product.Metal)
 }
 
-// processInput is what adding or changing a step sends. On a change, a field left out stays as it was.
-// RatePaise is the customer's rate, EmployeeRatePaise the employee's.
+// processInput is what adding or changing a step sends. On a change, a field left out stays as it was. RatePaise
+// and PieceRatePaise are the customer's rates, EmployeeRatePaise and EmployeePieceRatePaise the employee's, each in
+// the unit of the step's template (see rateBasis); employeeIds is the step's whole group. ID names the step a job's
+// save changes (saveJob); blank adds one.
 type processInput struct {
-	Name              string  `json:"name"`
-	TemplateID        *string `json:"templateId"`
-	CustomerID        *string `json:"customerId"`
-	RatePaise         *int64  `json:"ratePaise"`
-	EmployeeID        *string `json:"employeeId"`
-	EmployeeRatePaise *int64  `json:"employeeRatePaise"`
-	Status            string  `json:"status"`
+	ID                     string    `json:"id"`
+	ProcessName            string    `json:"processName"`
+	Name                   string    `json:"name"`
+	TemplateID             *string   `json:"templateId"`
+	CustomerID             *string   `json:"customerId"`
+	RatePaise              *int64    `json:"ratePaise"`
+	PieceRatePaise         *int64    `json:"pieceRatePaise"`
+	EmployeeIDs            *[]string `json:"employeeIds"`
+	EmployeeRatePaise      *int64    `json:"employeeRatePaise"`
+	EmployeePieceRatePaise *int64    `json:"employeePieceRatePaise"`
+	Status                 string    `json:"status"`
+}
+
+// ratesOK checks every rate a step's input sends.
+func (in processInput) ratesOK() bool {
+	return validRate(in.RatePaise) && validRate(in.PieceRatePaise) && validRate(in.EmployeeRatePaise) && validRate(in.EmployeePieceRatePaise) && (in.EmployeeIDs == nil || len(*in.EmployeeIDs) <= 20)
+}
+
+// empty: the input changes nothing on a step.
+func (in processInput) empty() bool {
+	return in.Status == "" && in.TemplateID == nil && in.CustomerID == nil && in.RatePaise == nil && in.PieceRatePaise == nil && in.EmployeeIDs == nil && in.EmployeeRatePaise == nil && in.EmployeePieceRatePaise == nil
+}
+
+// applyProcess puts what an input sends on a step: a new template, customer or employee is checked first (each
+// once a save: checked).
+func (a *App) applyProcess(ctx context.Context, c *gin.Context, company Company, product Record, p *Process, in processInput, checked map[string]bool) error {
+	if in.ProcessName != "" {
+		p.ProcessName = in.ProcessName
+	}
+	if in.TemplateID != nil && *in.TemplateID != p.TemplateID {
+		if e := templateOf(company, *in.TemplateID, p.Name); e != nil {
+			return e
+		}
+		p.TemplateID = *in.TemplateID
+	}
+	if in.CustomerID != nil && *in.CustomerID != p.CustomerID {
+		if !checked["cus:"+*in.CustomerID] {
+			if e := a.processCustomer(ctx, c, product, *in.CustomerID); e != nil {
+				return e
+			}
+			checked["cus:"+*in.CustomerID] = true
+		}
+		p.CustomerID = *in.CustomerID
+	}
+	if in.EmployeeIDs != nil {
+		for _, id := range *in.EmployeeIDs {
+			if !checked["emp:"+id] && !slices.Contains(p.employees(), id) {
+				if e := a.processEmployee(ctx, c, product, id); e != nil {
+					return e
+				}
+				checked["emp:"+id] = true
+			}
+		}
+		p.setEmployees(*in.EmployeeIDs)
+	}
+	for to, v := range map[*int64]*int64{&p.RatePaise: in.RatePaise, &p.PieceRate: in.PieceRatePaise, &p.EmpRate: in.EmployeeRatePaise, &p.EmpPieceRate: in.EmployeePieceRatePaise} {
+		if v != nil {
+			*to = *v
+		}
+	}
+	return nil
+}
+
+// newProcess is a step for the end of a product: its process type's template and usual rates (when the catalogue
+// has its name), then what the input sends.
+func (a *App) newProcess(ctx context.Context, c *gin.Context, company Company, product Record, in processInput, checked map[string]bool) (Process, error) {
+	p := Process{ID: uuid.NewString(), Code: processCode(product), ProcessName: in.ProcessName, Name: in.Name, Status: "pending", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
+	if in.TemplateID != nil && *in.TemplateID != "" {
+		p.TemplateID = *in.TemplateID
+	} else if i := slices.IndexFunc(company.WorkTemplates, func(t WorkTemplate) bool { return strings.EqualFold(t.Name, in.Name) }); i >= 0 {
+		p.TemplateID = company.WorkTemplates[i].ID
+	} else if i := slices.IndexFunc(company.ProcessTypes, func(t ProcessType) bool { return strings.EqualFold(t.Name, in.Name) }); i >= 0 {
+		t := company.ProcessTypes[i]
+		p.TemplateID, p.RatePaise, p.PieceRate = t.TemplateID, t.RatePaise, t.PieceRatePaise
+	}
+	if e := a.applyProcess(ctx, c, company, product, &p, in, checked); e != nil {
+		return p, e
+	}
+	return p, templateOf(company, p.TemplateID, p.Name)
+}
+
+// stepNames checks the names of the steps an input adds (those without an ID) and every rate.
+func stepNames(steps []processInput) string {
+	for i := range steps {
+		s := &steps[i]
+		if s.ID == "" {
+			if s.Name = titleWords(s.Name); len(s.Name) < 2 || len(s.Name) > 60 {
+				return "Pick a process type for each step"
+			}
+		}
+		if !s.ratesOK() {
+			return "The rates of " + cmp.Or(s.Name, "a process") + " are outside the supported range, or it has over 20 employees"
+		}
+	}
+	return ""
 }
 
 // addProcess puts steps at the end of a product, in order: POST /records/products/:id/processes {steps: [{name,
-// templateId, customerId, ratePaise, employeeId, employeeRatePaise}]}, from the catalogue or typed; a job of several
-// steps for a customer goes in at once. A process type's template and usual rates come with a step from the
-// catalogue that sends none; customerId makes the step for that customer (or "self", the company), employeeId
-// gives it to that employee.
+// templateId, customerId, ratePaise, pieceRatePaise, employeeIds, employeeRatePaise, employeePieceRatePaise}]},
+// from the catalogue or typed; a job of several steps for a customer goes in at once. A process type's template and
+// usual rates come with a step from the catalogue that sends none; customerId makes the step for that customer (or
+// "self", the company), employeeIds gives it to that group.
 func (a *App) addProcess(c *gin.Context) {
 	var in struct {
-		Steps []processInput `json:"steps"`
+		ProcessName string         `json:"processName"`
+		Steps       []processInput `json:"steps"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid process", err)
@@ -221,15 +401,11 @@ func (a *App) addProcess(c *gin.Context) {
 		return
 	}
 	for i := range in.Steps {
-		s := &in.Steps[i]
-		if s.Name = titleWords(s.Name); len(s.Name) < 2 || len(s.Name) > 60 {
-			fail(c, 400, "Pick a process type for each step")
-			return
-		}
-		if !validRate(s.RatePaise) || !validRate(s.EmployeeRatePaise) {
-			fail(c, 400, "The rates of "+s.Name+" are outside the supported range")
-			return
-		}
+		in.Steps[i].ID = ""
+	}
+	if msg := stepNames(in.Steps); msg != "" {
+		fail(c, 400, msg)
+		return
 	}
 	message := "Process " + in.Steps[0].Name + " added"
 	if len(in.Steps) > 1 {
@@ -245,39 +421,12 @@ func (a *App) addProcess(c *gin.Context) {
 		}
 		checked := map[string]bool{}
 		for _, s := range in.Steps {
-			p := Process{ID: uuid.NewString(), Code: processCode(*product), Name: s.Name, Status: "pending", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
-			if i := slices.IndexFunc(company.ProcessTypes, func(t ProcessType) bool { return strings.EqualFold(t.Name, s.Name) }); i >= 0 {
-				p.TemplateID, p.RatePaise, p.EmpRate = company.ProcessTypes[i].TemplateID, company.ProcessTypes[i].RatePaise, company.ProcessTypes[i].EmployeeRatePaise
+			if s.ProcessName == "" && in.ProcessName != "" {
+				s.ProcessName = in.ProcessName
 			}
-			if s.TemplateID != nil {
-				p.TemplateID = *s.TemplateID
-			}
-			if s.RatePaise != nil {
-				p.RatePaise = *s.RatePaise
-			}
-			if s.CustomerID != nil {
-				p.CustomerID = *s.CustomerID
-			}
-			if s.EmployeeRatePaise != nil {
-				p.EmpRate = *s.EmployeeRatePaise
-			}
-			if s.EmployeeID != nil {
-				p.EmployeeID = *s.EmployeeID
-			}
-			if e := templateOf(company, p.TemplateID, p.Name); e != nil {
+			p, e := a.newProcess(ctx, c, company, *product, s, checked)
+			if e != nil {
 				return e
-			}
-			if !checked[p.CustomerID] {
-				if e := a.processCustomer(ctx, c, *product, p.CustomerID); e != nil {
-					return e
-				}
-				checked[p.CustomerID] = true
-			}
-			if !checked["emp:"+p.EmployeeID] {
-				if e := a.processEmployee(ctx, c, *product, p.EmployeeID); e != nil {
-					return e
-				}
-				checked["emp:"+p.EmployeeID] = true
 			}
 			product.Processes = append(product.Processes, p)
 		}
@@ -285,21 +434,106 @@ func (a *App) addProcess(c *gin.Context) {
 	})
 }
 
-// updateProcess changes a step: PATCH /records/products/:id/processes/:pid {status, customerId, ratePaise,
-// employeeId, employeeRatePaise, templateId}, each optional. Done stamps when; pending or in process reopens it, so the work that finished it no
-// longer does.
+// saveJob saves a job, one customer's steps on a product, at once: PUT /records/products/:id/processes {customerId,
+// steps}. customerId names the job as it is ("" for stock, "self" for the company's own); a step with an id changes
+// that step of the job (a customerId moves it to another), one without goes on the end, and the job's steps left
+// out are removed (no steps: the whole job): the works that did them keep their figures and lose the link.
+// Statuses change by PATCH and works.
+func (a *App) saveJob(c *gin.Context) {
+	var in struct {
+		ProcessName string         `json:"processName"`
+		CustomerID  string         `json:"customerId"`
+		Steps       []processInput `json:"steps"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid process", err)
+		return
+	}
+	if len(in.Steps) > 50 {
+		fail(c, 400, "A process holds up to 50 steps")
+		return
+	}
+	if msg := stepNames(in.Steps); msg != "" {
+		fail(c, 400, msg)
+		return
+	}
+	message := "Process saved"
+	if len(in.Steps) == 0 {
+		message = "Process deleted"
+	}
+	a.changeProcesses(c, message, func(ctx context.Context, product *Record) error {
+		var company Company
+		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
+			return e
+		}
+		job := map[string]bool{}
+		for _, p := range product.Processes {
+			if p.CustomerID == in.CustomerID {
+				job[p.ID] = true
+			}
+		}
+		keep, checked := map[string]bool{}, map[string]bool{}
+		for _, s := range in.Steps {
+			if s.ProcessName == "" && in.ProcessName != "" {
+				s.ProcessName = in.ProcessName
+			}
+			if s.ID == "" {
+				if s.CustomerID == nil {
+					s.CustomerID = &in.CustomerID
+				}
+				p, e := a.newProcess(ctx, c, company, *product, s, checked)
+				if e != nil {
+					return e
+				}
+				product.Processes = append(product.Processes, p)
+				continue
+			}
+			i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == s.ID })
+			if i < 0 || !job[s.ID] || keep[s.ID] {
+				return businessError("A step of this process was changed elsewhere; open it again")
+			}
+			keep[s.ID] = true
+			if in.ProcessName != "" {
+				product.Processes[i].ProcessName = in.ProcessName
+			}
+			if e := a.applyProcess(ctx, c, company, *product, &product.Processes[i], s, checked); e != nil {
+				return e
+			}
+		}
+		if len(product.Processes) > 50 {
+			return businessError("A product holds up to 50 processes")
+		}
+		removed := []string{}
+		product.Processes = slices.DeleteFunc(product.Processes, func(p Process) bool {
+			gone := job[p.ID] && !keep[p.ID]
+			if gone {
+				removed = append(removed, p.ID)
+			}
+			return gone
+		})
+		if len(removed) == 0 {
+			return nil
+		}
+		_, err := a.col("works").UpdateMany(ctx, bson.M{"tid": tenant(c), "prc_id": bson.M{"$in": removed}}, bson.M{"$unset": bson.M{"prc_id": "", "prc_pro": ""}})
+		return err
+	})
+}
+
+// updateProcess changes a step: PATCH /records/products/:id/processes/:pid {status, customerId, templateId,
+// employeeIds and the rates}, each optional. Done stamps when; pending or in process reopens it, so the work that
+// finished it no longer does.
 func (a *App) updateProcess(c *gin.Context) {
 	var in processInput
 	if err := c.ShouldBindJSON(&in); err != nil || (in.Status != "" && !slices.Contains(processStatuses, in.Status)) {
 		fail(c, 400, "Choose pending, in process or done")
 		return
 	}
-	if in.Status == "" && in.CustomerID == nil && in.RatePaise == nil && in.EmployeeID == nil && in.EmployeeRatePaise == nil && in.TemplateID == nil {
+	if in.empty() {
 		fail(c, 400, "Nothing to change")
 		return
 	}
-	if !validRate(in.RatePaise) || !validRate(in.EmployeeRatePaise) {
-		fail(c, 400, "The rates are outside the supported range")
+	if !in.ratesOK() {
+		fail(c, 400, "The rates are outside the supported range, or the process has over 20 employees")
 		return
 	}
 	a.changeProcesses(c, "Process updated", func(ctx context.Context, product *Record) error {
@@ -307,34 +541,15 @@ func (a *App) updateProcess(c *gin.Context) {
 		if i < 0 {
 			return businessError("This process was removed; open the product again")
 		}
-		p := &product.Processes[i]
-		if in.CustomerID != nil && *in.CustomerID != p.CustomerID {
-			if e := a.processCustomer(ctx, c, *product, *in.CustomerID); e != nil {
-				return e
-			}
-			p.CustomerID = *in.CustomerID
-		}
-		if in.EmployeeID != nil && *in.EmployeeID != p.EmployeeID {
-			if e := a.processEmployee(ctx, c, *product, *in.EmployeeID); e != nil {
-				return e
-			}
-			p.EmployeeID = *in.EmployeeID
-		}
-		if in.EmployeeRatePaise != nil {
-			p.EmpRate = *in.EmployeeRatePaise
-		}
-		if in.TemplateID != nil && *in.TemplateID != p.TemplateID {
-			var company Company
+		var company Company
+		if in.TemplateID != nil {
 			if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
 				return e
 			}
-			if e := templateOf(company, *in.TemplateID, p.Name); e != nil {
-				return e
-			}
-			p.TemplateID = *in.TemplateID
 		}
-		if in.RatePaise != nil {
-			p.RatePaise = *in.RatePaise
+		p := &product.Processes[i]
+		if e := a.applyProcess(ctx, c, company, *product, p, in, map[string]bool{}); e != nil {
+			return e
 		}
 		if in.Status == "" {
 			return nil
@@ -403,7 +618,9 @@ func (a *App) linkWork(ctx context.Context, c *gin.Context, before, after *Recor
 	next := product
 	next.Processes = slices.Clone(product.Processes)
 	p := &next.Processes[i]
-	p.EmployeeID = after.CustomerID
+	if !slices.Contains(p.employees(), after.CustomerID) { // whoever works on a step joins its group
+		p.setEmployees(append(slices.Clone(p.employees()), after.CustomerID))
+	}
 	switch {
 	case after.MarkDone == nil || *after.MarkDone:
 		if p.Status != "done" {
@@ -441,4 +658,79 @@ func (a *App) releaseProcess(ctx context.Context, c *gin.Context, work Record) e
 	p := &next.Processes[i]
 	p.Status, p.WorkID, p.CompletedAt = map[bool]string{true: "in-process", false: "pending"}[others > 0], "", nil
 	return a.saveProcesses(ctx, c, product, &next)
+}
+
+// postProcessCustomer posts or reverses the customer amount when a work is linked to a process step.
+// dir is 1 for posting, -1 for reversing.
+func (a *App) postProcessCustomer(ctx context.Context, c *gin.Context, r *Record, dir int64) (*PartyBalance, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if dir < 0 {
+		if r.ProcessCustomerID == "" || r.ProcessCustomerAmountPaise == 0 {
+			return nil, nil
+		}
+		label := r.Code + " reversed · work"
+		return a.postParty(ctx, c, "customers", r.ProcessCustomerID, label, r.Metal, -r.ProcessCustomerAmountPaise, 0)
+	}
+
+	if r.ProcessID == "" || r.ProcessProduct == "" {
+		r.ProcessCustomerID = ""
+		r.ProcessCustomerAmountPaise = 0
+		return nil, nil
+	}
+	product, err := a.getRecord(ctx, tenant(c), "products", r.ProcessProduct)
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == r.ProcessID })
+	if i < 0 {
+		return nil, nil
+	}
+	step := product.Processes[i]
+	custID := step.CustomerID
+	if custID == "" {
+		custID = product.CustomerID
+	}
+	if custID == "" || custID == selfCustomer {
+		r.ProcessCustomerID = ""
+		r.ProcessCustomerAmountPaise = 0
+		return nil, nil
+	}
+
+	var company Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); err != nil {
+		return nil, err
+	}
+
+	grams, pieces := rateBasis(company, step.TemplateID)
+	mg, pcs := workUnits(*r)
+	var billed int64
+	if !grams && !pieces {
+		billed = step.RatePaise
+	} else {
+		if grams {
+			v, err := perGram(mg, step.RatePaise)
+			if err != nil {
+				v = maxMoney
+			}
+			billed += v
+		}
+		if pieces {
+			billed += pcs * step.PieceRate
+		}
+	}
+	billed = min(billed, maxMoney)
+
+	r.ProcessCustomerID = custID
+	r.ProcessCustomerAmountPaise = billed
+	if billed == 0 {
+		return nil, nil
+	}
+
+	label := r.Code + " · " + cmp.Or(step.Name, "process")
+	return a.postParty(ctx, c, "customers", custID, label, r.Metal, billed, 0)
 }

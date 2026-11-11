@@ -4,7 +4,8 @@ let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
 let firm = '';
 let signedOut = () => {};
-export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[] }
+// resume: the company the account was last working in, when the password signed in with does not open it: it asks for its own.
+export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[]; resume?: string }
 // Every API reply carries a message for the person; data holds the record or rows.
 export interface Reply<T = unknown> { message: string; data: T; total?: number; next?: string }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.

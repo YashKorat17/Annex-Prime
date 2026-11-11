@@ -43,6 +43,9 @@ type Company struct {
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
 	// own; the unique business email index covers those only (own: null).
 	Owner string `bson:"own,omitempty" json:"-"`
+	// PasswordHash: a firm's own password (firms.go); the registered company opens with the account's password, and
+	// so does a firm from before firms had their own.
+	PasswordHash string `bson:"pwd_h,omitempty" json:"-"`
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
@@ -54,35 +57,47 @@ type WorkTemplate struct {
 
 // ProcessType is one step of making a product the company does, from Annex Enterprise: Wax, Diamond Sitting,
 // Filing & Buff… TemplateID optionally links it to the work template that does it (Wax on net weight × rate), and
-// RatePaise is its usual price to the customer and EmployeeRatePaise what the company usually pays the employee
-// for it. A process put on a product copies them, so editing the catalogue leaves products as they are.
+// RatePaise is its usual rate to the customer and EmployeeRatePaise what the company usually pays the employee
+// for it, both in its template's unit (see rateBasis): a gram, a piece, or for a whole step on no template; a
+// template on pieces and weight at once (Wax) has its piece rates in PieceRatePaise and EmployeePieceRatePaise.
+// A process put on a product copies them, so editing the catalogue leaves products as they are.
 type ProcessType struct {
-	ID                string `bson:"id,omitempty" json:"id"`
-	Name              string `bson:"name,omitempty" json:"name"`
-	TemplateID        string `bson:"tpl,omitempty" json:"templateId"`
-	RatePaise         int64  `bson:"rate,omitempty" json:"ratePaise"`
-	EmployeeRatePaise int64  `bson:"e_rate,omitempty" json:"employeeRatePaise"`
+	ID                     string `bson:"id,omitempty" json:"id"`
+	Name                   string `bson:"name,omitempty" json:"name"`
+	TemplateID             string `bson:"tpl,omitempty" json:"templateId"`
+	RatePaise              int64  `bson:"rate,omitempty" json:"ratePaise"`
+	EmployeeRatePaise      int64  `bson:"e_rate,omitempty" json:"employeeRatePaise"`
+	PieceRatePaise         int64  `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
+	EmployeePieceRatePaise int64  `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
 }
 
 // Process is one step on a product's making, in order. It is pending, in process (a work is linked to it, or it
-// was started by hand) or done (finished by hand, or by the work in WorkID). EmployeeID is the employee it is given
-// to, and becomes who did the latest work linked to it. Code is the product's code and the step's number:
-// PRD-1A2B3C4D-P3. As Annex Enterprise's jobs, a step can be made for a customer (CustomerID) at the customer's
-// rate (RatePaise), or for the company itself (CustomerID "self", selfCustomer); the customer's page lists them.
-// EmployeeRatePaise is what the company pays the employee for it: the customer's rate less it is the company's profit.
+// was started by hand) or done (finished by hand, or by the work in WorkID). EmployeeIDs are the employees it is
+// given to, its group: one step can take several hands, and whoever saves a work linked to it joins them
+// (EmployeeID is the one employee of steps saved before groups; see employees). Code is the product's code and the
+// step's number: PRD-1A2B3C4D-P3. As Annex Enterprise's jobs, a step can be made for a customer (CustomerID) at the
+// customer's rate (RatePaise), or for the company itself (CustomerID "self", selfCustomer); the customer's page
+// lists them. EmployeeRatePaise is what the company pays the employee. Rates are in the unit of the step's work
+// template (see rateBasis): a gram, a piece (a template on both keeps its piece rates in PieceRatePaise and
+// EmpPieceRate), or the whole step on no template. A work linked to the step fills its rate from the employee's;
+// what the customer pays is the customer's rate × what the step's works did, less their amounts the company's profit.
 type Process struct {
-	ID          string     `bson:"id,omitempty" json:"id"`
-	Code        string     `bson:"code,omitempty" json:"code"`
-	Name        string     `bson:"name,omitempty" json:"name"`
-	TemplateID  string     `bson:"tpl,omitempty" json:"templateId,omitempty"`
-	CustomerID  string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
-	RatePaise   int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
-	Status      string     `bson:"status,omitempty" json:"status"`
-	EmployeeID  string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
-	EmpRate     int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
-	WorkID      string     `bson:"w_id,omitempty" json:"workId,omitempty"`
-	CreatedAt   time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
-	CompletedAt *time.Time `bson:"done_at,omitempty" json:"completedAt,omitzero"`
+	ID           string     `bson:"id,omitempty" json:"id"`
+	Code         string     `bson:"code,omitempty" json:"code"`
+	ProcessName  string     `bson:"prc_name,omitempty" json:"processName,omitempty"`
+	Name         string     `bson:"name,omitempty" json:"name"`
+	TemplateID   string     `bson:"tpl,omitempty" json:"templateId,omitempty"`
+	CustomerID   string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
+	RatePaise    int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
+	PieceRate    int64      `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
+	Status       string     `bson:"status,omitempty" json:"status"`
+	EmployeeID   string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
+	EmployeeIDs  []string   `bson:"emp_ids,omitempty" json:"employeeIds,omitempty"`
+	EmpRate      int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
+	EmpPieceRate int64      `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
+	WorkID       string     `bson:"w_id,omitempty" json:"workId,omitempty"`
+	CreatedAt    time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
+	CompletedAt  *time.Time `bson:"done_at,omitempty" json:"completedAt,omitzero"`
 }
 
 // MetalSetting is one metal the company works in and how its weights show: Gold and Silver until the
@@ -151,6 +166,8 @@ type User struct {
 	Root bool `bson:"root,omitempty" json:"root,omitempty"`
 	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).
 	Firms []string `bson:"firms,omitempty" json:"-"`
+	// LastFirm: the company the account worked in last; signing in again starts there when it opens (see firms.go).
+	LastFirm string `bson:"last_tid,omitempty" json:"-"`
 	// When the person asked to delete their account, it is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 }
@@ -166,6 +183,9 @@ type Session struct {
 	IP       string    `json:"ip,omitempty"`
 	At       time.Time `json:"at"`
 	Seen     time.Time `json:"seen"`
+	// Open: the companies of the account this sign-in may work in without a password: the ones the password or
+	// M-Pin it signed in with opens, and each one unlocked since (see firms.go). Nil on sessions from before.
+	Open []string `json:"open,omitempty"`
 }
 
 // Metal is "Gold", "Silver" or a metal the company added (Settings.Metals) in the API. Gold and Silver are
@@ -468,17 +488,21 @@ type Record struct {
 	// partner's default unless set; a work's from its template's rule, 0 for a fixed amount) and the commission the
 	// API worked out, negative on a sales return. A commission entry (works of Type "commission") is the partner's
 	// own work for it: AffSource is the bill or work it is for.
-	AffiliateID    string      `bson:"aff_id,omitempty" json:"affiliateId,omitempty"`
-	AffiliateBps   int64       `bson:"aff_bps,omitempty" json:"affiliateBps,omitempty"`
-	AffiliatePaise int64       `bson:"aff_amt,omitempty" json:"affiliatePaise,omitempty"`
-	AffSource      string      `bson:"aff_src,omitempty" json:"affiliateSource,omitempty"`
-	PieceRows      []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
-	WorkItems      []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
+	AffiliateID    string `bson:"aff_id,omitempty" json:"affiliateId,omitempty"`
+	AffiliateBps   int64  `bson:"aff_bps,omitempty" json:"affiliateBps,omitempty"`
+	AffiliatePaise int64  `bson:"aff_amt,omitempty" json:"affiliatePaise,omitempty"`
+	AffSource      string `bson:"aff_src,omitempty" json:"affiliateSource,omitempty"`
+	// ReminderID: an expense Annex Reminder filed when a payment was marked on that reminder (reminders.go).
+	ReminderID string      `bson:"rem_id,omitempty" json:"reminderId,omitempty"`
+	PieceRows  []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
+	WorkItems  []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
 	// Works: the product process the work does and that product (see process.go). MarkDone is sent, never
 	// stored: whether saving finishes the process (the default) or leaves it in process for another work.
-	ProcessID      string `bson:"prc_id,omitempty" json:"processId,omitempty"`
-	ProcessProduct string `bson:"prc_pro,omitempty" json:"processProductId,omitempty"`
-	MarkDone       *bool  `bson:"-" json:"markDone,omitempty"`
+	ProcessID                  string `bson:"prc_id,omitempty" json:"processId,omitempty"`
+	ProcessProduct             string `bson:"prc_pro,omitempty" json:"processProductId,omitempty"`
+	ProcessCustomerID          string `bson:"prc_cus,omitempty" json:"processCustomerId,omitempty"`
+	ProcessCustomerAmountPaise int64  `bson:"prc_c_amt,omitempty" json:"processCustomerAmountPaise,omitempty"`
+	MarkDone                   *bool  `bson:"-" json:"markDone,omitempty"`
 	// Products: the steps of making them (see process.go), changed only through /records/products/:id/processes
 	// and by the works that do them.
 	Processes []Process `bson:"prc,omitempty" json:"processes,omitempty"`
@@ -782,32 +806,6 @@ type Audit struct {
 	Before    map[string]any `bson:"before,omitempty" json:"-"`
 	After     map[string]any `bson:"after,omitempty" json:"-"`
 	Changes   []AuditChange  `bson:"changes,omitempty" json:"changes"`
-}
-
-// File is an uploaded document; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).
-type File struct {
-	ID        string     `bson:"_id,omitempty" json:"id"`
-	TenantID  string     `bson:"tid,omitempty" json:"-"`
-	Name      string     `bson:"name,omitempty" json:"name"`
-	Type      string     `bson:"type,omitempty" json:"type"`
-	Size      int64      `bson:"size,omitempty" json:"size"`
-	Path      string     `bson:"path,omitempty" json:"-"`
-	CreatedAt time.Time  `bson:"c_at,omitempty" json:"createdAt"`
-	CreatedBy string     `bson:"c_by,omitempty" json:"-"`
-	ByName    string     `bson:"-" json:"createdByName"`
-	Folder    string     `bson:"fld,omitempty" json:"folder"` // the folder it is in; blank at the top of Files
-	IsDelete  bool       `bson:"is_delete,omitempty" json:"-"`
-	DeletedAt *time.Time `bson:"d_at,omitempty" json:"-"`
-}
-
-// Folder holds files and other folders on the Files page; Parent is blank at the top.
-type Folder struct {
-	ID        string    `bson:"_id,omitempty" json:"id"`
-	TenantID  string    `bson:"tid,omitempty" json:"-"`
-	Name      string    `bson:"name,omitempty" json:"name"`
-	Parent    string    `bson:"par,omitempty" json:"parent"`
-	CreatedAt time.Time `bson:"c_at,omitempty" json:"createdAt"`
-	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 }
 
 // Backup is a zip of the whole database under BACKUP_DIR/database/<id>.zip (Whole), or, made before, of one

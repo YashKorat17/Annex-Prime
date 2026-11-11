@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink, Mail, Send } from '@lucide/svelte';
+ import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink, Mail, Send, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
@@ -8,10 +8,11 @@
  import Combobox from './Combobox.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { title as titleCase } from '$lib/validate';
- import { money, dateLabel, today, partyOption, settingsOf, reminderTypes, reminderRepeats, reminderUnits, reminderRepeatLabel, reminderParty, reminderState, reminderDue, reminderWhen, type Reminder, type ReminderInput, type ReminderType, type ReminderRepeat, type ReminderUnit, type ReminderState } from '$lib/types';
+ import { money, dateLabel, today, partyOption, payMethods, settingsOf, reminderTypes, reminderRepeats, reminderUnits, reminderRepeatLabel, reminderParty, reminderState, reminderDue, reminderWhen, type Reminder, type ReminderInput, type ReminderType, type ReminderRepeat, type ReminderUnit, type ReminderState } from '$lib/types';
  // /reminders (More apps → Annex Reminder): salaries, vendor and purchase bills, rent, loan instalments, tax and utility bills the company has
  // to pay, each on its date, once or again and again. Due ones (overdue, today, or within their remind days) come first, also on Overview.
- // Marking one paid only ticks the reminder off and moves a repeating one on; the payment itself is entered under Payments or Work payments.
+ // Marking one paid ticks the reminder off, moves a repeating one on and files the payment under Expenses (bills, salary, rent and the rest,
+ // each as an expense of its type) unless unticked; a party's balance moves only by a payment entered under Payments or Work payments.
  // A reminder can email when it starts reminding, on its due day and once when overdue (from 8 am), and at once with Email now.
  let { store, writable }: { store: WorkspaceStore; writable: boolean } = $props();
  onMount(() => { store.loadReminders().catch(e => toast.error((e as Error).message)); });
@@ -77,15 +78,16 @@
   try { toast.success((await store.saveReminder(input, editing?.id)).message); formOpen = false; } catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
 
- // Mark paid: the date it was paid and how much; a repeating reminder moves to its next date.
- let paying = $state<Reminder | null>(null); let pay = $state<{ date: string; amount?: number; note: string }>({ date: day, note: '' });
- function openPay(r: Reminder) { paying = r; pay = { date: today(), amount: r.amountPaise ? r.amountPaise / 100 : undefined, note: '' }; error = ''; }
+ // Mark paid: the date it was paid and how much; a repeating reminder moves to its next date. The payment goes into Expenses (how it was
+ // paid, in the metal's book the app is in) unless unticked.
+ let paying = $state<Reminder | null>(null); let pay = $state<{ date: string; amount?: number; note: string; expense: boolean; method: string }>({ date: day, note: '', expense: true, method: 'Cash' });
+ function openPay(r: Reminder) { paying = r; pay = { date: today(), amount: r.amountPaise ? r.amountPaise / 100 : undefined, note: '', expense: true, method: 'Cash' }; error = ''; }
  async function markPaid(e: SubmitEvent) {
   e.preventDefault(); if (!paying) return;
   const amountPaise = Math.round((pay.amount || 0) * 100);
   if (amountPaise < 0) { error = 'The amount cannot be below zero.'; return; }
   busy = true; error = '';
-  try { toast.success((await store.payReminder(paying, { date: pay.date, amountPaise, note: pay.note.trim() })).message); paying = null; } catch (err) { error = (err as Error).message; } finally { busy = false; }
+  try { toast.success((await store.payReminder(paying, { date: pay.date, amountPaise, note: pay.note.trim(), expense: pay.expense, method: pay.method })).message); paying = null; } catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
  async function emailNow(r: Reminder) { busy = true; try { toast.success((await store.emailReminder(r)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  async function undo(r: Reminder) { busy = true; try { toast.success((await store.undoReminder(r)).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
@@ -95,7 +97,7 @@
 
 <div class="grid gap-4">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div><h2 class="flex items-center gap-2 text-xl font-semibold"><BellRing class="size-5"/>Annex Reminder</h2><p class="label">Salaries, vendor and purchase bills, rent, EMIs, tax and other payments, each on its date. Marking one paid moves a repeating reminder to its next date.</p></div>
+  <div><h2 class="flex items-center gap-2 text-xl font-semibold"><BellRing class="size-5"/>Annex Reminder</h2><p class="label">Salaries, vendor and purchase bills, rent, EMIs, tax and other payments, each on its date. Marking one paid adds it to Expenses and moves a repeating reminder to its next date.</p></div>
   {#if writable}<Button onclick={() => openForm()}><Plus data-icon="inline-start"/>New reminder</Button>{/if}
  </div>
 
@@ -130,8 +132,8 @@
      {#if writable}<span class="ml-auto flex gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Edit ${r.title}`} disabled={busy} onclick={() => openForm(r)}><Pencil/></Button><Button size="icon-sm" variant="ghost" class="text-destructive" aria-label={`Delete ${r.title}`} disabled={busy} onclick={() => removing = r}><Trash2/></Button></span>{/if}
     </div>
     {#if open && r.paid?.length}<div class="grid gap-1 rounded-md bg-muted/50 p-2 sm:ml-13">
-     {#each [...r.paid].reverse() as p, i (i)}<div class="flex flex-wrap items-center justify-between gap-x-3 text-sm"><span>Due {dateLabel(p.dueDate)} · paid {dateLabel(p.date)}{p.by ? ` by ${p.by}` : ''}{p.note ? ` · ${p.note}` : ''}</span><span class="tabular-nums">{p.amountPaise ? money(p.amountPaise) : '—'}</span></div>{/each}
-     {#if writable}<Button size="sm" variant="ghost" class="justify-self-start" disabled={busy} onclick={() => undo(r)}><RotateCcw data-icon="inline-start"/>Take back the last payment</Button>{/if}
+     {#each [...r.paid].reverse() as p, i (i)}<div class="flex flex-wrap items-center justify-between gap-x-3 text-sm"><span>Due {dateLabel(p.dueDate)} · paid {dateLabel(p.date)}{p.by ? ` by ${p.by}` : ''}{p.note ? ` · ${p.note}` : ''}{#if p.expenseId} · <a class="inline-flex items-center gap-1 hover:underline" href={`/expenses/${p.expenseId}`}><Wallet class="size-3"/>In Expenses</a>{/if}</span><span class="tabular-nums">{p.amountPaise ? money(p.amountPaise) : '—'}</span></div>{/each}
+     {#if writable}<Button size="sm" variant="ghost" class="justify-self-start" disabled={busy} title={r.paid.at(-1)?.expenseId ? 'Its expense is taken off too' : ''} onclick={() => undo(r)}><RotateCcw data-icon="inline-start"/>Take back the last payment</Button>{/if}
     </div>{/if}
    </li>
   {:else}
@@ -175,12 +177,16 @@
 </Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!paying} onOpenChange={o => { if (!o) paying = null; }}><Dialog.Content class="sm:max-w-md">
- <Dialog.Header><Dialog.Title>Mark {paying?.title} paid</Dialog.Title><Dialog.Description>{paying?.repeat === 'once' ? 'The reminder closes.' : `It moves to its next date (${paying ? reminderRepeatLabel(paying).toLowerCase() : ''})${paying?.until || paying?.times ? ', or closes after its last one' : ''}.`} This only ticks the reminder off: enter the payment itself under {paying?.partyKind === 'employees' ? 'Work payments' : 'Payments'} too.</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title>Mark {paying?.title} paid</Dialog.Title><Dialog.Description>{paying?.repeat === 'once' ? 'The reminder closes.' : `It moves to its next date (${paying ? reminderRepeatLabel(paying).toLowerCase() : ''})${paying?.until || paying?.times ? ', or closes after its last one' : ''}.`} {pay.expense ? `The payment goes into Expenses as ${paying ? reminderTypes[paying.type] : ''}.` : 'Nothing goes into Expenses.'}{paying?.partyId ? ` A balance with ${nameOf(paying.partyId)} moves only by a payment entered under ${paying.partyKind === 'employees' ? 'Work payments' : 'Payments'}.` : ''}</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={markPaid}>
   <div class="grid gap-3 sm:grid-cols-2">
    <label class="field"><span class="label">Paid on</span><Input type="date" required bind:value={pay.date}/></label>
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={pay.amount} placeholder="0"/></label>
    <label class="field sm:col-span-2"><span class="label">Note (optional)</span><Input maxlength={200} bind:value={pay.note} placeholder="UPI ref, cheque number…"/></label>
+   <div class="field sm:col-span-2 rounded-md border p-3">
+    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4" bind:checked={pay.expense}/><span><span class="flex items-center gap-1.5 font-medium"><Wallet class="size-4"/>Add to Expenses</span><span class="label block">As {paying ? reminderTypes[paying.type] : 'an expense'} named {paying?.title}, in the {store.metal} book. Taking the payment back takes it off.</span></span></label>
+    {#if pay.expense}<label class="field mt-2"><span class="label">Paid by</span><select class="select" bind:value={pay.method}>{#each payMethods as m (m)}<option value={m}>{m}</option>{/each}</select></label>{/if}
+   </div>
   </div>
   {#if error && paying}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
   <Dialog.Footer class="gap-2">{#if paying}<Button type="button" variant="ghost" href={payHref(paying)}><ExternalLink data-icon="inline-start"/>Enter the payment</Button>{/if}<Button type="submit" disabled={busy}><CircleCheck data-icon="inline-start"/>{busy ? 'Saving…' : 'Mark paid'}</Button></Dialog.Footer>

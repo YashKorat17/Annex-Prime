@@ -16,6 +16,7 @@
  import { tabBar } from '$lib/menu';
  import { outside, closeOnTabOut } from '$lib/outside';
  import Sidebar from '$lib/components/Sidebar.svelte';
+ import FirmUnlock from '$lib/components/FirmUnlock.svelte';
  import AuthPage from '$lib/components/AuthPage.svelte';
  import Dashboard from '$lib/components/Dashboard.svelte';
  import Records from '$lib/components/Records.svelte';
@@ -24,8 +25,7 @@
  import CustomerStatement from '$lib/components/CustomerStatement.svelte';
  import ActivityLog from '$lib/components/ActivityLog.svelte';
  import Team from '$lib/components/Team.svelte';
- import Files from '$lib/components/Files.svelte';
- import Backups from '$lib/components/Backups.svelte';
+  import Backups from '$lib/components/Backups.svelte';
  import SettingsPage from '$lib/components/SettingsPage.svelte';
  import GlobalSearch from '$lib/components/GlobalSearch.svelte';
  import Statistics from '$lib/components/Statistics.svelte';
@@ -37,6 +37,7 @@
  import Scanner from '$lib/components/Scanner.svelte';
  import MarginerPage from '$lib/components/MarginerPage.svelte';
  import ProcessesPage from '$lib/components/ProcessesPage.svelte';
+ import ProcessPage from '$lib/components/ProcessPage.svelte';
  import AppsPage from '$lib/components/AppsPage.svelte';
  import RemindersPage from '$lib/components/RemindersPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
@@ -55,11 +56,12 @@
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
- const pages=['scanner','statistics','files','backups','team','activity','settings','links','care','marginer','processes','apps','reminders','ai'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',files:'Files',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder',ai:'AI insights'};
- type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string};
+ const pages=['scanner','statistics','backups','team','activity','settings','links','care','marginer','processes','apps','reminders','ai'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder',ai:'AI insights'};
+ type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string}|{page:'process';product:string;customer:string};
  // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
- let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};const kind=pathKind(a);
+ // /processes/<product id>/<customer id, self or stock>: one process (a product made for a customer) on its own page.
+ let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};if(a==='processes'&&b)return {page:'process',product:b,customer:c||'stock'};const kind=pathKind(a);
   if(kind){if(b==='new')return {page:'form',kind,invoice:c};if(b&&c==='edit')return {page:'form',kind,id:b};if(b)return {page:'detail',kind,id:b};return {page:'list',kind}}
   return (pages as readonly string[]).includes(a)&&!b?{page:a as (typeof pages)[number]}:{page:'missing'}});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
@@ -76,6 +78,7 @@
  // Signed-out people see only the sign-in pages; signed-in people skip them.
  $effect(()=>{if(!ready)return;if(!user&&!authMode&&!startError)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];
+  if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
  let title=$derived(crumbs.at(-1)!.label);
@@ -188,9 +191,9 @@
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
   {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>
+  {:else if view.page==='process'}{#key `${view.product}/${view.customer}`}<ProcessPage {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}
   {:else if view.page==='apps'}<AppsPage {user}/>
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}<RemindersPage {store} writable={canWrite(user.role,'expenses')}/>{:else}<p>Your role does not allow this.</p>{/if}
-  {:else if view.page==='files'}<Files {store} writable={canWrite(user.role,'files')}/>
   {:else if view.page==='backups'}{#if user.root}<Backups {store}/>{:else}<p>Only the root account of AnnexPrime can use backups.</p>{/if}
   {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}
   {:else if view.page==='activity'}<ActivityLog events={store.data.audit} live canRead={isAdmin}/>
@@ -213,9 +216,10 @@
 {/if}
 
 <Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>Opening amount, invoices, payments and running balance.</Dialog.Description></Dialog.Header>{#if record?.kind==='customers'}<CustomerStatement customer={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
-<Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Role</span><select class="select" name="role"><option value="staff">Staff: customers, estimates, orders, files</option><option value="accountant">Accountant: sales, finance, files</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</select></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>
+<Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Role</span><select class="select" name="role"><option value="staff">Staff: customers, estimates, orders</option><option value="accountant">Accountant: sales, finance</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</select></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
+<FirmUnlock {store}/>
 {/if}

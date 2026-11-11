@@ -2,7 +2,7 @@
  import { Clock, Coins, FileDown, Hammer, PackageX, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, dateLabel, metalSetting, processProfit, selfCustomer, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, dateLabel, metalSetting, selfCustomer, worksByStep, workBilled, stepFigures, type ERPRecord, type Company, type Metal } from '$lib/types';
  // Sales statistics for the metal the app works in, from the bills the app holds. Settled bills are in no list, so they do not count.
  let {records, company, metal}:{records:ERPRecord[];company:Company;metal:Metal}=$props();
  type Measure='amount'|'weight';
@@ -75,8 +75,8 @@
  let lowRacks=$derived(records.filter(r=>isLowRack(r,settings)).sort((a,b)=>a.weightMg-b.weightMg));
  // Profit this financial year (1 April to 31 March) on the net weight of each product sold, from the bills above (sales and retail, less
  // sales returns): fine = net × (sale wastage − purchase wastage), amount = net × (sale rate − purchase rate per gram), each the product's
- // own or, where it has none, its metal's default in Settings. Works: what customers' process steps finished this year earn less the
- // employees' rates; the company's own steps (Self) are a cost of its stock, not a sale, so they are left out.
+ // own or, where it has none, its metal's default in Settings. Works: what customers pay for the works on their process steps this year
+ // less those works (see workProfits); the company's own steps (Self) are a cost of its stock, not a sale, so they are left out.
  const fyStart=(()=>{const [y,m]=day.split('-').map(Number);return `${m>=4?y:y-1}-04-01`})();
  const fyLabel=`FY ${fyStart.slice(0,4)}–${String(Number(fyStart.slice(0,4))+1).slice(2)}`;
  let imit=$derived(isImitation(settings,metal));
@@ -89,16 +89,22 @@
    r.net+=net;r.fine+=imit?0:Math.round(net*(sw-pw)/10000);r.amount+=Math.round(net*(sr-pr)/1000);
    r.fallback||=(!imit&&(!p?.saleWastageBps||!p?.purchaseWastageBps))||!p?.saleRatePaise||!p?.purchaseRatePaise;rows.set(l.productId,r)}
   return [...rows.values()].sort((a,b)=>b.amount-a.amount||b.fine-a.fine)});
- type WorkProfit={name:string;steps:number;earned:number;cost:number;profit:number};
- let workProfits=$derived.by(()=>{const rows=new Map<string,WorkProfit>();
-  for(const p of products)for(const step of p.processes??[]){if(step.status!=='done'||!step.customerId||step.customerId===selfCustomer||(step.completedAt??'').slice(0,10)<fyStart)continue;
-   const r=rows.get(step.name)??{name:step.name,steps:0,earned:0,cost:0,profit:0};r.steps++;r.earned+=step.ratePaise??0;r.cost+=step.employeeRatePaise??0;r.profit+=processProfit(step);rows.set(step.name,r)}
+ // Works profit is actual, from the works linked to customers' steps dated this year: what the customer pays for each (its share of the
+ // step, see workBilled) less the work's amount. A step on no template with no works counts its price and employee rate once it finished.
+ type WorkProfit={name:string;steps:number;works:number;earned:number;cost:number;profit:number};
+ let workProfits=$derived.by(()=>{const rows=new Map<string,WorkProfit>(),by=worksByStep(records);
+  for(const p of products)for(const step of p.processes??[]){if(!step.customerId||step.customerId===selfCustomer)continue;
+   const all=by.get(step.id)??[],now=all.filter(w=>w.date>=fyStart);let earned=0,cost=0;
+   if(all.length){for(const w of now){earned+=workBilled(company,step,w,all);cost+=w.amountPaise}}
+   else if(step.status==='done'&&(step.completedAt??'').slice(0,10)>=fyStart){const f=stepFigures(company,step);earned=f.billedPaise;cost=f.costPaise}
+   if(!now.length&&!earned&&!cost)continue;
+   const r=rows.get(step.name)??{name:step.name,steps:0,works:0,earned:0,cost:0,profit:0};r.steps++;r.works+=now.length;r.earned+=earned;r.cost+=cost;r.profit+=earned-cost;rows.set(step.name,r)}
   return [...rows.values()].sort((a,b)=>b.profit-a.profit)});
  const sum=<T,>(list:T[],key:(x:T)=>number)=>list.reduce((t,x)=>t+key(x),0);
  let profitTiles=$derived([
   ...(imit?[]:[{label:`Fine ${metal.toLowerCase()} profit`,value:grams(sum(profits,x=>x.fine)),sub:'Sale wastage − purchase wastage'}]),
   {label:'Amount profit',value:money(sum(profits,x=>x.amount)),sub:'Sale rate − purchase rate'},
-  {label:'Works profit',value:money(sum(workProfits,x=>x.profit)),sub:`${sum(workProfits,x=>x.steps)} finished process step${sum(workProfits,x=>x.steps)===1?'':'s'}`},
+  {label:'Works profit',value:money(sum(workProfits,x=>x.profit)),sub:`${sum(workProfits,x=>x.works)} work${sum(workProfits,x=>x.works)===1?'':'s'} on customers' processes`},
   {label:'Amount and works',value:money(sum(profits,x=>x.amount)+sum(workProfits,x=>x.profit)),sub:imit?'In rupees':'In rupees, besides the fine'},
  ]);
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
@@ -142,9 +148,9 @@
     </tbody></table></div>{@render more('profit',profits.length)}
    </div>
    <div class="min-w-0"><h3 class="mb-2 flex items-center gap-1.5 font-medium"><Hammer class="size-4"/>Works, by process</h3>
-    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Process</th><th class="num">Done</th><th class="num">Customers pay</th><th class="num">Employees get</th><th class="num">Profit</th></tr></thead><tbody>
-     {#each cap('works',workProfits) as r (r.name)}<tr><td class="font-medium">{r.name}</td><td class="num">{r.steps}</td><td class="num">{money(r.earned)}</td><td class="num">{money(r.cost)}</td><td class="num">{money(r.profit)}</td></tr>
-     {:else}<tr><td colspan="5" class="label">No customer's process step finished this financial year.</td></tr>{/each}
+    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Process</th><th class="num">Steps</th><th class="num">Works</th><th class="num">Customers pay</th><th class="num">Works cost</th><th class="num">Profit</th></tr></thead><tbody>
+     {#each cap('works',workProfits) as r (r.name)}<tr><td class="font-medium">{r.name}</td><td class="num">{r.steps}</td><td class="num">{r.works}</td><td class="num">{money(r.earned)}</td><td class="num">{money(r.cost)}</td><td class="num">{money(r.profit)}</td></tr>
+     {:else}<tr><td colspan="6" class="label">No work on a customer's process this financial year.</td></tr>{/each}
     </tbody></table></div>{@render more('works',workProfits.length)}
    </div>
   </div>

@@ -127,6 +127,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	a.claimRoot(ctx)
+	a.movePins(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)
@@ -166,7 +167,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/files") || strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live"
+	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -198,11 +199,9 @@ func (a *App) Router() *gin.Engine {
 		}
 		// Uploads, backups and their downloads move large bodies; everything else stays small and quick.
 		limit, timeout := int64(1<<20), 12*time.Second
-		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/files") || strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") {
-			limit, timeout = maxVideoBytes+1<<20, time.Hour
-			if strings.HasPrefix(p, "/api/backups") {
-				limit, timeout = maxBackupUpload, 10*time.Minute
-			} else if strings.HasPrefix(p, "/api/images") {
+		if p := c.Request.URL.Path; strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") {
+			limit, timeout = maxBackupUpload, 10*time.Minute
+			if strings.HasPrefix(p, "/api/images") {
 				limit, timeout = maxImageBytes+1<<20, 10*time.Minute
 			}
 			rc := http.NewResponseController(c.Writer)
@@ -269,7 +268,8 @@ func (a *App) Router() *gin.Engine {
 	api.PATCH("/account", a.updateAccount)
 	api.GET("/firms", a.listFirms)
 	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
-	api.POST("/firms/:id/switch", a.switchFirm)
+	api.POST("/firms/:id/switch", a.rateLimit("firm-switch", 30, time.Minute), a.switchFirm)
+	api.PATCH("/firms/:id", a.rateLimit("password", 10, time.Minute), a.setFirmPassword)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
 	// Two steps, one address: the password alone emails a code; the password and the code lock the account.
 	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), byPart(a.deleteCode, part{key: "code", handle: a.deleteAccount}))
@@ -293,6 +293,7 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/records/:kind/:id/shift", a.shiftRack)
 	api.PUT("/records/:kind/:id/marginers", a.saveMarginers)
 	api.POST("/records/:kind/:id/processes", a.addProcess)
+	api.PUT("/records/:kind/:id/processes", a.saveJob)
 	api.PATCH("/records/:kind/:id/processes/:pid", a.updateProcess)
 	api.DELETE("/records/:kind/:id/processes/:pid", a.deleteProcess)
 	api.POST("/records/:kind/:id/settle", a.settleParty)
@@ -312,13 +313,6 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/products/search", func(c *gin.Context) { c.Request.URL.RawQuery += "&kind=products"; a.searchRecords(c) })
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)
-	// Files and folders are one API (files.go): a file is uploaded as a form, a folder made as {type: "folder", name, parent};
-	// an ID names either.
-	api.GET("/files", a.listFiles)
-	api.POST("/files", a.addFile)
-	api.GET("/files/:id", a.getFile)
-	api.PATCH("/files/:id", a.changeFile)
-	api.DELETE("/files/:id", a.removeFile)
 	api.GET("/reminders", a.listReminders)
 	api.POST("/reminders", a.saveReminder)
 	api.PATCH("/reminders/:id", a.saveReminder)
@@ -500,7 +494,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/files/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}

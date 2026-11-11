@@ -72,9 +72,6 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: one("firms")},
 			{Keys: one("del_at")},
 		},
-		// Files and folders: deleting a folder moves its files (fld) and folders (par) up a level.
-		"files":   {{Keys: key("c_at", -1)}, {Keys: key("fld", 1), Options: filled("fld")}},
-		"folders": {{Keys: key("name", 1)}, {Keys: key("par", 1), Options: filled("par")}},
 		"images":  {{Keys: key("use", 1, "c_at", -1)}},
 		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
 		// The activity log lists newest first by at, then _id; each filter (record, kind of record, person,
@@ -87,8 +84,8 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: key("action", 1, "at", -1, "_id", -1)},
 		},
 		"notices": {{Keys: key("at", -1, "_id", 1)}},
-		// M-Pins open by their device (_id); a person's devices list, password changes and removing one read by uid.
-		"mpins": {{Keys: key("uid", 1, "ref", 1)}},
+		// M-Pins open by device and company (_id, pinKey); the sign-in page reads a device's (dev); a person's devices list, password changes and removing one read by uid.
+		"mpins": {{Keys: key("uid", 1, "ref", 1)}, {Keys: one("dev")}},
 		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
 		"links": {
 			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
@@ -129,7 +126,7 @@ func indexModels() map[string][]mongo.IndexModel {
 		"customers": {partyIfAny, names, {Keys: one("gstin"), Options: filled("gstin")}, {Keys: one("uname"), Options: filled("uname")}, {Keys: key("gstin", 1), Options: filled("gstin")}, {Keys: key("phones", 1)}},
 		// A shop lists one metal's products by group and name, and shows a photo only of a product it lists.
 		// Deleting a customer counts the process steps made for them (see process.go).
-		"products": {partyIfAny, names, qr, qrFind, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}},
+		"products": {partyIfAny, names, qr, qrFind, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}, {Keys: key("prc.emp_ids", 1), Options: filled("prc.emp_ids")}},
 		"racks":    {partyIfAny, names, qr, qrFind, {Keys: key("r_items.pro_id", 1)}, minimum},
 		// A shop's top sellers count the bills of its products over the last year.
 		"invoices": {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, {Keys: key("date", 1)}, partner},

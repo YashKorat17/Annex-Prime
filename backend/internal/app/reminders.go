@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,8 +21,11 @@ import (
 // loan instalments, tax, utilities — each due on a date, once or again (every day, week, 2 weeks, month, 2, 3 or
 // 6 months, year, or every N days, weeks, months or years), until a date or for a number of times if it ends,
 // optionally for an employee or a customer/supplier. Marking one paid keeps the payment in its history and moves a
-// repeating reminder to its next date; a one-time reminder, or one past its end, closes. Reminders only remind:
-// they post nothing to any balance, and the payment itself is still entered under Payments or Work payments.
+// repeating reminder to its next date; a one-time reminder, or one past its end, closes. A payment marked on a
+// reminder (a bill, a salary, rent, anything) goes into Expenses by itself, as an expense of its type that names the
+// reminder (Record.ReminderID), unless the person unticks it; taking the payment back takes that expense off too.
+// Reminders post nothing to any party's balance: a payment to a supplier or for an employee's work is still entered
+// under Payments or Work payments.
 // A reminder can also email: when it starts reminding, on its due day and once when it is overdue (mailReminders),
 // and at once with Email now. They are finance, so they follow the expenses permission: staff and viewers see none.
 
@@ -84,7 +88,12 @@ type ReminderPaid struct {
 	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`
 	Note        string `bson:"note,omitempty" json:"note,omitempty"`
 	By          string `bson:"by,omitempty" json:"by,omitempty"`
+	// ExpenseID: the expense the payment added to Expenses; blank when it went in none.
+	ExpenseID string `bson:"exp_id,omitempty" json:"expenseId,omitempty"`
 }
+
+// reminderTypeNames name a reminder's type, as the expense of its payment is filed.
+var reminderTypeNames = map[string]string{"salary": "Salary", "bill": "Vendor Bill", "purchase": "Purchase Payment", "rent": "Rent", "loan": "Loan / EMI", "tax": "Tax / GST", "utility": "Electricity & Utilities", "other": "Other"}
 
 type reminderInput struct {
 	Title       string   `json:"title"`
@@ -330,9 +339,10 @@ func (a *App) deleteReminder(c *gin.Context) {
 	ok(c, 200, "Reminder "+gone.Title+" deleted", nil)
 }
 
-// payReminder: POST /reminders/:id/paid {date, amountPaise, note} marks the due date paid. A repeating
-// reminder moves to its next date; a one-time one closes. POST /reminders/:id/undo takes the last payment
-// back, to the date it settled.
+// payReminder: POST /reminders/:id/paid {date, amountPaise, note, expense, method, metal} marks the due date paid
+// and, unless expense is false, adds the payment to Expenses (in the book of the metal the app is in, by method). A
+// repeating reminder moves to its next date; a one-time one closes. {undo: true} takes the last payment back, to the
+// date it settled, with its expense.
 func (a *App) payReminder(c *gin.Context) {
 	if !requireWrite(c, "expenses") {
 		return
@@ -342,9 +352,16 @@ func (a *App) payReminder(c *gin.Context) {
 		Date        string `json:"date"`
 		AmountPaise int64  `json:"amountPaise"`
 		Note        string `json:"note"`
+		Expense     *bool  `json:"expense"` // add it to Expenses; left out: yes
+		Method      string `json:"method"`
+		Metal       string `json:"metal"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid payment", err)
+		return
+	}
+	if in.Method = strings.TrimSpace(in.Method); len(in.Method) > 40 {
+		fail(c, 400, "Choose how it was paid")
 		return
 	}
 	undo := in.Undo
@@ -355,8 +372,10 @@ func (a *App) payReminder(c *gin.Context) {
 		}
 	}
 	var saved Reminder
+	var expense *Record // the expense the payment added, or the one taking it back took off
 	message := ""
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		expense = nil // a retried transaction starts again
 		before, e := a.reminderOf(ctx, tenant(c), c.Param("id"))
 		if e != nil {
 			return e
@@ -373,11 +392,28 @@ func (a *App) payReminder(c *gin.Context) {
 			saved.Paid = saved.Paid[:len(saved.Paid)-1]
 			saved.DueDate, saved.Done, saved.Count, action = last.DueDate, false, max(0, max(saved.Count, len(before.Paid))-1), "took back reminder payment"
 			message = "Payment taken back; " + saved.Title + " is due on " + saved.DueDate + " again"
+			if last.ExpenseID != "" {
+				gone, e := a.dropReminderExpense(ctx, c, last.ExpenseID)
+				if e != nil {
+					return e
+				}
+				if gone != nil {
+					expense = gone
+					message += ", and expense " + gone.Code + " is taken off"
+				}
+			}
 		} else {
 			if before.Done {
 				return businessError("This reminder is closed; open it again to mark it paid")
 			}
-			saved.Paid = append(saved.Paid, ReminderPaid{DueDate: before.DueDate, Date: in.Date, AmountPaise: in.AmountPaise, Note: in.Note, By: actor(c).Name})
+			paid := ReminderPaid{DueDate: before.DueDate, Date: in.Date, AmountPaise: in.AmountPaise, Note: in.Note, By: actor(c).Name}
+			if (in.Expense == nil || *in.Expense) && in.AmountPaise > 0 {
+				if expense, e = a.reminderExpense(ctx, c, before, paid, in.Method, in.Metal); e != nil {
+					return e
+				}
+				paid.ExpenseID = expense.ID
+			}
+			saved.Paid = append(saved.Paid, paid)
 			if len(saved.Paid) > maxReminderPaid {
 				saved.Paid = saved.Paid[len(saved.Paid)-maxReminderPaid:]
 			}
@@ -408,7 +444,65 @@ func (a *App) payReminder(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	if expense != nil {
+		a.indexRecords(*expense)
+		a.changed(tenant(c), "records", "")
+		if !undo {
+			message += " · added to Expenses as " + expense.Code
+		}
+	}
 	ok(c, 200, message, saved)
+}
+
+// reminderExpense files a payment marked on a reminder under Expenses: named as the reminder, of its type, paid on
+// the day and by the method given, in the book of the metal the app is in (the company's first metal when that is
+// not one of its own).
+func (a *App) reminderExpense(ctx context.Context, c *gin.Context, r Reminder, paid ReminderPaid, method, metal string) (*Record, error) {
+	s, err := a.settingsFor(ctx, tenant(c))
+	if err != nil {
+		return nil, err
+	}
+	m := Metal(metal)
+	if !knownMetal(s, m) {
+		m = Metal(metalsOf(s)[0].Name)
+	}
+	name := titleWords(r.Title)
+	if len(name) < 2 {
+		name = reminderTypeNames[r.Type]
+	}
+	notes := []string{}
+	if paid.Note != "" {
+		notes = append(notes, paid.Note)
+	}
+	if party := a.reminderParty(ctx, r); party != "" {
+		notes = append(notes, "For "+party)
+	}
+	notes = append(notes, "From Annex Reminder, due "+paid.DueDate)
+	id, now := uuid.NewString(), time.Now().UTC().Truncate(time.Millisecond)
+	e := Record{ID: id, TenantID: tenant(c), Kind: "expenses", Code: kinds["expenses"] + "-" + strings.ToUpper(id[:8]), Name: name, Category: cmp.Or(reminderTypeNames[r.Type], "Other"),
+		AmountPaise: paid.AmountPaise, Method: cmp.Or(method, "Cash"), Date: paid.Date, Notes: strings.Join(notes, " · "), Metal: m, Status: "recorded", ReminderID: r.ID, CreatedAt: now, UpdatedAt: now}
+	if err = validateRecord(e); err != nil {
+		return nil, err
+	}
+	if err = a.saveRecord(ctx, e); err != nil {
+		return nil, err
+	}
+	return &e, a.auditChange(ctx, c, "created expenses", "expenses", e.ID, e.Code+" · paid on reminder "+r.Title, nil, e)
+}
+
+// dropReminderExpense takes off the expense a reminder payment added, when the payment is taken back. One already
+// deleted by hand stays as it is (nil).
+func (a *App) dropReminderExpense(ctx context.Context, c *gin.Context, id string) (*Record, error) {
+	e, err := a.getRecord(ctx, tenant(c), "expenses", id)
+	if err != nil {
+		return nil, nil // deleted already: nothing to take off
+	}
+	before, now := e, time.Now().UTC()
+	e.IsDelete, e.DeletedAt, e.DeletedBy, e.UpdatedAt = true, &now, actor(c).ID, now
+	if _, err = a.col("expenses").UpdateOne(ctx, bson.M{"_id": e.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}}); err != nil {
+		return nil, err
+	}
+	return &e, a.auditChange(ctx, c, "deleted expenses", "expenses", e.ID, e.Code+" · its reminder payment was taken back", before, e)
 }
 
 // reminderStep is which email a reminder is at on a day: 3 overdue, 2 due that day, 1 within its remind days,

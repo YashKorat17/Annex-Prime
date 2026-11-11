@@ -1,7 +1,7 @@
 <script lang="ts">
  import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2 } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
- import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, selfCustomer, selfLabel, isCommission, commissionType, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
+ import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, processHref, selfCustomer, selfLabel, isCommission, commissionType, worksByStep, workBilled, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
  // Works as in Annex Enterprise: a tab for each work template with its type's own columns, and two views. Records: one row a work.
  // Grouped: one row a job (a product made for one customer) and employee, with the entries, weight, pieces and amount added up, opening to
  // the works it holds; Return adds the next work to it with the employee, template and process filled in. Works on no process group by
@@ -30,14 +30,19 @@
  // The weight a work is billed on: its net weight, else the weight given (difference work).
  const weightOf = (r: ERPRecord) => r.netMg || r.weightMg || 0;
  const tone = (s?: ProcessStatus) => s === 'done' ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700' : s === 'in-process' ? 'border-amber-500/50 bg-amber-500/15 text-amber-800' : 'bg-white';
- interface Group { key: string; product?: ERPRecord; customerId: string; employeeId: string; employee: string; works: ERPRecord[]; weight: number; pieces: number; amount: number; running: number; done: number; first: string; last: string }
+ // A work's actual profit from its process: what the customer pays for what it did (its share of the step; see workBilled) less its amount.
+ // None for works on no process or on the company's own steps (Self).
+ let byStep = $derived(worksByStep(records));
+ const earned = (r: ERPRecord) => { const step = stepOf(r); return step && step.customerId !== selfCustomer ? workBilled(company, step, r, byStep.get(step.id) ?? []) : undefined; };
+ interface Group { key: string; product?: ERPRecord; customerId: string; employeeId: string; employee: string; works: ERPRecord[]; weight: number; pieces: number; amount: number; billed: number; billedWorks: number; running: number; done: number; first: string; last: string }
  let groups = $derived.by(() => {
   const out = new Map<string, Group>();
   for (const r of list) {
    const product = productOf(r), step = stepOf(r), key = `${product?.id ?? ''}|${step?.customerId ?? ''}|${r.customerId}`;
    let g = out.get(key);
-   if (!g) out.set(key, g = { key, product, customerId: step?.customerId ?? '', employeeId: r.customerId, employee: r.customerName, works: [], weight: 0, pieces: 0, amount: 0, running: 0, done: 0, first: r.date, last: r.date });
+   if (!g) out.set(key, g = { key, product, customerId: step?.customerId ?? '', employeeId: r.customerId, employee: r.customerName, works: [], weight: 0, pieces: 0, amount: 0, billed: 0, billedWorks: 0, running: 0, done: 0, first: r.date, last: r.date });
    g.works.push(r); g.weight += weightOf(r); g.pieces += piecesOf(r); g.amount += r.amountPaise;
+   const b = earned(r); if (b !== undefined) { g.billed += b; g.billedWorks += r.amountPaise; }
    if (r.date < g.first) g.first = r.date; if (r.date > g.last) g.last = r.date;
   }
   // A group's steps, each once: how many are in process and done. Newest work first.
@@ -55,7 +60,7 @@
  let shown = $derived(Math.min(page, Math.max(1, Math.ceil(count / size))));
  let pageRows = $derived(list.slice((shown - 1) * size, shown * size));
  let pageGroups = $derived(groups.slice((shown - 1) * size, shown * size));
- let totals = $derived({ weight: list.reduce((s, r) => s + weightOf(r), 0), pieces: list.reduce((s, r) => s + piecesOf(r), 0), amount: list.reduce((s, r) => s + r.amountPaise, 0) });
+ let totals = $derived(list.reduce((t, r) => { const b = earned(r); t.weight += weightOf(r); t.pieces += piecesOf(r); t.amount += r.amountPaise; if (b !== undefined) { t.billed += b; t.billedWorks += r.amountPaise; } return t; }, { weight: 0, pieces: 0, amount: 0, billed: 0, billedWorks: 0 }));
  // Return: the group's next work, with its employee, its latest work's template and, while that step is open, its process.
  function returnHref(g: Group) {
   const latest = g.works[0], step = stepOf(latest), q = new URLSearchParams({ employee: g.employeeId });
@@ -71,6 +76,7 @@
  {#if product && step}<a class="font-medium hover:underline" href={`/products/${product.id}`}>{product.name}</a><div class="label">{step.code ? `${step.code} · ` : ''}{step.name}{customerName(step.customerId) ? ` · for ${customerName(step.customerId)}` : ''}</div>
  {:else}<span class="label">—</span>{/if}
 {/snippet}
+{#snippet profit(billed: number | undefined, amount: number)}{#if billed === undefined}<span class="label">—</span>{:else}<span class={['font-medium', billed - amount < 0 ? 'text-red-700' : 'text-emerald-700']} title={`The customer pays ${money(billed)}`}>{money(billed - amount)}</span>{/if}{/snippet}
 {#snippet status(r: ERPRecord)}{@const step=stepOf(r)}
  {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
 {/snippet}
@@ -103,7 +109,7 @@
    {#if pageRows.length}<table class="data-table w-full"><thead><tr>
     <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
     {#if template}{#each fields as f (f.key)}<th class={align(f.type)}>{f.label}{f.unit ? ` (${f.unit})` : ''}</th>{/each}{:else}<th>Work</th>{/if}
-    <th class="num">Amount</th><th>Status</th><th class="no-print text-right">Actions</th>
+    <th class="num">Amount</th><th class="num" title="What the customer pays for the work, less its amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th>
    </tr></thead><tbody>
     {#each pageRows as r (r.id)}<tr>
      <td><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a><div class="label">{r.name}</div></td>
@@ -111,7 +117,7 @@
      <td class="font-medium">{r.customerName || '—'}{#if r.notes}<div class="label max-w-56 truncate font-normal">{r.notes}</div>{/if}</td>
      <td class="min-w-40">{@render job(r)}</td>
      {#if template}{#each fields as f (f.key)}<td class={align(f.type)}>{workCell(r, f, show)}</td>{/each}{:else}<td class="min-w-48">{workDetail(r)}</td>{/if}
-     <td class="num font-semibold">{money(r.amountPaise)}</td><td>{@render status(r)}</td><td class="no-print">{@render actions(r)}</td>
+     <td class="num font-semibold">{money(r.amountPaise)}</td><td class="num">{@render profit(earned(r), r.amountPaise)}</td><td>{@render status(r)}</td><td class="no-print">{@render actions(r)}</td>
     </tr>{/each}
    </tbody></table>
    {:else}<p class="label px-4 py-12 text-center">No {template?.name ?? ''} works{rows.length ? ' here' : ' yet'}.</p>{/if}
@@ -119,17 +125,17 @@
  {:else}
   <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
   <div class="overflow-x-auto rounded-lg border px-2">
-   {#if pageGroups.length}<table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   {#if pageGroups.length}<table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each pageGroups as g (g.key)}
      <tr>
       <td><Button variant="ghost" size="icon-sm" aria-expanded={!!open[g.key]} aria-label={open[g.key] ? 'Close group' : 'Open group'} onclick={() => open[g.key] = !open[g.key]}>{#if open[g.key]}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button></td>
-      <td class="min-w-40">{#if g.product}<a class="font-medium hover:underline" href={`/products/${g.product.id}`}>{g.product.name}</a><div class="label">{g.product.code}{customerName(g.customerId) ? ` · for ${customerName(g.customerId)}` : ''}</div>{:else}<span class="font-medium">No job</span>{/if}<div class="label">{span(g)}</div></td>
+      <td class="min-w-40">{#if g.product}<a class="font-medium hover:underline" href={processHref(g.product.id, g.customerId)} title="Open the process">{g.product.name}</a><div class="label">{g.product.code}{customerName(g.customerId) ? ` · for ${customerName(g.customerId)}` : ''}</div>{:else}<span class="font-medium">No job</span>{/if}<div class="label">{span(g)}</div></td>
       <td class="font-medium">{g.employee || '—'}</td>
-      <td class="num">{g.works.length}</td><td class="num">{grams(g.weight)}</td><td class="num">{g.pieces.toLocaleString('en-IN')}</td><td class="num font-semibold">{money(g.amount)}</td>
+      <td class="num">{g.works.length}</td><td class="num">{grams(g.weight)}</td><td class="num">{g.pieces.toLocaleString('en-IN')}</td><td class="num font-semibold">{money(g.amount)}</td><td class="num">{@render profit(g.billedWorks || g.billed ? g.billed : undefined, g.billedWorks)}</td>
       <td><div class="flex flex-wrap gap-1">{#if g.running}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium', tone('in-process')]}>{g.running} in process</span>{/if}{#if g.done}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium', tone('done')]}>{g.done} done</span>{/if}{#if !g.running && !g.done}<span class="label">{g.product ? 'Pending' : 'Not linked'}</span>{/if}</div></td>
       <td class="no-print text-right">{#if writable}<Button variant="outline" size="sm" href={returnHref(g)} title="Add the next work to this group"><Plus data-icon="inline-start"/>Return</Button>{/if}</td>
      </tr>
-     {#if open[g.key]}<tr class="bg-muted/40"><td></td><td colspan="8" class="p-2"><div class="grid gap-1">
+     {#if open[g.key]}<tr class="bg-muted/40"><td></td><td colspan="9" class="p-2"><div class="grid gap-1">
       {#each g.works as r (r.id)}<div class="grid grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto] items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm">
        <span class="label whitespace-nowrap">{dateLabel(r.date)}</span><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
        <span class="min-w-0 truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}{r.notes ? ` · ${r.notes}` : ''}</span>
@@ -138,7 +144,7 @@
       </div>{/each}
      </div></td></tr>{/if}
     {/each}
-   </tbody><tfoot><tr class="font-semibold"><td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td colspan="2"></td></tr></tfoot></table>
+   </tbody><tfoot><tr class="font-semibold"><td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td class="num">{@render profit(totals.billedWorks || totals.billed ? totals.billed : undefined, totals.billedWorks)}</td><td colspan="2"></td></tr></tfoot></table>
    {:else}<p class="label px-4 py-12 text-center">Nothing to group yet: works you save show up here, added up by job and employee.</p>{/if}
   </div>
  {/if}
