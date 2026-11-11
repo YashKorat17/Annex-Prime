@@ -36,7 +36,8 @@
  // Unsaved: what the editor holds differs from the product's saved versions (their saved times aside).
  const shape = (list: Marginer[]) => JSON.stringify(list.map(m => ({ ...m, updatedAt: '' })));
  let dirty = $derived(shape(apiList) !== shape(savedList().map(toApi)));
- let busy = $state(false); let error = $state(''); let comparing = $state(false); let savedAt = $state('');
+ // failed: the estimates as they were when a save failed; auto-save waits for the next change instead of trying them again and again.
+ let failed = $state(''); let busy = $state(false); let error = $state(''); let comparing = $state(false); let savedAt = $state('');
  // Copy from another product: its versions, by product.
  let sources = $derived(records.filter(p => p.kind === 'products' && p.id !== product.id && p.marginers?.length));
  let sourceId = $state(''); let sourceVersion = $state('');
@@ -95,7 +96,7 @@
   error = check(); if (error || !dirty) return;
   busy = true;
   try { const reply = await store.saveMarginers(product, apiList); savedAt = new Intl.DateTimeFormat('en-IN', { hour: '2-digit', minute: '2-digit' }).format(new Date()); if (!quiet) toast.success(reply.message); }
-  catch (e) { error = (e as Error).message; } finally { busy = false; }
+  catch (e) { error = (e as Error).message; failed = shape(apiList); } finally { busy = false; }
  }
  // Auto-save: a change saves 1.5 seconds after typing stops; one save at a time, and a change made meanwhile saves after it.
  const autoKey = 'annexprime-marginer-autosave';
@@ -103,7 +104,7 @@
  $effect(() => { try { localStorage.setItem(autoKey, auto ? 'on' : 'off'); } catch { /* no storage */ } });
  let timer: ReturnType<typeof setTimeout> | undefined;
  $effect(() => {
-  const due = auto && writable && dirty && !busy && !drag; void apiList;
+  const due = shape(apiList) !== failed && auto && writable && dirty && !busy && !drag; void apiList;
   clearTimeout(timer);
   if (due) timer = setTimeout(() => void save(true), 1500);
  });

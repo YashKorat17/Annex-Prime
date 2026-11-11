@@ -128,6 +128,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	a.claimRoot(ctx)
 	a.movePins(ctx)
+	a.dropFirmPasswords(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)
@@ -235,12 +236,14 @@ func (a *App) Router() *gin.Engine {
 	})
 	pub := r.Group("/api/auth")
 	pub.Use(a.rateLimit("auth", 15, time.Minute))
-	pub.POST("/otp", a.sendOTP)
-	pub.POST("/register", a.register)
-	pub.POST("/login", a.login)
-	pub.POST("/reset", a.resetPassword)
+	// Every call that tries a password, code or M-Pin is scored first (risk.go): low risk goes through, medium risk
+	// solves a quick check, high risk is dropped, and five wrong tries lock the client, before any password is hashed.
+	pub.POST("/otp", a.riskCheck("code"), a.sendOTP)
+	pub.POST("/register", a.riskCheck("register"), a.register)
+	pub.POST("/login", a.riskCheck("sign-in"), a.login)
+	pub.POST("/reset", a.riskCheck("reset"), a.resetPassword)
 	pub.GET("/mpin", a.pinStatus)
-	pub.POST("/mpin", a.pinLogin)
+	pub.POST("/mpin", a.riskCheck("M-Pin sign-in"), a.pinLogin)
 	pub.DELETE("/mpin", a.forgetPin)
 	// Pages people outside the company open: links and customer care. Nothing here reads a team session.
 	// Each page limits by address before it loads anything, so one visitor cannot use up a company's budget.
@@ -266,10 +269,11 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/auth/logout", a.logout)
 	api.GET("/live", a.liveEvents)
 	api.PATCH("/account", a.updateAccount)
+	api.GET("/account/safety", a.signInSafety)
 	api.GET("/firms", a.listFirms)
 	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
 	api.POST("/firms/:id/switch", a.rateLimit("firm-switch", 30, time.Minute), a.switchFirm)
-	api.PATCH("/firms/:id", a.rateLimit("password", 10, time.Minute), a.setFirmPassword)
+	api.PATCH("/firms/:id", a.rateLimit("password", 10, time.Minute), a.setFirmPin)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
 	// Two steps, one address: the password alone emails a code; the password and the code lock the account.
 	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), byPart(a.deleteCode, part{key: "code", handle: a.deleteAccount}))
@@ -292,6 +296,7 @@ func (a *App) Router() *gin.Engine {
 	api.POST("/records/:kind/:id/stock", a.adjustStock)
 	api.POST("/records/:kind/:id/shift", a.shiftRack)
 	api.PUT("/records/:kind/:id/marginers", a.saveMarginers)
+	api.PUT("/records/:kind/:id/costs", a.saveEmployeeCosts)
 	api.POST("/records/:kind/:id/processes", a.addProcess)
 	api.PUT("/records/:kind/:id/processes", a.saveJob)
 	api.PATCH("/records/:kind/:id/processes/:pid", a.updateProcess)

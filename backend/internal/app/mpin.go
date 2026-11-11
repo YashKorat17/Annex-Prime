@@ -19,9 +19,10 @@ import (
 
 // M-Pin: a saved device signs in with a short number instead of the password. An M-Pin belongs to one device, the
 // browser holding the device cookie (devices.go), and works on that device alone: the server keeps it under the
-// device's ID, which no other browser has. Every company of an account has its own M-Pin on a device, as it has its
-// own password (firms.go): saving one takes that company's password, and it signs in to that company, or switches
-// to it. A device holds the M-Pins of one account; saving one for another account removes the others. Five wrong
+// device's ID, which no other browser has. Every company of an account can have its own sign-in M-Pin on a device:
+// saving one takes the account's password while working in that company, and it signs in to that company. (A firm's
+// own M-Pin, the one that unlocks it on any device, is another thing: see firms.go.) A device holds the M-Pins of one
+// account; saving one for another account removes the others. Five wrong
 // tries in a row remove an M-Pin, and so do signing that device out from another one, a password reset by email and a
 // password change (on the other devices). Signing out on the device itself keeps them: that is when they are used.
 
@@ -231,7 +232,7 @@ func (a *App) takePinTry(c *gin.Context, key string) (MPin, bool) {
 	var p MPin
 	err := a.db.Collection("mpins").FindOneAndUpdate(ctx, bson.M{"_id": key}, bson.M{"$inc": bson.M{"fails": 1}}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&p)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		fail(c, 404, "No M-Pin is saved on this device for this company. Use its password.")
+		fail(c, 404, "No M-Pin is saved on this device for this company. Use the password.")
 		return p, false
 	} else if err != nil {
 		dbError(c, err)
@@ -339,10 +340,10 @@ func (a *App) pinLogin(c *gin.Context) {
 	a.newSession(c, u, company, pinOpens(u, companies, companies[i]))
 }
 
-// pinOpens: what an M-Pin opens, as the password it was saved with does: a company with a password of its own opens
-// alone; the others open with the account's, so their M-Pin opens all of those.
+// pinOpens: what a device's sign-in M-Pin opens: a firm locked with an M-Pin of its own opens alone; the others open
+// with the account's password, so their M-Pin opens all of those.
 func pinOpens(u User, companies []Company, company Company) []string {
-	if ownLock(u, company) {
+	if pinLock(u, company) {
 		return []string{company.ID}
 	}
 	return accountOpens(u, companies)
@@ -383,15 +384,15 @@ func (a *App) forgetPin(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("%d M-Pins removed from this device", len(pins)), nil)
 }
 
-// setPin saves or changes this device's M-Pin for the company the session works in, once that company's password
-// checks out (a firm's own, or the account's).
+// setPin saves or changes this device's sign-in M-Pin for the company the session works in, once the account's
+// password checks out.
 func (a *App) setPin(c *gin.Context) {
 	var in struct {
 		Pin      string `json:"pin"`
 		Password string `json:"password"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.Password == "" || len(in.Password) > 72 {
-		fail(c, 400, "Enter the company's password and a new M-Pin")
+		fail(c, 400, "Enter your account's password and a new M-Pin")
 		return
 	}
 	if words := pinProblem(in.Pin); words != "" {
@@ -408,12 +409,8 @@ func (a *App) setPin(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	if !companyPassword(u, company, in.Password) {
-		if ownLock(u, company) {
-			fail(c, 422, "That is not the password of "+company.Name)
-		} else {
-			fail(c, 422, "Your password is not right")
-		}
+	if !accountPassword(u, in.Password) {
+		fail(c, 422, "Your password is not right")
 		return
 	}
 	if err := a.savePin(ctx, c, u, company, s.Device, in.Pin); err != nil {

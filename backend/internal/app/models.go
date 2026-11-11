@@ -43,9 +43,11 @@ type Company struct {
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
 	// own; the unique business email index covers those only (own: null).
 	Owner string `bson:"own,omitempty" json:"-"`
-	// PasswordHash: a firm's own password (firms.go); the registered company opens with the account's password, and
-	// so does a firm from before firms had their own.
-	PasswordHash string `bson:"pwd_h,omitempty" json:"-"`
+	// PinHash: a firm's own M-Pin (firms.go), PinLength its digits. Firms have no password of their own: the account's
+	// password opens the registered company and every firm without an M-Pin; a firm with one asks for it. Backups
+	// leave both out, as a short PIN falls to a guess offline.
+	PinHash   string `bson:"pin_h,omitempty" json:"-"`
+	PinLength int    `bson:"pin_n,omitempty" json:"-"`
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
@@ -137,6 +139,10 @@ type Settings struct {
 	AESReceiveOff  bool     `bson:"aes_r_off,omitempty" json:"aesReceiveOff"`
 	// Metals: every metal and its weight settings, in the company's order; none saved yet is Gold and Silver (see metalsOf).
 	Metals []MetalSetting `bson:"metals,omitempty" json:"metals"`
+	// The working month and day a new employee cost estimate starts with (see empcost.go): days in a month and minutes
+	// in a day; 0 is 26 days and 8 hours.
+	WorkDays    int `bson:"e_days,omitempty" json:"workDays"`
+	WorkMinutes int `bson:"e_mins,omitempty" json:"workMinutes"`
 }
 
 // PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
@@ -150,6 +156,26 @@ type PrintSettings struct {
 	SignImage string   `bson:"sign_img,omitempty" json:"signImage"` // an uploaded image's ID, or none for a blank line
 	SignLabel string   `bson:"sign_l,omitempty" json:"signLabel"`
 	LogoImage string   `bson:"logo,omitempty" json:"logoImage"` // an uploaded image's ID, printed beside the business name; none for no logo
+	// How printouts look: the colour of the title, rules and table heads (printAccents; blank: black), the text size
+	// (small, normal or large) and the page margins (narrow, normal or wide).
+	Accent   string `bson:"accent,omitempty" json:"accent"`
+	TextSize string `bson:"txt,omitempty" json:"textSize"`
+	Margin   string `bson:"mrg,omitempty" json:"margin"`
+	// Bills, estimates and orders: terms and conditions under the totals, the bank account to pay into, and a UPI ID
+	// whose QR code (show "upiQr") pays what is due. Footer: a line at the foot of every page, such as a thank-you.
+	Terms  string       `bson:"terms,omitempty" json:"terms"`
+	Footer string       `bson:"foot,omitempty" json:"footer"`
+	Bank   *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
+	UPI    string       `bson:"upi,omitempty" json:"upi"`
+}
+
+// BankDetails is the account a business is paid into, as printed on its bills.
+type BankDetails struct {
+	Name    string `bson:"name,omitempty" json:"name"`       // the bank
+	Holder  string `bson:"holder,omitempty" json:"holder"`   // the account's name
+	Account string `bson:"account,omitempty" json:"account"` // its number
+	IFSC    string `bson:"ifsc,omitempty" json:"ifsc"`
+	Branch  string `bson:"branch,omitempty" json:"branch"`
 }
 type User struct {
 	ID           string    `bson:"_id,omitempty" json:"id"`
@@ -517,8 +543,10 @@ type Record struct {
 	OpeningAmounts map[string]int64 `bson:"op_ax,omitempty" json:"openingAmounts,omitempty"`
 	ClosingAmounts map[string]int64 `bson:"cl_ax,omitempty" json:"closingAmounts,omitempty"`
 	// Products: cost estimates (see marginer.go), saved only through PUT /records/products/:id/marginers.
-	Marginers     []Marginer `bson:"mgn,omitempty" json:"marginers,omitempty"`
-	RatePaise     int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
+	Marginers []Marginer `bson:"mgn,omitempty" json:"marginers,omitempty"`
+	// Employees: cost estimates of their work (see empcost.go), saved only through PUT /records/employees/:id/costs.
+	EmployeeCosts []EmployeeCost `bson:"e_cst,omitempty" json:"employeeCosts,omitempty"`
+	RatePaise     int64          `bson:"rate,omitempty" json:"ratePaise,omitempty"`
 	AmountPaise   int64      `bson:"amt,omitempty" json:"amountPaise,omitempty"`
 	PaidPaise     int64      `bson:"paid,omitempty" json:"paidPaise,omitempty"`
 	TaxBps        int64      `bson:"tax,omitempty" json:"taxBps,omitempty"`
@@ -641,6 +669,45 @@ type MarginLine struct {
 	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
 	CreditPaise int64  `bson:"cr_rate,omitempty" json:"creditPaise"`
 	Days        int64  `bson:"days,omitempty" json:"days"`
+}
+
+// EmployeeCost is one cost estimate of an employee (a version), as a marginer is of a product: what the employee
+// costs the company (Costs: pay and other costs, each a month's, a year's or a day's), their working days in a month
+// and minutes in a day, and the work they give (Outputs), so that each gram, piece or hour of it has a cost and, at
+// the rate the company charges for it, a profit. One is primary. Totals are never stored: the app works them out.
+type EmployeeCost struct {
+	ID        string      `bson:"id,omitempty" json:"id"`
+	Name      string      `bson:"name,omitempty" json:"name"`
+	Primary   bool        `bson:"main,omitempty" json:"primary"`
+	Days      int64       `bson:"days,omitempty" json:"daysPerMonth"`
+	Minutes   int64       `bson:"mins,omitempty" json:"minutesPerDay"`
+	Costs     []CostLine  `bson:"costs,omitempty" json:"costs"`
+	Outputs   []EmpOutput `bson:"outs,omitempty" json:"outputs"`
+	Notes     string      `bson:"notes,omitempty" json:"notes"`
+	UpdatedAt time.Time   `bson:"u_at,omitempty" json:"updatedAt"`
+}
+
+// CostLine is one thing an employee costs, such as Salary, Food, Room or Bonus: an amount a month, a year or a day.
+type CostLine struct {
+	ID          string `bson:"id,omitempty" json:"id"`
+	Name        string `bson:"name,omitempty" json:"name"`
+	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`
+	Per         string `bson:"per,omitempty" json:"per"` // month, year or day
+}
+
+// EmpOutput is one work an employee gives: how much of it in a working day spent on it alone (Qty, in thousandths
+// of its unit: a gram, a piece or an hour), the share of their working time it takes (ShareBps; none on any line
+// splits the time evenly), what they are paid for each unit on top of their fixed pay (PayPaise: piece work), and
+// what a customer is charged for each (ChargePaise; 0: not charged on its own). TemplateID: the work template it is.
+type EmpOutput struct {
+	ID          string `bson:"id,omitempty" json:"id"`
+	Name        string `bson:"name,omitempty" json:"name"`
+	TemplateID  string `bson:"tpl,omitempty" json:"templateId"`
+	Unit        string `bson:"unit,omitempty" json:"unit"` // grams, pieces or hours
+	Qty         int64  `bson:"qty,omitempty" json:"qty"`
+	ShareBps    int64  `bson:"share,omitempty" json:"shareBps"`
+	PayPaise    int64  `bson:"pay,omitempty" json:"payPaise"`
+	ChargePaise int64  `bson:"chg,omitempty" json:"chargePaise"`
 }
 
 // Image is a product photo or a signature; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).

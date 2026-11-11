@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { oldestFirst, billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workGroups, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { oldestFirst, billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workGroups, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
 export interface PDFFonts { regular: string; semibold: string }
@@ -20,6 +20,24 @@ const fileName = (name: string) => `AnnexPrime-${name.replace(/[^a-zA-Z0-9_-]+/g
 const businessToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 // Dr: the party owes us; Cr: we owe them.
 const owedText = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} Dr` : v < 0 ? `${format(-v)} Cr` : 'Nil';
+// An amount in words, the Indian way (lakh, crore): "Rupees One Lakh Twenty Thousand Five Hundred and Fifty Paise Only".
+const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+const below100 = (n: number) => n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ''}`;
+const below1000 = (n: number) => [n >= 100 ? `${ones[Math.floor(n / 100)]} Hundred` : '', below100(n % 100)].filter(Boolean).join(' ');
+function indianWords(n: number): string {
+  if (n === 0) return 'Zero';
+  const parts: string[] = [];
+  const crore = Math.floor(n / 1e7), lakh = Math.floor(n / 1e5) % 100, thousand = Math.floor(n / 1000) % 100, rest = n % 1000;
+  if (crore) parts.push(`${crore >= 1000 ? indianWords(crore) : below1000(crore)} Crore`);
+  if (lakh) parts.push(`${below100(lakh)} Lakh`);
+  if (thousand) parts.push(`${below100(thousand)} Thousand`);
+  if (rest) parts.push(below1000(rest));
+  return parts.join(' ');
+}
+export const amountInWords = (paise: number) => { const p = Math.abs(Math.round(paise)), r = Math.floor(p / 100), q = p % 100; return `${paise < 0 ? 'Minus ' : ''}Rupees ${indianWords(r)}${q ? ` and ${below100(q)} Paise` : ''} Only`; };
+// The UPI link a QR code pays with: the business's UPI ID, its name, the amount and the bill's reference.
+const upiLink = (upi: string, name: string, paise: number, reference: string) => `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(name.slice(0, 50))}${paise > 0 ? `&am=${(paise / 100).toFixed(2)}` : ''}&cu=INR&tn=${encodeURIComponent(reference)}`;
 // A work field in a PDF: figures without signs, as in the other tables, and INR for the rupee.
 const workShow = { date, grams: weight, rupees: amount };
 const workHead = (f: WorkField) => safeText(f.unit ? `${f.label} (${f.unit.replace('₹', 'INR')})` : f.type === 'rupees' ? `${f.label} (INR)` : f.label);
@@ -60,7 +78,7 @@ async function imageData(id: string | undefined) {
 
 /** What a document's body draws with: `table` keeps every table inside this copy's area and repeats the
  * header and footer on each page it runs onto; `f` scales a font size and `w` a column width given for A4. */
-interface Pen { table: (options: UserOptions) => number; top: number; left: number; width: number; f: (pt: number) => number; gap: (mm: number) => number; w: (mm: number) => number; sign: (y: number) => number }
+interface Pen { doc: jsPDF; table: (options: UserOptions) => number; top: number; left: number; width: number; f: (pt: number) => number; gap: (mm: number) => number; w: (mm: number) => number; sign: (y: number) => number }
 
 /** Draws one copy of a document per entry of `copies` (Original, Duplicate…) at the company's page size.
  * Two copies a sheet turn the sheet landscape and put them side by side (two A5 on an A4), with a cut line. */
@@ -77,9 +95,13 @@ async function render(company: Company, title: string, reference: string, status
   const fw = W / per;
   const s = Math.min(1, Math.max(0.78, fw / 210));
   const c = fw < 200 ? 0.6 : 1;
-  const m = fw * 0.075;
+  // Margins and text size from the print settings; the accent colours the title, the rule under the header and the table heads.
+  const m = fw * (({ narrow: 0.05, wide: 0.1 } as Record<string, number>)[settings.margin ?? ''] ?? 0.075);
   const width = fw - 2 * m;
-  const f = (pt: number) => pt * s;
+  const size = ({ small: 0.92, large: 1.1 } as Record<string, number>)[settings.textSize ?? ''] ?? 1;
+  const f = (pt: number) => pt * s * size;
+  const accent = printAccents[settings.accent ?? '']?.rgb ?? printAccents[''].rgb;
+  const tint: Color = settings.accent ? accent.map(v => Math.round(v + (255 - v) * 0.9)) as [number, number, number] : 242;
   const gap = (mm: number) => mm * s * c;
   const w = (mm: number) => mm * width / 176;
   const lineMm = (pt: number, factor: number) => pt * 0.3528 * factor;
@@ -112,21 +134,21 @@ async function render(company: Company, title: string, reference: string, status
     doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
     if (detailLines.length) doc.text(detailLines, textLeft(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
-    doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
+    doc.setTextColor(...accent); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
     doc.text(safeText(title), right(), y, { align: 'right' });
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(8)); doc.setTextColor(90);
     doc.text(doc.splitTextToSize(safeText(reference), width * 0.35), right(), y + 5.5 * s, { align: 'right', lineHeightFactor: 1.25 });
     if (copy) { doc.setFont('Inter', 'bold'); doc.setTextColor(23); doc.text(safeText(copy.toUpperCase()), right(), y + 11 * s, { align: 'right' }); doc.setFont('Inter', 'normal'); doc.setTextColor(90); }
     doc.setFontSize(f(7.5));
     doc.text(safeText(status.replaceAll('_', ' ').toUpperCase()), right(), y + (copy ? 15.5 : 11) * s, { align: 'right' });
-    doc.setDrawColor(30); doc.setLineWidth(.4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
+    doc.setDrawColor(...accent); doc.setLineWidth(settings.accent ? .6 : .4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
   };
   const table = (options: UserOptions) => {
     autoTable(doc, {
       theme: 'plain', rowPageBreak: 'avoid', showHead: 'everyPage', willDrawPage: header, ...options,
       margin: { left: left(), right: W - right(), top: contentTop, bottom: H - footerLine + 4, ...(options.margin as object) },
       styles: { font: 'Inter', fontStyle: 'normal', fontSize: f(9), textColor: 45, cellPadding: { top: gap(3.2), right: 2.5 * s, bottom: gap(3.2), left: 2.5 * s }, overflow: 'linebreak', lineColor: 225, lineWidth: { bottom: .15 }, valign: 'top', ...options.styles },
-      headStyles: { fillColor: 242, textColor: 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
+      headStyles: { fillColor: tint, textColor: settings.accent ? accent : 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
     });
     return (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
   };
@@ -152,13 +174,13 @@ async function render(company: Company, title: string, reference: string, status
     doc.setPage(startPage);
     fx = slot * fw; copy = name; pages = new Set();
     if (slot > 0) { doc.setDrawColor(150); doc.setLineWidth(.2); doc.setLineDashPattern([2, 2], 0); doc.line(fx, 4, fx, H - 4); doc.setLineDashPattern([], 0); }
-    body({ table, top: contentTop, left: left(), width, f, gap, w, sign: signature });
+    body({ doc, table, top: contentTop, left: left(), width, f, gap, w, sign: signature });
     // Each copy's footer numbers its own pages.
     const own = [...pages].sort((a, b) => a - b);
     for (const [k, page] of own.entries()) {
       doc.setPage(page); doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.5)); doc.setTextColor(110);
       doc.setDrawColor(225); doc.setLineWidth(.15); doc.line(left(), footerLine, right(), footerLine);
-      doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : `Generated ${date(businessToday())} - Amounts in INR`, left(), footerLine + 5 * s);
+      doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : [settings.footer ? safeText(settings.footer) : '', `Generated ${date(businessToday())} - Amounts in INR`].filter(Boolean).join('  ·  '), left(), footerLine + 5 * s, { maxWidth: width * 0.75 });
       doc.text([copy, own.length > 1 ? `${k + 1} / ${own.length}` : ''].filter(Boolean).join('  ·  '), right(), footerLine + 5 * s, { align: 'right' });
     }
     doc.setPage(doc.getNumberOfPages());
@@ -186,7 +208,15 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   const customerLabel = record.kind === 'retail' ? 'BUYER' : record.kind === 'payments' ? (vendor ? 'PAID TO' : 'RECEIVED FROM') : record.kind === 'works' ? 'EMPLOYEE' : record.kind === 'wages' ? 'PAID TO' : record.kind === 'estimates' ? 'PREPARED FOR' : vendor ? 'SUPPLIER' : 'CUSTOMER';
   // Original, Duplicate and Triplicate are copies of documents given to a party.
   const copies = ['invoices', 'retail', 'estimates', 'orders', 'payments'].includes(record.kind) ? settings.copies : [''];
-  const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ table, top, left, f, gap, w, sign }) => {
+  // Bills, estimates and orders to a customer carry the bank account, a UPI QR code for what is due (the total on an estimate or
+  // order) and the terms, as the print settings give them; a purchase or a return is not paid this way.
+  const billed = ['invoices', 'retail', 'estimates', 'orders'].includes(record.kind) && !vendor && !['sales_return', 'purchase_return'].includes(record.type);
+  const payDue = record.kind === 'invoices' || record.kind === 'retail' ? Math.max(0, record.amountPaise - record.paidPaise) : record.amountPaise;
+  const bank = billed ? settings.bank : undefined;
+  const bankLines = bank ? [bank.name && `Bank: ${bank.name}`, bank.holder && `Account name: ${bank.holder}`, bank.account && `Account no.: ${bank.account}`, bank.ifsc && `IFSC: ${bank.ifsc}`, bank.branch && `Branch: ${bank.branch}`].filter(Boolean) as string[] : [];
+  const upi = billed && settings.upi && show.has('upiQr') && payDue > 0 ? settings.upi : '';
+  const upiQr = upi ? await QRCode.toDataURL(upiLink(upi, company.name, payDue, record.code), { margin: 1, width: 360, errorCorrectionLevel: 'M' }) : '';
+  const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ doc, table, top, left, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
       body: [[record.kind === 'retail' ? safeText([record.name, record.businessName, record.phones.join(', '), record.city].filter(Boolean).join('\n')) : record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
         [`Reference: ${record.code}`, `Date: ${date(record.date)}`, record.dueDate ? `${record.kind === 'estimates' ? 'Valid until' : 'Due date'}: ${date(record.dueDate)}` : '', linkedInvoice ? `Invoice: ${linkedInvoice.code}` : '',
@@ -236,7 +266,17 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(42), halign: 'right' } },
         didParseCell: ({ row, cell }) => { if (['Total (INR)', 'Balance due'].includes(String(row.raw && (row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.textColor = 20; cell.styles.fillColor = 245; } },
       });
+      if (show.has('amountWords') && record.amountPaise) y = table({ startY: y + gap(3), body: [[`Amount in words: ${amountInWords(record.amountPaise)}`]], pageBreak: 'avoid', styles: { fontSize: f(8.3), fontStyle: 'bold', textColor: 40, lineWidth: 0, cellPadding: { top: gap(2), right: 2.5, bottom: gap(2), left: 2.5 } } });
       if (style !== 'retail') y = balanceTable(record, y);
+      // Pay to: the bank account and the UPI ID, with the QR code that pays what is due beside them.
+      if (bankLines.length || upi) {
+        const lines = [...bankLines, ...(settings.upi && billed ? [`UPI: ${settings.upi}`] : []), ...(upi ? [`Scan to pay ${amount(payDue)} INR with any UPI app`] : [])].map(safeText);
+        y = table({ startY: y + gap(6), head: [[upi ? { content: 'PAY TO', colSpan: 2 } : 'PAY TO']], body: [upi ? [lines.join('\n'), ''] : [lines.join('\n')]], pageBreak: 'avoid',
+          columnStyles: upi ? { 0: { cellWidth: w(140) }, 1: { cellWidth: w(36), minCellHeight: w(34) } } : { 0: { cellWidth: w(176) } },
+          styles: { fontSize: f(8.3), lineWidth: 0 },
+          didDrawCell: ({ section, column, cell }) => { if (section === 'body' && column.index === 1 && upiQr) { const side = Math.min(cell.width, cell.height) - 2; doc.addImage(upiQr, 'PNG', cell.x + cell.width - side - 1, cell.y + 1, side, side); } } });
+      }
+      if (billed && settings.terms) y = table({ startY: y + gap(6), head: [['TERMS AND CONDITIONS']], body: [[safeText(settings.terms)]], pageBreak: 'avoid', styles: { fontSize: f(7.8), textColor: 70, lineWidth: 0 } });
       if (record.kind === 'estimates' || record.status === 'draft') y = table({ startY: y + gap(5), body: [[record.kind === 'estimates' ? 'This estimate is a quotation and does not record a sale or payment.' : 'DRAFT - This invoice has not been issued and has not deducted stock.']], styles: { textColor: 85, cellPadding: gap(3), fillColor: 247, lineWidth: 0 }, pageBreak: 'avoid' });
     } else if (record.kind === 'payments') {
       // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
@@ -278,6 +318,18 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
     if (record.kind !== 'products') sign(y);
   });
   return { document, filename: fileName(record.code || record.id) };
+}
+
+/** A sample tax invoice drawn with print settings not saved yet, so Settings → Printing can show how they look. It opens in tab (opened
+ * by the click, before the fonts load, so no pop-up blocker stops it), or downloads when there is none. */
+export async function previewPrintPDF(company: Company, metal: Metal, tab: Window | null) {
+  const line = (description: string, weightMg: number, ratePaise: number) => { const amountPaise = Math.round(weightMg * ratePaise / 1000); return { productId: '', description, hsn: '7113', metal, touchBps: 9160, weightMg, bags: [], bagCount: 0, bagWeightMg: 0, netWeightMg: weightMg, wastageBps: 0, fineMg: 0, rateType: 'qty' as const, pieces: 0, ratePaise, taxBps: 300, amountPaise, taxPaise: Math.round(amountPaise * 0.03), rackId: '', rackName: '' }; };
+  const lines = [line('Sample Necklace 22K', 18450, 685000), line('Sample Ring 22K', 4120, 685000)];
+  const customer: ERPRecord = { ...blankRecord('customers'), id: 'preview-customer', code: 'CUS-PREVIEW', name: 'Sample Customer', businessName: 'Sample Jewellers', phones: ['98765 43210'], email: 'customer@example.com', address: '12 Market Road', city: company.city || 'Rajkot', state: company.state || 'Gujarat', gstin: '' };
+  const record: ERPRecord = { ...blankRecord('invoices'), id: 'preview', code: 'INV-PREVIEW', customerId: customer.id, customerName: customer.name, status: 'issued', type: 'sales', date: today(), metal, lines, amountPaise: lines.reduce((t, l) => t + l.amountPaise + l.taxPaise, 0), paidPaise: 0, notes: 'This is a preview of the print settings.' };
+  const { document: doc, filename } = await buildRecordPDF(record, company, [customer], metal);
+  if (!tab) { doc.save(filename); return; }
+  tab.location.href = URL.createObjectURL(doc.output('blob'));
 }
 
 export async function exportRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false) {

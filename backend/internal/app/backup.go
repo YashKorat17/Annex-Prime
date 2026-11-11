@@ -42,21 +42,26 @@ const (
 // would fall to a guess offline; a restore keeps both as they are.
 var notBackedUp = []string{"backups", "mpins"}
 
-// keptHashes are the collections whose password hashes stay on the server (accounts, firms, links): a backup can be downloaded, and a
-// hash in it could be cracked offline to take over an account or a customer link. A restore keeps the hash each
-// account and link has now.
+// keptHashes are the collections whose password and M-Pin hashes stay on the server (accounts, firms, links): a backup
+// can be downloaded, and a hash in it could be cracked offline to take over an account, a firm or a customer link. A
+// restore keeps the hashes each account, firm and link has now.
 var keptHashes = []string{"users", "companies", "links"}
 
-// backupDoc is what a backup keeps of one document: everything but a password hash.
+// secretKeys are the fields that hold them: a password's hash, a firm M-Pin's hash and its length.
+var secretKeys = []string{"pwd_h", "pin_h", "pin_n"}
+
+func secretKey(e bson.E) bool { return slices.Contains(secretKeys, e.Key) }
+
+// backupDoc is what a backup keeps of one document: everything but a password or M-Pin hash.
 func backupDoc(raw bson.Raw) (any, error) {
-	if _, err := raw.LookupErr("pwd_h"); err != nil {
+	if !slices.ContainsFunc(secretKeys, func(k string) bool { _, err := raw.LookupErr(k); return err == nil }) {
 		return raw, nil
 	}
 	var d bson.D
 	if err := bson.Unmarshal(raw, &d); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(d, func(e bson.E) bool { return e.Key == "pwd_h" }), nil
+	return slices.DeleteFunc(d, secretKey), nil
 }
 
 type backupManifest struct {
@@ -502,7 +507,7 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 			return counts, nil, err
 		}
 	}
-	hashes := map[string]map[string]any{}
+	hashes := map[string]map[string]bson.D{}
 	for _, name := range keptHashes {
 		if hashes[name], err = a.passwordHashes(ctx, name); err != nil {
 			return counts, nil, err
@@ -540,10 +545,8 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 		}
 		err = eachDoc(z, name, func(d bson.D) error {
 			if slices.Contains(keptHashes, name) {
-				d = slices.DeleteFunc(d, func(e bson.E) bool { return e.Key == "pwd_h" }) // a backup never sets a password
-				if hash, kept := hashes[name][fmt.Sprint(docField(d, "_id"))]; kept {
-					d = append(d, bson.E{Key: "pwd_h", Value: hash})
-				}
+				d = slices.DeleteFunc(d, secretKey) // a backup never sets a password or an M-Pin
+				d = append(d, hashes[name][fmt.Sprint(docField(d, "_id"))]...)
 			}
 			if name == "companies" {
 				companies = append(companies, fmt.Sprint(docField(d, "_id")))
@@ -604,20 +607,24 @@ func validCollection(name string) bool {
 	}) < 0
 }
 
-// passwordHashes reads the password hash of every document in a collection that has one, by its ID.
-func (a *App) passwordHashes(ctx context.Context, name string) (map[string]any, error) {
-	cur, err := a.db.Collection(name).Find(ctx, bson.M{"pwd_h": bson.M{"$exists": true}}, options.Find().SetProjection(bson.M{"pwd_h": 1}))
+// passwordHashes reads the password and M-Pin fields of every document in a collection that has one, by its ID.
+func (a *App) passwordHashes(ctx context.Context, name string) (map[string]bson.D, error) {
+	has, project := bson.A{}, bson.M{}
+	for _, k := range secretKeys {
+		has, project[k] = append(has, bson.M{k: bson.M{"$exists": true}}), 1
+	}
+	cur, err := a.db.Collection(name).Find(ctx, bson.M{"$or": has}, options.Find().SetProjection(project))
 	if err != nil {
 		return nil, err
 	}
 	defer cur.Close(ctx)
-	out := map[string]any{}
+	out := map[string]bson.D{}
 	for cur.Next(ctx) {
 		var d bson.D
 		if err = bson.Unmarshal(cur.Current, &d); err != nil {
 			return nil, err
 		}
-		out[fmt.Sprint(docField(d, "_id"))] = docField(d, "pwd_h")
+		out[fmt.Sprint(docField(d, "_id"))] = slices.DeleteFunc(d, func(e bson.E) bool { return !secretKey(e) })
 	}
 	return out, cur.Err()
 }

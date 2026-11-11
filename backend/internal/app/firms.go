@@ -25,34 +25,52 @@ import (
 // (Session.TenantID); switching changes only that, so every tab of the browser follows, and a tab still showing the
 // firm it left is turned back by the X-Firm check in authenticate.
 //
-// Every company opens with a password of its own: the registered company with the account's, each other firm with
-// the one it was registered with (a firm from before then opens with the account's until it is given one), and on a
-// device with the M-Pin saved there for it (mpin.go). Signing in with a password opens every company that password
-// opens (Session.Open) and starts in the one the account worked in last when it is among them (User.LastFirm), else
-// in the first; so signing out of a firm and in again comes back to it. Switching to a company the sign-in has not
-// opened asks for its password or its M-Pin on this device; once given, it stays open for the sign-in. The account
-// itself (registering companies, their passwords, backups) is for a sign-in that opened the registered company.
+// The account has one password, and it opens the registered company. The other firms have no password: each is
+// locked with an M-Pin of its own (Company.PinHash), set by the owner under Settings → Companies with the account's
+// password, the same on every device; a firm without one opens with the account's password. Signing in opens the
+// registered company and every firm without an M-Pin (Session.Open), and starts in the company the account worked in
+// last (User.LastFirm) once it is open, else in the first; a locked one worked in last is asked for at once (resume).
+// Switching to a locked firm the sign-in has not opened asks for its M-Pin; once given, it stays open for the sign-in.
+// Five wrong M-Pins in a row lock the firm for that account for 15 minutes. A device can also keep a sign-in M-Pin for
+// a company (mpin.go). The account itself (registering companies, their M-Pins, backups) is for a sign-in that opened
+// the registered company.
 const maxFirms = 5
 
 // Firm is one of an account's firms as the account menu lists it.
 type Firm struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	GSTIN string `json:"gstin"`
-	City  string `json:"city"`
-	Main  bool   `json:"main"`        // the company the account registered
-	Own   bool   `json:"ownPassword"` // a firm with a password of its own; the registered company's is the account's
-	Open  bool   `json:"open"`        // this sign-in switches to it without a password
-	Pin   int    `json:"pin"`         // digits of this device's M-Pin for it; 0: none
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	GSTIN  string `json:"gstin"`
+	City   string `json:"city"`
+	Main   bool   `json:"main"`   // the company the account registered
+	Locked bool   `json:"locked"` // a firm with an M-Pin of its own; the others open with the account's password
+	Open   bool   `json:"open"`   // this sign-in switches to it without its M-Pin
+	Pin    int    `json:"pin"`    // digits of its M-Pin; 0: none
+}
+
+// firmPinTries is how many wrong M-Pins in a row lock a firm for an account, for failWindow.
+const firmPinTries = 5
+
+func firmPinKey(userID, firm string) string { return "annexprime:firm-pin-fails:" + userID + ":" + firm }
+
+// dropFirmPasswords takes the passwords firms had before they were locked with M-Pins, once at start-up: such a firm
+// opens with the account's password until the owner gives it an M-Pin.
+func (a *App) dropFirmPasswords(ctx context.Context) {
+	res, err := a.db.Collection("companies").UpdateMany(ctx, bson.M{"pwd_h": bson.M{"$exists": true}}, bson.M{"$unset": bson.M{"pwd_h": ""}})
+	if err != nil {
+		log.Printf("firms: removing the old firm passwords failed: %v", err)
+	} else if res.ModifiedCount > 0 {
+		log.Printf("firms: %d firm passwords removed; those firms open with the account's password until they get an M-Pin", res.ModifiedCount)
+	}
 }
 
 // firmIDs is every company the account runs, the registered one first.
 func firmIDs(u User) []string { return append([]string{u.TenantID}, u.Firms...) }
 
 // firmCompanies reads the account's companies in order, the registered one first, with what the menu shows and each
-// one's own password. A team member's account has its one company.
+// one's M-Pin. A team member's account has its one company.
 func (a *App) firmCompanies(ctx context.Context, u User) ([]Company, error) {
-	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, options.Find().SetProjection(bson.M{"name": 1, "gstin": 1, "city": 1, "pwd_h": 1}))
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, options.Find().SetProjection(bson.M{"name": 1, "gstin": 1, "city": 1, "pin_h": 1, "pin_n": 1}))
 	if err != nil {
 		return nil, err
 	}
@@ -69,45 +87,33 @@ func (a *App) firmCompanies(ctx context.Context, u User) ([]Company, error) {
 	return out, nil
 }
 
-// ownLock: the company opens with a password of its own, not the account's.
-func ownLock(u User, company Company) bool {
-	return company.ID != u.TenantID && company.PasswordHash != ""
+// pinLock: a firm locked with an M-Pin of its own; the registered company never is.
+func pinLock(u User, company Company) bool {
+	return company.ID != u.TenantID && company.PinHash != ""
 }
 
-// companyPassword checks a password against the one that opens the company.
-func companyPassword(u User, company Company, password string) bool {
-	hash := u.PasswordHash
-	if ownLock(u, company) {
-		hash = company.PasswordHash
-	}
-	return password != "" && len(password) <= 72 && bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+// accountPassword checks the account's password, the one password an account has.
+func accountPassword(u User, password string) bool {
+	return password != "" && len(password) <= 72 && bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil
 }
 
-// accountOpens: the companies the account's own password opens: the registered one and every firm without its own.
+// accountOpens: the companies the account's password opens: the registered one and every firm without an M-Pin.
 func accountOpens(u User, companies []Company) []string {
 	out := []string{}
 	for _, f := range companies {
-		if !ownLock(u, f) {
+		if !pinLock(u, f) {
 			out = append(out, f.ID)
 		}
 	}
 	return out
 }
 
-// passwordOpens: the companies a password opens, in order; none when it is wrong for all of them.
+// passwordOpens: the companies a password opens, in order; none when it is not the account's.
 func passwordOpens(u User, companies []Company, password string) []string {
-	account := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil
-	out := []string{}
-	for _, f := range companies {
-		if !ownLock(u, f) {
-			if account {
-				out = append(out, f.ID)
-			}
-		} else if bcrypt.CompareHashAndPassword([]byte(f.PasswordHash), []byte(password)) == nil {
-			out = append(out, f.ID)
-		}
+	if !accountPassword(u, password) {
+		return []string{}
 	}
-	return out
+	return accountOpens(u, companies)
 }
 
 // sessionOpens: the companies a sign-in works in without a password. A session from before kept none: it signed in
@@ -138,8 +144,8 @@ func startIn(u User, open []string) string {
 	return open[0]
 }
 
-// firmList is the account's firms for the menu: an owner's, in order, with which this sign-in has open and which
-// have an M-Pin on its device; a team member works in one company and has none.
+// firmList is the account's firms for the menu: an owner's, in order, with which this sign-in has open and which are
+// locked with an M-Pin; a team member works in one company and has none.
 func (a *App) firmList(ctx context.Context, u User, s Session) []Firm {
 	out := []Firm{}
 	if u.Role != "owner" {
@@ -149,9 +155,10 @@ func (a *App) firmList(ctx context.Context, u User, s Session) []Firm {
 	if err != nil {
 		return out
 	}
-	open, pins := sessionOpens(s, u, rows), a.devicePins(ctx, u.ID, s.Device)
+	open := sessionOpens(s, u, rows)
 	for _, f := range rows {
-		out = append(out, Firm{ID: f.ID, Name: f.Name, GSTIN: f.GSTIN, City: f.City, Main: f.ID == u.TenantID, Own: ownLock(u, f), Open: slices.Contains(open, f.ID), Pin: pins[f.ID]})
+		locked := pinLock(u, f)
+		out = append(out, Firm{ID: f.ID, Name: f.Name, GSTIN: f.GSTIN, City: f.City, Main: f.ID == u.TenantID, Locked: locked, Open: slices.Contains(open, f.ID), Pin: map[bool]int{true: f.PinLength}[locked]})
 	}
 	return out
 }
@@ -209,7 +216,7 @@ func (a *App) listFirms(c *gin.Context) {
 }
 
 // createFirm: POST /firms, another company registered on the owner's account from Settings → Companies, with its
-// own business details and its own password. It starts with the default settings and no records; the owner switches
+// own business details and its own M-Pin. It starts with the default settings and no records; the owner switches
 // to it from the sidebar, and this sign-in has it open.
 func (a *App) createFirm(c *gin.Context) {
 	u := actor(c)
@@ -223,7 +230,7 @@ func (a *App) createFirm(c *gin.Context) {
 	}
 	var in struct {
 		Company
-		Password string `json:"password"`
+		Pin string `json:"mpin"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid company details", err)
@@ -234,8 +241,8 @@ func (a *App) createFirm(c *gin.Context) {
 		fail(c, 400, msg)
 		return
 	}
-	if !validPassword(in.Password) {
-		fail(c, 400, "Give the company a password of its own: 8–72 characters")
+	if words := pinProblem(in.Pin); words != "" {
+		fail(c, 400, "Give the company an M-Pin of its own. "+words)
 		return
 	}
 	if len(firmIDs(u)) >= maxFirms {
@@ -259,12 +266,12 @@ func (a *App) createFirm(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Pin), 12)
 	if err != nil {
-		fail(c, 500, "Unable to secure password")
+		fail(c, 500, "Unable to secure the M-Pin")
 		return
 	}
-	firm.ID, firm.Slug, firm.Currency, firm.CreatedAt, firm.Owner, firm.PasswordHash = uuid.NewString(), slug, "INR", time.Now().UTC(), u.ID, string(hash)
+	firm.ID, firm.Slug, firm.Currency, firm.CreatedAt, firm.Owner, firm.PinHash, firm.PinLength = uuid.NewString(), slug, "INR", time.Now().UTC(), u.ID, string(hash), len(in.Pin)
 	err = a.tx(ctx, func(ctx context.Context) error {
 		// The count is checked again here, so two firms added at once cannot pass the limit.
 		res, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, fmt.Sprintf("firms.%d", maxFirms-2): bson.M{"$exists": false}}, bson.M{"$push": bson.M{"firms": firm.ID}})
@@ -283,14 +290,14 @@ func (a *App) createFirm(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
-	// The one who registered it knows its password, so this sign-in has it open.
+	// The one who registered it knows its M-Pin, so this sign-in has it open.
 	if s := c.MustGet("session").(Session); s.Open != nil {
 		s.Open = append(slices.Clone(s.Open), firm.ID)
 		_ = a.saveSession(ctx, c, s)
 	}
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
-	ok(c, 201, firm.Name+" registered with its own password. Switch to it from the sidebar to set it up.", firm)
+	ok(c, 201, firm.Name+" registered with its own M-Pin. Switch to it from the sidebar to set it up.", firm)
 }
 
 // saveSession writes a changed session back over the one this request runs in, keeping its time left.
@@ -305,9 +312,9 @@ func (a *App) saveSession(ctx context.Context, c *gin.Context, s Session) error 
 	return err
 }
 
-// switchFirm: POST /firms/:id/switch {password | mpin}, the session works in another of the account's firms from
-// now on. A firm this sign-in has not opened takes its password, or this device's M-Pin for it; a wrong password
-// counts toward a lock-out as at sign-in. The account remembers it as the company to start in next time.
+// switchFirm: POST /firms/:id/switch {mpin}, the session works in another of the account's firms from now on. A
+// locked firm this sign-in has not opened takes its M-Pin; five wrong ones in a row lock it for the account for 15
+// minutes (422 on a wrong one, never 401: it must not sign out). The account remembers it as the company to start in.
 func (a *App) switchFirm(c *gin.Context) {
 	u := actor(c)
 	id := c.Param("id")
@@ -316,8 +323,8 @@ func (a *App) switchFirm(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Password string `json:"password"`
 		Pin      string `json:"mpin"`
+		Password string `json:"password"` // the account's, only for a sign-in that opened nothing but a locked firm
 	}
 	_ = c.ShouldBindJSON(&in) // a company already open needs neither
 	ctx := c.Request.Context()
@@ -334,40 +341,31 @@ func (a *App) switchFirm(c *gin.Context) {
 	s := c.MustGet("session").(Session)
 	open := slices.Clone(sessionOpens(s, u, rows))
 	if !slices.Contains(open, id) {
-		fails := failKey(c.ClientIP(), "firm:"+u.ID)
 		switch {
-		case in.Pin != "":
-			if !pinPattern.MatchString(in.Pin) {
-				fail(c, 400, "Enter the M-Pin: 4 to 6 digits")
+		case pinLock(u, rows[i]):
+			if !a.firmPinOpens(c, u, rows[i], in.Pin) {
 				return
 			}
-			if s.Device == "" {
-				fail(c, 404, "No M-Pin is saved on this device for "+rows[i].Name+". Use its password.")
-				return
-			}
-			p, found := a.takePinTry(c, pinKey(s.Device, id))
-			if !found || !a.pinMatches(c, p, u, in.Pin, 422) {
-				return
-			}
-			open = append(open, pinOpens(u, rows, rows[i])...)
+			open = append(open, id)
+		case slices.Contains(open, u.TenantID):
+			// The account's password opened this sign-in, and it opens every firm without an M-Pin.
+			open = append(open, accountOpens(u, rows)...)
 		case in.Password != "":
+			// A sign-in that opened only a locked firm (with a device's M-Pin for it) gives the account's password once.
+			fails := failKey(c.ClientIP(), "firm:"+u.ID)
 			if a.lockedOut(ctx, fails) {
 				fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
 				return
 			}
-			got := []string{}
-			if len(in.Password) <= 72 {
-				got = passwordOpens(u, rows, in.Password)
-			}
-			if !slices.Contains(got, id) {
+			if !accountPassword(u, in.Password) {
 				a.countFail(ctx, fails)
-				fail(c, 422, "That is not the password of "+rows[i].Name)
+				fail(c, 422, "That is not your account's password")
 				return
 			}
 			_ = a.redis.Del(ctx, fails).Err()
-			open = append(open, got...)
+			open = append(open, accountOpens(u, rows)...)
 		default:
-			fail(c, 423, rows[i].Name+" has a password of its own. Enter it, or its M-Pin on this device, to switch to it.")
+			fail(c, 423, rows[i].Name+" opens with your account's password. Enter it to switch to it.")
 			return
 		}
 		slices.Sort(open)
@@ -394,10 +392,49 @@ func (a *App) switchFirm(c *gin.Context) {
 	c.JSON(200, gin.H{"message": "Working in " + company.Name, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u), "firms": a.firmList(ctx, u, s)})
 }
 
-// setFirmPassword: PATCH /firms/:id {password, current}, a firm's own password, set or changed with the account's
-// password. The firm's M-Pins on other devices go, and other sign-ins lose it: those working in it are signed out.
-// The registered company's password is the account's, changed under Account.
-func (a *App) setFirmPassword(c *gin.Context) {
+// firmPinOpens checks a locked firm's M-Pin for a switch, and writes the answer when it does not open it: 400 for no
+// M-Pin or one of the wrong form, 429 while five wrong ones in a row rest it, and 422 with the tries left when wrong.
+// The try is counted before the check, so tries sent side by side cannot get past the limit.
+func (a *App) firmPinOpens(c *gin.Context, u User, firm Company, pin string) bool {
+	if pin == "" {
+		fail(c, 423, firm.Name+" is locked with an M-Pin. Enter it to switch to it.")
+		return false
+	}
+	if !pinPattern.MatchString(pin) {
+		fail(c, 400, "Enter the M-Pin of "+firm.Name+": 4 to 6 digits")
+		return false
+	}
+	ctx, key := c.Request.Context(), firmPinKey(u.ID, firm.ID)
+	n, err := a.bump(ctx, key, failWindow)
+	if err != nil {
+		fail(c, 503, "Could not check the M-Pin; try again")
+		return false
+	}
+	if n > firmPinTries {
+		ttl, _ := a.redis.TTL(ctx, key).Result()
+		fail(c, 429, fmt.Sprintf("Wrong M-Pin %d times, so %s is locked for %d minutes. Its M-Pin can be changed under Settings → Companies.", firmPinTries, firm.Name, max(1, int(ttl.Round(time.Minute).Minutes()))))
+		return false
+	}
+	if bcrypt.CompareHashAndPassword([]byte(firm.PinHash), []byte(pin)) != nil {
+		if left := firmPinTries - int(n); left > 0 {
+			fail(c, 422, fmt.Sprintf("Wrong M-Pin. %d %s left before %s locks for 15 minutes.", left, map[bool]string{true: "try", false: "tries"}[left == 1], firm.Name))
+		} else {
+			// The rest is a full 15 minutes from the last wrong try, not from the first.
+			_ = a.redis.Expire(ctx, key, failWindow).Err()
+			_ = a.auditChange(ctx, c, "locked firm", "companies", firm.ID, firm.Name+" locked for 15 minutes after "+fmt.Sprint(firmPinTries)+" wrong M-Pins", nil, map[string]any{"companyId": firm.ID})
+			fail(c, 429, fmt.Sprintf("Wrong M-Pin %d times, so %s is locked for 15 minutes.", firmPinTries, firm.Name))
+		}
+		return false
+	}
+	_ = a.redis.Del(ctx, key).Err()
+	return true
+}
+
+// setFirmPin: PATCH /firms/:id {mpin, current}, a firm's own M-Pin, set or changed with the account's password;
+// {remove: true, current} takes it off, so the firm opens with the account's password again. Other sign-ins lose the
+// firm (those working in it are signed out), and the sign-in M-Pins other devices keep for it go. The registered
+// company opens with the account's password, changed under Account.
+func (a *App) setFirmPin(c *gin.Context) {
 	u, id := actor(c), c.Param("id")
 	if id == u.TenantID {
 		fail(c, 400, "The company you registered opens with your account's password; change that under Account")
@@ -408,60 +445,87 @@ func (a *App) setFirmPassword(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Password string `json:"password"`
-		Current  string `json:"current"`
+		Pin     string `json:"mpin"`
+		Remove  bool   `json:"remove"`
+		Current string `json:"current"`
 	}
-	if c.ShouldBindJSON(&in) != nil || len(in.Current) > 72 || !validPassword(in.Password) {
-		fail(c, 400, "Enter your account's password and the company's new 8–72 character password")
+	if c.ShouldBindJSON(&in) != nil || in.Current == "" || len(in.Current) > 72 {
+		fail(c, 400, "Enter your account's password")
+		return
+	}
+	if words := pinProblem(in.Pin); !in.Remove && words != "" {
+		fail(c, 400, words)
 		return
 	}
 	if !fullAccess(c) {
-		fail(c, 403, "Sign in with your account's password to set a company's password")
-		return
-	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Current)) != nil {
-		fail(c, 422, "Your account's password is not right")
+		fail(c, 403, "Sign in with your account's password to set a company's M-Pin")
 		return
 	}
 	ctx, s := c.Request.Context(), c.MustGet("session").(Session)
+	fails := failKey(c.ClientIP(), "firm:"+u.ID)
+	if a.lockedOut(ctx, fails) {
+		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
+		return
+	}
+	if !accountPassword(u, in.Current) {
+		a.countFail(ctx, fails)
+		fail(c, 422, "Your account's password is not right")
+		return
+	}
+	_ = a.redis.Del(ctx, fails).Err()
 	var company Company
 	if err := a.readCompany(ctx, id, &company); err != nil {
 		dbError(c, err)
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
-	if err != nil {
-		fail(c, 500, "Unable to secure password")
-		return
+	update := bson.M{"$unset": bson.M{"pin_h": "", "pin_n": ""}}
+	if !in.Remove {
+		hash, err := bcrypt.GenerateFromPassword([]byte(in.Pin), 12)
+		if err != nil {
+			fail(c, 500, "Unable to secure the M-Pin")
+			return
+		}
+		update = bson.M{"$set": bson.M{"pin_h": string(hash), "pin_n": len(in.Pin)}}
 	}
-	had := company.PasswordHash != ""
-	err = a.tx(ctx, func(ctx context.Context) error {
-		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": id, "own": u.ID}, bson.M{"$set": bson.M{"pwd_h": string(hash)}}); e != nil {
+	had := company.PinHash != ""
+	err := a.tx(ctx, func(ctx context.Context) error {
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": id, "own": u.ID}, update); e != nil {
 			return e
 		}
-		return a.auditChange(ctx, c, "changed firm password", "companies", id, u.Name+" set the password of "+company.Name, map[string]any{"ownPassword": had}, map[string]any{"ownPassword": true})
+		words := u.Name + " set the M-Pin of " + company.Name
+		if in.Remove {
+			words = u.Name + " removed the M-Pin of " + company.Name
+		}
+		return a.auditChange(ctx, c, "changed firm M-Pin", "companies", id, words, map[string]any{"locked": had}, map[string]any{"locked": !in.Remove})
 	})
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	if _, err = a.db.Collection("mpins").DeleteMany(ctx, bson.M{"uid": u.ID, "tid": id, "dev": bson.M{"$ne": s.Device}}); err != nil {
-		log.Printf("firm password: could not remove the M-Pins of %s: %v", id, err)
+	_ = a.redis.Del(ctx, firmPinKey(u.ID, id)).Err()
+	if !in.Remove {
+		if _, err = a.db.Collection("mpins").DeleteMany(ctx, bson.M{"uid": u.ID, "tid": id, "dev": bson.M{"$ne": s.Device}}); err != nil {
+			log.Printf("firm M-Pin: could not remove the device M-Pins of %s: %v", id, err)
+		}
+		if err = a.closeFirm(ctx, u.ID, id, c.GetString("sessionKey")); err != nil {
+			log.Printf("firm M-Pin: could not close %s on the other sign-ins: %v", id, err)
+		}
 	}
-	if err = a.closeFirm(ctx, u.ID, id, c.GetString("sessionKey")); err != nil {
-		log.Printf("firm password: could not close %s on the other sign-ins: %v", id, err)
-	}
-	// This sign-in knows the new password, so the firm stays open here.
+	// This sign-in knows the M-Pin, so the firm stays open here.
 	if s.Open != nil && !slices.Contains(s.Open, id) {
 		s.Open = append(slices.Clone(s.Open), id)
 		_ = a.saveSession(ctx, c, s)
 	}
 	a.changed(u.TenantID, "devices", "")
-	ok(c, 200, company.Name+" now opens with its new password. Your other devices need it to switch to it.", nil)
+	if in.Remove {
+		ok(c, 200, company.Name+" has no M-Pin now: it opens with your account's password.", nil)
+		return
+	}
+	ok(c, 200, company.Name+" is locked with its new M-Pin. Your other devices need it to switch to it.", nil)
 }
 
 // closeFirm takes a firm off every other sign-in of the account: those working in it are signed out, the rest must
-// give its password again to switch to it.
+// give its M-Pin again to switch to it.
 func (a *App) closeFirm(ctx context.Context, userID, firm, keep string) error {
 	sessions, err := a.sessionsOf(ctx, userID)
 	if err != nil {

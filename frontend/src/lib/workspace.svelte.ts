@@ -1,5 +1,5 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
-import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
+import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -55,8 +55,8 @@ export class WorkspaceStore {
   await this.authenticate(auth);
  }
  async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (canRead(auth.user.role, 'expenses')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
- // The page starts afresh in the firm: its own records, metals, live updates and lists. Each company opens with its own
- // password: one this sign-in has not opened asks for it, or for its M-Pin on this device, first (unlock).
+ // The page starts afresh in the firm: its own records, metals, live updates and lists. A firm locked with its M-Pin that this
+ // sign-in has not opened asks for it first (unlock); one without opens with the account's password.
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
   const firm = this.firms.find(f => f.id === id);
   if (!unlock && firm && !firm.open) { this.unlocking = firm; return; }
@@ -67,9 +67,11 @@ export class WorkspaceStore {
   location.assign('/');
  }
  private async loadFirms() { this.firms = (await api<Reply<Firm[]>>('/firms')).data; }
- async addFirm(input: Partial<Company> & { password: string }) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
- // A firm's own password, set or changed with the account's.
- async setFirmPassword(id: string, password: string, current: string) { const reply = await api<Reply>(`/firms/${id}`, 'PATCH', { password, current }); await this.loadFirms(); return reply; }
+ async addFirm(input: Partial<Company> & { mpin: string }) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
+ // A firm's own M-Pin, set, changed or (remove) taken off with the account's password.
+ async setFirmPin(id: string, mpin: string, current: string, remove = false) { const reply = await api<Reply>(`/firms/${id}`, 'PATCH', remove ? { remove, current } : { mpin, current }); await this.loadFirms(); return reply; }
+ // The latest decisions of the sign-in risk check on this account (Settings → Devices).
+ async signInSafety() { return (await api<Reply<SignInSafety>>('/account/safety')).data; }
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
  // components that load their own (notifications). Lists a page loads itself reload only once it opened them.
@@ -214,7 +216,10 @@ export class WorkspaceStore {
  saveJob(product: ERPRecord, customerId: string, steps: ProcessStep[], processName = '') { return this.quick<ERPRecord>(api(`/records/products/${product.id}/processes`, 'PUT', { processName, customerId, steps }), r => this.put(r)); }
  // A product's cost estimates (marginer versions) are saved apart from the product, all of them at once.
  // A new version has no saved time yet, and a blank one cannot be read as a time.
- saveMarginers(product: ERPRecord, marginers: Marginer[]) { return this.quick<ERPRecord>(api(`/records/products/${product.id}/marginers`, 'PUT', { marginers: marginers.map(m => ({ ...m, updatedAt: m.updatedAt || undefined })) }), r => this.put(r)); }
+ // Auto-save sends these often, so the reply (the whole record) replaces it here instead of a reload of every list.
+ async saveMarginers(product: ERPRecord, marginers: Marginer[]) { const reply = await api<Reply<ERPRecord>>(`/records/products/${product.id}/marginers`, 'PUT', { marginers: marginers.map(m => ({ ...m, updatedAt: m.updatedAt || undefined })) }); this.put(reply.data); return reply; }
+ // An employee's cost estimates, saved apart from the employee like a product's marginer.
+ async saveEmployeeCosts(employee: ERPRecord, costs: EmployeeCost[]) { const reply = await api<Reply<ERPRecord>>(`/records/employees/${employee.id}/costs`, 'PUT', { costs: costs.map(e => ({ ...e, updatedAt: e.updatedAt || undefined })) }); this.put(reply.data); return reply; }
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { settings: input }); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  // Backups hold the whole database (the root account alone): back it up now, or upload a downloaded backup, both on POST /backups.
  async loadBackups() { this.opened.add('backups'); this.backups = (await api<Reply<Backup[]>>('/backups?limit=200')).data; }

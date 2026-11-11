@@ -178,8 +178,8 @@ func (a *App) newSession(c *gin.Context, u User, company Company, open []string)
 		dbError(c, err)
 		return
 	}
-	// resume (set by login): the company worked in last, which the password did not open. The app asks for its own
-	// password or M-Pin at once, so signing in comes back to it; it stays the company to start in until then.
+	// resume (set by login): the company worked in last, which the password did not open. The app asks for its
+	// M-Pin at once, so signing in comes back to it; it stays the company to start in until then.
 	resume := c.GetString("resume")
 	if u.Role == "owner" && u.LastFirm != company.ID && resume == "" {
 		if _, err := a.db.Collection("users").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID}, bson.M{"$set": bson.M{"last_tid": company.ID}}); err != nil {
@@ -399,8 +399,8 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
-	// Each company of the account has its own password (firms.go): the one typed opens the companies it belongs to,
-	// and the sign-in starts in the one worked in last when it is among them.
+	// The account's password opens the registered company and every firm without an M-Pin of its own (firms.go), and
+	// the sign-in starts in the one worked in last when it is among them.
 	companies, err := a.firmCompanies(c.Request.Context(), u)
 	if err != nil {
 		dbError(c, err)
@@ -413,7 +413,7 @@ func (a *App) login(c *gin.Context) {
 		return
 	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
-	// The company left last that this password does not open (it has a password of its own): the app asks for it next.
+	// The company left last that this password does not open (it is locked with its M-Pin): the app asks for it next.
 	if u.Role == "owner" && u.LastFirm != "" && !slices.Contains(open, u.LastFirm) && slices.ContainsFunc(companies, func(f Company) bool { return f.ID == u.LastFirm }) {
 		c.Set("resume", u.LastFirm)
 	}
@@ -628,7 +628,9 @@ func (a *App) updateCompany(c *gin.Context) {
 var (
 	pageSizes  = []string{"A4", "A5", "Letter", "Legal"}
 	copyNames  = []string{"Original", "Duplicate", "Triplicate"}
-	printParts = []string{"businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan", "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags", "balance", "notes", "comments", "signature"}
+	printParts = []string{"businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan", "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags", "balance", "notes", "comments", "signature", "amountWords", "upiQr"}
+	// The colours a printout's title, rules and table heads can take.
+	printAccents = []string{"black", "blue", "green", "maroon", "gold", "purple"}
 )
 
 // updatePrint saves the company's print settings, shared by everyone who prints its documents.
@@ -650,6 +652,10 @@ func (a *App) updatePrint(c *gin.Context) {
 	}
 	if !valid {
 		fail(c, 400, "Choose a page size, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters")
+		return
+	}
+	if msg := cleanPrintLook(&in); msg != "" {
+		fail(c, 400, msg)
 		return
 	}
 	var after Company
@@ -677,6 +683,59 @@ func (a *App) updatePrint(c *gin.Context) {
 		return
 	}
 	ok(c, 200, "Print settings saved", after)
+}
+
+var (
+	ifscPattern    = regexp.MustCompile(`^[A-Z]{4}0[A-Z0-9]{6}$`)
+	accountPattern = regexp.MustCompile(`^[0-9]{6,20}$`)
+	upiPattern     = regexp.MustCompile(`^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.]{2,64}$`)
+)
+
+// cleanPrintLook tidies and checks how printouts look and the bank, UPI, terms and footer they carry; the message
+// says what to fix. A bank with nothing filled in is none.
+func cleanPrintLook(p *PrintSettings) string {
+	p.Terms, p.Footer, p.UPI = strings.TrimSpace(p.Terms), strings.TrimSpace(p.Footer), strings.TrimSpace(p.UPI)
+	if p.Accent == "black" {
+		p.Accent = ""
+	}
+	if p.TextSize == "normal" {
+		p.TextSize = ""
+	}
+	if p.Margin == "normal" {
+		p.Margin = ""
+	}
+	if b := p.Bank; b != nil {
+		b.Name, b.Holder, b.Branch = titleWords(b.Name), strings.Join(strings.Fields(b.Holder), " "), titleWords(b.Branch)
+		b.Account, b.IFSC = strings.ReplaceAll(strings.TrimSpace(b.Account), " ", ""), strings.ToUpper(strings.TrimSpace(b.IFSC))
+		if *b == (BankDetails{}) {
+			p.Bank = nil
+		}
+	}
+	switch {
+	case p.Accent != "" && !slices.Contains(printAccents, p.Accent):
+		return "Choose a print colour from the list"
+	case p.TextSize != "" && p.TextSize != "small" && p.TextSize != "large":
+		return "Choose a small, normal or large text size"
+	case p.Margin != "" && p.Margin != "narrow" && p.Margin != "wide":
+		return "Choose narrow, normal or wide margins"
+	case len(p.Terms) > 1500 || strings.Count(p.Terms, "\n") > 15:
+		return "Terms and conditions are up to 1500 characters on up to 16 lines"
+	case len(p.Footer) > 150 || strings.ContainsAny(p.Footer, "\r\n"):
+		return "The footer is one line of up to 150 characters"
+	case p.UPI != "" && !upiPattern.MatchString(p.UPI):
+		return "Enter a UPI ID like shop@okaxis, or leave it blank"
+	}
+	if b := p.Bank; b != nil {
+		switch {
+		case len(b.Name) > 80 || len(b.Holder) > 100 || len(b.Branch) > 80:
+			return "The bank, account name and branch are up to 80, 100 and 80 characters"
+		case b.Account != "" && !accountPattern.MatchString(b.Account):
+			return "An account number is 6 to 20 digits"
+		case b.IFSC != "" && !ifscPattern.MatchString(b.IFSC):
+			return "An IFSC is 11 characters, like SBIN0001234"
+		}
+	}
+	return ""
 }
 
 // settingsOf is the company's settings, or the defaults before they are first saved:
@@ -731,6 +790,10 @@ func (a *App) updateSettings(c *gin.Context) {
 	}
 	if in.RackLowMg < 0 || in.RackLowMg > maxWeight {
 		fail(c, 400, "Enter a low rack weight of zero or more")
+		return
+	}
+	if in.WorkDays < 0 || in.WorkDays > 31 || in.WorkMinutes < 0 || in.WorkMinutes > 24*60 || (in.WorkMinutes > 0 && in.WorkMinutes < 30) {
+		fail(c, 400, "Working days are 1–31 a month and working hours ½–24 a day")
 		return
 	}
 	var after Company

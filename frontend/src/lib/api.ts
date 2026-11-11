@@ -14,14 +14,20 @@ export const sessionEnded = () => signedOut();
 // This tab's changes come back to it as live updates too (/api/live); the API names the tab so it can skip them.
 export const tabId = Math.random().toString(36).slice(2);
 // What went wrong in a few words, when the API's own reply says nothing (a proxy page, a dropped connection).
-const statusWords: Record<number, string> = { 400: 'The request was not valid', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 429: 'Too many requests; wait a minute' };
+const statusWords: Record<number, string> = { 400: 'The request was not valid', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 428: 'The safety check was not passed; try again', 429: 'Too many requests; wait a minute' };
 // The status rides along, so a page can answer one (423: an account in its lock-in before deletion).
 const failure = (status: number, error?: string) => Object.assign(new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`)), { status });
-export async function api<T = Reply>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function api<T = Reply>(path: string, method = 'GET', body?: unknown, proof?: string): Promise<T> {
  const form = body instanceof FormData;
- const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
+ const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
   .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
  const data = await response.json().catch(() => ({}));
+ // The sign-in risk check asked for its quick check (428): solved here, the call goes once more with the answer.
+ if (response.status === 428 && data.challenge && !proof) {
+  const { solveProof } = await import('./proof');
+  const nonce = await solveProof(String(data.challenge.salt), Number(data.challenge.bits));
+  return api<T>(path, method, body, `${data.challenge.id}:${nonce}`);
+ }
  if (!response.ok) {
   if (response.status === 401 && !path.startsWith('/auth/')) signedOut();
   if (response.status === 412) setTimeout(() => location.reload(), 1500);

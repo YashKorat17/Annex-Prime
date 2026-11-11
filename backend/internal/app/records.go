@@ -610,8 +610,9 @@ func (a *App) createRecord(c *gin.Context) {
 	r.IsSettle, r.SettleID, r.SettledDocs = false, "", 0
 	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg, r.ClosingFine, r.ClosingAmounts = 0, 0, 0, nil, nil
 	r.Username, r.AESNo = strings.ToLower(strings.TrimSpace(r.Username)), ""
-	r.Marginers = nil // saved only by saveMarginers
-	r.Processes = nil // changed only through process.go
+	r.Marginers = nil     // saved only by saveMarginers
+	r.EmployeeCosts = nil // saved only by saveEmployeeCosts
+	r.Processes = nil     // changed only through process.go
 	r.ReminderID = "" // set only by a payment marked on a reminder
 	if kind != "works" {
 		r.ProcessID, r.ProcessProduct = "", ""

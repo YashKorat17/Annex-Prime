@@ -3,6 +3,7 @@ package main
 import (
 	"annexprime/backend/internal/app"
 	"context"
+	"crypto/tls"
 	"log"
 	"net/http"
 	"os"
@@ -25,7 +26,9 @@ func main() {
 	}
 	defer a.Close()
 	// Headers are a session cookie and a few short values: 64 KB is ample, and caps what each connection can make the server hold.
-	srv := &http.Server{Addr: cfg.Addr, Handler: a.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10}
+	srv := &http.Server{Addr: cfg.Addr, Handler: a.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
+		// The sign-in risk check reads each connection's TLS fingerprint from its Client Hello (see risk.go).
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: app.NoteHello}, ConnState: app.ConnState}
 	go func() {
 		serve, scheme := srv.ListenAndServe, "http"
 		if cfg.TLSCert != "" {

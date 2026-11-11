@@ -62,6 +62,8 @@ export interface ERPRecord {
  openingAmounts?: Record<string,number>; closingAmounts?: Record<string,number>;
  // Products: cost estimates (versions), saved only through saveMarginers.
  marginers?: Marginer[];
+ // Employees: cost estimates of their work (employee cost estimator), saved only through PUT /records/employees/:id/costs.
+ employeeCosts?: EmployeeCost[];
  // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting.
  balance?: { beforePaise: number; beforeFineMg: number; afterPaise: number; afterFineMg: number };
  // Sent with an edit, never returned. Product form: stock changes as signed weights per touch, with their reason.
@@ -263,8 +265,9 @@ export interface Company { id: string; name: string; slug: string; currency: str
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
 // a rack counts as low at unless it has its own (0: no alert). aesSendOff and aesReceiveOff stop invoices going to
 // and coming from other companies on AnnexPrime. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
-export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean }
-export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
+// workDays and workMinutes: the working month and day a new employee cost estimate starts with (0: 26 days, 8 hours).
+export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number }
+export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or stock groups; its stock and racks hold weight and pieces.
 // Its default rates (paise a gram) and wastages count in Statistics' profit where a product has none of its own.
@@ -325,20 +328,31 @@ export interface PublicTicket { code: string; topic: string; status: string; nam
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
 // How documents print, shared by the company: page size, copies on one sheet, which copies, which details, the signature.
 // One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered.
-// ownPassword: a firm with a password of its own (the registered company opens with the account's); open: this sign-in
-// switches to it without a password; pin: digits of this device's M-Pin for it (0: none).
-export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; ownPassword: boolean; open: boolean; pin: number }
+// The other firms have no password: locked, one is locked with an M-Pin of its own (the same on every device; pin: its digits); one
+// without opens with the account's password. open: this sign-in switches to it without asking.
+export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; locked: boolean; open: boolean; pin: number }
 export const maxFirms = 5;
-export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string }
+// The sign-in risk check's decisions on this account (the API's risk.go): each try's score (low passes, medium is checked, high is
+// dropped), what counted, and what became of it. wrongNow: wrong tries on its logins in the last 15 minutes.
+export interface RiskEvent { at: string; action: string; decision: 'signed in'|'went through'|'wrong'|'challenged'|'dropped'|'locked'; level: 'low'|'medium'|'high'; score: number; ip: string; device: string; reasons?: string[] }
+export interface SignInSafety { events: RiskEvent[]; wrongNow: number; medium: number; high: number; lockAt: number }
+// accent: the colour of the title, rules and table heads; textSize and margin scale the page; terms, bank and the UPI QR code (show upiQr)
+// print on bills, estimates and orders; footer is a line at the foot of every page. Mirrors the API's PrintSettings.
+export interface BankDetails { name: string; holder: string; account: string; ifsc: string; branch: string }
+export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
+ accent?: PrintAccent; textSize?: ''|'small'|'large'; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; bank?: BankDetails; upi?: string }
+export type PrintAccent = ''|'blue'|'green'|'maroon'|'gold'|'purple';
+// Each accent as RGB for the PDF and as a swatch on screen; blank is black.
+export const printAccents: Record<PrintAccent, { label: string; rgb: [number, number, number] }> = { '': { label:'Black', rgb:[23,23,23] }, blue: { label:'Blue', rgb:[29,78,216] }, green: { label:'Green', rgb:[21,128,61] }, maroon: { label:'Maroon', rgb:[136,19,55] }, gold: { label:'Gold', rgb:[161,98,7] }, purple: { label:'Purple', rgb:[109,40,217] } };
 export const pageSizes = ['A4','A5','Letter','Legal'] as const;
 export const copyNames = ['Original','Duplicate','Triplicate'];
 // The details a printout can show; the same list the API accepts.
 export const printParts: [group: string, parts: [key: string, label: string][]][] = [
  ['Business', [['businessType','Business type'],['companyAddress','Address, city, state, PIN'],['companyPhone','Phone'],['companyEmail','Email'],['companyGstin','GSTIN'],['companyPan','PAN']]],
  ['Customer or supplier', [['partyBusiness','Business name'],['partyAddress','Address'],['partyPhone','Phone numbers'],['partyEmail','Email'],['partyGstin','GSTIN']]],
- ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature']]],
+ ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature'],['amountWords','Total in words'],['upiQr','UPI QR code to pay what is due']]],
 ];
-export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'' });
+export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'', accent:'', textSize:'', margin:'', terms:'', footer:'', upi:'' });
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
@@ -385,7 +399,10 @@ export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name
 // API rows leave out every empty field (zero, blank, false, empty list); give every row the full shape, with zeros where a
 // field is missing, not the defaults a new form starts with (GST 3%, today, Bank transfer).
 const zeroRecord = (kind: Kind): ERPRecord => ({ ...blankRecord(kind), taxBps:0, method:'', status:'', date:'', direction:'', type:'' });
-export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}) });
+export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
+ // The API leaves an empty list out of what it stores, so it comes back as null: a marginer's group without lines, an estimate without works.
+ ...(r.marginers ? { marginers: r.marginers.map(m => ({ ...m, notes: m.notes ?? '', groups: (m.groups ?? []).map(g => ({ ...g, lines: g.lines ?? [] })) })) } : {}),
+ ...(r.employeeCosts ? { employeeCosts: r.employeeCosts.map(e => ({ ...e, notes: e.notes ?? '', costs: e.costs ?? [], outputs: e.outputs ?? [] })) } : {}) });
 // Payments saved before rows held one total of each.
 const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.amountPaise ? [{ mode:'cash' as const, amountPaise:r.amountPaise, method:r.method||'Cash', fineMg:0, ratePaise:0 }] : []),
@@ -604,6 +621,57 @@ export function costBook(records: ERPRecord[]) {
   if (key && l.ratePaise && (!was || m.updatedAt > was.at)) book.set(key, { line: l, at: m.updatedAt });
  }
  return book;
+}
+
+// Employee cost estimator: what one employee costs the company in a month and the work they give, so each gram, piece or hour of it
+// has a cost and, at the rate it is charged, a profit. costs: amounts a month, a year or a day. outputs: how much of a work they do in a
+// working day spent on it alone (qty, thousandths of a gram, piece or hour), its share of their working time (shareBps; none on any line
+// splits the time evenly), the pay for each unit on top of the fixed pay (piece work), and the charge to a customer for each. One
+// version is primary. Mirrors the API's EmployeeCost.
+export type CostPer = 'month'|'year'|'day';
+export type OutputUnit = 'grams'|'pieces'|'hours';
+export const costPers: Record<CostPer,string> = { month:'a month', year:'a year', day:'a working day' };
+export const outputUnits: Record<OutputUnit,string> = { grams:'g', pieces:'pcs', hours:'h' };
+export interface CostLine { id: string; name: string; amountPaise: number; per: CostPer }
+export interface EmpOutput { id: string; name: string; templateId: string; unit: OutputUnit; qty: number; shareBps: number; payPaise: number; chargePaise: number }
+export interface EmployeeCost { id: string; name: string; primary: boolean; daysPerMonth: number; minutesPerDay: number; costs: CostLine[]; outputs: EmpOutput[]; notes: string; updatedAt: string }
+// A new estimate starts with the company's working month and day (Settings) and a salary line.
+export const blankEmployeeCost = (name: string, s?: Pick<Settings,'workDays'|'workMinutes'>): EmployeeCost => ({ id: uid(), name, primary: false, daysPerMonth: s?.workDays || 26, minutesPerDay: s?.workMinutes || 480, costs: [{ id: uid(), name: 'Salary', amountPaise: 0, per: 'month' }], outputs: [], notes: '', updatedAt: '' });
+export const copyEmployeeCost = (e: EmployeeCost, name: string): EmployeeCost => { const c: EmployeeCost = JSON.parse(JSON.stringify(e)); return { ...c, id: uid(), name, primary: false, updatedAt: '', costs: c.costs.map(l => ({ ...l, id: uid() })), outputs: c.outputs.map(o => ({ ...o, id: uid() })) }; };
+// A cost line in a month: a year's is a twelfth of it, a working day's is times the working days.
+export const costPerMonth = (l: Pick<CostLine,'amountPaise'|'per'>, days: number) => l.per === 'year' ? Math.round(l.amountPaise / 12) : l.per === 'day' ? l.amountPaise * days : l.amountPaise;
+// The estimate worked out, never stored. The month's fixed cost (the cost lines), then each work: its share of the time, how much of it a
+// day and a month bring, what that costs (its share of the fixed cost + its piece pay), one unit's cost and, at its charge, the profit.
+// Time no work takes (shares under 100%) is paid for all the same: idlePaise. profitPaise: all charges less all the employee costs.
+export function employeeCostTotals(input: EmployeeCost) {
+ const e = { ...input, costs: input.costs ?? [], outputs: input.outputs ?? [] }, days = Math.max(1, e.daysPerMonth), hours = Math.max(0.5, e.minutesPerDay / 60);
+ const fixedPaise = e.costs.reduce((s, l) => s + costPerMonth(l, days), 0);
+ const shares = e.outputs.reduce((s, o) => s + o.shareBps, 0);
+ const even = shares === 0 && e.outputs.length ? 10000 / e.outputs.length : 0;
+ const outputs = e.outputs.map(o => {
+  const share = (shares ? o.shareBps : even) / 10000, monthQty = o.qty * days * share;
+  const payPaise = Math.round(monthQty / 1000 * o.payPaise), costPaise = Math.round(fixedPaise * share) + payPaise;
+  const chargePaise = Math.round(monthQty / 1000 * o.chargePaise), profitPaise = o.chargePaise ? chargePaise - costPaise : 0;
+  return { id: o.id, share, dayQty: Math.round(o.qty * share), monthQty: Math.round(monthQty), hourQty: Math.round(o.qty / hours), payPaise, costPaise, unitCost: monthQty > 0 ? Math.round(costPaise * 1000 / monthQty) : 0, chargePaise, profitPaise, marginBps: chargePaise ? Math.round(profitPaise * 10000 / chargePaise) : 0 };
+ });
+ const payPaise = outputs.reduce((s, o) => s + o.payPaise, 0), monthPaise = fixedPaise + payPaise, chargePaise = outputs.reduce((s, o) => s + o.chargePaise, 0);
+ const idleShare = shares && shares < 10000 ? (10000 - shares) / 10000 : !e.outputs.length ? 1 : 0;
+ return { days, hours, fixedPaise, payPaise, monthPaise, yearPaise: monthPaise * 12, dayPaise: Math.round(monthPaise / days), hourPaise: Math.round(monthPaise / days / hours), shareBps: shares, evenShare: !shares && e.outputs.length > 0, idleShare, idlePaise: Math.round(fixedPaise * idleShare), outputs, chargePaise, profitPaise: chargePaise - monthPaise, marginBps: chargePaise ? Math.round((chargePaise - monthPaise) * 10000 / chargePaise) : 0 };
+}
+// What an employee's work entries did in the last `days` days (commissions aside), by template, else work type: the days worked, the net
+// weight (the weight on a difference work), the pieces of the piece rows and what the works earned. Beside the estimate it shows how
+// much work they really give.
+export function employeeActuals(employee: ERPRecord, records: ERPRecord[], c: Company, days = 30, on = today()) {
+ const start = new Date(Date.parse(`${on}T12:00:00Z`) - (days - 1) * 86400000).toISOString().slice(0, 10);
+ const works = records.filter(r => r.kind === 'works' && r.customerId === employee.id && !isCommission(r) && r.date >= start && r.date <= on);
+ type Row = { key: string; templateId: string; name: string; works: number; dates: Set<string>; mg: number; pieces: number; paise: number };
+ const rows = new Map<string, Row>();
+ for (const w of works) {
+  const key = w.templateId || w.type, row = rows.get(key) ?? { key, templateId: w.templateId ?? '', name: workLabel(w, c), works: 0, dates: new Set<string>(), mg: 0, pieces: 0, paise: 0 };
+  row.works++; row.dates.add(w.date); row.mg += w.type === 'diff' ? w.weightMg : (w.netMg || w.weightMg); row.pieces += (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0); row.paise += w.amountPaise;
+  rows.set(key, row);
+ }
+ return { start, end: on, span: days, days: new Set(works.map(w => w.date)).size, works: works.length, paise: works.reduce((s, w) => s + w.amountPaise, 0), rows: [...rows.values()].map(({ dates, ...r }) => ({ ...r, days: dates.size })) };
 }
 
 // Customer credit score: how many days a sales bill takes to be paid off. Payments pay the oldest bills first (₹ and fine of
