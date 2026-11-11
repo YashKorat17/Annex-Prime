@@ -140,7 +140,7 @@ func multiWork(r *Record) error {
 func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 	if r.TemplateID != "" {
 		var company Company
-		if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+		if err := a.readCompany(ctx, tid, &company); err != nil {
 			return err
 		}
 		i := slices.IndexFunc(company.WorkTemplates, func(t WorkTemplate) bool { return t.ID == r.TemplateID })
@@ -181,7 +181,7 @@ func (a *App) employeeTemplates(ctx context.Context, tid string, ids []string) (
 		return nil, nil
 	}
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return nil, err
 	}
 	out := []string{}
@@ -232,7 +232,7 @@ func (a *App) saveWorkTemplates(c *gin.Context) {
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
 			return e
 		}
 		after = before

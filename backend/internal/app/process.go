@@ -78,31 +78,45 @@ func workUnits(w Record) (mg, pcs int64) {
 	return mg, pcs
 }
 
-// stepBilled is what the customer pays for a step: on a template, its rates × what the works linked to it did (per
-// gram, per piece); on none, its flat rate. The company's own steps (Self) bill nobody.
+// workCharge is what one work adds to what its step's customer pays: on a template, the customer's rates × what the
+// work did (per gram, per piece); on none, the step's flat price, on the first of its works only.
+func workCharge(company Company, s Process, w Record, first bool) int64 {
+	grams, pieces := rateBasis(company, s.TemplateID)
+	if !grams && !pieces {
+		if first {
+			return s.RatePaise
+		}
+		return 0
+	}
+	mg, pcs := workUnits(w)
+	var total int64
+	if grams {
+		v, err := perGram(mg, s.RatePaise)
+		if err != nil {
+			return maxMoney
+		}
+		total = v
+	}
+	if pieces && s.PieceRate > 0 {
+		if pcs > maxMoney/s.PieceRate {
+			return maxMoney
+		}
+		total += pcs * s.PieceRate
+	}
+	return min(total, maxMoney)
+}
+
+// stepBilled is what the customer pays for a step: what its works charge (workCharge), or its flat price while it
+// has none. The company's own steps (Self) bill nobody.
 func stepBilled(company Company, s Process, works []Record) int64 {
 	if s.CustomerID == selfCustomer {
 		return 0
 	}
-	grams, pieces := rateBasis(company, s.TemplateID)
-	if !grams && !pieces {
-		return s.RatePaise
+	total := workCharge(company, s, Record{}, len(works) == 0)
+	for i, w := range works {
+		total = min(total+workCharge(company, s, w, i == 0), maxMoney)
 	}
-	var total int64
-	for _, w := range works {
-		mg, pcs := workUnits(w)
-		if grams {
-			v, err := perGram(mg, s.RatePaise)
-			if err != nil {
-				v = maxMoney
-			}
-			total += v
-		}
-		if pieces {
-			total += pcs * s.PieceRate
-		}
-	}
-	return min(total, maxMoney)
+	return total
 }
 
 // stepWorks are the works linked to these steps, by step, with what stepBilled needs of them.
@@ -158,7 +172,7 @@ func (a *App) saveProcessTypes(c *gin.Context) {
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
 			return e
 		}
 		for _, t := range in.ProcessTypes {
@@ -212,6 +226,9 @@ func (a *App) changeProcesses(c *gin.Context, message string, change func(ctx co
 		after = before
 		after.Processes = slices.Clone(before.Processes)
 		if e = change(ctx, &after); e != nil {
+			return e
+		}
+		if e = a.rebill(ctx, c, after, rebilled(before, after), ""); e != nil {
 			return e
 		}
 		return a.saveProcesses(ctx, c, before, &after)
@@ -298,9 +315,9 @@ type processInput struct {
 	Status                 string    `json:"status"`
 }
 
-// ratesOK checks every rate a step's input sends.
+// ratesOK checks every rate a step's input sends, the size of its group and the length of its process name.
 func (in processInput) ratesOK() bool {
-	return validRate(in.RatePaise) && validRate(in.PieceRatePaise) && validRate(in.EmployeeRatePaise) && validRate(in.EmployeePieceRatePaise) && (in.EmployeeIDs == nil || len(*in.EmployeeIDs) <= 20)
+	return validRate(in.RatePaise) && validRate(in.PieceRatePaise) && validRate(in.EmployeeRatePaise) && validRate(in.EmployeePieceRatePaise) && (in.EmployeeIDs == nil || len(*in.EmployeeIDs) <= 20) && len(in.ProcessName) <= 80
 }
 
 // empty: the input changes nothing on a step.
@@ -376,7 +393,7 @@ func stepNames(steps []processInput) string {
 			}
 		}
 		if !s.ratesOK() {
-			return "The rates of " + cmp.Or(s.Name, "a process") + " are outside the supported range, or it has over 20 employees"
+			return "The rates of " + cmp.Or(s.Name, "a process") + " are outside the supported range, it has over 20 employees, or its process name is over 80 characters"
 		}
 	}
 	return ""
@@ -396,8 +413,8 @@ func (a *App) addProcess(c *gin.Context) {
 		badBody(c, "Invalid process", err)
 		return
 	}
-	if len(in.Steps) < 1 || len(in.Steps) > 50 {
-		fail(c, 400, "Pick a process type to add")
+	if len(in.Steps) < 1 || len(in.Steps) > 50 || len(in.ProcessName) > 80 {
+		fail(c, 400, "Pick a process type to add (up to 50, the process name up to 80 characters)")
 		return
 	}
 	for i := range in.Steps {
@@ -416,7 +433,7 @@ func (a *App) addProcess(c *gin.Context) {
 			return businessError("A product holds up to 50 processes")
 		}
 		var company Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &company); e != nil {
 			return e
 		}
 		checked := map[string]bool{}
@@ -449,8 +466,8 @@ func (a *App) saveJob(c *gin.Context) {
 		badBody(c, "Invalid process", err)
 		return
 	}
-	if len(in.Steps) > 50 {
-		fail(c, 400, "A process holds up to 50 steps")
+	if len(in.Steps) > 50 || len(in.ProcessName) > 80 {
+		fail(c, 400, "A process holds up to 50 steps, and its name up to 80 characters")
 		return
 	}
 	if msg := stepNames(in.Steps); msg != "" {
@@ -463,7 +480,7 @@ func (a *App) saveJob(c *gin.Context) {
 	}
 	a.changeProcesses(c, message, func(ctx context.Context, product *Record) error {
 		var company Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &company); e != nil {
 			return e
 		}
 		job := map[string]bool{}
@@ -503,19 +520,8 @@ func (a *App) saveJob(c *gin.Context) {
 		if len(product.Processes) > 50 {
 			return businessError("A product holds up to 50 processes")
 		}
-		removed := []string{}
-		product.Processes = slices.DeleteFunc(product.Processes, func(p Process) bool {
-			gone := job[p.ID] && !keep[p.ID]
-			if gone {
-				removed = append(removed, p.ID)
-			}
-			return gone
-		})
-		if len(removed) == 0 {
-			return nil
-		}
-		_, err := a.col("works").UpdateMany(ctx, bson.M{"tid": tenant(c), "prc_id": bson.M{"$in": removed}}, bson.M{"$unset": bson.M{"prc_id": "", "prc_pro": ""}})
-		return err
+		product.Processes = slices.DeleteFunc(product.Processes, func(p Process) bool { return job[p.ID] && !keep[p.ID] })
+		return nil
 	})
 }
 
@@ -533,7 +539,7 @@ func (a *App) updateProcess(c *gin.Context) {
 		return
 	}
 	if !in.ratesOK() {
-		fail(c, 400, "The rates are outside the supported range, or the process has over 20 employees")
+		fail(c, 400, "The rates are outside the supported range, the process has over 20 employees, or its name is over 80 characters")
 		return
 	}
 	a.changeProcesses(c, "Process updated", func(ctx context.Context, product *Record) error {
@@ -543,7 +549,7 @@ func (a *App) updateProcess(c *gin.Context) {
 		}
 		var company Company
 		if in.TemplateID != nil {
-			if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); e != nil {
+			if e := a.readCompany(ctx, tenant(c), &company); e != nil {
 				return e
 			}
 		}
@@ -575,8 +581,7 @@ func (a *App) deleteProcess(c *gin.Context) {
 			return businessError("This process was already removed")
 		}
 		product.Processes = slices.Delete(product.Processes, i, i+1)
-		_, err := a.col("works").UpdateMany(ctx, bson.M{"tid": tenant(c), "prc_id": c.Param("pid")}, bson.M{"$unset": bson.M{"prc_id": "", "prc_pro": ""}})
-		return err
+		return nil
 	})
 }
 
@@ -646,7 +651,14 @@ func (a *App) releaseProcess(ctx context.Context, c *gin.Context, work Record) e
 		return err
 	}
 	i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == work.ProcessID })
-	if i < 0 || (product.Processes[i].Status == "done" && product.Processes[i].WorkID != work.ID) {
+	if i < 0 {
+		return nil
+	}
+	// A flat step's price, charged on this work, moves to another of the step's works.
+	if err = a.rebill(ctx, c, product, []string{work.ProcessID}, work.ID); err != nil {
+		return err
+	}
+	if product.Processes[i].Status == "done" && product.Processes[i].WorkID != work.ID {
 		return nil
 	}
 	others, err := a.col("works").CountDocuments(ctx, bson.M{"tid": tenant(c), "prc_id": work.ProcessID, "_id": bson.M{"$ne": work.ID}, "is_delete": bson.M{"$ne": true}})
@@ -660,77 +672,141 @@ func (a *App) releaseProcess(ctx context.Context, c *gin.Context, work Record) e
 	return a.saveProcesses(ctx, c, product, &next)
 }
 
-// postProcessCustomer posts or reverses the customer amount when a work is linked to a process step.
-// dir is 1 for posting, -1 for reversing.
-func (a *App) postProcessCustomer(ctx context.Context, c *gin.Context, r *Record, dir int64) (*PartyBalance, error) {
-	if r == nil {
-		return nil, nil
+// payer is the customer a step's works are charged to: the step's, else the product's; none for the company's own.
+func payer(product Record, s Process) string {
+	if id := cmp.Or(s.CustomerID, product.CustomerID); id != selfCustomer {
+		return id
 	}
-	if dir < 0 {
-		if r.ProcessCustomerID == "" || r.ProcessCustomerAmountPaise == 0 {
-			return nil, nil
-		}
-		label := r.Code + " reversed · work"
-		return a.postParty(ctx, c, "customers", r.ProcessCustomerID, label, r.Metal, -r.ProcessCustomerAmountPaise, 0)
-	}
+	return ""
+}
 
-	if r.ProcessID == "" || r.ProcessProduct == "" {
-		r.ProcessCustomerID = ""
-		r.ProcessCustomerAmountPaise = 0
-		return nil, nil
+// chargeWork makes a work's charge on a customer's account this much: what it charged before is taken back first,
+// and nothing moves when it already charges that. The work keeps who and how much (prc_cus, prc_c_amt), which the
+// customer's statement lists.
+func (a *App) chargeWork(ctx context.Context, c *gin.Context, w *Record, customer string, paise int64) error {
+	if customer == "" || paise == 0 {
+		customer, paise = "", 0
 	}
-	product, err := a.getRecord(ctx, tenant(c), "products", r.ProcessProduct)
-	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return nil, nil
-		}
-		return nil, err
+	if w.ProcessCustomerID == customer && w.ProcessCustomerAmountPaise == paise {
+		return nil
 	}
-	i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == r.ProcessID })
-	if i < 0 {
-		return nil, nil
+	if w.ChargeSettle != "" {
+		return businessError("What " + w.Code + " charged its process's customer is settled with them; undo that settlement first")
 	}
-	step := product.Processes[i]
-	custID := step.CustomerID
-	if custID == "" {
-		custID = product.CustomerID
-	}
-	if custID == "" || custID == selfCustomer {
-		r.ProcessCustomerID = ""
-		r.ProcessCustomerAmountPaise = 0
-		return nil, nil
-	}
-
-	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); err != nil {
-		return nil, err
-	}
-
-	grams, pieces := rateBasis(company, step.TemplateID)
-	mg, pcs := workUnits(*r)
-	var billed int64
-	if !grams && !pieces {
-		billed = step.RatePaise
-	} else {
-		if grams {
-			v, err := perGram(mg, step.RatePaise)
-			if err != nil {
-				v = maxMoney
+	if w.ProcessCustomerID != "" && w.ProcessCustomerAmountPaise != 0 {
+		label := w.Code + " reversed · process work"
+		if _, err := a.postParty(ctx, c, "customers", w.ProcessCustomerID, label, w.Metal, -w.ProcessCustomerAmountPaise, 0); err != nil {
+			// If customer is soft-deleted or settled, reverse their balance directly so work edit/delete succeeds.
+			tid := w.TenantID
+			if tid == "" && c != nil {
+				tid = tenant(c)
 			}
-			billed += v
-		}
-		if pieces {
-			billed += pcs * step.PieceRate
+			before, findErr := a.findRecord(ctx, "customers", bson.M{"_id": w.ProcessCustomerID, "tid": tid})
+			if findErr == nil {
+				inc := bson.M{"cl_amt": -w.ProcessCustomerAmountPaise}
+				if w.Metal != "" {
+					inc["cl_ax."+string(w.Metal)] = -w.ProcessCustomerAmountPaise
+				}
+				now := time.Now().UTC().Truncate(time.Millisecond)
+				if _, upErr := a.col("customers").UpdateOne(ctx, bson.M{"_id": w.ProcessCustomerID, "tid": tid}, bson.M{"$inc": inc, "$set": bson.M{"u_at": now}}); upErr != nil {
+					return upErr
+				}
+				after := before
+				after.ClosingPaise -= w.ProcessCustomerAmountPaise
+				if w.Metal != "" {
+					after.addClosingAmount(w.Metal, -w.ProcessCustomerAmountPaise)
+				}
+				after.UpdatedAt = now
+				if c != nil && c.Request != nil {
+					_ = a.auditChange(ctx, c, "balance posted", "customers", w.ProcessCustomerID, label, before, after)
+				}
+			}
+			// If customer is not found at all, ignore reversal error
 		}
 	}
-	billed = min(billed, maxMoney)
-
-	r.ProcessCustomerID = custID
-	r.ProcessCustomerAmountPaise = billed
-	if billed == 0 {
-		return nil, nil
+	if w.ProcessCustomerID, w.ProcessCustomerAmountPaise = customer, paise; paise == 0 {
+		return nil
 	}
+	if _, err := a.postParty(ctx, c, "customers", customer, w.Code+" · process work", w.Metal, paise, 0); err != nil {
+		return businessError("The customer on this process is unavailable")
+	}
+	return nil
+}
 
-	label := r.Code + " · " + cmp.Or(step.Name, "process")
-	return a.postParty(ctx, c, "customers", custID, label, r.Metal, billed, 0)
+// billWork charges the work being saved to the customer of the step it names (after linkWork), or takes its
+// charge back when it names none. A flat step's price stays on the work that carries it.
+func (a *App) billWork(ctx context.Context, c *gin.Context, w *Record) error {
+	customer, paise := "", int64(0)
+	if w.ProcessID != "" {
+		product, err := a.getRecord(ctx, tenant(c), "products", w.ProcessProduct)
+		if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+			return err
+		}
+		if i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == w.ProcessID }); i >= 0 {
+			if customer = payer(product, product.Processes[i]); customer != "" {
+				var company Company
+				if err = a.readCompany(ctx, tenant(c), &company); err != nil {
+					return err
+				}
+				carried, err := a.col("works").CountDocuments(ctx, bson.M{"tid": tenant(c), "prc_id": w.ProcessID, "_id": bson.M{"$ne": w.ID}, "prc_c_amt": bson.M{"$gt": 0}, "is_delete": bson.M{"$ne": true}}, options.Count().SetLimit(1))
+				if err != nil {
+					return err
+				}
+				paise = workCharge(company, product.Processes[i], *w, carried == 0)
+			}
+		}
+	}
+	return a.chargeWork(ctx, c, w, customer, paise)
+}
+
+// rebilled are the steps whose works charge their customer differently after a change to a product's steps: those
+// removed, and those with another customer, template or customer's rate.
+func rebilled(before, after Record) []string {
+	ids := []string{}
+	for _, b := range before.Processes {
+		i := slices.IndexFunc(after.Processes, func(p Process) bool { return p.ID == b.ID })
+		if i < 0 || payer(after, after.Processes[i]) != payer(before, b) || after.Processes[i].TemplateID != b.TemplateID || after.Processes[i].RatePaise != b.RatePaise || after.Processes[i].PieceRate != b.PieceRate {
+			ids = append(ids, b.ID)
+		}
+	}
+	return ids
+}
+
+// rebill puts the saved works of these steps right with their customers, as the product's steps now are: each
+// charges what workCharge says (a flat step's price on its earliest work), and the works of a step no longer on
+// the product keep their figures and lose the link and the charge. skip is a work being deleted or moved off.
+func (a *App) rebill(ctx context.Context, c *gin.Context, product Record, ids []string, skip string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	works, err := a.findRecords(ctx, "works", bson.M{"tid": tenant(c), "prc_id": bson.M{"$in": ids}, "_id": bson.M{"$ne": skip}, "is_delete": bson.M{"$ne": true}},
+		options.Find().SetSort(bson.D{{Key: "date", Value: 1}, {Key: "c_at", Value: 1}, {Key: "_id", Value: 1}}))
+	if err != nil || len(works) == 0 {
+		return err
+	}
+	var company Company
+	if err = a.readCompany(ctx, tenant(c), &company); err != nil {
+		return err
+	}
+	carried := map[string]bool{}
+	for i := range works {
+		w, was := &works[i], works[i]
+		customer, paise := "", int64(0)
+		if j := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == w.ProcessID }); j < 0 {
+			w.ProcessID, w.ProcessProduct = "", ""
+		} else if customer = payer(product, product.Processes[j]); customer != "" {
+			paise = workCharge(company, product.Processes[j], *w, !carried[w.ProcessID])
+			carried[w.ProcessID] = carried[w.ProcessID] || paise > 0
+		}
+		if err = a.chargeWork(ctx, c, w, customer, paise); err != nil {
+			return err
+		}
+		if w.ProcessID == was.ProcessID && w.ProcessCustomerID == was.ProcessCustomerID && w.ProcessCustomerAmountPaise == was.ProcessCustomerAmountPaise {
+			continue
+		}
+		if _, err = a.col("works").UpdateOne(ctx, bson.M{"_id": w.ID, "tid": tenant(c)}, setFields(bson.M{"prc_id": w.ProcessID, "prc_pro": w.ProcessProduct, "prc_cus": w.ProcessCustomerID, "prc_c_amt": w.ProcessCustomerAmountPaise})); err != nil {
+			return err
+		}
+	}
+	return nil
 }

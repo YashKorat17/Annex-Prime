@@ -140,7 +140,7 @@ func indexModels() map[string][]mongo.IndexModel {
 		"employees":   {partyIfAny, names},
 		// A product's step counts the works that name it (see releaseProcess).
 		// A bill's or work's affiliate commission entry is a work found by its source (aff_src, see affiliate.go).
-		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}, partner, {Keys: key("aff_src", 1), Options: filled("aff_src")}},
+		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}, partner, {Keys: key("aff_src", 1), Options: filled("aff_src")}, {Keys: key("prc_cus", 1), Options: filled("prc_cus")}},
 		"wages": {party, settled},
 		// A settlement's party is in cus_id, the first field after the company here.
 		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},

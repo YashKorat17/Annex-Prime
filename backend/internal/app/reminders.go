@@ -602,7 +602,7 @@ func (a *App) emailReminder(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&company); err != nil {
+	if err = a.readCompany(ctx, tenant(c), &company); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -685,7 +685,7 @@ func (a *App) mailReminders() {
 	stamp := now.UTC().Truncate(time.Millisecond)
 	for tid, rows := range byCompany {
 		var company Company
-		if a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company) != nil || company.DeleteAt != nil {
+		if a.readCompany(ctx, tid, &company) != nil || company.DeleteAt != nil {
 			continue
 		}
 		lines := map[string][]string{}

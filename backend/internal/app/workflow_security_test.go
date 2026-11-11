@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -206,5 +209,69 @@ func TestMetalPurityBoundaries(t *testing.T) {
 		if tch > 0 && tch <= 10000 {
 			t.Errorf("Invalid touch accepted: %d", tch)
 		}
+	}
+}
+
+// 6. Test Work Edit & Reversal when Process Customer is soft-deleted
+func TestWorkEditWithDeletedCustomer(t *testing.T) {
+	client, db := connectTestDB(t)
+	defer client.Disconnect(context.Background())
+	ctx := context.Background()
+
+	testWorkTID := "test-work-edit-tid-" + uuid.NewString()[:8]
+	customerID := "test-cust-" + uuid.NewString()[:8]
+	workID := "test-work-" + uuid.NewString()[:8]
+
+	// Create customer with 1000 paise closing amount
+	cust := bson.M{
+		"_id":       customerID,
+		"tid":       testWorkTID,
+		"name":      "Test Deleted Customer",
+		"cl_amt":    int64(100000),
+		"cl_ax":     bson.M{"Brass": int64(100000)},
+		"is_delete": true, // soft deleted!
+	}
+	if _, err := db.Collection("customers").InsertOne(ctx, cust); err != nil {
+		t.Fatalf("Failed to insert test customer: %v", err)
+	}
+	defer db.Collection("customers").DeleteOne(ctx, bson.M{"_id": customerID})
+
+	app := &App{db: db}
+	work := &Record{
+		ID:                         workID,
+		TenantID:                   testWorkTID,
+		Code:                       "WRK-TEST01",
+		Kind:                       "works",
+		Metal:                      "Brass",
+		ProcessCustomerID:          customerID,
+		ProcessCustomerAmountPaise: 100000,
+	}
+
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("PATCH", "/records/works/"+workID, nil)
+	c.Set("session", Session{TenantID: testWorkTID})
+	c.Set("user", User{ID: "test-user-id", Name: "Tester"})
+
+	// chargeWork to 0 (reversing the process charge) on soft-deleted customer
+	err := app.chargeWork(ctx, c, work, "", 0)
+	if err != nil {
+		t.Fatalf("chargeWork should succeed on soft-deleted customer, got error: %v", err)
+	}
+
+	// Check customer balance was reversed to 0
+	var updatedCust Record
+	if err := db.Collection("customers").FindOne(ctx, bson.M{"_id": customerID}).Decode(&updatedCust); err != nil {
+		t.Fatalf("Failed to find customer after reversal: %v", err)
+	}
+	if updatedCust.ClosingPaise != 0 {
+		t.Errorf("Expected closing balance 0, got %d", updatedCust.ClosingPaise)
+	}
+	if updatedCust.ClosingAmounts["Brass"] != 0 {
+		t.Errorf("Expected Brass closing balance 0, got %d", updatedCust.ClosingAmounts["Brass"])
+	}
+	if work.ProcessCustomerID != "" || work.ProcessCustomerAmountPaise != 0 {
+		t.Errorf("Expected work process customer cleared, got ID=%s, amt=%d", work.ProcessCustomerID, work.ProcessCustomerAmountPaise)
 	}
 }

@@ -59,11 +59,19 @@ func (a *App) settleParty(c *gin.Context) {
 			}
 			closed = append(closed, rows...)
 		}
-		if len(closed) == 0 {
+		// What a customer's processes charged them (works, see chargeWork) closes with their bills.
+		charged := bson.M{"tid": tenant(c), "prc_cus": party.ID, "prc_c_amt": bson.M{"$gt": 0}, "prc_c_stl": bson.M{"$exists": false}, "is_delete": bson.M{"$ne": true}}
+		var charges int64
+		if kind == "customers" {
+			if charges, e = a.col("works").CountDocuments(ctx, charged); e != nil {
+				return e
+			}
+		}
+		if len(closed) == 0 && charges == 0 {
 			return businessError("Nothing to settle: no " + strings.Join(docs, " or ") + " since the last settlement")
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		s = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "settlements", Type: kind, CustomerID: party.ID, CustomerName: party.Name, Status: "completed", Date: now.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), SettledDocs: int64(len(closed)), CreatedAt: now, UpdatedAt: now,
+		s = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "settlements", Type: kind, CustomerID: party.ID, CustomerName: party.Name, Status: "completed", Date: now.In(time.FixedZone("IST", 19800)).Format("2006-01-02"), SettledDocs: int64(len(closed)) + charges, CreatedAt: now, UpdatedAt: now,
 			OpeningPaise: party.OpeningPaise, OpeningFineGoldMg: party.OpeningFineGoldMg, OpeningFineSilverMg: party.OpeningFineSilverMg, ClosingPaise: party.ClosingPaise, ClosingFineGoldMg: party.ClosingFineGoldMg, ClosingFineSilverMg: party.ClosingFineSilverMg,
 			OpeningFine: party.OpeningFine, ClosingFine: party.ClosingFine, OpeningAmounts: party.OpeningAmounts, ClosingAmounts: party.ClosingAmounts}
 		s.Code = "STL-" + strings.ToUpper(s.ID[:8])
@@ -72,6 +80,11 @@ func (a *App) settleParty(c *gin.Context) {
 		}
 		for _, doc := range docs {
 			if _, e = a.col(doc).UpdateMany(ctx, open, bson.M{"$set": bson.M{"is_settle": true, "stl_id": s.ID, "u_at": now}}); e != nil {
+				return e
+			}
+		}
+		if charges > 0 {
+			if _, e = a.col("works").UpdateMany(ctx, charged, bson.M{"$set": bson.M{"prc_c_stl": s.ID, "u_at": now}}); e != nil {
 				return e
 			}
 		}
@@ -191,6 +204,11 @@ func (a *App) undoSettlement(c *gin.Context) {
 			}
 			back = append(back, rows...)
 			if _, e = a.col(kind).UpdateMany(ctx, bson.M{"tid": tenant(c), "stl_id": s.ID}, bson.M{"$set": bson.M{"u_at": now}, "$unset": bson.M{"is_settle": "", "stl_id": ""}}); e != nil {
+				return e
+			}
+		}
+		if s.Type == "customers" {
+			if _, e = a.col("works").UpdateMany(ctx, bson.M{"tid": tenant(c), "prc_c_stl": s.ID}, bson.M{"$set": bson.M{"u_at": now}, "$unset": bson.M{"prc_c_stl": ""}}); e != nil {
 				return e
 			}
 		}

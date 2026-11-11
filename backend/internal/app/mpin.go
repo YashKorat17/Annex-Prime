@@ -326,7 +326,7 @@ func (a *App) pinLogin(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": p.TenantID}).Decode(&company); err != nil {
+	if err = a.readCompany(ctx, p.TenantID, &company); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -404,7 +404,7 @@ func (a *App) setPin(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": s.TenantID}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, s.TenantID, &company); err != nil {
 		dbError(c, err)
 		return
 	}

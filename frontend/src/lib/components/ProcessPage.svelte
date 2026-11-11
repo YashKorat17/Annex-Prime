@@ -9,7 +9,7 @@
  import ProcessJob from './ProcessJob.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { go } from '$lib/router.svelte';
- import { money, grams, dateLabel, processHref, processJobs, processRows, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, workBilled, workUnits, worksByStep, type Process, type ProcessJob as Job } from '$lib/types';
+ import { money, grams, dateLabel, processHref, processJobs, processRows, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, workBilled, workUnits, worksByStep, type Process, type ProcessJob as Job, processPill as pill, processDot as dot, profitTone as signed } from '$lib/types';
  // One process on a page of its own (/processes/<product>/<customer|self|stock>): a product made for one customer through steps.
  // On top, the process itself (what it is, for whom, how far it got) with what it actually comes to; under it the steps as a pipeline,
  // one picked at a time. Three views below: Steps (the steps in order beside the picked step's group and works), Tree (the canvas from
@@ -46,11 +46,8 @@
  const workHref = (j: Job, step: Process, employee: string) => `/works/new?${new URLSearchParams({ employee, product: j.product.id, process: step.id, ...(step.templateId ? { template: step.templateId } : {}) })}`;
  const place = (p: Process) => (product?.processes ?? []).findIndex(x => x.id === p.id) + 1;
  const employeeName = (id: string) => store.records.find(r => r.kind === 'employees' && r.id === id)?.name ?? '';
- const signed = (paise: number) => paise < 0 ? 'text-red-700' : 'text-emerald-700';
  // Whole class names, so Tailwind finds them.
- const pill: Record<string, string> = { pending: 'bg-muted text-muted-foreground', 'in-process': 'bg-amber-500/15 text-amber-700', done: 'bg-emerald-500/15 text-emerald-700' };
  const bullet: Record<string, string> = { pending: 'border-muted-foreground/30 bg-white text-muted-foreground', 'in-process': 'border-amber-500 bg-amber-50 text-amber-700', done: 'border-emerald-500 bg-emerald-500 text-white' };
- const dot: Record<string, string> = { pending: 'bg-muted-foreground/40', 'in-process': 'bg-amber-500', done: 'bg-emerald-500' };
  const views: [View, string, typeof ListOrdered][] = [['steps', 'Steps', ListOrdered], ['tree', 'Tree', Network], ['works', 'Works', Wrench]];
 </script>
 <div class="grid gap-4">

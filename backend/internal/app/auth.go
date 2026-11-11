@@ -368,7 +368,7 @@ func (a *App) findAccount(ctx context.Context, login string) (User, Company, err
 	if err := a.db.Collection("users").FindOne(ctx, bson.M{"$or": bson.A{bson.M{"email": login}, bson.M{"uname": login}}, "active": true}).Decode(&u); err != nil {
 		return u, company, err
 	}
-	err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Decode(&company)
+	err := a.readCompany(ctx, u.TenantID, &company)
 	return u, company, err
 }
 func (a *App) login(c *gin.Context) {
@@ -418,7 +418,7 @@ func (a *App) login(c *gin.Context) {
 		c.Set("resume", u.LastFirm)
 	}
 	if start := startIn(u, open); start != company.ID {
-		if err = a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": start}).Decode(&company); err != nil {
+		if err = a.readCompany(c.Request.Context(), start, &company); err != nil {
 			dbError(c, err)
 			return
 		}
@@ -572,7 +572,7 @@ func (a *App) updateAccount(c *gin.Context) {
 	}
 	// A username leads to the company the account registered, whichever firm it is working in.
 	var company Company
-	if e := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": before.TenantID}).Decode(&company); e == nil {
+	if e := a.readCompany(c.Request.Context(), before.TenantID, &company); e == nil {
 		a.claimed(c.Request.Context(), company)
 	}
 	ok(c, 200, "Username saved", after)
@@ -597,7 +597,7 @@ func (a *App) updateCompany(c *gin.Context) {
 	oldGSTIN := ""
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
 			return e
 		}
 		if in.Email != before.Email {
@@ -662,7 +662,7 @@ func (a *App) updatePrint(c *gin.Context) {
 			}
 		}
 		var before Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
 			return e
 		}
 		after = before
@@ -737,7 +737,7 @@ func (a *App) updateSettings(c *gin.Context) {
 	wasOff := false
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
-		if e := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tenant(c)}).Decode(&before); e != nil {
+		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
 			return e
 		}
 		after, wasOff = before, settingsOf(before).AESReceiveOff
@@ -785,7 +785,7 @@ func (a *App) updateSettings(c *gin.Context) {
 }
 func (a *App) me(c *gin.Context) {
 	var company Company
-	if err := a.db.Collection("companies").FindOne(c.Request.Context(), bson.M{"_id": tenant(c)}).Decode(&company); err != nil {
+	if err := a.readCompany(c.Request.Context(), tenant(c), &company); err != nil {
 		dbError(c, err)
 		return
 	}

@@ -63,8 +63,9 @@
  let hasLines=$derived(['invoices','retail','estimates','orders'].includes(r.kind)&&r.lines.length>0);
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
  let payment=$derived(r.paymentId?records.find(x=>x.id===r.paymentId):undefined);
- // A customer's latest bills and payments in the metal the app works in.
- let activity=$derived(r.kind==='customers'?records.filter(x=>(x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.metal===metal&&x.status!=='draft').sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,8):[]);
+ // A customer's latest bills and payments in the metal the app works in, and the works of their processes charged to their account.
+ const charged=(x:ERPRecord)=>x.kind==='works'&&x.processCustomerId===r.id&&!x.processChargeSettled&&(x.processCustomerAmountPaise??0)>0;
+ let activity=$derived(r.kind==='customers'?records.filter(x=>x.metal===metal&&((x.kind==='invoices'||x.kind==='payments')&&x.customerId===r.id&&x.status!=='draft'||charged(x))).sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,8):[]);
  // A party's page: what is open now, or what Settlement closed. An employee's open work and payments, oldest first.
  let partyView=$state('open');let settleOpen=$state(false);
  // A customer's credit score, over the working metal's bills; a product's cost estimates (marginer), its primary version first.
@@ -140,9 +141,9 @@
   </dl>
   {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
   <Tabs.Root bind:value={partyView} class="grid gap-3">
-   {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills and payments`],['processes',`Processes (${customerSteps.length})`],['settled','Settled data']])}
+   {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills, payments and process works`],['processes',`Processes (${customerSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
-    {#each activity as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/${kindPath(x.kind)}/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`}</td><td class="num">{x.kind==='invoices'?money(x.amountPaise):paymentParts(x).map(p=>p.short).join(' + ')}</td><td><Status value={x.status}/></td></tr>{:else}<tr><td colspan="5" class="label">No issued {metal.toLowerCase()} bills or payments yet.</td></tr>{/each}
+    {#each activity as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/${kindPath(x.kind)}/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.kind==='works'?`Process work · ${x.name||workLabel(x,company)}`:x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`}</td><td class="num">{x.kind==='works'?money(x.processCustomerAmountPaise??0):x.kind==='invoices'?money(x.amountPaise):paymentParts(x).map(p=>p.short).join(' + ')}</td><td>{#if x.kind==='works'}<span class="label">On their account</span>{:else}<Status value={x.status}/>{/if}</td></tr>{:else}<tr><td colspan="5" class="label">No issued {metal.toLowerCase()} bills, payments or process works yet.</td></tr>{/each}
    </tbody></table></div></Tabs.Content>
    <Tabs.Content value="processes"><ProcessJobs {store} rows={customerSteps} writable={canWrite(store.user?.role??'','products')} customer={r.id}/></Tabs.Content>
    {@render settledTab()}
@@ -176,6 +177,7 @@
   <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
    {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
    {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''} · <a class="hover:underline" href={processHref(workProduct.id,step.customerId)}>Open the process</a>{:else}A process no longer on its product{/if}</dd></div>{/if}
+   {#if r.processCustomerId&&r.processCustomerAmountPaise}{@const payer=records.find(x=>x.kind==='customers'&&x.id===r.processCustomerId)}<div class="sm:col-span-2"><dt>Charged to customer</dt><dd class="tabular-nums">{money(r.processCustomerAmountPaise)} on the account of {#if payer}<a class="hover:underline" href={`/customers/${payer.id}`}>{payer.name}</a>{:else}the process's customer{/if}{r.processChargeSettled?' · settled with them':''}</dd></div>{/if}
    {#if workEarned&&!workEarned.self}<div class="sm:col-span-2"><dt>Profit on this work</dt><dd class="tabular-nums">The customer pays {money(workEarned.billedPaise)} · the work comes to {money(r.amountPaise)} · <span class={['font-semibold',workEarned.profitPaise<0?'text-red-700':'text-emerald-700']}>{money(workEarned.profitPaise)}</span></dd></div>{/if}
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {money(r.affiliatePaise??0)}{r.affiliateBps?` (${percent(r.affiliateBps)})`:''}</dd></div>{/if}
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>{/if}

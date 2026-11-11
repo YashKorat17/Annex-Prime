@@ -53,7 +53,7 @@ func (a *App) cleanAffiliate(ctx context.Context, tid string, r *Record) error {
 		return businessError("Up to 50 work commissions")
 	}
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return err
 	}
 	rules := []AffRule{}

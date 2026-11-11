@@ -6,7 +6,7 @@
  import ProcessSteps from './ProcessSteps.svelte';
  import ProcessJob from './ProcessJob.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, processJobs, processStatuses, processTemplate, rateBasis, rateText, selfCustomer, selfLabel, type ProcessRow, type ProcessStatus, type ProcessJob as Job } from '$lib/types';
+ import { money, processJobs, processStatuses, processTemplate, rateBasis, rateText, selfCustomer, selfLabel, type ProcessRow, type ProcessStatus, type ProcessJob as Job, processPill as pill } from '$lib/types';
 
  let { store, rows, writable, customer = '' }: { store: WorkspaceStore; rows: ProcessRow[]; writable: boolean; customer?: string } = $props();
  let tab = $state<'all' | ProcessStatus>('all'); let q = $state(''); let party = $state('all');
@@ -32,7 +32,6 @@
  function add(j?: Job) { addFor = { customer: j ? j.customerId : customer, product: j?.product.id ?? '' }; adding = true; }
  function edit(j: Job) { addFor = { customer: j.customerId, product: j.product.id, job: j }; adding = true; }
  const team = (j: Job) => j.employees.map(employee).filter(Boolean);
- const pill: Record<ProcessStatus, string> = { pending: 'bg-muted text-muted-foreground', 'in-process': 'bg-amber-500/15 text-amber-700', done: 'bg-emerald-500/15 text-emerald-700' };
  const tabs: ['all' | ProcessStatus, string][] = [['all', 'All'], ['pending', 'Pending'], ['in-process', 'In process'], ['done', 'Done']];
  let cols = $derived((customer ? 9 : 10) + Number(writable));
 </script>

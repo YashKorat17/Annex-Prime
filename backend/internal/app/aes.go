@@ -34,7 +34,7 @@ func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, 
 	if username != "" {
 		var u User
 		if err = a.db.Collection("users").FindOne(ctx, bson.M{"uname": username, "active": true}).Decode(&u); err == nil {
-			return company, true, a.db.Collection("companies").FindOne(ctx, bson.M{"_id": u.TenantID}).Decode(&company)
+			return company, true, a.readCompany(ctx, u.TenantID, &company)
 		}
 		if !errors.Is(err, mongo.ErrNoDocuments) {
 			return company, false, err
@@ -51,7 +51,7 @@ func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, 
 // it may go now; otherwise a GSTIN found it and the seller has not confirmed that company.
 func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company, bool, error) {
 	var from Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&from); err != nil {
+	if err := a.readCompany(ctx, tid, &from); err != nil {
 		return Company{}, false, err
 	}
 	if settingsOf(from).AESSendOff {
@@ -134,7 +134,7 @@ func (a *App) shareNotice(was string, r Record) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var from Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": r.TenantID}).Decode(&from); err != nil {
+	if err := a.readCompany(ctx, r.TenantID, &from); err != nil {
 		log.Printf("AES: reading seller %s failed: %v", r.TenantID, err)
 		return
 	}
@@ -172,7 +172,7 @@ func (a *App) mailCompany(tid, subject, body string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return
 	}
 	to := settingsOf(company).MailTo
@@ -191,7 +191,7 @@ func (a *App) deliver(ctx context.Context, tid string, customers []string, to Co
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	var sent int64
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}})
+		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}, "$unset": bson.M{"aes_add": "", "aes_rem": ""}})
 		if err != nil {
 			return sent, err
 		}
@@ -212,7 +212,7 @@ func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to C
 		return found, sent, 0, err
 	}
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_at": ""}})
+		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": ""}})
 		if err != nil {
 			return Company{}, 0, taken, err
 		}
@@ -409,7 +409,12 @@ func (a *App) listAES(c *gin.Context) {
 		shared.AESAdded = b.AESAdded
 		rows = append(rows, aesInvoice{shared, sellers[b.TenantID], parties[b.CustomerID]})
 	}
-	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows, "limit": limit})
+	processes, err := a.aesProcesses(ctx, tenant(c), limit)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows, "processes": processes, "limit": limit})
 }
 
 // aesJob is one product process (step) another company on AnnexPrime makes for this one, which is its customer on
@@ -478,7 +483,7 @@ func (a *App) aesParties(ctx context.Context, company Company) ([]Record, error)
 func (a *App) aesProcesses(ctx context.Context, tid string, limit int64) ([]aesJob, error) {
 	jobs := []aesJob{}
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return jobs, err
 	}
 	parties, err := a.aesParties(ctx, company)
@@ -490,7 +495,7 @@ func (a *App) aesProcesses(ctx context.Context, tid string, limit int64) ([]aesJ
 		maker, known := makers[p.TenantID]
 		if !known {
 			var c Company
-			if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": p.TenantID}).Decode(&c); err != nil {
+			if err = a.readCompany(ctx, p.TenantID, &c); err != nil {
 				return jobs, err
 			}
 			maker = sharedCompany(c)
@@ -543,7 +548,7 @@ func (a *App) processNotice(tid, productID string, steps []string) {
 		return
 	}
 	var maker Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&maker); err != nil {
+	if err = a.readCompany(ctx, tid, &maker); err != nil {
 		return
 	}
 	works, err := a.stepWorks(ctx, tid, steps)
@@ -642,7 +647,7 @@ func (a *App) remindAES() {
 	}
 	for to, rows := range byCompany {
 		var company Company
-		if a.db.Collection("companies").FindOne(ctx, bson.M{"_id": to}).Decode(&company) != nil || settingsOf(company).AESReceiveOff {
+		if a.readCompany(ctx, to, &company) != nil || settingsOf(company).AESReceiveOff {
 			continue
 		}
 		ids, names := map[string][]string{}, []string{}
@@ -650,7 +655,7 @@ func (a *App) remindAES() {
 			ids[r.Kind] = append(ids[r.Kind], r.ID)
 			if len(names) < 5 {
 				var from Company
-				_ = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": r.TenantID}).Decode(&from)
+				_ = a.readCompany(ctx, r.TenantID, &from)
 				names = append(names, r.Code+" from "+from.Name)
 			}
 		}
@@ -823,7 +828,7 @@ func (a *App) takenNotice(from, to string, n int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var seller Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": from}).Decode(&seller); err != nil {
+	if err := a.readCompany(ctx, from, &seller); err != nil {
 		log.Printf("AES: reading seller %s failed: %v", from, err)
 		return
 	}

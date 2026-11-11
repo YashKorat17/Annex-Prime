@@ -7,7 +7,7 @@
  import { Badge } from '$lib/components/ui/badge';
  import ProcessEdit from './ProcessEdit.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, dateLabel, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, stepFigures, worksByStep, rateText, type ERPRecord, type Process, type ProcessStatus } from '$lib/types';
+ import { money, dateLabel, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, stepFigures, worksByStep, rateText, type ERPRecord, type Process, type ProcessStatus, processDot as dot } from '$lib/types';
  // Some of one product's steps as a table, as on Annex Enterprise's product page: each step's place in the chain, its template, the customer
  // it is made for, its group of employees, its rates (in the template's unit) and what it actually comes to from the works linked to it:
  // what the customer pays, what the works cost and the profit. A status changes from its list, the shortcut buttons or a right click; Edit
@@ -18,7 +18,6 @@
  const customerOf = (id?: string) => id ? store.records.find(r => r.kind === 'customers' && r.id === id) : undefined;
  let byStep = $derived(worksByStep(store.records));
  const place = (p: Process) => (product.processes ?? []).findIndex(x => x.id === p.id) + 1;
- const dot: Record<string, string> = { pending: 'bg-muted-foreground/40', 'in-process': 'bg-amber-500', done: 'bg-emerald-500' };
  async function run(call: Promise<{ message: string }>) { busy = true; try { toast.success((await call).message); } catch (e) { toast.error((e as Error).message); } finally { busy = false; } }
  const setStatus = (p: Process, status: ProcessStatus) => { if (p.status !== status) void run(store.setProcess(product, p.id, status)); };
  async function remove() { if (!removing) return; await run(store.removeProcess(product, removing.id)); removing = null; }

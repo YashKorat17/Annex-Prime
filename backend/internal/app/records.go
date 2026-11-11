@@ -386,7 +386,7 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		return businessError("Add between 1 and 100 product lines")
 	}
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return err
 	}
 	// A retail bill (its own table) has no customer: a counter sale, taxed within the state (CGST + SGST).
@@ -833,7 +833,8 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.linkWork(ctx, c, nil, &r); e != nil {
 				return e
 			}
-			if _, e := a.postProcessCustomer(ctx, c, &r, 1); e != nil {
+			r.ProcessCustomerID, r.ProcessCustomerAmountPaise, r.ChargeSettle = "", 0, "" // never the request's: billWork works them out
+			if e := a.billWork(ctx, c, &r); e != nil {
 				return e
 			}
 		}
@@ -994,11 +995,6 @@ func (a *App) updateRecord(c *gin.Context) {
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
 			}
-			if kind == "works" {
-				if _, e = a.postProcessCustomer(ctx, c, &r, -1); e != nil {
-					return e
-				}
-			}
 			employee, e := a.getRecord(ctx, tenant(c), "employees", in.CustomerID)
 			if e != nil {
 				return businessError("Select an employee from this company")
@@ -1021,7 +1017,7 @@ func (a *App) updateRecord(c *gin.Context) {
 				if e = a.linkWork(ctx, c, &before, &r); e != nil {
 					return e
 				}
-				if _, e = a.postProcessCustomer(ctx, c, &r, 1); e != nil {
+				if e = a.billWork(ctx, c, &r); e != nil {
 					return e
 				}
 			} else {
@@ -1428,10 +1424,8 @@ func (a *App) archiveRecord(c *gin.Context) {
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
 			}
-			if kind == "works" {
-				if _, e = a.postProcessCustomer(ctx, c, &r, -1); e != nil {
-					return e
-				}
+			if e = a.chargeWork(ctx, c, &r, "", 0); e != nil {
+				return e
 			}
 			if e = a.linkWork(ctx, c, &r, nil); e != nil {
 				return e
@@ -1451,8 +1445,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 				for _, k := range recordKinds {
 					uses[k] = bson.M{"cus_id": r.ID}
 				}
-				if kind == "customers" { // process steps made for them; products' own party is cus_id too
+				if kind == "customers" { // process steps made for them (products' own party is cus_id too) and works charged to them
 					uses["products"] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}}
+					uses["works"] = bson.M{"prc_cus": r.ID}
 				}
 				if kind == "employees" { // process steps given to them, and bills and works they are the affiliate partner of
 					uses["products"] = bson.M{"$or": bson.A{bson.M{"prc.emp_id": r.ID}, bson.M{"prc.emp_ids": r.ID}}}

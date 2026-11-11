@@ -50,7 +50,7 @@ export function buildCustomerStatement(customerId: string, records: ERPRecord[],
   const candidates = oldestFirst(records).filter(record => !isDeleted(record) && (
     (record.kind === 'invoices' && invoiceIds.has(record.id)) ||
     (record.kind === 'payments' && record.metal === metal && record.status === 'completed' && (record.customerId === customerId || invoiceIds.has(record.invoiceId))) ||
-    (record.kind === 'works' && record.metal === metal && record.processCustomerId === customerId && (record.processCustomerAmountPaise ?? 0) > 0)
+    (record.kind === 'works' && record.metal === metal && record.processCustomerId === customerId && !record.processChargeSettled && (record.processCustomerAmountPaise ?? 0) > 0)
   ));
 
   const seen = new Set<string>();

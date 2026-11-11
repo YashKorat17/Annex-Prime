@@ -2,7 +2,7 @@
  import { ZoomIn, ZoomOut, Maximize2, UserRound, Workflow, HardHat, ChevronRight, ChevronDown, Plus } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, grams, processStatuses, processTemplate, rateText, selfCustomer, selfLabel, stepEmployees, workUnits, type ERPRecord, type Process, type ProcessJob, type StepFigures } from '$lib/types';
+ import { money, grams, processStatuses, processTemplate, rateText, selfCustomer, selfLabel, stepEmployees, workUnits, type ERPRecord, type Process, type ProcessJob, type StepFigures, processPill as pill, profitTone as signed } from '$lib/types';
  // The process tree as a canvas, left to right: the customer, the processes they gave (one a product made for them), each process's steps
  // in order, and the employees who handle each step, with what each did (works, grams, pieces) and what it came to. The open process
  // (current) is drawn out; the customer's others fold to one node and open in place or on their own page. Drag the empty space to move
@@ -23,8 +23,6 @@
  // A node's card: colours, width and the left bar's colour come per node (the component's own CSS would win over them).
  const node = 'shrink-0 rounded-lg border border-l-4 px-3 py-2.5 shadow-sm';
  const tone: Record<string, string> = { pending: 'border-l-muted-foreground/40', 'in-process': 'border-l-amber-500', done: 'border-l-emerald-500' };
- const pill: Record<string, string> = { pending: 'bg-muted text-muted-foreground', 'in-process': 'bg-amber-500/15 text-amber-700', done: 'bg-emerald-500/15 text-emerald-700' };
- const signed = (paise: number) => paise < 0 ? 'text-red-700' : 'text-emerald-700';
  // Dragging the background scrolls the canvas; a press on a link or button stays a click.
  let drag = $state<{ x: number; y: number; left: number; top: number } | null>(null);
  function down(e: PointerEvent) { if (!box || (e.target as HTMLElement).closest('a,button,select,input')) return; drag = { x: e.clientX, y: e.clientY, left: box.scrollLeft, top: box.scrollTop }; box.setPointerCapture(e.pointerId); }

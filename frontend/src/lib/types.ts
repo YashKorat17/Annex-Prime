@@ -55,7 +55,7 @@ export interface ERPRecord {
  employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[]; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
- processId?: string; processProductId?: string; processCustomerId?: string; processCustomerAmountPaise?: number; markDone?: boolean; processes?: Process[];
+ processId?: string; processProductId?: string; processCustomerId?: string; processCustomerAmountPaise?: number; processChargeSettled?: string; markDone?: boolean; processes?: Process[];
  // Customers and employees: fine in the metals the company added, by name (Gold and Silver have their own fields).
  openingFine?: Record<string,number>; closingFine?: Record<string,number>;
  // Customers: the amount in each metal, by name (openingPaise and closingPaise are their sum), since one metal's bills never show in another.
@@ -205,6 +205,10 @@ export const selfLabel = 'Self (company)';
 // company itself earns nothing, it costs the employee's rate. What a step actually earns is stepFigures', from its works.
 export const processProfit = (p: Pick<Process,'customerId'|'ratePaise'|'employeeRatePaise'>) => (p.customerId === selfCustomer ? 0 : p.ratePaise ?? 0) - (p.employeeRatePaise ?? 0);
 export const processStatuses: Record<ProcessStatus,string> = { pending:'Pending', 'in-process':'In process', done:'Done' };
+// A status's colours as a pill and as a dot, and a profit's (red below zero): whole class names, so Tailwind finds them.
+export const processPill: Record<ProcessStatus,string> = { pending:'bg-muted text-muted-foreground', 'in-process':'bg-amber-500/15 text-amber-700', done:'bg-emerald-500/15 text-emerald-700' };
+export const processDot: Record<ProcessStatus,string> = { pending:'bg-muted-foreground/40', 'in-process':'bg-amber-500', done:'bg-emerald-500' };
+export const profitTone = (paise: number) => paise < 0 ? 'text-red-700' : 'text-emerald-700';
 export const processProgress = (p: Pick<ERPRecord,'processes'>) => { const all = p.processes ?? []; const done = all.filter(x => x.status === 'done').length; return { total: all.length, done, running: all.filter(x => x.status === 'in-process').length, percent: all.length ? Math.round(done / all.length * 100) : 0 }; };
 // A step's work template while it exists: its name and type.
 export const processTemplate = (c: Company, p: Pick<Process,'templateId'>) => p.templateId ? c.workTemplates?.find(t => t.id === p.templateId) : undefined;

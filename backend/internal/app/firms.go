@@ -374,7 +374,7 @@ func (a *App) switchFirm(c *gin.Context) {
 		open = slices.Compact(open)
 	}
 	var company Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": id}).Decode(&company); err != nil {
+	if err = a.readCompany(ctx, id, &company); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -425,7 +425,7 @@ func (a *App) setFirmPassword(c *gin.Context) {
 	}
 	ctx, s := c.Request.Context(), c.MustGet("session").(Session)
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": id}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, id, &company); err != nil {
 		dbError(c, err)
 		return
 	}

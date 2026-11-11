@@ -84,7 +84,7 @@ func (a *App) openTicket(c *gin.Context) {
 		var link Link
 		if err = a.db.Collection("links").FindOne(ctx, filter).Decode(&link); err == nil {
 			t.LinkName = link.Name
-			err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": link.TenantID}).Decode(&company)
+			err = a.readCompany(ctx, link.TenantID, &company)
 		}
 	} else if slug := strings.ToLower(strings.TrimSpace(in.Company)); slug != "" {
 		err = a.db.Collection("companies").FindOne(ctx, bson.M{"slug": slug}).Decode(&company)
@@ -122,7 +122,7 @@ func (a *App) openTicket(c *gin.Context) {
 func (a *App) publicTicket(ctx context.Context, t Ticket) gin.H {
 	seller := ""
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": t.TenantID}).Decode(&company); err == nil {
+	if err := a.readCompany(ctx, t.TenantID, &company); err == nil {
 		seller = company.Name
 	}
 	return gin.H{"code": t.Code, "topic": t.Topic, "status": t.Status, "name": t.Name, "messages": t.Messages, "seller": seller, "createdAt": t.CreatedAt}
@@ -236,7 +236,7 @@ func (a *App) checkLink(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": link.TenantID}).Decode(&company); err != nil {
+	if err = a.readCompany(ctx, link.TenantID, &company); err != nil {
 		dbError(c, err)
 		return
 	}

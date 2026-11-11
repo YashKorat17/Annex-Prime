@@ -44,7 +44,7 @@ func isImitation(s Settings, m Metal) bool {
 
 func (a *App) settingsFor(ctx context.Context, tid string) (Settings, error) {
 	var company Company
-	err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company)
+	err := a.readCompany(ctx, tid, &company)
 	return settingsOf(company), err
 }
 

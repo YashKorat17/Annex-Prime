@@ -98,7 +98,7 @@ func (a *App) notifyLow(tid string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return
 	}
 	set := settingsOf(company)

@@ -689,7 +689,7 @@ func (a *App) publicLink(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": link.TenantID}).Decode(&company); err != nil {
+	if err = a.readCompany(ctx, link.TenantID, &company); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -1264,7 +1264,7 @@ func (a *App) trackWebOrder(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": w.TenantID}).Decode(&company); err != nil {
+	if err = a.readCompany(ctx, w.TenantID, &company); err != nil {
 		dbError(c, err)
 		return
 	}

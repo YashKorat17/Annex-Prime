@@ -739,7 +739,7 @@ func (a *App) restoredBooks(ctx context.Context, tid string) error {
 // backup was taken comes back to the list (as precious, its type unknown).
 func (a *App) restoredMetals(ctx context.Context, tid string) error {
 	var company Company
-	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&company); err != nil {
+	if err := a.readCompany(ctx, tid, &company); err != nil {
 		return err
 	}
 	used := []Metal{}

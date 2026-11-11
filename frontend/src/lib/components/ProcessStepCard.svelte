@@ -7,7 +7,7 @@
  import EmployeePicks from './EmployeePicks.svelte';
  import ProcessEdit from './ProcessEdit.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { money, grams, dateLabel, inMetal, processStatuses, processTemplate, rateText, selfCustomer, stepEmployees, stepFigures, workBilled, workUnits, workDetail, type ERPRecord, type Process, type ProcessStatus } from '$lib/types';
+ import { money, grams, dateLabel, inMetal, processStatuses, processTemplate, rateText, selfCustomer, stepEmployees, stepFigures, workBilled, workUnits, workDetail, type ERPRecord, type Process, type ProcessStatus, processDot as dot, profitTone as signed } from '$lib/types';
  // One step of a process, on the process's page: its place, template, rates and status, and its group, the employees it is given to (one
  // step, several hands), each with the works they saved on it: what those did, what they come to, what the customer pays for them and the
  // profit. Chips add or take off a group's employees at once; Add work opens a new work for that employee on this step, its rate filled
@@ -25,13 +25,11 @@
   const billed = mine.reduce((s, w) => s + workBilled(store.company, step, w, works), 0), amount = mine.reduce((s, w) => s + w.amountPaise, 0);
   return { id, name: employees.find(e => e.id === id)?.name ?? mine[0]?.customerName ?? 'A removed employee', inGroup: group.includes(id), works: mine, mg: mine.reduce((s, w) => s + workUnits(w).mg, 0), pcs: mine.reduce((s, w) => s + workUnits(w).pcs, 0), amount, billed, profit: billed - amount };
  }));
- const dot: Record<string, string> = { pending: 'bg-muted-foreground/40', 'in-process': 'bg-amber-500', done: 'bg-emerald-500' };
  async function run(call: Promise<{ message: string }>) { busy = true; try { toast.success((await call).message); } catch (e) { toast.error((e as Error).message); } finally { busy = false; } }
  const setStatus = (status: ProcessStatus) => { if (step.status !== status) void run(store.setProcess(product, step.id, status)); };
  const setGroup = (ids: string[]) => void run(store.changeProcess(product, step.id, { employeeIds: ids }));
  async function remove() { await run(store.removeProcess(product, step.id)); removing = false; }
  const addHref = (id: string) => `/works/new?${new URLSearchParams({ employee: id, product: product.id, process: step.id, ...(step.templateId ? { template: step.templateId } : {}) })}`;
- const signed = (paise: number) => paise < 0 ? 'text-red-700' : 'text-emerald-700';
 </script>
 <article class="rounded-lg border bg-white">
  <header class="flex flex-wrap items-start justify-between gap-3 border-b p-4">

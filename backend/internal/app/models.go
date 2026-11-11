@@ -502,7 +502,9 @@ type Record struct {
 	ProcessProduct             string `bson:"prc_pro,omitempty" json:"processProductId,omitempty"`
 	ProcessCustomerID          string `bson:"prc_cus,omitempty" json:"processCustomerId,omitempty"`
 	ProcessCustomerAmountPaise int64  `bson:"prc_c_amt,omitempty" json:"processCustomerAmountPaise,omitempty"`
-	MarkDone                   *bool  `bson:"-" json:"markDone,omitempty"`
+	// The settlement of that customer that closed the charge: it is in their opening balance, so it no longer changes.
+	ChargeSettle string `bson:"prc_c_stl,omitempty" json:"processChargeSettled,omitempty"`
+	MarkDone     *bool  `bson:"-" json:"markDone,omitempty"`
 	// Products: the steps of making them (see process.go), changed only through /records/products/:id/processes
 	// and by the works that do them.
 	Processes []Process `bson:"prc,omitempty" json:"processes,omitempty"`
