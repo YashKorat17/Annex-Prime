@@ -58,6 +58,10 @@ export interface ERPRecord {
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
  processId?: string; processProductId?: string; processCustomerId?: string; processCustomerAmountPaise?: number; processChargeSettled?: string; markDone?: boolean; processes?: Process[];
+ // Works: processOwn, the work's own prices for its step's customer, picked in the price window on saving it (ProcessPrices), in place of
+ // the step's customer rate: each piece row's customerRatePaise, a rate a gram of net weight, and on a work with no piece rows pieces × a
+ // rate typed there. See ownPaise.
+ processOwn?: boolean; processGramRatePaise?: number; processPieces?: number; processPieceRatePaise?: number;
  // Customers and employees: fine in the metals the company added, by name (Gold and Silver have their own fields).
  openingFine?: Record<string,number>; closingFine?: Record<string,number>;
  // Customers: the amount in each metal, by name (openingPaise and closingPaise are their sum), since one metal's bills never show in another.
@@ -94,7 +98,8 @@ export const workOpen = (type: string, w: { netMg?: number; returnMg?: number; p
  const pcs = (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0), t = legacyType(type);
  return t === 'weight' ? !w.netMg : t === 'piece' ? !pcs : t === 'both' ? !w.netMg || !pcs : t === 'diff' ? !w.returnMg : false;
 };
-export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
+// customerRatePaise: what the process's customer pays a piece of this row, when the work has its own prices (processOwn).
+export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number; customerRatePaise?: number }
 // productId: the product picked; blank on a product typed by name that is not in products, which never moves stock.
 export interface WorkItem { productId?: string; name: string; weightMg: number; touchBps: number }
 // days: how long its works take to come back until finished works teach better (blank: defaultWorkDays).
@@ -190,6 +195,20 @@ export const rateText = (b: RateBasis, gram = 0, piece = 0) => flatRate(b) ? mon
 export const workUnits = (w: Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'>) => ({ mg: w.type === 'diff' ? w.weightMg : w.netMg ?? 0, pcs: (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0) });
 // Rates × units, in paise.
 export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, perGram = 0, perPiece = 0) => (b.grams ? Math.round(u.mg * perGram / 1000) : 0) + (b.pieces ? u.pcs * perPiece : 0);
+// What a work with its own prices (processOwn) charges its step's customer, both parts at once: each piece row's pieces × its customer rate
+// (a work with no rows: processPieces × processPieceRatePaise), plus the net weight (the weight on a difference work) × the rate a gram.
+// Mirrors the API's ownCharge.
+export type OwnPrices = Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'|'processPieces'|'processPieceRatePaise'|'processGramRatePaise'>;
+export const ownPaise = (w: OwnPrices) => {
+ const rows = w.pieceRows ?? [];
+ const byPiece = rows.length ? rows.reduce((s, p) => s + p.pieces * (p.customerRatePaise ?? 0), 0) : (w.processPieces ?? 0) * (w.processPieceRatePaise ?? 0);
+ return byPiece + Math.round(workUnits(w).mg * (w.processGramRatePaise ?? 0) / 1000);
+};
+// A work's own prices in words: "Ring 10 × ₹5 + Pendant 4 × ₹8 + 12.5 g × ₹2 / g".
+export const ownText = (w: OwnPrices) => {
+ const rows = w.pieceRows ?? [], mg = workUnits(w).mg;
+ return [...rows.map((p, i) => `${p.name || `Row ${i + 1}`} ${p.pieces} × ${money(p.customerRatePaise ?? 0)}`), ...(!rows.length && w.processPieces ? [`${w.processPieces} pcs × ${money(w.processPieceRatePaise ?? 0)}`] : []), ...(w.processGramRatePaise ? [`${grams(mg)} × ${money(w.processGramRatePaise)} / g`] : [])].join(' + ') || money(0);
+};
 // The works linked to each step, by step ID: built once for a page, not once a step.
 export const worksByStep = (records: ERPRecord[]) => { const by = new Map<string, ERPRecord[]>(); for (const w of records) if (w.kind === 'works' && w.processId) { const list = by.get(w.processId) ?? []; list.push(w); by.set(w.processId, list); } return by; };
 // A step's actual figures, from the works linked to it: cost is what its employees' works come to (a step on no template with no work
@@ -197,19 +216,22 @@ export const worksByStep = (records: ERPRecord[]) => { const by = new Map<string
 // step's price), billed the same less the company's own steps (Self), which bill nobody; profit is billed less cost. Mirrors stepBilled.
 export interface StepFigures { works: ERPRecord[]; basis: RateBasis; valuePaise: number; billedPaise: number; costPaise: number; profitPaise: number; planned: boolean }
 export const stepFigures = (c: Company, p: Process, works: ERPRecord[] = []): StepFigures => {
- const basis = rateBasis(c, p), flat = flatRate(basis);
- const valuePaise = flat ? p.ratePaise ?? 0 : works.reduce((s, w) => s + unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise), 0);
+ const basis = rateBasis(c, p), flat = flatRate(basis), own = works.reduce((s, w) => s + (w.processOwn ? ownPaise(w) : 0), 0);
+ // A flat step's price goes on its first work without prices of its own; with no works yet it is the planned value.
+ const rest = works.filter(w => !w.processOwn), carried = rest.length > 0 || !works.length;
+ const valuePaise = own + (flat ? (carried ? p.ratePaise ?? 0 : 0) : rest.reduce((s, w) => s + unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise), 0));
  const billedPaise = p.customerId === selfCustomer ? 0 : valuePaise;
  const costPaise = works.length ? works.reduce((s, w) => s + w.amountPaise, 0) : flat ? p.employeeRatePaise ?? 0 : 0;
  return { works, basis, valuePaise, billedPaise, costPaise, profitPaise: billedPaise - costPaise, planned: !works.length };
 };
-// One work's share of its step, for its own profit: on a template, the customer's rates × what this work did; on none, the step's price
-// shared among its works by their amounts. Profit is that less the work's amount.
+// One work's share of its step, for its own profit: its own prices (processOwn); else on a template, the customer's rates × what this work
+// did; on none, the step's price shared among its works without prices of their own, by their amounts. Profit is that less the work's amount.
 export const workBilled = (c: Company, p: Process, w: ERPRecord, stepWorks: ERPRecord[]) => {
  if (p.customerId === selfCustomer) return 0;
+ if (w.processOwn) return ownPaise(w);
  const basis = rateBasis(c, p);
  if (!flatRate(basis)) return unitsPaise(basis, workUnits(w), p.ratePaise, p.pieceRatePaise);
- const all = stepWorks.length ? stepWorks : [w], total = all.reduce((s, x) => s + x.amountPaise, 0);
+ const shared = stepWorks.filter(x => !x.processOwn), all = shared.length ? shared : [w], total = all.reduce((s, x) => s + x.amountPaise, 0);
  return Math.round((p.ratePaise ?? 0) * (total ? w.amountPaise / total : 1 / all.length));
 };
 // A work's step and job, and what it earns: billed (its share of what the customer pays) less its own amount.

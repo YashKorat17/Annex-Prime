@@ -9,13 +9,14 @@
  import ScanPanel from './ScanPanel.svelte';
  import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
  import ProcessLink from './ProcessLink.svelte';
+ import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
  import { searchRecords } from '$lib/api';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -185,14 +186,16 @@
  // What the type's inputs hold, in the record's units; a field the type does not show counts as nothing.
  let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
  function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastOf(t.id,employee))}
- let pieceRows=$state((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces as number|undefined,rate:p.ratePaise/100 as number|undefined})));
+ // A row's cRate: what the process's customer pays a piece of it (paise), when the work has its own prices (see ProcessPrices).
+ let pieceRows=$state<{name:string;pieces?:number;rate?:number;cRate?:number}[]>((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces,rate:p.ratePaise/100,cRate:p.customerRatePaise})));
  // Product rows, on every template (optional): the products the employee took, picked from products or typed by name. With removeStock
  // ticked the API takes the picked ones' weights off stock; workGiven is what the saved work took, in stock again while it is edited.
  let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,touch:p.touchBps?p.touchBps/100:undefined})));
  let removeStock=$state(start.id?!!start.removeStock:(()=>{try{return localStorage.getItem('annexprime:work-remove-stock')==='1'}catch{return false}})());
  const workGiven=start.removeStock?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+p.weightMg}return m},{}):{};
  $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined})});
- const pieceOut=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim()).map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100)}));
+ const liveRows=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim());
+ const pieceOut=():WorkPiece[]=>liveRows().map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100),...(p.cRate?{customerRatePaise:p.cRate}:{})}));
  const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>({...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:imit?0:Math.round((p.touch||0)*100)}));
  // The products' total fills the weight, until a different weight is typed.
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
@@ -254,6 +257,27 @@
  }
  // What this work did, that a step's rates are per, for the customer's side of its profit (see ProcessLink).
  let workDid=$derived({mg:workType==='diff'?workOut?.weightMg??0:workOut?.netMg??0,pcs:hasPieces(workType)?pieceOut().reduce((s,p)=>s+p.pieces,0):0});
+ // The work's own prices for its step's customer (see ProcessPrices): asked on saving a work on a step a customer pays for. ownNow: what they
+ // come to as the form stands, for the step's figures above (undefined: the process's rate charges it).
+ let procOwn=$state(!!start.processOwn);let procGram=$state(start.processGramRatePaise??0);let procPieces=$state(start.processPieces??0);let procPieceRate=$state(start.processPieceRatePaise??0);
+ let ownNow=$derived(kind==='works'&&procOwn?ownPaise({type:workType,netMg:workOut?.netMg??0,weightMg:workOut?.weightMg??0,pieceRows:hasPieces(workType)?pieceOut():[],processPieces:procPieces,processPieceRatePaise:procPieceRate,processGramRatePaise:procGram}):undefined);
+ let priceAsk=$state<{step:Process;product:ERPRecord;customerId:string;customerName:string;rows:WorkPiece[];mg:number;amountPaise:number;done:(c:PriceChoice|null)=>void}|null>(null);
+ // Saving a work on a step a customer pays for asks how they pay for it (ProcessPrices): at the process's rate, or each entry at a price of its
+ // own (pieces × ₹ a piece per row, net weight × ₹ a gram). Closing the window leaves the work unsaved. A work with nothing to price yet (no
+ // piece rows, no net weight) keeps what it had; one on the company's own step or on none has no prices of its own.
+ function askPrices(r:ERPRecord):Promise<boolean>{
+  const product=records.find(x=>x.kind==='products'&&x.id===r.processProductId),step=product?.processes?.find(p=>p.id===r.processId);
+  const payer=step?step.customerId||product?.customerId||'':'';
+  const keep=()=>{r.processOwn=procOwn;r.processGramRatePaise=procGram;r.processPieces=procPieces;r.processPieceRatePaise=procPieceRate};
+  if(!product||!step||!payer||payer===selfCustomer){r.processOwn=false;return Promise.resolve(true)}
+  const rows=r.pieceRows??[],mg=workUnits(r).mg;
+  if(!rows.length&&!mg){keep();return Promise.resolve(true)}
+  return new Promise(resolve=>{priceAsk={step,product,customerId:payer,customerName:records.find(x=>x.kind==='customers'&&x.id===payer)?.name??'',rows,mg,amountPaise:workOut?.amountPaise??0,done:c=>{
+   priceAsk=null;if(!c){resolve(false);return}
+   procOwn=c.own;procGram=c.gramRatePaise;procPieces=c.pieces;procPieceRate=c.pieceRatePaise;
+   if(hasPieces(workType))liveRows().forEach((p,i)=>{p.cRate=c.own?c.rowRatesPaise[i]||undefined:undefined});
+   keep();r.pieceRows=rows.map((p,i)=>({...p,customerRatePaise:c.own?c.rowRatesPaise[i]??0:0}));resolve(true)}}});
+ }
  // "Add work" on an employee's page opens with the employee named, so their template is picked at once.
  (()=>{if(kind!=='works'||start.id)return;if(customerId)pickEmployee(customerId);const t=(company.workTemplates??[]).find(x=>x.id===route.query.get('template'));if(t)pickTemplate(t)})();
  // Suggestions from earlier entries, newest first and this party's own first: rates of the same template (or type) and piece rates
@@ -448,6 +472,7 @@
    if(start.cash?.length&&(start.parts.find(p=>p.method==='Cash')?.amountPaise??0)!==used.find(p=>p.method==='Cash')?.amountPaise){r.cash=[];r.returnPaise=0}
   }
   if(Object.values(r).some(v=>typeof v==='number'&&!Number.isSafeInteger(v))){formError='Check the numbers you entered.';return}
+  if(kind==='works'&&!(await askPrices(r)))return;
   try{
    if(kind==='invoices'&&isRetail&&!customerId){
     // Someone who has bought before, same name and phone, is not a new customer.
@@ -875,7 +900,7 @@
     <p class="label">{start.open?'The day it came back: it teaches how many days this template’s works take.':'The day it came back, when it was given out earlier: it teaches how many days this template’s works take. Blank: entered finished, teaches nothing.'}</p></div>{/if}
   </section>
   <section class="form-card">{@render head(Workflow,'Product process','Optional. Pick a step on a product’s processes: saving the work starts it (in process). Tick Finished when this work completes it.')}
-   <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} amountPaise={workOut?.amountPaise??0}/>
+   <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} own={ownNow} amountPaise={workOut?.amountPaise??0}/>
    {#if openNow&&markDone&&processId}<p class="text-sm text-amber-900">This work is unfinished, so its step stays in process for now; it finishes when the work is saved finished.</p>{/if}
   </section>
  {:else if kind==='wages'}
@@ -897,3 +922,4 @@
   </section>
  {/if}
 </form>
+{#if priceAsk}<ProcessPrices {company} {records} step={priceAsk.step} product={priceAsk.product} customerId={priceAsk.customerId} customerName={priceAsk.customerName} workId={start.id} diff={workType==='diff'} rows={priceAsk.rows} mg={priceAsk.mg} amountPaise={priceAsk.amountPaise} start={{own:procOwn,gramRatePaise:procGram,pieces:procPieces,pieceRatePaise:procPieceRate}} done={priceAsk.done}/>{/if}

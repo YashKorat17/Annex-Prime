@@ -5,9 +5,9 @@
  // pieces) it stays in process for the next worker's work. Only products of the work's metal with a step still open are offered, and only their open steps, those on the
  // work's template first; the step the work is already linked to always shows.
  // did: what this work did (net weight, pieces) and amountPaise what it comes to, so the step shows what the customer pays for this work
- // and the profit on it.
- let { records, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false), did = { mg: 0, pcs: 0 }, amountPaise = 0 }:
-  { records: ERPRecord[]; company: Company; metal: Metal; templateId: string; linked?: string; workId?: string; processId?: string; productId?: string; markDone?: boolean; did?: { mg: number; pcs: number }; amountPaise?: number } = $props();
+ // and the profit on it. own: what the work's own prices for the customer come to (see ProcessPrices); undefined, the step's rate charges it.
+ let { records, company, metal, templateId, linked = '', workId = '', processId = $bindable(''), productId = $bindable(''), markDone = $bindable(false), did = { mg: 0, pcs: 0 }, own = undefined, amountPaise = 0 }:
+  { records: ERPRecord[]; company: Company; metal: Metal; templateId: string; linked?: string; workId?: string; processId?: string; productId?: string; markDone?: boolean; did?: { mg: number; pcs: number }; own?: number; amountPaise?: number } = $props();
  let products = $derived(records.filter(r => r.kind === 'products' && r.metal === metal && (r.id === productId || (r.processes ?? []).some(p => p.status !== 'done'))));
  let product = $derived(products.find(p => p.id === productId));
  let steps = $derived.by(() => {
@@ -23,7 +23,9 @@
  // The step's rates and this work's share of what the customer pays: on a template, the customer's rates × what this work did; on none,
  // the step's price, shared among its works.
  let basis = $derived(rateBasis(company, { templateId: step?.templateId }));
- let billed = $derived(!step || step.customerId === selfCustomer ? 0 : flatRate(basis) ? step.ratePaise ?? 0 : unitsPaise(basis, did, step.ratePaise, step.pieceRatePaise));
+ let billed = $derived(!step || step.customerId === selfCustomer ? 0 : own !== undefined ? own : flatRate(basis) ? step.ratePaise ?? 0 : unitsPaise(basis, did, step.ratePaise, step.pieceRatePaise));
+ // A customer pays for the step (its own, else the product's): saving asks how (see ProcessPrices).
+ let paid = $derived(!!step && !!(step.customerId || product?.customerId) && (step.customerId || product?.customerId) !== selfCustomer);
  // Linked to a step on another template than this work's: worth a second look.
  let mismatch = $derived(!!step?.templateId && !!templateId && step.templateId !== templateId);
  function pickProduct(id: string) { productId = id; processId = ''; }
@@ -51,7 +53,8 @@
     {#if step.ratePaise || step.pieceRatePaise}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium" title="What the customer pays">{step.customerId === selfCustomer ? 'Worth' : 'Customer rate'} {rateText(basis, step.ratePaise, step.pieceRatePaise)}</span>{/if}
     {#if others}<span class="rounded-full border bg-white px-2 py-0.5 text-xs font-medium">{others} other work {others === 1 ? 'entry' : 'entries'} so far</span>{/if}
    </div>
-   {#if step.customerId !== selfCustomer && (billed || amountPaise)}<p class="text-xs tabular-nums"><span class="font-medium">This work:</span> the customer pays {money(billed)}{flatRate(basis) ? ' for the whole step (shared among its works)' : ''} · the work comes to {money(amountPaise)} · <span class={['font-semibold', billed - amountPaise < 0 ? 'text-red-700' : 'text-emerald-700']}>profit {money(billed - amountPaise)}</span></p>{/if}
+   {#if step.customerId !== selfCustomer && (billed || amountPaise)}<p class="text-xs tabular-nums"><span class="font-medium">This work:</span> the customer pays {money(billed)}{own !== undefined ? ' at this work’s own prices' : flatRate(basis) ? ' for the whole step (shared among its works)' : ''} · the work comes to {money(amountPaise)} · <span class={['font-semibold', billed - amountPaise < 0 ? 'text-red-700' : 'text-emerald-700']}>profit {money(billed - amountPaise)}</span></p>{/if}
+   {#if paid}<p class="label">Saving asks how the customer pays for this work: at the process's rate, or each entry at its own price.</p>{/if}
    {#if mismatch}<p class="text-xs font-medium text-amber-700">⚠ This process is on the “{templateName(step.templateId)}” template, not this work's. Check it is the right one.</p>{/if}
    <label class="flex cursor-pointer items-start gap-2 text-xs"><input type="checkbox" class="mt-0.5" bind:checked={markDone}/>
     <span><span class="font-medium">Finished</span><span class="label block">{markDone ? 'Saving marks the process done.' : 'Saving starts the process: it stays in process, so the next work (another worker’s too) can link here and finish it.'}</span></span></label>

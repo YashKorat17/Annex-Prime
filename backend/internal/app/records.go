@@ -1017,6 +1017,7 @@ func (a *App) updateRecord(c *gin.Context) {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
 				r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock = in.TemplateID, in.PieceRows, in.WorkItems, in.RemoveStock
 				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
+				r.ProcessOwn, r.ProcessGramRate, r.ProcessPieces, r.ProcessPieceRate = in.ProcessOwn, in.ProcessGramRate, in.ProcessPieces, in.ProcessPieceRate
 				r.AffiliateID, r.AffiliateBps, r.DoneDate = in.AffiliateID, in.AffiliateBps, in.DoneDate
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
 					return e

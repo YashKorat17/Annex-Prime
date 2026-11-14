@@ -79,8 +79,13 @@ func workUnits(w Record) (mg, pcs int64) {
 }
 
 // workCharge is what one work adds to what its step's customer pays: on a template, the customer's rates × what the
-// work did (per gram, per piece); on none, the step's flat price, on the first of its works only.
+// work did (per gram, per piece); on none, the step's flat price, on the first of its works only. A work with its own
+// prices (ProcessOwn) charges those instead (ownCharge), on any step, and never carries a flat step's price.
 func workCharge(company Company, s Process, w Record, first bool) int64 {
+	if w.ProcessOwn {
+		v, _ := ownCharge(w)
+		return v
+	}
 	grams, pieces := rateBasis(company, s.TemplateID)
 	if !grams && !pieces {
 		if first {
@@ -106,15 +111,65 @@ func workCharge(company Company, s Process, w Record, first bool) int64 {
 	return min(total, maxMoney)
 }
 
+// ownCharge is what a work with its own prices charges the step's customer, both parts at once when both are priced:
+// each piece row's pieces × its customer's rate (a work with no rows: the pieces typed in the price window × their
+// rate), plus the net weight (the weight on a difference work) × the rate a gram. ok is false past the supported range.
+func ownCharge(w Record) (paise int64, ok bool) {
+	add := func(pcs, rate int64) bool {
+		if rate > 0 && pcs > maxMoney/rate {
+			return false
+		}
+		paise += pcs * rate
+		return paise <= maxMoney
+	}
+	for _, p := range w.PieceRows {
+		if !add(p.Pieces, p.CustomerRate) {
+			return maxMoney, false
+		}
+	}
+	if len(w.PieceRows) == 0 && !add(w.ProcessPieces, w.ProcessPieceRate) {
+		return maxMoney, false
+	}
+	mg, _ := workUnits(w)
+	byWeight, err := perGram(mg, w.ProcessGramRate)
+	if err != nil || paise+byWeight > maxMoney {
+		return maxMoney, false
+	}
+	return paise + byWeight, true
+}
+
+// ownPrices keeps a work's own prices for its step's customer only while it has them and a customer pays (priced),
+// and checks them; otherwise every one is cleared, so the step's customer rate charges it.
+func ownPrices(w *Record, priced bool) error {
+	if !priced || !w.ProcessOwn {
+		w.ProcessOwn, w.ProcessGramRate, w.ProcessPieces, w.ProcessPieceRate = false, 0, 0, 0
+		for i := range w.PieceRows {
+			w.PieceRows[i].CustomerRate = 0
+		}
+		return nil
+	}
+	if len(w.PieceRows) > 0 {
+		w.ProcessPieces, w.ProcessPieceRate = 0, 0
+	}
+	bad := !validRate(&w.ProcessGramRate) || !validRate(&w.ProcessPieceRate) || w.ProcessPieces < 0 || w.ProcessPieces > 1000000 ||
+		slices.ContainsFunc(w.PieceRows, func(p WorkPiece) bool { return !validRate(&p.CustomerRate) })
+	if _, ok := ownCharge(*w); bad || !ok {
+		return businessError("The customer's prices on this work are outside the supported range")
+	}
+	return nil
+}
+
 // stepBilled is what the customer pays for a step: what its works charge (workCharge), or its flat price while it
-// has none. The company's own steps (Self) bill nobody.
+// has none. The company's own steps (Self) bill nobody. A flat step's price goes on its first work without prices of
+// its own.
 func stepBilled(company Company, s Process, works []Record) int64 {
 	if s.CustomerID == selfCustomer {
 		return 0
 	}
-	total := workCharge(company, s, Record{}, len(works) == 0)
-	for i, w := range works {
-		total = min(total+workCharge(company, s, w, i == 0), maxMoney)
+	total, carried := workCharge(company, s, Record{}, len(works) == 0), false
+	for _, w := range works {
+		total = min(total+workCharge(company, s, w, !carried), maxMoney)
+		carried = carried || !w.ProcessOwn
 	}
 	return total
 }
@@ -126,7 +181,7 @@ func (a *App) stepWorks(ctx context.Context, tid string, ids []string) (map[stri
 		return by, nil
 	}
 	works, err := a.findRecords(ctx, "works", bson.M{"tid": tid, "prc_id": bson.M{"$in": ids}, "is_delete": bson.M{"$ne": true}},
-		options.Find().SetProjection(bson.M{"prc_id": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "amt": 1}))
+		options.Find().SetProjection(bson.M{"prc_id": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "amt": 1, "prc_own": 1, "prc_g_rate": 1, "prc_pcs": 1, "prc_p_rate": 1}))
 	for _, w := range works {
 		by[w.ProcessID] = append(by[w.ProcessID], w)
 	}
@@ -735,7 +790,8 @@ func (a *App) chargeWork(ctx context.Context, c *gin.Context, w *Record, custome
 }
 
 // billWork charges the work being saved to the customer of the step it names (after linkWork), or takes its
-// charge back when it names none. A flat step's price stays on the work that carries it.
+// charge back when it names none. A flat step's price stays on the work that carries it. The work's own prices for
+// the customer (ProcessOwn, see ownCharge) charge in place of the step's rate; a work no customer pays for keeps none.
 func (a *App) billWork(ctx context.Context, c *gin.Context, w *Record) error {
 	customer, paise := "", int64(0)
 	if w.ProcessID != "" {
@@ -745,17 +801,23 @@ func (a *App) billWork(ctx context.Context, c *gin.Context, w *Record) error {
 		}
 		if i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == w.ProcessID }); i >= 0 {
 			if customer = payer(product, product.Processes[i]); customer != "" {
+				if err = ownPrices(w, true); err != nil {
+					return err
+				}
 				var company Company
 				if err = a.readCompany(ctx, tenant(c), &company); err != nil {
 					return err
 				}
-				carried, err := a.col("works").CountDocuments(ctx, bson.M{"tid": tenant(c), "prc_id": w.ProcessID, "_id": bson.M{"$ne": w.ID}, "prc_c_amt": bson.M{"$gt": 0}, "is_delete": bson.M{"$ne": true}}, options.Count().SetLimit(1))
+				carried, err := a.col("works").CountDocuments(ctx, bson.M{"tid": tenant(c), "prc_id": w.ProcessID, "_id": bson.M{"$ne": w.ID}, "prc_c_amt": bson.M{"$gt": 0}, "prc_own": bson.M{"$ne": true}, "is_delete": bson.M{"$ne": true}}, options.Count().SetLimit(1))
 				if err != nil {
 					return err
 				}
 				paise = workCharge(company, product.Processes[i], *w, carried == 0)
 			}
 		}
+	}
+	if customer == "" {
+		_ = ownPrices(w, false)
 	}
 	return a.chargeWork(ctx, c, w, customer, paise)
 }
@@ -797,7 +859,7 @@ func (a *App) rebill(ctx context.Context, c *gin.Context, product Record, ids []
 			w.ProcessID, w.ProcessProduct = "", ""
 		} else if customer = payer(product, product.Processes[j]); customer != "" {
 			paise = workCharge(company, product.Processes[j], *w, !carried[w.ProcessID])
-			carried[w.ProcessID] = carried[w.ProcessID] || paise > 0
+			carried[w.ProcessID] = carried[w.ProcessID] || (paise > 0 && !w.ProcessOwn)
 		}
 		if err = a.chargeWork(ctx, c, w, customer, paise); err != nil {
 			return err

@@ -536,6 +536,13 @@ type Record struct {
 	// The settlement of that customer that closed the charge: it is in their opening balance, so it no longer changes.
 	ChargeSettle string `bson:"prc_c_stl,omitempty" json:"processChargeSettled,omitempty"`
 	MarkDone     *bool  `bson:"-" json:"markDone,omitempty"`
+	// ProcessOwn: the work has its own prices for the step's customer, picked in the price window on saving it, in place of the
+	// step's customer rate: each piece row's CustomerRate a piece, ProcessGramRate a gram of net weight (the weight on a
+	// difference work), and on a work with no piece rows ProcessPieces typed there × ProcessPieceRate. See ownCharge.
+	ProcessOwn       bool  `bson:"prc_own,omitempty" json:"processOwn,omitempty"`
+	ProcessGramRate  int64 `bson:"prc_g_rate,omitempty" json:"processGramRatePaise,omitempty"`
+	ProcessPieces    int64 `bson:"prc_pcs,omitempty" json:"processPieces,omitempty"`
+	ProcessPieceRate int64 `bson:"prc_p_rate,omitempty" json:"processPieceRatePaise,omitempty"`
 	// Products: the steps of making them (see process.go), changed only through /records/products/:id/processes
 	// and by the works that do them.
 	Processes []Process `bson:"prc,omitempty" json:"processes,omitempty"`
@@ -620,12 +627,14 @@ type AffRule struct {
 	Value      int64  `bson:"v,omitempty" json:"value"`
 }
 
-// WorkPiece is one row of a pieces work: pieces × rate per piece.
+// WorkPiece is one row of a pieces work: pieces × rate per piece (the employee's). CustomerRate is what the process's
+// customer pays a piece of this row, when the work has its own prices (Record.ProcessOwn).
 type WorkPiece struct {
-	Name        string `bson:"name,omitempty" json:"name"`
-	Pieces      int64  `bson:"pcs,omitempty" json:"pieces"`
-	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
-	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`
+	Name         string `bson:"name,omitempty" json:"name"`
+	Pieces       int64  `bson:"pcs,omitempty" json:"pieces"`
+	RatePaise    int64  `bson:"rate,omitempty" json:"ratePaise"`
+	AmountPaise  int64  `bson:"amt,omitempty" json:"amountPaise"`
+	CustomerRate int64  `bson:"c_rate,omitempty" json:"customerRatePaise,omitempty"`
 }
 
 // WorkItem is one product given out on a work, on any template (optional). ProductID: the product it was picked from;
