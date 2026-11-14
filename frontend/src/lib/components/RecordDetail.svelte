@@ -96,7 +96,20 @@
  async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
- async function adjust(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);await run('stock',{delta:Math.round(Number(f.get('delta')||0)*1000),pieces:Math.round(Number(f.get('pieces')||0)),touchBps:imit?0:Math.round(Number(f.get('touch')||0)*100),reason:String(f.get('reason'))})}
+ // Adjust stock: Add or Remove, and a typed minus picks Remove (phones whose number keypad has no minus use the switch). The weight
+ // and pieces count without their sign; the switch gives it. What the touch holds now and after shows as it is typed.
+ let adjOut=$state(false);let adjTouch=$state<number|undefined>();let adjWeight=$state<number|undefined>();let adjPieces=$state<number|undefined>();
+ const signed=(v:number|undefined,by:number)=>(adjOut?-1:1)*Math.round(Math.abs(v||0)*by);
+ let adjDelta=$derived(signed(adjWeight,1000));let adjPcs=$derived(imit?signed(adjPieces,1):0);let adjTouchBps=$derived(imit?0:Math.round((adjTouch||0)*100));
+ let adjHeld=$derived(r.kind==='products'?r.stocks.find(s=>s.touchBps===adjTouchBps):undefined);
+ let adjAfter=$derived({mg:(adjHeld?.weightMg??0)+adjDelta,pcs:(adjHeld?.pieces??0)+adjPcs});
+ let adjShort=$derived(adjAfter.mg<0||adjAfter.pcs<0);
+ const minusPicksRemove=(e:Event)=>{if((e.currentTarget as HTMLInputElement).valueAsNumber<0)adjOut=true};
+ let adjAt=$derived(imit?'':` at ${percent(adjTouchBps)}`);
+ async function adjust(e:SubmitEvent){e.preventDefault();error='';const reason=String(new FormData(e.currentTarget as HTMLFormElement).get('reason')??'');
+  if(!adjDelta&&!adjPcs){error=`Enter ${imit?'a weight or pieces':'a weight'} to ${adjOut?'remove':'add'}.`;return}
+  if(adjShort){error=`Only ${qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock${adjAt}: that is less than what comes off.`;return}
+  await run('stock',{delta:adjDelta,pieces:adjPcs,touchBps:adjTouchBps,reason});if(!error){adjWeight=undefined;adjPieces=undefined;adjOut=false}}
  // A picked product goes on to its touch, selected so typing replaces it; Enter there goes on to the weight.
  const focusInput=(id:string)=>{const el=document.getElementById(id);if(el instanceof HTMLInputElement){el.focus();el.select()}};
  function pickProduct(){scanDone='';scanTouch=picked?.stocks[0]?picked.stocks[0].touchBps/100:undefined;scanWeight=undefined;scanPieces=undefined;if(picked)setTimeout(()=>focusInput(!imit?'rack-touch':holds.weight?'rack-weight':'rack-pieces'))}
@@ -178,6 +191,8 @@
   {:else}
   <dl class="facts"><div><dt>Employee</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Template</dt><dd>{workLabel(r,company)}</dd></div><div><dt>Work type</dt><dd>{workTypeOf(r)?.label||r.type}</dd></div>
    {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
+   {#if r.type!=='multi'&&r.workItems?.length}<div class="sm:col-span-2"><dt>Products</dt><dd>{r.workItems.map(p=>`${p.name} ${grams(p.weightMg)}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')}</dd></div>{/if}
+   {#if r.removeStock}<div class="sm:col-span-2"><dt>Product stock</dt><dd>Their weight was taken off stock. Editing this work moves stock by the change; deleting it puts the weight back.</dd></div>{/if}
    {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''} · <a class="hover:underline" href={processHref(workProduct.id,step.customerId)}>Open the process</a>{:else}A process no longer on its product{/if}</dd></div>{/if}
    {#if r.processCustomerId&&r.processCustomerAmountPaise}{@const payer=records.find(x=>x.kind==='customers'&&x.id===r.processCustomerId)}<div class="sm:col-span-2"><dt>Charged to customer</dt><dd class="tabular-nums">{money(r.processCustomerAmountPaise)} on the account of {#if payer}<a class="hover:underline" href={`/customers/${payer.id}`}>{payer.name}</a>{:else}the process's customer{/if}{r.processChargeSettled?' · settled with them':''}</dd></div>{/if}
    {#if workEarned&&!workEarned.self}<div class="sm:col-span-2"><dt>Profit on this work</dt><dd class="tabular-nums">The customer pays {money(workEarned.billedPaise)} · the work comes to {money(r.amountPaise)} · <span class={['font-semibold',workEarned.profitPaise<0?'text-red-700':'text-emerald-700']}>{money(workEarned.profitPaise)}</span></dd></div>{/if}
@@ -339,13 +354,15 @@
   {/if}
  </div>
  {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
- {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{r.kind==='works'||r.kind==='wages'?' The employee’s balance moves back.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
+ {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{r.kind==='works'||r.kind==='wages'?' The employee’s balance moves back.':''}{r.kind==='works'&&r.removeStock?' Its products’ weight goes back into stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
-  {#if imit}<label class="grid gap-1.5"><span class="label">Pieces: plus adds, minus removes</span><Input name="pieces" type="number" step="1" placeholder="e.g. 12 or -3"/></label>
-  {:else}<label class="grid gap-1.5"><span class="label">Touch (%)</span><Input name="touch" type="number" min="0.01" max="100" step="0.01" required list="stock-touches"/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
-  <label class="grid gap-1.5"><span class="label">Weight (g): plus adds, minus removes</span><Input name="delta" type="number" step="0.001" required={!imit} placeholder="e.g. 250 or -12.5"/></label>
-  <label class="grid gap-1.5"><span class="label">Reason</span><Input name="reason" minlength={3} maxlength={500} required placeholder="e.g. New stock received"/></label>
-  <div class="sm:col-span-3"><Button type="submit" disabled={busy}>Save stock</Button></div>
+  <div class="flex flex-wrap items-center gap-2 sm:col-span-3" role="radiogroup" aria-label="Add to or remove from stock">{#each [{out:false,text:'Add to stock'},{out:true,text:'Remove from stock'}] as o (o.text)}<label class="choice"><input type="radio" class="sr-only" name="adj-dir" checked={adjOut===o.out} onchange={()=>adjOut=o.out}/>{o.text}</label>{/each}<span class="label">A minus number removes too.</span></div>
+  {#if imit}<label class="grid gap-1.5"><span class="label">Pieces to {adjOut?'remove':'add'}</span><Input type="number" step="1" inputmode="numeric" placeholder={adjOut?'e.g. 3 or -3':'e.g. 12'} bind:value={adjPieces} oninput={minusPicksRemove}/></label>
+  {:else}<label class="grid gap-1.5"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="stock-touches" bind:value={adjTouch}/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
+  <label class="grid gap-1.5"><span class="label">Weight (g) to {adjOut?'remove':'add'}</span><Input type="number" step="0.001" required={!imit} placeholder={adjOut?'e.g. 12.5 or -12.5':'e.g. 250'} bind:value={adjWeight} oninput={minusPicksRemove}/></label>
+  <label class="grid gap-1.5"><span class="label">Reason</span><Input name="reason" minlength={3} maxlength={500} required placeholder={adjOut?'e.g. Broken piece sent for melting':'e.g. New stock received'}/></label>
+  {#if adjDelta||adjPcs}<p class={['text-sm tabular-nums sm:col-span-3',adjShort?'text-destructive':adjOut?'text-amber-700':'label']} role={adjShort?'alert':undefined}>{#if adjShort}Only {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock{adjAt}: removing {qtyLabel(-adjDelta,-adjPcs)} would put it below zero.{:else}{adjOut?'Removes':'Adds'} {qtyLabel(Math.abs(adjDelta),Math.abs(adjPcs))}{adjAt}: {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} → {qtyLabel(adjAfter.mg,adjAfter.pcs)} in stock.{adjOut?' Racks holding more than that give up the difference.':''}{/if}</p>{/if}
+  <div class="sm:col-span-3"><Button type="submit" variant={adjOut?'destructive':'default'} disabled={busy||adjShort}>{adjOut?'Remove from stock':'Add to stock'}</Button></div>
  </form>{/if}
 
 </div>

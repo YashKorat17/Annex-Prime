@@ -639,7 +639,7 @@ func (a *App) createRecord(c *gin.Context) {
 	}
 	r.AffiliatePaise, r.AffSource = 0, ""
 	if kind != "works" {
-		r.TemplateID, r.PieceRows, r.WorkItems = "", nil, nil
+		r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock = "", nil, nil, false
 	}
 	if kind != "customers" {
 		r.Username, r.AESOk = "", ""
@@ -838,6 +838,9 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.billWork(ctx, c, &r); e != nil {
 				return e
 			}
+			if e := a.workStock(ctx, c, r, 1); e != nil {
+				return e
+			}
 		}
 		if kind == "works" || kind == "wages" {
 			balance, e := a.postWork(ctx, c, r, 1)
@@ -996,6 +999,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
 				return e
 			}
+			if e = a.workStock(ctx, c, r, -1); e != nil {
+				return e
+			}
 			employee, e := a.getRecord(ctx, tenant(c), "employees", in.CustomerID)
 			if e != nil {
 				return businessError("Select an employee from this company")
@@ -1006,7 +1012,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.CustomerID, r.CustomerName, r.Date, r.Notes = employee.ID, employee.Name, in.Date, in.Notes
 			if kind == "works" {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
-				r.TemplateID, r.PieceRows, r.WorkItems = in.TemplateID, in.PieceRows, in.WorkItems
+				r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock = in.TemplateID, in.PieceRows, in.WorkItems, in.RemoveStock
 				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
 				r.AffiliateID, r.AffiliateBps = in.AffiliateID, in.AffiliateBps
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
@@ -1019,6 +1025,9 @@ func (a *App) updateRecord(c *gin.Context) {
 					return e
 				}
 				if e = a.billWork(ctx, c, &r); e != nil {
+					return e
+				}
+				if e = a.workStock(ctx, c, r, 1); e != nil {
 					return e
 				}
 			} else {
@@ -1423,6 +1432,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 				return e
 			}
 			if _, e = a.postWork(ctx, c, r, -1); e != nil {
+				return e
+			}
+			if e = a.workStock(ctx, c, r, -1); e != nil {
 				return e
 			}
 			if e = a.chargeWork(ctx, c, &r, "", 0); e != nil {

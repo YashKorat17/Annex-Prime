@@ -44,9 +44,10 @@ export interface ERPRecord {
  // rev: a tag that changes with every save (the API sends no save times); is_delete is only ever set here, on a record just deleted.
  date: string; dueDate: string; notes: string; lines: Line[]; rev?: string; is_delete?: boolean;
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
- // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems; a difference work keeps weight − return in fineMg.
+ // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems (optional on the other types: the
+ // products the employee took); a difference work keeps weight − return in fineMg. removeStock: the work took its products' weights off stock.
  // Employees: templateIds, the templates they work on (none: all of them).
- returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[];
+ returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean;
  // Employees: an affiliate partner (employeeType 'affiliate') earns commission on the bills and works that name them: affInvoiceBps of a
  // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
@@ -84,7 +85,8 @@ export type WorkType = 'weight'|'piece'|'both'|'diff'|'multi';
 // The types whose works keep rows of pieces × rate.
 export const hasPieces = (t: string) => t === 'piece' || t === 'both';
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
-export interface WorkItem { name: string; weightMg: number; touchBps: number }
+// productId: the product picked (blank on rows typed before products were picked).
+export interface WorkItem { productId?: string; name: string; weightMg: number; touchBps: number }
 export interface WorkTemplate { id: string; name: string; type: WorkType }
 // An affiliate partner's commission on the works of one template: a percent of the work's amount (mode pct, value in hundredths of a
 // percent) or a fixed amount for each work (mode amt, value in paise).
@@ -483,8 +485,10 @@ export const taxLabel = (r: ERPRecord) => r.noTax ? 'Without tax' : 'With tax';
 export const lineStyle = (r: Pick<ERPRecord,'type'|'lines'>) => r.type === 'retail' ? 'retail' : r.lines.length && r.lines.every(l => l.rateType === 'qty') ? 'tax' : 'full';
 // A payment's rows: cash, fine metal, and fine cuts that turn fine into an amount.
 export const payModes: Record<PayPart['mode'],string> = { cash:'Cash', fine:'Fine', cut:'Fine cut' };
-// The fine of a weight at a touch, rounded to the milligram as the API does: 10 g at 91.6% is 9.160 g.
-export const fineFrom = (weightMg: number, touchBps: number) => Math.round(weightMg * touchBps / 10000);
+// The fine of a weight at a touch, rounded to the milligram as the API does: 10 g at 91.6% is 9.160 g. A minus weight (given back)
+// rounds as its plus does.
+export const halfAway = (n: number) => Math.sign(n) * Math.round(Math.abs(n));
+export const fineFrom = (weightMg: number, touchBps: number) => halfAway(weightMg * touchBps / 10000);
 export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${grams(p.fineMg)} × ${money(p.ratePaise)}/g = ${money(p.amountPaise)}`;
 export const partsOf = (r: ERPRecord) => r.parts?.length ? r.parts : legacyParts(r);
 // What was paid against a bill, by method, and the change handed back at the counter.

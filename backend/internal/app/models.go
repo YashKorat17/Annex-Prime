@@ -522,6 +522,8 @@ type Record struct {
 	ReminderID string      `bson:"rem_id,omitempty" json:"reminderId,omitempty"`
 	PieceRows  []WorkPiece `bson:"w_pcs,omitempty" json:"pieceRows,omitempty"`
 	WorkItems  []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
+	// RemoveStock: the work took its products' weights off their stock (workStock); editing or deleting it puts them back.
+	RemoveStock bool `bson:"rm_stk,omitempty" json:"removeStock,omitempty"`
 	// Works: the product process the work does and that product (see process.go). MarkDone is sent, never
 	// stored: whether saving finishes the process (the default) or leaves it in process for another work.
 	ProcessID                  string `bson:"prc_id,omitempty" json:"processId,omitempty"`
@@ -623,11 +625,13 @@ type WorkPiece struct {
 	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`
 }
 
-// WorkItem is one product given out on a multi-product work.
+// WorkItem is one product given out on a work: the rows of a multi-product work, optional on the other types.
+// ProductID: the product it was picked from (blank on rows typed before products were picked, or whose product is gone).
 type WorkItem struct {
-	Name     string `bson:"name,omitempty" json:"name"`
-	WeightMg int64  `bson:"wt,omitempty" json:"weightMg"`
-	TouchBps int64  `bson:"touch,omitempty" json:"touchBps"`
+	ProductID string `bson:"pro_id,omitempty" json:"productId,omitempty"`
+	Name      string `bson:"name,omitempty" json:"name"`
+	WeightMg  int64  `bson:"wt,omitempty" json:"weightMg"`
+	TouchBps  int64  `bson:"touch,omitempty" json:"touchBps"`
 }
 
 // Marginer is one cost estimate of a product (a version): cost lines in groups, fixed material and

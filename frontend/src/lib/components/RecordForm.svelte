@@ -1,12 +1,13 @@
 <script lang="ts">
  import { tick, untrack } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { Plus, Trash2, ImagePlus, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow } from '@lucide/svelte';
+ import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
+ import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
  import ProcessLink from './ProcessLink.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
@@ -14,7 +15,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -157,10 +158,19 @@
   if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
  let sign=$derived(direction==='paid'?-1:1);
  // Each row as the API keeps it; a fine cut's amount is fine × rate per gram, rounded like the API.
- let parts=$derived(payRows.map((x):PayPart=>{const ratePaise=Math.round((x.rate||0)*100),weightMg=x.mode==='fine'?Math.round((x.weight||0)*1000):0,touchBps=x.mode==='fine'?Math.round((x.touch||0)*100):0;const fineMg=weightMg&&touchBps?fineFrom(weightMg,touchBps):weightMg||touchBps?0:Math.round((x.fine||0)*1000);return x.mode==='cash'?{mode:'cash',amountPaise:Math.round((x.amount||0)*100),method:x.method,fineMg:0,ratePaise:0}:{mode:x.mode,amountPaise:x.mode==='cut'?Math.round(fineMg*ratePaise/1000):0,method:'',fineMg,ratePaise:x.mode==='cut'?ratePaise:0,...(weightMg||touchBps?{weightMg,touchBps}:{})}}));
+ let parts=$derived(payRows.map((x):PayPart=>{const ratePaise=Math.round((x.rate||0)*100),weightMg=x.mode==='fine'?Math.round((x.weight||0)*1000):0,touchBps=x.mode==='fine'?Math.round((x.touch||0)*100):0;const fineMg=weightMg&&touchBps?fineFrom(weightMg,touchBps):weightMg||touchBps?0:Math.round((x.fine||0)*1000);return x.mode==='cash'?{mode:'cash',amountPaise:Math.round((x.amount||0)*100),method:x.method,fineMg:0,ratePaise:0}:{mode:x.mode,amountPaise:x.mode==='cut'?halfAway(fineMg*ratePaise/1000):0,method:'',fineMg,ratePaise:x.mode==='cut'?ratePaise:0,...(weightMg||touchBps?{weightMg,touchBps}:{})}}));
  const payTotal=(mode:PayPart['mode'],key:'amountPaise'|'fineMg')=>parts.filter(p=>p.mode===mode).reduce((s,p)=>s+p[key],0);
  let cashPaise=$derived(payTotal('cash','amountPaise'));let fineMg=$derived(payTotal('fine','fineMg'));let cutMg=$derived(payTotal('cut','fineMg'));let cutPaise=$derived(payTotal('cut','amountPaise'));
  let cashMethods=$derived([...new Set(parts.filter(p=>p.mode==='cash'&&p.amountPaise).map(p=>p.method))].join(', '));
+ // A minus row goes the other way: money or fine given back on a received payment (they paid too much), or returned to you on a paid
+ // one. It is allowed, with a warning on the row and in the summary. ± flips a row's sign, for phone keypads without a minus.
+ const minus=(p:PayPart)=>p.mode==='cash'?p.amountPaise<0:p.fineMg<0;
+ let anyMinus=$derived(parts.some(minus));
+ function flip(row:PayRow){if(row.mode==='cash'){if(row.amount)row.amount=-row.amount}else if(row.mode==='fine'&&row.weight)row.weight=-row.weight;else if(row.fine)row.fine=-row.fine}
+ const back=(p:PayPart)=>{const them=customer?.name??(isVendor?'the vendor':'the customer'),got=direction==='received';
+  if(p.mode==='cash')return got?`Minus: ${money(-p.amountPaise)} given back to ${them}, so ${them} owes that much more.`:`Minus: ${money(-p.amountPaise)} returned by ${them}, so you owe that much more.`;
+  if(p.mode==='fine')return got?`Minus: ${grams(-p.fineMg)} fine given back to ${them}; it leaves metal stock and ${them} owes that fine again.`:`Minus: ${grams(-p.fineMg)} fine returned by ${them}; it comes into metal stock and you owe that fine again.`;
+  return `Minus fine cut: undoes a cut of ${grams(-p.fineMg)} (${money(-p.amountPaise)}): the fine goes back on the fine balance and the amount comes off the ₹ balance.`};
  // Same signs as the API: cash received lowers what they owe; a fine cut turns their fine into an amount.
  let afterPaise=$derived(customer?basePaise-sign*cashPaise+sign*cutPaise:0);
  let afterFine=$derived(customer?baseFine-sign*(fineMg+cutMg):0);
@@ -176,10 +186,17 @@
  let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
  function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastOf(t.id,employee))}
  let pieceRows=$state((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces as number|undefined,rate:p.ratePaise/100 as number|undefined})));
- let itemRows=$state((start.workItems??[]).map(p=>({name:p.name,weight:p.weightMg/1000 as number|undefined,touch:(p.touchBps?p.touchBps/100:undefined) as number|undefined})));
- $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({name:'',weight:undefined,touch:undefined})});
+ // Product rows: a multi-product work's products, optional on the other types (the products the employee took). With removeStock
+ // ticked the API takes their weights off stock; workGiven is what the saved work took, in stock again while it is edited.
+ let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,touch:p.touchBps?p.touchBps/100:undefined})));
+ let removeStock=$state(start.id?!!start.removeStock:(()=>{try{return localStorage.getItem('annexprime:work-remove-stock')==='1'}catch{return false}})());
+ const workGiven=start.removeStock?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+p.weightMg}return m},{}):{};
+ $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({productId:'',name:'',weight:undefined,touch:undefined})});
  const pieceOut=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim()).map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100)}));
- const itemOut=()=>itemRows.filter(p=>p.weight||p.name.trim()).map(p=>({name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:Math.round((p.touch||0)*100)}));
+ const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>({...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:imit?0:Math.round((p.touch||0)*100)}));
+ // On the other types the products' total fills the weight, until a different weight is typed.
+ let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
+ $effect(()=>{const mg=itemsMg;if(kind!=='works'||workType==='multi')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});
  let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[],workItems:itemOut()}));
  // An employee's works in this metal, newest first: their last figures fill a new work (see pickEmployee).
  const lastWorks=(employee:string)=>!employee?[]:records.filter(x=>x.kind==='works'&&x.customerId===employee&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date));
@@ -319,7 +336,7 @@
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
-  if(kind==='works'&&(hasPieces(workType)||workType==='multi')){
+  if(kind==='works'){
    const rows=hasPieces(workType)?pieceRows:itemRows;
    if(e.code==='KeyA'&&hit(true,()=>void addWorkRow()))return;
    if(e.code==='KeyD'&&hit(rows.length>0,()=>{rows.pop()}))return;
@@ -352,7 +369,7 @@
  function editLine(i:number){const l=lines[i];editIndex=i;lineProduct=l.productId;lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // A new piece or product row on work, with its name ready to type in.
- async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>('input[aria-label="Piece name"],input[aria-label="Product name"]');names?.[names.length-1]?.focus()}
+ async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({productId:'',name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>(hasPieces(workType)?'input[aria-label="Piece name"]':'input[aria-label^="Work product"]');names?.[names.length-1]?.focus()}
  // A new payment row, with its first field ready to type in.
  async function addRow(mode:PayPart['mode']){payRows.push({mode,method:'Cash'});await tick();formEl?.querySelector<HTMLInputElement>(`[data-pay-row="${payRows.length-1}"] input`)?.focus()}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;uploading=true;formError='';try{for(const file of [...input.files||[]].slice(0,8-images.length))images.push(await addImage(file))}catch(err){formError=(err as Error).message}finally{uploading=false;input.value=''}}
@@ -401,10 +418,12 @@
    if((workOut?.weightMg??0)<returnMg){formError='The return weight cannot be more than the weight.';return}
    if(template?.fields.some(f=>f.key==='netMg')&&(workOut?.netMg??0)>(returnMg||(workOut?.weightMg??0))){formError='The net weight cannot be more than the return weight (the weight, when nothing came back).';return}
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
-   r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=workType==='multi'?itemOut():[];
+   r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=itemOut();r.removeStock=removeStock&&r.workItems.some(p=>p.productId);
    r.weightMg=workType==='multi'?workOut?.weightMg??0:workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
    if(hasPieces(workType)&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
-   if(workType==='multi'&&(!r.workItems.length||r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000))){formError='Each product needs a name, a weight and a touch of 0–100%.';return}
+   if(workType==='multi'&&!r.workItems.length){formError='Add the products of this work.';return}
+   if(r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000)){formError='Each product row needs a product, a weight and a touch of 0–100%.';return}
+   if(r.removeStock&&!imit&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the touch of each product to take its weight off stock.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
    r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
   if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='retail'?'retail':kind==='estimates'?'sales':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=kind==='invoices'&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
@@ -415,10 +434,10 @@
    // Rows left empty are dropped; a row with something in it needs all of its values.
    const used=parts.filter((_,i)=>payRows[i].amount||payRows[i].fine||payRows[i].rate||(payRows[i].mode==='fine'&&(payRows[i].weight||payRows[i].touch)));
    if(!used.length){formError='Enter a cash, fine or fine cut row.';return}
-   if(used.some(p=>p.mode==='fine'&&(p.weightMg||p.touchBps)&&(!p.weightMg||!p.touchBps||p.touchBps>10000))){formError='A fine row with a weight needs its touch (purity) too, up to 100%, and the other way round.';return}
-   if(used.some(p=>p.mode==='cash'?p.amountPaise<1:p.fineMg<1||(p.mode==='cut'&&p.ratePaise<1))){formError='Each cash row needs an amount, each fine row a weight and touch (or its fine), and each fine cut row a weight and a rate per gram, all above zero.';return}
+   if(used.some(p=>p.mode==='fine'&&(p.weightMg||p.touchBps)&&(!p.weightMg||!p.touchBps||p.touchBps<1||p.touchBps>10000))){formError='A fine row with a weight needs its touch (purity) too, up to 100%, and the other way round.';return}
+   if(used.some(p=>p.mode==='cash'?!p.amountPaise:!p.fineMg||(p.mode==='cut'&&p.ratePaise<1))){formError='Each cash row needs an amount, each fine row a weight and touch (or its fine), and each fine cut row a weight and a rate per gram above zero. Amounts and weights may be minus (given back) but not zero.';return}
    if(invoice&&cashPaise>due(invoice)){formError=`Cash is more than the ${money(due(invoice))} due on ${invoice.code}.`;return}
-   r.direction=direction;r.parts=used;r.invoiceId=cashPaise?invoiceId:'';
+   r.direction=direction;r.parts=used;r.invoiceId=cashPaise>0?invoiceId:'';
    // A cash counter belongs to the cash it counted; changing that cash drops it.
    if(start.cash?.length&&(start.parts.find(p=>p.method==='Cash')?.amountPaise??0)!==used.find(p=>p.method==='Cash')?.amountPaise){r.cash=[];r.returnPaise=0}
   }
@@ -439,6 +458,8 @@
 <!-- The party's contact details; their balance before and after is in the summary. -->
 {#snippet partyFacts(c:ERPRecord)}<dl class="grid gap-x-4 gap-y-2 rounded-md bg-muted px-3 py-2.5 text-sm sm:grid-cols-[2fr_1fr]"><div><dt class="label">Phone and address</dt><dd class="font-medium break-words">{[c.phones.join(', '),c.address,c.city,c.state].filter(Boolean).join(' · ')||'—'}</dd></div><div><dt class="label">GSTIN</dt><dd class="font-medium">{c.gstin||'—'}</dd></div></dl>{/snippet}
 <!-- A worked-out value in a row of inputs: never typed, so Tab passes over it. -->
+<!-- A work's product rows (WorkProducts): in the work's fields on a multi-product work, a card of their own on the others. -->
+{#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
 {#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{/snippet}
@@ -750,22 +771,23 @@
     <section class="form-card">{@render head(Coins,imit?'Cash':'Cash, fine and fine cut',imit?`${recordMetal} has no fine, so payments take cash rows, by as many methods as you need.`:'Add as many rows as you need: cash by several methods, fine, and fine cuts at their own rates.')}
      <div class="grid gap-2">
       {#each payRows as row,i (row)}{@const p=parts[i]}
-       <div class={['grid grid-cols-2 items-end gap-2 rounded-md border p-3',row.mode==='fine'?'sm:grid-cols-[8.5rem_1fr_1fr_1fr_2.25rem]':'sm:grid-cols-[8.5rem_1fr_1fr_2.25rem]']} data-pay-row={i}>
+       <div class={['grid grid-cols-2 items-end gap-2 rounded-md border p-3',minus(p)&&'border-amber-300 bg-amber-50/40',row.mode==='fine'?'sm:grid-cols-[8.5rem_1fr_1fr_1fr_4.5rem]':'sm:grid-cols-[8.5rem_1fr_1fr_4.5rem]']} data-pay-row={i}>
         <label class="field col-span-2 sm:col-span-1"><span class="label">Row {i+1}</span><select class="select" aria-label={`Row ${i+1}: cash, fine or fine cut`} bind:value={row.mode}>{#each Object.entries(payModes).filter(([v])=>!imit||v==='cash') as [value,label]}<option {value}>{label}</option>{/each}</select></label>
         {#if row.mode==='cash'}
-         <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" placeholder="0.00" bind:value={row.amount}/></label>
+         <label class="field"><span class="label">Amount (₹)</span><Input type="number" step="0.01" placeholder="0.00" bind:value={row.amount}/></label>
          <label class="field"><span class="label">Method</span><select class="select" bind:value={row.method}>{#each payMethods as m}<option>{m}</option>{/each}</select></label>
         {:else if row.mode==='fine'}
          {@const auto=!!(p.weightMg&&p.touchBps)}
-         <label class="field"><span class="label">Weight (g)</span><Input type="number" min="0" step="0.001" inputmode="decimal" placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight}/></label>
+         <label class="field"><span class="label">Weight (g)</span><Input type="number" step="0.001" placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight}/></label>
          <label class="field"><span class="label">Touch / purity (%)</span><Input type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="91.60" aria-label={`Row ${i+1}: touch or purity in percent`} bind:value={row.touch}/></label>
-         <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g){auto?' · auto':''}</span>{#if auto}<Input type="text" readonly tabindex={-1} class="bg-muted font-semibold tabular-nums" aria-label={`Row ${i+1}: fine, worked out`} value={(p.fineMg/1000).toFixed(3)}/>{:else}<Input type="number" min="0" step="0.001" inputmode="decimal" placeholder={p.weightMg||p.touchBps?'Weight × touch':'0.000'} disabled={!!(p.weightMg||p.touchBps)} aria-label={`Row ${i+1}: fine`} bind:value={row.fine}/>{/if}</label>
+         <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g){auto?' · auto':''}</span>{#if auto}<Input type="text" readonly tabindex={-1} class="bg-muted font-semibold tabular-nums" aria-label={`Row ${i+1}: fine, worked out`} value={(p.fineMg/1000).toFixed(3)}/>{:else}<Input type="number" step="0.001" placeholder={p.weightMg||p.touchBps?'Weight × touch':'0.000'} disabled={!!(p.weightMg||p.touchBps)} aria-label={`Row ${i+1}: fine`} bind:value={row.fine}/>{/if}</label>
         {:else}
-         <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g)</span><Input type="number" min="0" step="0.001" placeholder="0.000" bind:value={row.fine}/></label>
+         <label class="field"><span class="label">Fine {recordMetal.toLowerCase()} (g)</span><Input type="number" step="0.001" placeholder="0.000" bind:value={row.fine}/></label>
          <label class="field"><span class="label">Rate (₹ per g){p.amountPaise?` = ${money(p.amountPaise)}`:''}</span><Input type="number" min="0" step="0.01" placeholder="0.00" bind:value={row.rate}/></label>
         {/if}
-        <Button type="button" variant="ghost" size="icon" class="col-start-2 justify-self-end sm:col-start-auto" aria-label={`Remove row ${i+1}`} disabled={payRows.length===1} onclick={()=>payRows.splice(i,1)}><Trash2/></Button>
-        {#if row.mode==='fine'}<p class="label col-span-full tabular-nums">{#if p.weightMg&&p.touchBps}Fine = {grams(p.weightMg)} × {percent(p.touchBps)} = {grams(p.fineMg)}. {:else}Enter the weight and touch to work out the fine, or leave both blank and type the fine. {/if}{direction==='paid'?'Given to them; it leaves':'Taken from them; it enters'} metal stock.</p>{/if}
+        <div class="col-start-2 flex justify-self-end sm:col-start-auto"><Button type="button" variant="ghost" size="icon" aria-label={`Row ${i+1}: make it ${minus(p)?'plus':'minus'}`} title="Plus or minus" disabled={!(row.mode==='cash'?row.amount:row.mode==='fine'&&row.weight?row.weight:row.fine)} onclick={()=>flip(row)}><Diff/></Button><Button type="button" variant="ghost" size="icon" aria-label={`Remove row ${i+1}`} disabled={payRows.length===1} onclick={()=>payRows.splice(i,1)}><Trash2/></Button></div>
+        {#if row.mode==='fine'}<p class="label col-span-full tabular-nums">{#if p.weightMg&&p.touchBps}Fine = {grams(p.weightMg)} × {percent(p.touchBps)} = {grams(p.fineMg)}. {:else}Enter the weight and touch to work out the fine, or leave both blank and type the fine. {/if}{(direction==='paid')!==(p.fineMg<0)?'Given to them; it leaves':'Taken from them; it enters'} metal stock.</p>{/if}
+        {#if minus(p)}<p class="col-span-full flex items-start gap-1.5 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>{back(p)}</p>{/if}
        </div>
       {/each}
      </div>
@@ -784,6 +806,7 @@
      {#if !imit}<div class="sum-row"><dt>Fine {recordMetal.toLowerCase()}</dt><dd>{fineMg?grams(fineMg):'—'}</dd></div>
      <div class="sum-row"><dt>Fine cut{cutMg?` · ${grams(cutMg)}`:''}</dt><dd>{cutMg?money(cutPaise):'—'}</dd></div>{/if}
     </dl>
+    {#if anyMinus}<p class="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>This payment has minus rows: they go the other way. Check them before saving.</p>{/if}
     {#if customer}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine}/>{:else}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
     <p class="label">{direction==='paid'?'Cash and fine paid lower what you owe them.':'Cash and fine received lower what they owe.'} A fine cut takes its fine off the fine balance and puts its amount (fine × rate) on the ₹ balance.</p>
    </aside>
@@ -816,7 +839,7 @@
    </section>
   </div>
  {:else if kind==='works'}
-  <section class="form-card">{@render head(Hammer,'Work','The work goes on the employee’s balance. It does not move product or metal stock.')}
+  <section class="form-card">{@render head(Hammer,'Work','The work goes on the employee’s balance. It moves product stock only when its products have Remove the weight from stock ticked; it never moves metal stock.')}
    {@render employeeField()}
    {#if customer&&!start.id&&(customer.templateIds?.length??0)>0}<p class="label">Picking {customer.name} picks their template and fills in their last rates; change anything below.</p>{/if}
    <div class="field"><span class="label">Template</span>
@@ -837,13 +860,12 @@
      {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
       {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="1" step="1" bind:value={p.pieces} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
-     {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label}</span>
-      {#each itemRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_7rem_6rem_auto]"><Input aria-label="Product name" maxlength={80} list="work-names" bind:value={p.name} placeholder="Product name"/><Input aria-label="Weight (g)" type="number" min="0.001" step="0.001" bind:value={p.weight} placeholder="Weight g"/><Input aria-label="Touch (%)" type="number" min="0" max="100" step="0.01" bind:value={p.touch} placeholder="Touch %"/><Button type="button" size="icon" variant="ghost" aria-label="Remove product" onclick={()=>itemRows.splice(i,1)}><Trash2/></Button></div>{/each}
-      <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add product</Button></div>
+     {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label}: search by name, code, QR code or touch, or scan them</span>{@render workProducts()}</div>
      {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]}/></label>{/if}
     {/each}
    </div>
   </section>
+  {#if workType!=='multi'}<section class="form-card">{@render head(Package,'Products','Optional: the products the employee took for this work. Search by name, code, QR code or touch, or scan them; their total weight fills the weight.')}{@render workProducts()}</section>{/if}
   <section class="form-card">{@render head(Workflow,'Product process','Optional. Pick a step on a product’s processes: saving the work starts it (in process). Tick Finished when this work completes it.')}
    <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} amountPaise={workOut?.amountPaise??0}/>
   </section>

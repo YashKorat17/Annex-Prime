@@ -300,7 +300,7 @@ func payParts(r Record) string {
 	for _, p := range []struct {
 		on   bool
 		name string
-	}{{r.AmountPaise > 0, "cash"}, {r.FineMg > 0, "fine"}, {r.CutFineMg > 0, "fine cut"}} {
+	}{{r.AmountPaise != 0, "cash"}, {r.FineMg != 0, "fine"}, {r.CutFineMg != 0, "fine cut"}} {
 		if p.on {
 			parts = append(parts, p.name)
 		}
@@ -310,9 +310,18 @@ func payParts(r Record) string {
 
 var payMethods = []string{"Cash", "Bank transfer", "UPI", "Card", "Cheque"}
 
+// halfAway divides, rounding half away from zero, so a minus row rounds as its plus row does.
+func halfAway(n, d int64) int64 {
+	if n < 0 {
+		return -((-n + d/2) / d)
+	}
+	return (n + d/2) / d
+}
+
 // sumPayment checks a payment's rows and totals them: cash amount and its methods, fine, and fine
 // cut fine and amount (each row's fine × rate per gram). Requests without rows (older clients) send
-// one total of each, which become rows.
+// one total of each, which become rows. A row may be minus: it goes the other way, as when a customer
+// paid too much and part is given back on the same payment (cash received 10,000 and −500).
 func sumPayment(r *Record) error {
 	if len(r.Parts) == 0 {
 		if r.AmountPaise > 0 {
@@ -338,7 +347,7 @@ func sumPayment(r *Record) error {
 		p := &r.Parts[i]
 		switch p.Mode {
 		case "cash":
-			if p.AmountPaise < 1 || p.AmountPaise > maxMoney || !slices.Contains(payMethods, p.Method) {
+			if p.AmountPaise == 0 || abs(p.AmountPaise) > maxMoney || !slices.Contains(payMethods, p.Method) {
 				return businessError("Each cash row needs an amount and a method")
 			}
 			p.FineMg, p.RatePaise, p.WeightMg, p.TouchBps = 0, 0, 0, 0
@@ -349,22 +358,22 @@ func sumPayment(r *Record) error {
 		case "fine":
 			// Weight and touch given: the fine is worked out from them, as on a bill line (91.6% of 10 g is 9.160 g).
 			if p.WeightMg != 0 || p.TouchBps != 0 {
-				if p.WeightMg < 1 || p.WeightMg > maxWeight || p.TouchBps < 1 || p.TouchBps > 10000 {
+				if p.WeightMg == 0 || abs(p.WeightMg) > maxWeight || p.TouchBps < 1 || p.TouchBps > 10000 {
 					return businessError("A fine row with a weight needs its touch (purity) too, up to 100%")
 				}
-				p.FineMg = (p.WeightMg*p.TouchBps + 5000) / 10000
+				p.FineMg = halfAway(p.WeightMg*p.TouchBps, 10000)
 			}
-			if p.FineMg < 1 || p.FineMg > maxWeight {
+			if p.FineMg == 0 || abs(p.FineMg) > maxWeight {
 				return businessError("Each fine row needs a fine weight, or a weight and touch")
 			}
 			p.AmountPaise, p.Method, p.RatePaise = 0, "", 0
 			r.FineMg += p.FineMg
 		case "cut":
-			if p.FineMg < 1 || p.FineMg > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/p.FineMg {
+			if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/abs(p.FineMg) {
 				return businessError("Each fine cut row needs a fine weight and a rate per gram")
 			}
 			p.WeightMg, p.TouchBps = 0, 0
-			p.Method, p.AmountPaise = "", (p.FineMg*p.RatePaise+500)/1000
+			p.Method, p.AmountPaise = "", halfAway(p.FineMg*p.RatePaise, 1000)
 			r.CutFineMg += p.FineMg
 			r.CutPaise += p.AmountPaise
 			rates = append(rates, p.RatePaise)
@@ -372,7 +381,7 @@ func sumPayment(r *Record) error {
 			return businessError("Choose cash, fine or fine cut for each row")
 		}
 	}
-	if r.AmountPaise > maxMoney || r.CutPaise > maxMoney || r.FineMg > maxWeight || r.CutFineMg > maxWeight {
+	if abs(r.AmountPaise) > maxMoney || abs(r.CutPaise) > maxMoney || abs(r.FineMg) > maxWeight || abs(r.CutFineMg) > maxWeight {
 		return businessError("Cash, fine and fine cut totals are outside the supported range")
 	}
 	if e := checkCounter(r); e != nil {
@@ -445,11 +454,18 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 	if r.Balance = balance; e != nil || r.FineMg == 0 {
 		return nil, e
 	}
-	entry := Record{ID: uuid.NewString(), TenantID: r.TenantID, Kind: "commodities", Metal: r.Metal, WeightMg: r.FineMg, PaymentID: r.ID, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Date: r.Date, Status: "active", CreatedAt: r.CreatedAt, UpdatedAt: r.CreatedAt}
+	entry := Record{ID: uuid.NewString(), TenantID: r.TenantID, Kind: "commodities", Metal: r.Metal, WeightMg: abs(r.FineMg), PaymentID: r.ID, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Date: r.Date, Status: "active", CreatedAt: r.CreatedAt, UpdatedAt: r.CreatedAt}
 	entry.Code = "COM-" + strings.ToUpper(entry.ID[:8])
-	entry.Direction, entry.Name = "in", titleWords("Fine Received From "+r.CustomerName)
-	if r.Direction == "paid" {
+	// Fine received comes in and fine paid goes out; a minus fine (given back) goes the other way.
+	switch back := r.FineMg < 0; {
+	case r.Direction == "paid" && back:
+		entry.Direction, entry.Name = "in", titleWords("Fine Returned By "+r.CustomerName)
+	case r.Direction == "paid":
 		entry.Direction, entry.Name = "out", titleWords("Fine Paid To "+r.CustomerName)
+	case back:
+		entry.Direction, entry.Name = "out", titleWords("Fine Returned To "+r.CustomerName)
+	default:
+		entry.Direction, entry.Name = "in", titleWords("Fine Received From "+r.CustomerName)
 	}
 	if e := a.moveMetal(ctx, r.TenantID, r.Metal, signedMetal(entry)); e != nil {
 		return nil, e

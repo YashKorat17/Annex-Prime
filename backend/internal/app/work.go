@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 // workTypes work out an entry from what was typed in. A company names its own templates (Company.WorkTemplates),
@@ -115,24 +118,103 @@ func diffWork(r *Record) (err error) {
 	return err
 }
 
-// multiWork: net weight × rate over several products. total weight = Σ product weights;
-// net weight is typed as on weightWork; amount = net × rate per gram.
-func multiWork(r *Record) error {
-	if len(r.WorkItems) < 1 || len(r.WorkItems) > 100 {
-		return businessError("Add between 1 and 100 products")
+// checkItems checks a work's product rows and returns their total weight. A multi-product work needs at least one;
+// on the other types they are optional (the products the employee took).
+func checkItems(r *Record, need bool) (int64, error) {
+	if (need && len(r.WorkItems) < 1) || len(r.WorkItems) > 100 {
+		return 0, businessError("Add between 1 and 100 products")
 	}
-	r.WeightMg = 0
+	var total int64
 	for i := range r.WorkItems {
 		p := &r.WorkItems[i]
 		p.Name = titleWords(p.Name)
 		if p.Name == "" || len(p.Name) > 80 || p.WeightMg < 1 || p.WeightMg > maxWeight || p.TouchBps < 0 || p.TouchBps > 10000 {
-			return businessError("Each product needs a name, a weight and a touch of 0–100%")
+			return 0, businessError("Each product needs a name, a weight and a touch of 0–100%")
 		}
-		if r.WeightMg += p.WeightMg; r.WeightMg > maxWeight {
-			return businessError("The total weight is outside the supported range")
+		if total += p.WeightMg; total > maxWeight {
+			return 0, businessError("The total weight is outside the supported range")
 		}
 	}
+	return total, nil
+}
+
+// multiWork: net weight × rate over several products. total weight = Σ product weights;
+// net weight is typed as on weightWork; amount = net × rate per gram.
+func multiWork(r *Record) (err error) {
+	if r.WeightMg, err = checkItems(r, true); err != nil {
+		return err
+	}
 	return weightWork(r)
+}
+
+// fillWorkItems names each product row after its product, which must be of the work's metal. A row whose
+// product is gone keeps its name and loses the link, so an older work can still be edited.
+func (a *App) fillWorkItems(ctx context.Context, tid string, r *Record) error {
+	for i := range r.WorkItems {
+		p := &r.WorkItems[i]
+		if p.ProductID == "" {
+			continue
+		}
+		product, e := a.getRecord(ctx, tid, "products", p.ProductID)
+		if errors.Is(e, mongo.ErrNoDocuments) {
+			p.ProductID = ""
+			continue
+		} else if e != nil {
+			return e
+		}
+		if product.Metal != r.Metal {
+			return businessError(product.Name + " is " + string(product.Metal) + "; this work is " + string(r.Metal))
+		}
+		p.Name = product.Name
+	}
+	if !slices.ContainsFunc(r.WorkItems, func(p WorkItem) bool { return p.ProductID != "" }) {
+		r.RemoveStock = false
+	}
+	return nil
+}
+
+// workStock takes the weight of a work's products off their stock, each at its touch, when the work says so
+// (RemoveStock), or puts it back (dir −1) before the work is edited or deleted. Racks follow, as with Adjust stock.
+// A product deleted since has no stock to put back.
+func (a *App) workStock(ctx context.Context, c *gin.Context, r Record, dir int64) error {
+	if !r.RemoveStock {
+		return nil
+	}
+	reason := "given out for work"
+	if dir < 0 {
+		reason = "work reversed"
+	}
+	for _, p := range r.WorkItems {
+		if p.ProductID == "" || p.WeightMg == 0 {
+			continue
+		}
+		if !canWrite(actor(c).Role, "products") {
+			return businessError("Your role cannot change product stock: untick Remove the weight from stock")
+		}
+		product, e := a.getRecord(ctx, tenant(c), "products", p.ProductID)
+		if errors.Is(e, mongo.ErrNoDocuments) && dir < 0 {
+			continue
+		} else if e != nil {
+			return e
+		}
+		if dir > 0 {
+			i := slices.IndexFunc(product.Stocks, func(s Stock) bool { return s.TouchBps == p.TouchBps })
+			if i < 0 && p.TouchBps == 0 {
+				return businessError("Enter the touch of " + product.Name + " to take it off stock")
+			}
+			if i < 0 || product.Stocks[i].WeightMg < p.WeightMg {
+				held := int64(0)
+				if i >= 0 {
+					held = product.Stocks[i].WeightMg
+				}
+				return businessError(fmt.Sprintf("Only %s of %s is in stock%s, less than the %s on this work", qtyLabel(held, 0), product.Name, touchAt(p.TouchBps), qtyLabel(p.WeightMg, 0)))
+			}
+		}
+		if _, e = a.changeStock(ctx, c, product, p.TouchBps, -dir*p.WeightMg, 0, r.Code+" · "+reason); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 // priceWork fills a work entry from its template's type; the API always works out net weight, fine and
@@ -156,11 +238,17 @@ func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 	if !hasPieces(r.Type) {
 		r.PieceRows = nil
 	}
-	if r.Type != "multi" {
-		r.WorkItems = nil
-	}
 	if r.Type != "diff" {
 		r.FineMg = 0
+	}
+	// Product rows: the products of a multi-product work, optional on the others.
+	if err := a.fillWorkItems(ctx, tid, r); err != nil {
+		return err
+	}
+	if r.Type != "multi" {
+		if _, err := checkItems(r, false); err != nil {
+			return err
+		}
 	}
 	return price(r)
 }
