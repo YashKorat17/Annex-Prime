@@ -78,3 +78,12 @@ export const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 export const loadInsights = async (metal: Metal) => (await api<Reply<Insights>>(`/ai?metal=${encodeURIComponent(metal)}`)).data;
 export const loadReorder = async (metal: Metal, o: ReorderOptions) => (await api<Reply<ReorderPlan>>(`/ai/reorder?metal=${encodeURIComponent(metal)}&lead=${o.lead}&cover=${o.cover}&service=${o.service}`)).data;
 export const sendReorder = (metal: Metal, orders: PurchaseOrder[]) => api<Reply<ReorderSent[]>>('/ai/reorder', 'POST', { metal, orders });
+
+// Unfinished works (backend workdue.go): each one's expected days from its date, learned per template from the company's finished works with a
+// return date (a line through days against the weight given, blended with the template's starting days, and the employee's usual pace), its due
+// date and the days it is late. learned: how many finished works taught its template (0: the starting days alone); pace: 1.2 is 20% slower.
+// A template's days are for a work of its usual weight; perTenGrams: the days each 10 g more adds.
+export interface WorkDue { id: string; days: number; dueDate: string; late: number; learned: number; pace: number }
+export interface TemplateDue { templateId: string; start: number; learned: number; days: number; usualGrams: number; perTenGrams: number }
+export interface WorkDueReport { today: string; works: WorkDue[]; templates: TemplateDue[] }
+export const loadWorkDue = async () => (await api<Reply<WorkDueReport>>('/ai/works')).data;

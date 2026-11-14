@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -14,11 +16,43 @@ import (
 )
 
 // workTypes work out an entry from what was typed in. A company names its own templates (Company.WorkTemplates),
-// each on one of these; the frontend's workTypes says which fields each form and table shows.
-var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "both": bothWork, "diff": diffWork, "multi": multiWork}
+// each on one of these; the frontend's workTypes says which fields each form and table shows. Every type takes
+// product rows (WorkItems, optional). "multi" (net weight × rate over many products) was one of them until
+// 2026-11-14, when every template took many products: its works and templates are net weight × rate now (legacyType).
+var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "both": bothWork, "diff": diffWork}
+
+// legacyType names a work type of an earlier version by the one that works it out now.
+func legacyType(t string) string {
+	if t == "multi" {
+		return "weight"
+	}
+	return t
+}
 
 // hasPieces: the types whose works keep rows of pieces × rate.
 func hasPieces(t string) bool { return t == "piece" || t == "both" }
+
+// workOpen says a work is unfinished: what it is paid on is not filled in yet. Net weight × rate: no net weight;
+// pieces × rate: no pieces; both: either; difference + rate: no return weight. Such a work is given out and not
+// back: it shows at the top of Works with the days it should take (workdue.go), and its amount counts only what
+// is filled in. Mirrors the frontend's workOpen.
+func workOpen(r Record) bool {
+	var pieces int64
+	for _, p := range r.PieceRows {
+		pieces += p.Pieces
+	}
+	switch r.Type {
+	case "weight":
+		return r.NetMg == 0
+	case "piece":
+		return pieces == 0
+	case "both":
+		return r.NetMg == 0 || pieces == 0
+	case "diff":
+		return r.ReturnMg == 0
+	}
+	return false
+}
 
 // weighed checks weight and return weight.
 func weighed(r *Record, need bool) error {
@@ -29,8 +63,8 @@ func weighed(r *Record, need bool) error {
 }
 
 // returned checks weight, return weight and net weight. Net weight is typed by the user: the return weight after
-// what was taken off it, or the weight when nothing came back, so it is no more than that. The difference (what
-// was taken off) is shown, not stored.
+// what was taken off it, or the weight when nothing came back, so it is no more than that. Left out, the work is
+// unfinished (workOpen). The difference (what was taken off) is shown, not stored.
 func returned(r *Record, need bool) error {
 	if err := weighed(r, need); err != nil {
 		return err
@@ -39,7 +73,7 @@ func returned(r *Record, need bool) error {
 	if r.ReturnMg > 0 {
 		limit = r.ReturnMg
 	}
-	if r.NetMg < 0 || r.NetMg > limit || (need && r.NetMg < 1) {
+	if r.NetMg < 0 || r.NetMg > limit {
 		return businessError("Enter a net weight of no more than the return weight (the weight, when nothing came back)")
 	}
 	return nil
@@ -56,7 +90,7 @@ func perGram(mg, rate int64) (int64, error) {
 	return (mg*rate + 500) / 1000, nil
 }
 
-// weightWork: net weight × rate. amount = net weight (typed) × rate per gram.
+// weightWork: net weight × rate. amount = net weight (typed) × rate per gram; ₹0 until the net weight is in.
 func weightWork(r *Record) (err error) {
 	if err = returned(r, true); err == nil {
 		r.AmountPaise, err = perGram(r.NetMg, r.RatePaise)
@@ -64,20 +98,21 @@ func weightWork(r *Record) (err error) {
 	return err
 }
 
-// pieceWork: pieces × rate. Weight, return and net are kept; amount = Σ pieces × rate per piece of its rows.
+// pieceWork: pieces × rate. Weight, return and net are kept; amount = Σ pieces × rate per piece of its rows. A row
+// may wait for its pieces (its name and rate typed when the work is given out): it comes to ₹0 until they are in.
 func pieceWork(r *Record) error {
 	if err := returned(r, false); err != nil {
 		return err
 	}
-	if len(r.PieceRows) < 1 || len(r.PieceRows) > 50 {
-		return businessError("Add between 1 and 50 rows of pieces × rate")
+	if len(r.PieceRows) > 50 {
+		return businessError("Up to 50 rows of pieces × rate")
 	}
 	r.AmountPaise, r.RatePaise = 0, 0
 	for i := range r.PieceRows {
 		p := &r.PieceRows[i]
 		p.Name = titleWords(p.Name)
-		if len(p.Name) > 80 || p.Pieces < 1 || p.Pieces > 1000000 || p.RatePaise < 0 || p.RatePaise > maxMoney || (p.RatePaise > 0 && p.Pieces > maxMoney/p.RatePaise) {
-			return businessError("Each row needs 1–1,000,000 pieces and a rate in range")
+		if len(p.Name) > 80 || p.Pieces < 0 || p.Pieces > 1000000 || p.RatePaise < 0 || p.RatePaise > maxMoney || (p.RatePaise > 0 && p.Pieces > maxMoney/p.RatePaise) {
+			return businessError("Each row takes 0–1,000,000 pieces and a rate in range")
 		}
 		p.AmountPaise = p.Pieces * p.RatePaise
 		if r.AmountPaise += p.AmountPaise; r.AmountPaise > maxMoney {
@@ -118,33 +153,24 @@ func diffWork(r *Record) (err error) {
 	return err
 }
 
-// checkItems checks a work's product rows and returns their total weight. A multi-product work needs at least one;
-// on the other types they are optional (the products the employee took).
-func checkItems(r *Record, need bool) (int64, error) {
-	if (need && len(r.WorkItems) < 1) || len(r.WorkItems) > 100 {
-		return 0, businessError("Add between 1 and 100 products")
+// checkItems checks a work's product rows (optional on every type): each named, weighed and of a touch of 0–100%.
+// A row may name a product the company has (ProductID) or only be typed by name.
+func checkItems(r *Record) error {
+	if len(r.WorkItems) > 100 {
+		return businessError("Up to 100 products on a work")
 	}
 	var total int64
 	for i := range r.WorkItems {
 		p := &r.WorkItems[i]
 		p.Name = titleWords(p.Name)
 		if p.Name == "" || len(p.Name) > 80 || p.WeightMg < 1 || p.WeightMg > maxWeight || p.TouchBps < 0 || p.TouchBps > 10000 {
-			return 0, businessError("Each product needs a name, a weight and a touch of 0–100%")
+			return businessError("Each product needs a name, a weight and a touch of 0–100%")
 		}
 		if total += p.WeightMg; total > maxWeight {
-			return 0, businessError("The total weight is outside the supported range")
+			return businessError("The total weight is outside the supported range")
 		}
 	}
-	return total, nil
-}
-
-// multiWork: net weight × rate over several products. total weight = Σ product weights;
-// net weight is typed as on weightWork; amount = net × rate per gram.
-func multiWork(r *Record) (err error) {
-	if r.WeightMg, err = checkItems(r, true); err != nil {
-		return err
-	}
-	return weightWork(r)
+	return nil
 }
 
 // fillWorkItems names each product row after its product, which must be of the work's metal. A row whose
@@ -231,6 +257,7 @@ func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 		}
 		r.Type = company.WorkTemplates[i].Type
 	}
+	r.Type = legacyType(r.Type)
 	price, ok := workTypes[r.Type]
 	if !ok {
 		return businessError("Choose a work template")
@@ -241,16 +268,44 @@ func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 	if r.Type != "diff" {
 		r.FineMg = 0
 	}
-	// Product rows: the products of a multi-product work, optional on the others.
+	// Product rows, on every type: products picked (stock may move) or typed by name (never).
 	if err := a.fillWorkItems(ctx, tid, r); err != nil {
 		return err
 	}
-	if r.Type != "multi" {
-		if _, err := checkItems(r, false); err != nil {
-			return err
-		}
+	if err := checkItems(r); err != nil {
+		return err
 	}
-	return price(r)
+	if err := price(r); err != nil {
+		return err
+	}
+	r.Open = workOpen(*r)
+	return nil
+}
+
+// finishWork keeps a priced work's return date (DoneDate) and late notice (DueSent). An unfinished work has no return
+// date. A finished one keeps the day typed (from the work's date to tomorrow, India's day), else, when it was saved
+// unfinished before (before), today: the day it came back. Entered finished without one, it stays blank, as nobody
+// knows how long it took. Finishing it, or moving its date, lets a late notice go out again.
+func finishWork(r *Record, before *Record) error {
+	if r.Open {
+		r.DoneDate = ""
+		if before != nil && before.Date != r.Date {
+			r.DueSent = ""
+		}
+		return nil
+	}
+	r.DueSent = ""
+	today := time.Now().In(istZone)
+	if r.DoneDate == "" && before != nil && before.Open {
+		r.DoneDate = today.Format(time.DateOnly)
+	}
+	if r.DoneDate == "" {
+		return nil
+	}
+	if !validDay(r.DoneDate) || r.DoneDate < r.Date || r.DoneDate > today.AddDate(0, 0, 1).Format(time.DateOnly) {
+		return businessError("The return date is from the work's date to today")
+	}
+	return nil
 }
 
 // postWork applies a work entry or a work payment to the employee's closing amount, or reverses it (dir −1).
@@ -305,8 +360,12 @@ func (a *App) saveWorkTemplates(c *gin.Context) {
 			fail(c, 400, "A template's name is 2–60 characters")
 			return
 		}
-		if _, ok := workTypes[t.Type]; !ok {
+		if t.Type = legacyType(t.Type); workTypes[t.Type] == nil {
 			fail(c, 400, "Choose a work type for "+t.Name)
+			return
+		}
+		if t.Days < 0 || t.Days > 365 {
+			fail(c, 400, "A template's days are 1–365 (blank: "+strconv.Itoa(defaultWorkDays)+")")
 			return
 		}
 		if slices.ContainsFunc(in.Templates[:i], func(x WorkTemplate) bool { return strings.EqualFold(x.Name, t.Name) }) {

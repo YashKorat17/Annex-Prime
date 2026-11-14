@@ -50,11 +50,13 @@ type Company struct {
 	PinLength int    `bson:"pin_n,omitempty" json:"-"`
 }
 
-// WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate.
+// WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate. Days: how many
+// days its works take to come back until the company's own finished works teach better (0: defaultWorkDays; workdue.go).
 type WorkTemplate struct {
 	ID   string `bson:"id,omitempty" json:"id"`
 	Name string `bson:"name,omitempty" json:"name"`
 	Type string `bson:"type,omitempty" json:"type"` // one of workTypes
+	Days int    `bson:"days,omitempty" json:"days,omitempty"`
 }
 
 // ProcessType is one step of making a product the company does, from Annex Enterprise: Wax, Diamond Sitting,
@@ -524,6 +526,13 @@ type Record struct {
 	WorkItems  []WorkItem  `bson:"w_items,omitempty" json:"workItems,omitempty"`
 	// RemoveStock: the work took its products' weights off their stock (workStock); editing or deleting it puts them back.
 	RemoveStock bool `bson:"rm_stk,omitempty" json:"removeStock,omitempty"`
+	// Works: Open while what it is paid on is not filled in yet (workOpen, worked out on every save). DoneDate: the day
+	// it came back, stamped when a work saved unfinished is finished (or typed on the form), blank when it was entered
+	// finished without one; these teach how long a template's works take (workdue.go). DueSent: the day its late
+	// notice went out, so it goes once; cleared when the work is finished or its date changes.
+	Open     bool   `bson:"open,omitempty" json:"open,omitempty"`
+	DoneDate string `bson:"dn_d,omitempty" json:"doneDate,omitempty"`
+	DueSent  string `bson:"due_ntf,omitempty" json:"-"`
 	// Works: the product process the work does and that product (see process.go). MarkDone is sent, never
 	// stored: whether saving finishes the process (the default) or leaves it in process for another work.
 	ProcessID                  string `bson:"prc_id,omitempty" json:"processId,omitempty"`
@@ -625,8 +634,8 @@ type WorkPiece struct {
 	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`
 }
 
-// WorkItem is one product given out on a work: the rows of a multi-product work, optional on the other types.
-// ProductID: the product it was picked from (blank on rows typed before products were picked, or whose product is gone).
+// WorkItem is one product given out on a work, on any template (optional). ProductID: the product it was picked from;
+// blank on a product typed by name that is not in the company's products (or whose product is gone), which never moves stock.
 type WorkItem struct {
 	ProductID string `bson:"pro_id,omitempty" json:"productId,omitempty"`
 	Name      string `bson:"name,omitempty" json:"name"`

@@ -129,6 +129,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.claimRoot(ctx)
 	a.movePins(ctx)
 	a.dropFirmPasswords(ctx)
+	a.retireMultiWorks(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)
@@ -137,6 +138,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoDeleteAccounts()
 	go a.autoRemindAES()
 	go a.autoMailReminders()
+	go a.autoWorkDue()
 	return a, nil
 }
 func (a *App) Close() {
@@ -315,6 +317,8 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/ai", a.rateLimit("ai", 30, time.Minute), a.aiInsights)
 	api.GET("/ai/reorder", a.rateLimit("ai", 30, time.Minute), a.aiReorder)
 	api.POST("/ai/reorder", a.rateLimit("ai-send", 20, 10*time.Minute), a.aiSendReorder)
+	// Unfinished works' expected days, learned from the company's finished works (workdue.go).
+	api.GET("/ai/works", a.rateLimit("ai", 30, time.Minute), a.aiWorks)
 	api.GET("/products/search", func(c *gin.Context) { c.Request.URL.RawQuery += "&kind=products"; a.searchRecords(c) })
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)

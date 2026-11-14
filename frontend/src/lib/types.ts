@@ -44,10 +44,11 @@ export interface ERPRecord {
  // rev: a tag that changes with every save (the API sends no save times); is_delete is only ever set here, on a record just deleted.
  date: string; dueDate: string; notes: string; lines: Line[]; rev?: string; is_delete?: boolean;
  // Works: the weight that came back and weight − return weight. The employee of a work or work payment is in customerId and customerName; a work's type is in type
- // and the company template it was entered from in templateId. A pieces work has pieceRows; a multi-product work workItems (optional on the other types: the
- // products the employee took); a difference work keeps weight − return in fineMg. removeStock: the work took its products' weights off stock.
+ // and the company template it was entered from in templateId. A pieces work has pieceRows; any work may have workItems (the products the employee took,
+ // picked from products or typed by name); a difference work keeps weight − return in fineMg. removeStock: the work took its picked products' weights off
+ // stock. open: unfinished, what it is paid on not filled in yet (see workOpen); doneDate: the day it came back (blank while unfinished, or entered finished).
  // Employees: templateIds, the templates they work on (none: all of them).
- returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean;
+ returnMg?: number; netMg?: number; templateId?: string; templateIds?: string[]; pieceRows?: WorkPiece[]; workItems?: WorkItem[]; removeStock?: boolean; open?: boolean; doneDate?: string;
  // Employees: an affiliate partner (employeeType 'affiliate') earns commission on the bills and works that name them: affInvoiceBps of a
  // bill's value before tax unless the bill sets its own, and per work template a percent of the work's amount or a fixed amount (affWorks).
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
@@ -81,13 +82,24 @@ export const canSettle = (role: string, kind: Kind) => !!settleKinds[kind] && [k
 // A work type: how a work is worked out. fields are what its form asks for and its tables show, in order; worked ones come from price;
 // need ones must be filled. Mirrors the API's workTypes. A company names its own templates (Company.workTemplates), each on one type
 // (Wax on pieces × rate and net weight × rate at once, Diamond Sitting on pieces × rate…); employees link to theirs.
-export type WorkType = 'weight'|'piece'|'both'|'diff'|'multi';
+// Every type takes many products (workItems). "multi" (net weight × rate, many products) was a type until 2026-11-14: its works and templates
+// are net weight × rate now (the API moves them at start-up; legacyType reads one still saved that way).
+export type WorkType = 'weight'|'piece'|'both'|'diff';
+export const legacyType = (t: string) => t === 'multi' ? 'weight' : t;
 // The types whose works keep rows of pieces × rate.
 export const hasPieces = (t: string) => t === 'piece' || t === 'both';
+// A work is unfinished while what it is paid on is not filled in: its net weight (net weight × rate), its pieces (pieces × rate), either (both), its
+// return weight (difference). It shows at the top of Works with the days it should take until then. Mirrors the API's workOpen; saved works carry open.
+export const workOpen = (type: string, w: { netMg?: number; returnMg?: number; pieceRows?: { pieces: number }[] }) => {
+ const pcs = (w.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0), t = legacyType(type);
+ return t === 'weight' ? !w.netMg : t === 'piece' ? !pcs : t === 'both' ? !w.netMg || !pcs : t === 'diff' ? !w.returnMg : false;
+};
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number }
-// productId: the product picked (blank on rows typed before products were picked).
+// productId: the product picked; blank on a product typed by name that is not in products, which never moves stock.
 export interface WorkItem { productId?: string; name: string; weightMg: number; touchBps: number }
-export interface WorkTemplate { id: string; name: string; type: WorkType }
+// days: how long its works take to come back until finished works teach better (blank: defaultWorkDays).
+export interface WorkTemplate { id: string; name: string; type: WorkType; days?: number }
+export const defaultWorkDays = 3;
 // An affiliate partner's commission on the works of one template: a percent of the work's amount (mode pct, value in hundredths of a
 // percent) or a fixed amount for each work (mode amt, value in paise).
 export interface AffRule { templateId: string; mode: 'pct'|'amt'; value: number }
@@ -99,34 +111,33 @@ export const isCommission = (r: Pick<ERPRecord,'kind'|'type'>) => r.kind === 'wo
 export const affRuleLabel = (rule?: AffRule) => !rule ? '' : rule.mode === 'amt' ? `${money(rule.value)} a work` : `${percent(rule.value)} of the amount`;
 export type WorkKey = 'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes';
 export interface WorkField { key:WorkKey; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean; need?:boolean }
-export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[]; workItems: Pick<WorkItem,'weightMg'>[] };
+export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[] };
 export type WorkOut = { weightMg: number; netMg: number; diffMg: number; fineMg: number; amountPaise: number };
 export interface WorkTypeDef { label:string; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }
-// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back). The difference is weight − return weight.
+// Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back); left blank, the work is unfinished.
+// The difference is weight − return weight. Products (workItems) come on every type, right after the name.
 const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'>) => weightMg - (w.returnMg ?? 0);
 const wf = { date:{key:'date',label:'Date',type:'date'}, name:{key:'name',label:'Name',type:'text'}, weight:{key:'weightMg',label:'Weight',type:'grams',unit:'g'}, ret:{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},
- net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference (weight − return)',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'} } satisfies Record<string,WorkField>;
+ net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference (weight − return)',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'}, items:{key:'workItems',label:'Products',type:'items'} } satisfies Record<string,WorkField>;
 const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1000);
 const worked = (w: WorkInput, o: Partial<WorkOut>): WorkOut => ({ weightMg:w.weightMg, netMg:w.netMg??0, diffMg:diffOf(w.weightMg,w), fineMg:0, amountPaise:0, ...o });
 export const workTypes: Record<WorkType,WorkTypeDef> = {
- weight: { label:'Net weight × rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,{...wf.net,need:true},wf.diff,wf.rate,wf.amount,wf.comment],
+ weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,wf.rate,wf.amount,wf.comment],
   price:w=>worked(w,{amountPaise:perGram(w.netMg??0,w.ratePaise)}) },
- piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
+ piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.items,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
   price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
  // Both at once: the pieces made and the weight (Wax). amount = Σ pieces × rate + net weight × rate per gram.
- both: { label:'Pieces × rate + net weight × rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,{...wf.net,need:true},wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.rate,wf.amount,wf.comment],
+ both: { label:'Pieces × rate + net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.rate,wf.amount,wf.comment],
   price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)+perGram(w.netMg??0,w.ratePaise)}) },
- diff: { label:'Difference + rate', fields:[wf.date,wf.name,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
+ diff: { label:'Difference + rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
   price:w=>worked(w,{netMg:0,diffMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
- multi: { label:'Net weight × rate, many products', fields:[wf.date,wf.name,{key:'workItems',label:'Products',type:'items'},{...wf.weight,label:'Total weight',worked:true},wf.ret,{...wf.net,need:true},wf.diff,wf.rate,wf.amount,wf.comment],
-  price:w=>{const weightMg=w.workItems.reduce((s,p)=>s+p.weightMg,0);return worked({...w,weightMg},{amountPaise:perGram(w.netMg??0,w.ratePaise)})} },
 };
 // An affiliate partner's commission entries are works of their own kind: a group of their own in work tables and statements.
 export const commissionWork: WorkTypeDef = { label:'Affiliate commission', fields:[wf.date,{...wf.name,label:'Commission on'},wf.amount], price:w=>worked(w,{}) };
 // Every group work tables and statements show: the work types, then commissions.
 export const workGroups = (): [string, WorkTypeDef][] => [...Object.entries(workTypes), [commissionType, commissionWork]];
-export const workTypeOf = (r: Pick<ERPRecord,'type'>) => r.type === commissionType ? commissionWork : workTypes[r.type as WorkType];
-export const workTypeLabel = (type?: string) => type ? workTypes[type as WorkType]?.label ?? type : '';
+export const workTypeOf = (r: Pick<ERPRecord,'type'>) => r.type === commissionType ? commissionWork : workTypes[legacyType(r.type) as WorkType];
+export const workTypeLabel = (type?: string) => type ? workTypes[legacyType(type) as WorkType]?.label ?? type : '';
 // Annex Enterprise's works as templates, added together from Work templates: Wax by pieces × rate and weight × rate at once; Diamond
 // Sitting, Tree Work, Nachak Cutting and Filing & Buff by pieces × rate; Melting, Gold Plating and Solder by net weight × rate.
 export const enterpriseWorks: { name: string; type: WorkType }[] = [

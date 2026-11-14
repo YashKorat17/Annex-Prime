@@ -9,12 +9,14 @@
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import { searchRecords } from '$lib/api';
+ import { titleWords } from '$lib/validate';
  import { grams, percent, qtyLabel, stockTotal, piecesOf, type ERPRecord } from '$lib/types';
  import type { Scan } from '$lib/scan';
- // A work's product rows: each a product picked by name, code, QR code or touch ("chain 91.6"), typed or scanned (camera, paired
- // phone, a rack's line, or a whole box), with its weight and touch. With "Remove the weight from stock" ticked, saving takes each
- // weight off the product's stock at that touch (the API's workStock); given is what the saved work already took, by product|touch,
- // which counts as in stock again while it is edited.
+ // A work's product rows, on every template: each a product picked by name, code, QR code or touch ("chain 91.6"), typed or scanned
+ // (camera, paired phone, a rack's line, or a whole box), or a name that is not in products, kept as typed ("Use …"), with its weight
+ // and touch. With "Remove the weight from stock" ticked, saving takes each picked product's weight off its stock at that touch (the
+ // API's workStock); a typed one is left alone. given is what the saved work already took, by product|touch, which counts as in stock
+ // again while it is edited.
  let { rows = $bindable(), products, records, metal, imit, removeStock = $bindable(false), given = {}, label }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; label: string } = $props();
  let el = $state<HTMLDivElement>(); let error = $state('');
  const key = (id: string, touchBps: number) => `${id}|${imit ? 0 : touchBps}`;
@@ -59,6 +61,8 @@
   const box = records.find(x => x.kind === 'racks' && x.id === s.rackId);
   if (box?.box) for (const item of box.rackItems) put(item.productId, item.touchBps, item.weightMg);
  }
+ // A name not in products: the row keeps it, with no product, so it never moves stock.
+ function typeName(row: WorkRow, i: number, text: string) { error = ''; row.productId = ''; row.name = titleWords(text); void focus(`input[aria-label="Weight of work product ${i + 1}"]`); }
  async function add() { rows.push({ productId: '', name: '', weight: undefined, touch: undefined }); await focus(`input[aria-label="Work product ${rows.length}"]`); }
  // Enter goes on from the weight to the touch, and from the touch (or the weight, with no touch) to a new row, instead of saving.
  function next(e: KeyboardEvent, i: number, touch: boolean) { if (e.key !== 'Enter') return; e.preventDefault(); if (!touch && !imit) void focus(`input[aria-label="Touch of work product ${i + 1}"]`); else void add(); }
@@ -70,13 +74,13 @@
  {#each rows as row, i (i)}
   {@const k = row.productId ? key(row.productId, touchOf(row)) : ''}{@const have = row.productId ? held(row) : 0}{@const short = removeStock && !!k && (wanted[k] ?? 0) > have}
   <div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]">
-   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={row.name || (imit ? 'Name, code or QR code' : 'Name, code, QR code or touch')} {options} {search} value={picked(row)} onchange={v => pick(row, i, v)}/></div>
+   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or touch'} {options} {search} value={picked(row)} typed={row.productId ? undefined : row.name} onchange={v => pick(row, i, v)} free={t => typeName(row, i, t)}/></div>
    <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onkeydown={e => next(e, i, false)}/>
    {#if imit}<span></span>{:else}<Input aria-label={`Touch of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Touch %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>
     {#if row.productId}<datalist id={`work-touches-${i}`}>{#each products.find(x => x.id === row.productId)?.stocks ?? [] as s (s.touchBps)}<option value={s.touchBps / 100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}{/if}
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove work product ${i + 1}`} onclick={() => rows.splice(i, 1)}><Trash2/></Button>
    {#if row.productId}<p class={['col-span-full text-sm tabular-nums', short ? 'text-destructive' : 'label']}>{short ? `Only ${grams(have)} of ${row.name} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}: lower the weight or untick Remove the weight from stock.` : `${grams(have)} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}${removeStock && wanted[k] ? ` · ${grams(have - wanted[k])} left after this work` : ''}`}</p>
-   {:else if row.name}<p class="label col-span-full">{row.name}: typed before products were picked. Pick its product to take it off stock.</p>{/if}
+   {:else if row.name}<p class="label col-span-full">{row.name} is not in your products: kept on the work as typed; stock is not touched.</p>{/if}
   </div>
  {/each}
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
@@ -84,5 +88,5 @@
   <Button type="button" size="sm" variant="outline" onclick={add}><Plus data-icon="inline-start"/>Add product</Button>
   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={removeStock} onchange={keep}/><PackageMinus class="size-4"/>Remove the weight from stock</label>
  </div>
- <p class="label">{removeStock ? 'Saving takes each product’s weight off its stock at that touch (racks give up what they hold over the new stock). Editing the work moves stock by the change; deleting it puts the weight back.' : 'Stock stays as it is. Tick Remove the weight from stock to take these weights off product stock when the work is saved.'}</p>
+ <p class="label">{removeStock ? 'Saving takes each picked product’s weight off its stock at that touch (racks give up what they hold over the new stock); products typed by name are not in stock and stay as they are. Editing the work moves stock by the change; deleting it puts the weight back.' : 'Stock stays as it is. Tick Remove the weight from stock to take the picked products’ weights off stock when the work is saved. A product not in your list can be typed by name: it is kept on the work and never moves stock.'}</p>
 </div>

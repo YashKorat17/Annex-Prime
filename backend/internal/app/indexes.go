@@ -140,7 +140,11 @@ func indexModels() map[string][]mongo.IndexModel {
 		"employees":   {partyIfAny, names},
 		// A product's step counts the works that name it (see releaseProcess).
 		// A bill's or work's affiliate commission entry is a work found by its source (aff_src, see affiliate.go).
-		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}, partner, {Keys: key("aff_src", 1), Options: filled("aff_src")}, {Keys: key("prc_cus", 1), Options: filled("prc_cus")}},
+		// Unfinished works (open) are found across companies by the hourly late-work check, and by company for Works;
+		// finished ones with a return date (dn_d) teach how long a template's works take (workdue.go).
+		"works": {party, settled, {Keys: key("prc_id", 1), Options: filled("prc_id")}, partner, {Keys: key("aff_src", 1), Options: filled("aff_src")}, {Keys: key("prc_cus", 1), Options: filled("prc_cus")},
+			{Keys: one("open"), Options: options.Index().SetPartialFilterExpression(bson.M{"open": true})}, {Keys: key("open", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"open": true})},
+			{Keys: key("dn_d", -1), Options: filled("dn_d")}},
 		"wages": {party, settled},
 		// A settlement's party is in cus_id, the first field after the company here.
 		"settlements": {{Keys: key("cus_id", 1, "c_at", -1)}},

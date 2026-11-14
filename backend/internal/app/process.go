@@ -587,6 +587,7 @@ func (a *App) deleteProcess(c *gin.Context) {
 
 // linkWork applies a work to the product step it names, in the work's own transaction: the step it named
 // before, if another, is released; the step it names now is finished (MarkDone, the default) or put in process.
+// An unfinished work (Open: not back yet) never finishes it: the step stays in process until the work is finished.
 // before is the work as it was (nil when new), after the work being saved (nil when deleted).
 func (a *App) linkWork(ctx context.Context, c *gin.Context, before, after *Record) error {
 	if before != nil && before.ProcessID != "" && (after == nil || after.ProcessID != before.ProcessID) {
@@ -627,7 +628,7 @@ func (a *App) linkWork(ctx context.Context, c *gin.Context, before, after *Recor
 		p.setEmployees(append(slices.Clone(p.employees()), after.CustomerID))
 	}
 	switch {
-	case after.MarkDone == nil || *after.MarkDone:
+	case !after.Open && (after.MarkDone == nil || *after.MarkDone):
 		if p.Status != "done" {
 			now := time.Now().UTC().Truncate(time.Millisecond)
 			p.Status, p.WorkID, p.CompletedAt = "done", after.ID, &now

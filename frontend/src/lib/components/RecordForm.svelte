@@ -15,7 +15,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byStockGroup, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, uid, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
@@ -176,7 +176,7 @@
  let afterFine=$derived(customer?baseFine-sign*(fineMg+cutMg):0);
  // A work entry: inputs show grams and rupees, by field; its type works out the rest, as the API does. The company's templates name
  // the types (Wax on net weight × rate); the employee's own templates are offered. Entries from before templates name only a type.
- let workType=$state<WorkType>((start.type as WorkType)||'weight');let templateId=$state(start.templateId??'');let workName=$state(start.name);
+ let workType=$state<WorkType>((legacyType(start.type) as WorkType)||'weight');let templateId=$state(start.templateId??'');let workName=$state(start.name);
  let template=$derived(workTypes[workType]);
  let templates=$derived(employeeTemplates(company,customer));
  // Each number field's input shows grams or rupees; the record keeps milligrams and paise.
@@ -186,18 +186,25 @@
  let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
  function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastOf(t.id,employee))}
  let pieceRows=$state((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces as number|undefined,rate:p.ratePaise/100 as number|undefined})));
- // Product rows: a multi-product work's products, optional on the other types (the products the employee took). With removeStock
- // ticked the API takes their weights off stock; workGiven is what the saved work took, in stock again while it is edited.
+ // Product rows, on every template (optional): the products the employee took, picked from products or typed by name. With removeStock
+ // ticked the API takes the picked ones' weights off stock; workGiven is what the saved work took, in stock again while it is edited.
  let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,touch:p.touchBps?p.touchBps/100:undefined})));
  let removeStock=$state(start.id?!!start.removeStock:(()=>{try{return localStorage.getItem('annexprime:work-remove-stock')==='1'}catch{return false}})());
  const workGiven=start.removeStock?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+p.weightMg}return m},{}):{};
- $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined});if(workType==='multi'&&!itemRows.length)itemRows.push({productId:'',name:'',weight:undefined,touch:undefined})});
+ $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined})});
  const pieceOut=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim()).map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100)}));
  const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>({...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:imit?0:Math.round((p.touch||0)*100)}));
- // On the other types the products' total fills the weight, until a different weight is typed.
+ // The products' total fills the weight, until a different weight is typed.
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
- $effect(()=>{const mg=itemsMg;if(kind!=='works'||workType==='multi')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});
- let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[],workItems:itemOut()}));
+ $effect(()=>{const mg=itemsMg;if(kind!=='works')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});
+ let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[]}));
+ // Unfinished while what it is paid on is blank (net weight, pieces, or the return weight on a difference work): saved so, it shows at the top of
+ // Works with the days it should take. Finishing a work saved unfinished fills its return date with today, which teaches those days; a work
+ // entered finished may be given one (blank: it teaches nothing).
+ let openNow=$derived(workOpen(workType,{netMg:workNum.netMg,returnMg:workNum.returnMg,pieceRows:hasPieces(workType)?pieceOut():[]}));
+ let doneDate=$state(start.doneDate??'');
+ $effect(()=>{if(kind==='works'&&start.open&&!openNow)untrack(()=>{if(!doneDate)doneDate=today()})});
+ const waitingOn=(t:WorkType)=>t==='piece'?'its pieces':t==='both'?'its net weight and pieces':t==='diff'?'its return weight':'its net weight';
  // An employee's works in this metal, newest first: their last figures fill a new work (see pickEmployee).
  const lastWorks=(employee:string)=>!employee?[]:records.filter(x=>x.kind==='works'&&x.customerId===employee&&x.id!==start.id&&inMetal(x,recordMetal)).sort((a,b)=>b.date.localeCompare(a.date));
  // The last work on a template: the employee's own, else anyone's, so a template's rate fills in before the employee has worked on it.
@@ -419,10 +426,9 @@
    if(template?.fields.some(f=>f.key==='netMg')&&(workOut?.netMg??0)>(returnMg||(workOut?.weightMg??0))){formError='The net weight cannot be more than the return weight (the weight, when nothing came back).';return}
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
    r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=itemOut();r.removeStock=removeStock&&r.workItems.some(p=>p.productId);
-   r.weightMg=workType==='multi'?workOut?.weightMg??0:workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
-   if(hasPieces(workType)&&(!r.pieceRows.length||r.pieceRows.some(p=>p.pieces<1))){formError='Each row needs a number of pieces.';return}
-   if(workType==='multi'&&!r.workItems.length){formError='Add the products of this work.';return}
-   if(r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000)){formError='Each product row needs a product, a weight and a touch of 0–100%.';return}
+   r.weightMg=workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
+   r.open=openNow;r.doneDate=openNow?'':doneDate;if(r.doneDate&&r.date&&r.doneDate<r.date){formError='The return date cannot be before the work’s date.';return}
+   if(r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000)){formError='Each product row needs a product (picked or typed), a weight and a touch of 0–100%.';return}
    if(r.removeStock&&!imit&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the touch of each product to take its weight off stock.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
    r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
@@ -458,7 +464,7 @@
 <!-- The party's contact details; their balance before and after is in the summary. -->
 {#snippet partyFacts(c:ERPRecord)}<dl class="grid gap-x-4 gap-y-2 rounded-md bg-muted px-3 py-2.5 text-sm sm:grid-cols-[2fr_1fr]"><div><dt class="label">Phone and address</dt><dd class="font-medium break-words">{[c.phones.join(', '),c.address,c.city,c.state].filter(Boolean).join(' · ')||'—'}</dd></div><div><dt class="label">GSTIN</dt><dd class="font-medium">{c.gstin||'—'}</dd></div></dl>{/snippet}
 <!-- A worked-out value in a row of inputs: never typed, so Tab passes over it. -->
-<!-- A work's product rows (WorkProducts): in the work's fields on a multi-product work, a card of their own on the others. -->
+<!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
 {#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
 {#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} onchange={pickLine}/></div>{/snippet}
@@ -858,16 +864,19 @@
      {:else if f.type==='text'}<label class="field col-span-2 sm:col-span-3"><span class="label">{f.label}</span><Input name={f.key} required minlength={2} maxlength={160} bind:value={workName} placeholder="e.g. Ring Polish"/></label>
      {:else if f.type==='comment'}<label class="field col-span-full"><span class="label">{f.label}</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes} placeholder="Anything to remember about this work"/></label>
      {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
-      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="1" step="1" bind:value={p.pieces} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
+      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
-     {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label}: search by name, code, QR code or touch, or scan them</span>{@render workProducts()}</div>
+     {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or touch, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
      {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]}/></label>{/if}
     {/each}
    </div>
+   {#if openNow}<p class="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">Unfinished: {waitingOn(workType)} {workType==='both'?'are':'is'} not filled in yet, so it shows at the top of Works with the days it should take, and you get a notice if it is not back by then. Fill {waitingOn(workType)} in when it comes back.</p>
+   {:else}<div class="grid gap-2 sm:grid-cols-[12rem_1fr] sm:items-end"><label class="field"><span class="label">Returned on{start.open?'':' (optional)'}</span><Input type="date" aria-label="Returned on" min={start.date||undefined} max={today()} bind:value={doneDate}/></label>
+    <p class="label">{start.open?'The day it came back: it teaches how many days this template’s works take.':'The day it came back, when it was given out earlier: it teaches how many days this template’s works take. Blank: entered finished, teaches nothing.'}</p></div>{/if}
   </section>
-  {#if workType!=='multi'}<section class="form-card">{@render head(Package,'Products','Optional: the products the employee took for this work. Search by name, code, QR code or touch, or scan them; their total weight fills the weight.')}{@render workProducts()}</section>{/if}
   <section class="form-card">{@render head(Workflow,'Product process','Optional. Pick a step on a product’s processes: saving the work starts it (in process). Tick Finished when this work completes it.')}
    <ProcessLink {records} {company} metal={recordMetal} {templateId} linked={start.processId??''} workId={start.id} bind:processId bind:productId={processProduct} bind:markDone did={workDid} amountPaise={workOut?.amountPaise??0}/>
+   {#if openNow&&markDone&&processId}<p class="text-sm text-amber-900">This work is unfinished, so its step stays in process for now; it finishes when the work is saved finished.</p>{/if}
   </section>
  {:else if kind==='wages'}
   <section class="form-card">{@render head(HandCoins,'Pay money','The payment takes off what you owe the employee. Paying more leaves it as their advance.')}

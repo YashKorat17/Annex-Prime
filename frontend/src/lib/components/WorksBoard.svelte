@@ -1,6 +1,7 @@
 <script lang="ts">
- import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2 } from '@lucide/svelte';
+ import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import { loadWorkDue, type WorkDue } from '$lib/ai';
  import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, processHref, selfCustomer, selfLabel, isCommission, commissionType, worksByStep, workBilled, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
  // Works as in Annex Enterprise: a tab for each work template with its type's own columns, and two views. Records: one row a work.
  // Grouped: one row a job (a product made for one customer) and employee, with the entries, weight, pieces and amount added up, opening to
@@ -16,7 +17,27 @@
   { id: 'all', label: 'All' }, ...templates.map(t => ({ id: t.id, label: t.name })),
   ...(rows.some(isCommission) ? [{ id: commissionType, label: 'Commissions' }] : []), ...(rows.some(noTemplate) ? [{ id: 'none', label: 'No template' }] : []),
  ].map(t => ({ ...t, count: rows.filter(r => inTab(r, t.id)).length })));
- let list = $derived(rows.filter(r => inTab(r, tab)));
+ // Unfinished works (open: their net weight or pieces not in yet) come first, the latest due first among them; the API works out each one's
+ // expected days from the template's finished works (workdue.go), loaded again whenever an unfinished work changes.
+ let due = $state<Record<string, WorkDue>>({}); let dueToday = $state('');
+ let openKey = $derived(rows.filter(r => r.open).map(r => `${r.id}:${r.rev ?? ''}:${r.date}`).join(','));
+ $effect(() => { if (!openKey) { due = {}; return; } let live = true; loadWorkDue().then(d => { if (live) { due = Object.fromEntries(d.works.map(w => [w.id, w])); dueToday = d.today; } }).catch(() => {}); return () => { live = false; }; });
+ const byDue = (a: ERPRecord, b: ERPRecord) => (due[b.id]?.late ?? 0) - (due[a.id]?.late ?? 0) || (due[a.id]?.dueDate ?? '').localeCompare(due[b.id]?.dueDate ?? '') || a.date.localeCompare(b.date);
+ let list = $derived(rows.filter(r => inTab(r, tab)).sort((a, b) => Number(!!b.open) - Number(!!a.open) || (a.open && b.open ? byDue(a, b) : 0)));
+ let unfinished = $derived(list.filter(r => r.open));
+ let lateCount = $derived(unfinished.filter(r => (due[r.id]?.late ?? 0) > 0).length);
+ const daysTo = (d: string) => Math.round((Date.parse(d) - Date.parse(dueToday)) / 86400000);
+ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+ // Where a work stands against its due date, and how its days were worked out.
+ function dueState(r: ERPRecord) {
+  const d = due[r.id]; if (!d) return { text: 'Unfinished', tone: 'border-amber-500/50 bg-amber-500/15 text-amber-800' };
+  if (d.late > 0) return { text: `${plural(d.late, 'day')} late`, tone: 'border-red-500/50 bg-red-500/15 text-red-700' };
+  const left = dueToday ? daysTo(d.dueDate) : d.days;
+  return left <= 0 ? { text: 'Due today', tone: 'border-amber-500/50 bg-amber-500/15 text-amber-800' } : { text: `Due in ${plural(left, 'day')}`, tone: 'bg-white' };
+ }
+ const dueBasis = (r: ERPRecord) => { const d = due[r.id]; if (!d) return ''; const pace = Math.round((d.pace - 1) * 100);
+  return `${d.learned ? `learned from ${plural(d.learned, 'finished work')}` : 'the template’s starting days'}${pace ? ` · ${r.customerName || 'this employee'} is usually ${Math.abs(pace)}% ${pace > 0 ? 'slower' : 'faster'}` : ''}`; };
+ const templateName = (r: ERPRecord) => templates.find(t => t.id === r.templateId)?.name ?? r.name;
  // A template's tab shows its type's own columns; date, name, comment and amount have places of their own. Other tabs show one Work column.
  let template = $derived(templates.find(t => t.id === tab));
  let fields = $derived(template ? (workTypes[template.type]?.fields ?? []).filter(f => !['date', 'name', 'notes', 'amountPaise'].includes(f.key)) : []);
@@ -78,6 +99,7 @@
 {/snippet}
 {#snippet profit(billed: number | undefined, amount: number)}{#if billed === undefined}<span class="label">—</span>{:else}<span class={['font-medium', billed - amount < 0 ? 'text-red-700' : 'text-emerald-700']} title={`The customer pays ${money(billed)}`}>{money(billed - amount)}</span>{/if}{/snippet}
 {#snippet status(r: ERPRecord)}{@const step=stepOf(r)}
+ {#if r.open}{@const s=dueState(r)}<span class={['mr-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', s.tone]} title={dueBasis(r)}>{s.text}</span>{/if}
  {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
 {/snippet}
 {#snippet actions(r: ERPRecord)}<div class="flex justify-end gap-0.5">
@@ -87,6 +109,19 @@
 </div>{/snippet}
 
 <div class="mt-4 grid gap-3">
+ {#if unfinished.length}<section class="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-50/60 p-3" aria-label="Unfinished works">
+  <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="flex items-center gap-2 font-semibold"><Hourglass class="size-4"/>Unfinished works <span class="label tabular-nums">{unfinished.length}{lateCount ? ` · ${lateCount} late` : ''}</span></h2><span class="label">Given out and not back: fill in the net weight or pieces when they come back.</span></div>
+  <ul class="grid max-h-96 gap-1 overflow-y-auto">{#each unfinished as r (r.id)}{@const d=due[r.id]}{@const s=dueState(r)}
+   <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md bg-white px-3 py-2 text-sm md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,12rem)_6rem_minmax(0,14rem)_auto_auto]">
+    <a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
+    <span class="col-start-1 min-w-0 truncate md:col-start-auto"><span class="font-medium">{templateName(r)}</span>{r.customerName ? ` · ${r.customerName}` : ''}</span>
+    <span class="label col-start-1 truncate md:col-start-auto">Given {dateLabel(r.date)}{r.workItems?.length ? ` · ${r.workItems.map(p => p.name).join(', ')}` : ''}</span>
+    <span class="col-start-1 tabular-nums md:col-start-auto md:text-right">{grams(r.weightMg)}</span>
+    <span class="label col-start-1 md:col-start-auto" title={dueBasis(r)}>{d ? `${plural(d.days, 'day')} · by ${dateLabel(d.dueDate)}` : 'Working out its days…'}{d ? ` · ${dueBasis(r)}` : ''}</span>
+    <span class={['col-start-2 row-start-1 justify-self-end rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap md:col-start-auto md:row-start-auto', s.tone]}>{s.text}</span>
+    {#if writable && canEdit(r)}<Button class="col-start-2 row-start-2 justify-self-end md:col-start-auto md:row-start-auto" variant="outline" size="sm" href={`/works/${r.id}/edit`} title="Fill in what came back"><PackageCheck data-icon="inline-start"/>Finish</Button>{:else}<span></span>{/if}
+   </li>{/each}</ul>
+ </section>{/if}
  <div class="no-print flex flex-wrap items-center justify-between gap-2">
   <div class="no-scrollbar flex gap-1 overflow-x-auto border-b" role="tablist" aria-label="Work templates">
    {#each tabs as t (t.id)}<button type="button" role="tab" aria-selected={tab === t.id} class={['-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-medium', tab === t.id ? 'border-black text-black' : 'border-transparent text-muted-foreground hover:text-black']} onclick={() => pick(t.id)}>{t.label} <span class="label tabular-nums">{t.count}</span></button>{/each}

@@ -828,6 +828,9 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.priceWork(ctx, tenant(c), &r); e != nil {
 				return e
 			}
+			if e := finishWork(&r, nil); e != nil {
+				return e
+			}
 			if e := a.priceAffiliate(ctx, tenant(c), &r); e != nil {
 				return e
 			}
@@ -1014,8 +1017,11 @@ func (a *App) updateRecord(c *gin.Context) {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
 				r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock = in.TemplateID, in.PieceRows, in.WorkItems, in.RemoveStock
 				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
-				r.AffiliateID, r.AffiliateBps = in.AffiliateID, in.AffiliateBps
+				r.AffiliateID, r.AffiliateBps, r.DoneDate = in.AffiliateID, in.AffiliateBps, in.DoneDate
 				if e = a.priceWork(ctx, tenant(c), &r); e != nil {
+					return e
+				}
+				if e = finishWork(&r, &before); e != nil {
 					return e
 				}
 				if e = a.priceAffiliate(ctx, tenant(c), &r); e != nil {
