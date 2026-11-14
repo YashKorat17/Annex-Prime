@@ -1,71 +1,90 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { LogOut, ShieldCheck, Mail, KeyRound, Trash2 } from '@lucide/svelte';
+ import { LogOut, ShieldCheck, Mail, KeyRound, Trash2, Building2, Plus } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { route, go } from '$lib/router.svelte';
+ import { keyReady, pinProblem } from '$lib/devicekey';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { Device } from '$lib/types';
  // The browsers signed in to your account. Once one is your main device (a code sent to your email makes it
  // so), only it signs out the others and changes the password; any device can sign itself out.
- // M-Pin: a device saved with one signs in with it instead of the password, on that device alone, to the registered company; it
- // is set or changed from any company with the account's password only. The sign-in page of a saved device lists every company:
- // the others take their own M-Pin (Settings → Companies). Signing a device out from here removes its M-Pin too; a device signed
- // out on its own keeps it, and stays listed until it is removed.
+ // M-Pins are set here and nowhere else: each company of the account may be added to this device with a 6-digit M-Pin of its own
+ // (all of them, or only the ones this device needs). It signs in to that company on this device and opens it on every switch. Adding
+ // or changing one takes only the account's password; it is tied to this browser's device key. Signing a device out from here removes
+ // its M-Pins too; a device signed out on its own keeps them, and stays listed until they are removed.
  let {store, logout}:{store:WorkspaceStore;logout:()=>void}=$props();
  let error=$state('');let busy=$state('');let codeSent=$state(false);let code=$state('');
- let pinOpen=$state(false);let pin=$state({password:'',pin:'',confirm:''});
  let d=$derived(store.devices);
  let canRemove=$derived(!d?.mainSet||d.thisIsMain);
  onMount(()=>{store.loadDevices().catch(e=>error=(e as Error).message)});
- const when=(at:string)=>at&&!at.startsWith('0001')?new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(at)):'—';
+ const when=(at?:string)=>at&&!at.startsWith('0001')?new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(at)):'—';
  async function act(name:string,call:()=>Promise<{message:string}>){busy=name;error='';try{toast.success((await call()).message);return true}catch(e){error=(e as Error).message;return false}finally{busy=''}}
  const remove=(x:Device)=>x.current?logout():act(x.id,()=>store.removeDevice(x.id));
  function removePin(id:string){void act(`pin-${id}`,()=>store.removePin(id))}
  async function sendCode(){if(await act('code',()=>store.mainDeviceCode()))codeSent=true}
  async function confirm(e:SubmitEvent){e.preventDefault();if(await act('main',()=>store.setMainDevice(code.trim()))){codeSent=false;code=''}}
- async function savePin(e:SubmitEvent){e.preventDefault();if(pin.pin!==pin.confirm){error='The two M-Pins do not match.';return}
-  if(await act('pin',()=>store.setPin(pin.pin,pin.password))){pinOpen=false;pin={password:'',pin:'',confirm:''}}}
- let thisDevice=$derived(d?.devices.find(x=>x.current));
- // This device's M-Pin, for the registered company, which Set M-Pin saves or changes from any company.
- let home=$derived(store.firms.find(f=>f.main));
- let thisPin=$derived(thisDevice?.pins?.find(p=>!home||p.companyId===home.id)??thisDevice?.pins?.[0]);
- let companyName=$derived(d?.company||home?.name||store.company.name);
+ // The M-Pin form: the companies it is for (ticked), the account's password and the new M-Pin twice.
+ let form=$state<{open:boolean;companies:string[];password:string;pin:string;again:string;error:string}>({open:false,companies:[],password:'',pin:'',again:'',error:''});
+ let places=$derived(d?.companies??[]);
+ let missing=$derived(places.filter(p=>!p.pin));
+ const openForm=(ids:string[])=>{form={open:true,companies:ids,password:'',pin:'',again:'',error:''};error=''};
+ const closeForm=()=>{form={open:false,companies:[],password:'',pin:'',again:'',error:''}};
+ const tickCompany=(id:string,on:boolean)=>form.companies=on?[...new Set([...form.companies,id])]:form.companies.filter(x=>x!==id);
+ // ?add=<company>: the company switch sent you here to add that company to this device.
+ $effect(()=>{const id=route.query.get('add');if(id&&places.some(p=>p.id===id)){openForm([id]);go('/settings?tab=devices',true)}});
+ async function savePin(e:SubmitEvent){e.preventDefault();form.error='';
+  if(!form.companies.length){form.error='Tick at least one company.';return}
+  const problem=pinProblem(form.pin);if(problem){form.error=problem;return}
+  if(form.pin!==form.again){form.error='The two M-Pins do not match.';return}
+  busy='pin';try{toast.success((await store.setPin(form.companies,form.pin,form.password)).message);closeForm()}catch(err){form.error=(err as Error).message}finally{busy=''}}
 </script>
-<h2 class="mb-1 font-semibold">Signed-in devices</h2>
-<p class="label mb-4">Browsers and phones signed in to your account. Sign out one you do not know, then change your password.</p>
 {#if error}<p class="text-destructive mb-3" role="alert">{error}</p>{/if}
 {#if d}
+ <section class="mb-6 grid gap-3 rounded-lg border p-3 sm:p-4">
+  <div><h3 class="flex items-center gap-2 font-medium"><KeyRound class="size-4"/>M-Pins on this device</h3>
+   <p class="label mt-1">Add each company this device needs, with a 6-digit M-Pin of its own. This device then signs in to it with that M-Pin instead of the password, and every switch to it asks for the M-Pin; companies you leave out are not offered here. It works on this device only and is tied to this browser’s own key. Adding or changing one takes only your account’s password. Five wrong tries remove it; one unused for 90 days expires; your email hears of each one saved.</p></div>
+  {#if !keyReady()}<p class="text-destructive">This browser cannot keep a device key here: open the app over HTTPS to use M-Pins.</p>
+  {:else if !d.canPin}<p class="label">Sign out and in again on this device to add M-Pins here.</p>
+  {:else}
+   <ul class="grid gap-2">{#each places as p (p.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2">
+    <Building2 class="text-muted-foreground size-5 shrink-0"/>
+    <div class="min-w-48 flex-1"><div class="truncate font-medium">{p.name}{p.main?' · registered first':''}</div>
+     <div class="label">{#if p.pin}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{:else}Not on this device{p.main?': it opens with your account’s password':''}{/if}</div></div>
+    <div class="flex flex-wrap gap-1.5">
+     <Button size="sm" variant={p.pin?'ghost':'outline'} disabled={!!busy} onclick={()=>openForm([p.id])}>{#if p.pin}<KeyRound data-icon="inline-start"/>Change M-Pin{:else}<Plus data-icon="inline-start"/>Add with M-Pin{/if}</Button>
+     {#if p.pin}{@const id=p.pin.id}<Button size="sm" variant="ghost" disabled={!!busy} title={`${p.name} then opens on this device ${p.main?'with the password only':'only once it is added again'}`} onclick={()=>removePin(id)}><Trash2 data-icon="inline-start"/>{busy===`pin-${id}`?'Removing…':'Remove'}</Button>{/if}
+    </div>
+   </li>{/each}</ul>
+   {#if !form.open&&missing.length>1}<Button variant="outline" class="justify-self-start" disabled={!!busy} onclick={()=>openForm(missing.map(p=>p.id))}><Plus data-icon="inline-start"/>Add all {missing.length} with one M-Pin</Button>{/if}
+   {#if form.open}
+    <form class="grid gap-3 border-t pt-3" onsubmit={savePin}>
+     <fieldset class="grid gap-1.5"><legend class="label mb-1">For these companies on this device</legend>
+      <div class="flex flex-wrap gap-2">{#each places as p (p.id)}<label class="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"><input type="checkbox" checked={form.companies.includes(p.id)} onchange={e=>tickCompany(p.id,e.currentTarget.checked)}/>{p.name}{#if p.pin}<span class="label">(has one)</span>{/if}</label>{/each}</div>
+     </fieldset>
+     <label class="grid gap-1.5 sm:max-w-sm"><span class="label">Your account’s password</span><Input type="password" bind:value={form.password} required maxlength={72} autocomplete="current-password"/></label>
+     <div class="grid grid-cols-2 gap-3 sm:max-w-sm">
+      <label class="grid gap-1.5"><span class="label">New M-Pin (6 digits)</span><Input type="password" bind:value={form.pin} required inputmode="numeric" pattern={'[0-9]{6}'} minlength={6} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
+      <label class="grid gap-1.5"><span class="label">Confirm it</span><Input type="password" bind:value={form.again} required inputmode="numeric" pattern={'[0-9]{6}'} minlength={6} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
+     </div>
+     <p class="label">Only your account’s password is needed, not the old M-Pin. Not a run like 123456, a repeat like 121212, or one of the most guessed.</p>
+     {#if form.error}<p class="text-destructive" role="alert">{form.error}</p>{/if}
+     <div class="flex flex-wrap gap-2"><Button type="submit" disabled={!!busy}>{busy==='pin'?'Saving…':form.companies.length>1?`Save M-Pin for ${form.companies.length} companies`:'Save M-Pin'}</Button><Button type="button" variant="ghost" disabled={!!busy} onclick={closeForm}>Cancel</Button></div>
+    </form>
+   {/if}
+  {/if}
+ </section>
+ <h2 class="mb-1 font-semibold">Signed-in devices</h2>
+ <p class="label mb-4">Browsers and phones signed in to your account. Sign out one you do not know, then change your password.</p>
  <ul class="grid gap-2">{#each d.devices as x (x.id||x.pins?.[0]?.id)}{@const pins=x.pins??[]}<li class="grid gap-2 rounded-lg border px-3 py-3">
   <div class="flex flex-wrap items-center justify-between gap-3">
    <div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-2 font-medium">{x.name}{#if x.current}<span class="rounded bg-muted px-1.5 py-0.5 text-xs">This device</span>{/if}{#if x.main}<span class="rounded bg-black px-1.5 py-0.5 text-xs text-white">Main device</span>{/if}</div>
     <div class="label">{x.ip||'Unknown address'} · {x.signedOut?`signed out · M-Pin saved ${when(x.signedInAt)} · last used ${when(x.lastSeen)}`:`signed in ${when(x.signedInAt)} · last active ${when(x.lastSeen)}`}</div></div>
    {#if !x.signedOut}<Button variant="outline" size="sm" disabled={!!busy||(!x.current&&!canRemove)} title={!x.current&&!canRemove?'Only your main device can sign out other devices':!x.current&&pins.length?'Its M-Pins are removed too':''} onclick={()=>remove(x)}><LogOut data-icon="inline-start"/>Sign out</Button>{/if}
   </div>
-  {#if pins.length}<div class="flex flex-wrap gap-1.5">{#each pins as p (p.id)}<span class="inline-flex items-center gap-1 rounded-full border py-0.5 pr-0.5 pl-2 text-xs"><KeyRound class="size-3"/>M-Pin · {p.company}<Button variant="ghost" size="icon-sm" class="size-6 rounded-full" aria-label={`Remove the M-Pin of ${p.company} on ${x.name}`} title={!x.current&&!canRemove?'Only your main device can remove the M-Pin of another device':`${p.company} then signs in on this device with the password only`} disabled={!!busy||(!x.current&&!canRemove)} onclick={()=>removePin(p.id)}>{#if busy===`pin-${p.id}`}…{:else}<Trash2 class="size-3"/>{/if}</Button></span>{/each}</div>{/if}
+  {#if pins.length}<div class="flex flex-wrap gap-1.5">{#each pins as p (p.id)}<span class="inline-flex items-center gap-1 rounded-full border py-0.5 pr-0.5 pl-2 text-xs"><KeyRound class="size-3"/>M-Pin · {p.company}<Button variant="ghost" size="icon-sm" class="size-6 rounded-full" aria-label={`Remove the M-Pin of ${p.company} on ${x.name}`} title={!x.current&&!canRemove?'Only your main device can remove the M-Pin of another device':`${p.company} then no longer opens with an M-Pin on ${x.name}`} disabled={!!busy||(!x.current&&!canRemove)} onclick={()=>removePin(p.id)}>{#if busy===`pin-${p.id}`}…{:else}<Trash2 class="size-3"/>{/if}</Button></span>{/each}</div>{/if}
  </li>{:else}<li class="label">No devices.</li>{/each}</ul>
- <section class="mt-6 grid max-w-md gap-2 border-t pt-4">
-  <h3 class="flex items-center gap-2 font-medium"><KeyRound class="size-4"/>M-Pin of this device</h3>
-  {#if !d.canPin}<p class="label">Sign out and in again on this device to save an M-Pin here.</p>
-  {:else if d.thisPin&&!pinOpen}
-   <p class="label">This device is saved: its sign-in page asks for an M-Pin instead of the password. This device’s M-Pin signs in to {companyName}; your other companies are listed there too and take their own M-Pin. It works on this device only. Five wrong tries remove it.</p>
-   <div class="flex flex-wrap gap-2"><Button variant="outline" disabled={!!busy} onclick={()=>{pinOpen=true;error=''}}><KeyRound data-icon="inline-start"/>Change M-Pin</Button>{#if thisPin}{@const id=thisPin.id}<Button variant="ghost" disabled={!!busy} onclick={()=>removePin(id)}><Trash2 data-icon="inline-start"/>{busy===`pin-${id}`?'Removing…':'Remove M-Pin'}</Button>{/if}</div>
-  {:else if !pinOpen}
-   <p class="label">Save this device with a 4 to 6 digit M-Pin, and sign in here with it instead of the password: it opens {companyName}, and the sign-in page lists your other companies with their own M-Pin. It works on this device only, so set one on each phone or computer you use.</p>
-   <Button variant="outline" class="justify-self-start" disabled={!!busy} onclick={()=>{pinOpen=true;error=''}}><KeyRound data-icon="inline-start"/>Set M-Pin</Button>
-  {:else}
-   <form class="grid gap-3" onsubmit={savePin}>
-    <p class="label">Only your account’s password is needed{d.thisPin?', not the old M-Pin':''}.</p>
-    <label class="grid gap-1.5"><span class="label">Your account’s password</span><Input type="password" bind:value={pin.password} required maxlength={72} autocomplete="current-password"/></label>
-    <div class="grid grid-cols-2 gap-3">
-     <label class="grid gap-1.5"><span class="label">New M-Pin (4–6 digits)</span><Input type="password" bind:value={pin.pin} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
-     <label class="grid gap-1.5"><span class="label">Confirm M-Pin</span><Input type="password" bind:value={pin.confirm} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
-    </div>
-    <p class="label">Not a run like 1111 or 1234.</p>
-    <div class="flex flex-wrap gap-2"><Button type="submit" disabled={!!busy}>{busy==='pin'?'Saving…':'Save M-Pin'}</Button><Button type="button" variant="ghost" disabled={!!busy} onclick={()=>{pinOpen=false;pin={password:'',pin:'',confirm:''}}}>Cancel</Button></div>
-   </form>
-  {/if}
- </section>
  <section class="mt-6 grid max-w-md gap-2 border-t pt-4">
   <h3 class="flex items-center gap-2 font-medium"><ShieldCheck class="size-4"/>Main device</h3>
   {#if d.thisIsMain}<p class="label">This is your main device. Only it can sign out your other devices, remove their M-Pins and change your password. To make another device main, ask for a code from that device.</p>

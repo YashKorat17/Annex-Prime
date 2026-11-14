@@ -45,6 +45,9 @@ type App struct {
 	streamN  map[string]int // user ID (or a shop visitor's address) → their open live and scan streams
 	quit     chan struct{}  // closed by Close: background loops stop
 	shut     sync.Once
+	// pinSecret is the server key M-Pins are hashed under (mpin.go); pinSecretID names it on each M-Pin.
+	pinSecret   []byte
+	pinSecretID string
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -122,14 +125,17 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit}
 	a.mail = a.sendMail
+	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
+		a.Close()
+		return nil, err
+	}
 	if err = a.ensureIndexes(ctx); err != nil {
 		a.Close()
 		return nil, err
 	}
 	a.claimRoot(ctx)
-	a.movePins(ctx)
 	a.dropFirmPasswords(ctx)
-	a.firmPinsFromDevices(ctx) // after movePins, so old device M-Pins of firms count too
+	a.pinsV2(ctx)
 	a.retireMultiWorks(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
@@ -237,6 +243,9 @@ func (a *App) Router() *gin.Engine {
 		}
 		c.JSON(200, gin.H{"status": "ok", "message": "All services are running"})
 	})
+	// The M-Pin challenge (mpin.go) is asked for before every M-Pin sign-in and switch, so it has a limit of its own, not
+	// the 15 sign-in calls a minute; each one is used once and lasts 90 seconds.
+	r.POST("/api/auth/mpin/challenge", a.rateLimit("mpin-challenge", 60, time.Minute), a.pinChallenge)
 	pub := r.Group("/api/auth")
 	pub.Use(a.rateLimit("auth", 15, time.Minute))
 	// Every call that tries a password, code or M-Pin is scored first (risk.go): low risk goes through, medium risk
@@ -276,7 +285,6 @@ func (a *App) Router() *gin.Engine {
 	api.GET("/firms", a.listFirms)
 	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
 	api.POST("/firms/:id/switch", a.rateLimit("firm-switch", 30, time.Minute), a.switchFirm)
-	api.PATCH("/firms/:id", a.rateLimit("password", 10, time.Minute), a.setFirmPin)
 	api.POST("/account/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
 	// Two steps, one address: the password alone emails a code; the password and the code lock the account.
 	api.POST("/account/delete", a.rateLimit("password", 10, time.Minute), byPart(a.deleteCode, part{key: "code", handle: a.deleteAccount}))

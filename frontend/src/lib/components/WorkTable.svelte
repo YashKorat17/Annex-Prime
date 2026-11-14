@@ -1,8 +1,9 @@
 <script lang="ts">
  import { dateLabel, grams, money, workCell, workGroups, type ERPRecord } from '$lib/types';
  // An employee's work under each work type, with that type's own columns; an affiliate partner's commissions are a group of their own.
+ // Products are left out (a work can hold many, a line each); they show on the work's own page.
  let {rows}:{rows:ERPRecord[]}=$props();
- let groups=$derived(workGroups().map(([key,t])=>({key,...t,rows:rows.filter(r=>r.type===key)})).filter(g=>g.rows.length));
+ let groups=$derived(workGroups().map(([key,t])=>({key,...t,fields:t.fields.filter(f=>f.key!=='workItems'),rows:rows.filter(r=>r.type===key)})).filter(g=>g.rows.length));
  const show={date:dateLabel,grams,rupees:money};
  const align=(type:string)=>type==='grams'||type==='rupees'?'num':type==='date'?'whitespace-nowrap':type==='comment'?'max-w-64 truncate':'';
 </script>

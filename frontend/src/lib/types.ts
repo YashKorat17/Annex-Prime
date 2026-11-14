@@ -148,14 +148,21 @@ export const enterpriseWorks: { name: string; type: WorkType }[] = [
 export const workLabel = (r: ERPRecord, c: Company) => isCommission(r) ? 'Affiliate commission' : c.workTemplates?.find(t => t.id === r.templateId)?.name ?? workTypeOf(r)?.label ?? r.type;
 // One figure of a saved work entry; the difference is worked out, as it is not stored.
 export const workValue = (r: ERPRecord, key: WorkKey) => key === 'diffMg' ? diffOf(r.weightMg, r) : r[key];
+// How a work's dates, weights and amounts read: the screen's formats, or a PDF's or slip's.
+export type WorkShow = { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string };
+// The pieces a work made, over all its rows.
+export const workPieces = (r: Pick<ERPRecord,'pieceRows'>) => (r.pieceRows ?? []).reduce((s, p) => s + p.pieces, 0);
 // One field of a work entry as text, in the screen's or the PDF's formats.
-export const workCell = (r: ERPRecord, f: WorkField, show: { date:(v:string)=>string; grams:(mg:number)=>string; rupees:(paise:number)=>string }) =>
+export const workCell = (r: ERPRecord, f: WorkField, show: WorkShow) =>
  f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
  : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
  : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
  : show[f.type](Number(workValue(r,f.key)??0));
-// A work entry's figures in one line, for lists holding several types.
-export const workDetail = (r: ERPRecord) => (workTypeOf(r)?.fields??[]).filter(f=>!['date','name','amountPaise','notes'].includes(f.key)).map(f=>[f.label,workCell(r,f,{date:dateLabel,grams,rupees:money})]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
+// A work entry's figures in one line, for lists, statements and slips holding several types. Its products are left out (a work can
+// hold many, one line each; they show on the work's own page), and so are figures that are nil (no return weight, no rate yet).
+export const workDetail = (r: ERPRecord, show: WorkShow = { date:dateLabel, grams, rupees:money }) => (workTypeOf(r)?.fields??[])
+ .filter(f=>!['date','name','amountPaise','notes','workItems'].includes(f.key) && !((f.type==='grams'||f.type==='rupees') && !Number(workValue(r,f.key))))
+ .map(f=>[f.label,workCell(r,f,show)]).filter(([,v])=>v).map(([l,v])=>`${l} ${v}`).join(' · ');
 // The templates offered on an employee's work: the ones linked to them, else all.
 export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const all = c.workTemplates ?? [], own = all.filter(t => employee?.templateIds?.includes(t.id)); return own.length ? own : all; };
 // Processes, as in Annex Enterprise: the company's catalogue of making steps (each optionally on a work template, with usual rates), and a
@@ -340,10 +347,9 @@ export interface PublicTicket { code: string; topic: string; status: string; nam
 // A date and time in the viewer's own zone, for end times and messages.
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
 // How documents print, shared by the company: page size, copies on one sheet, which copies, which details, the signature.
-// One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered.
-// The other firms have no password: locked, one is locked with an M-Pin of its own (the same on every device; pin: its digits); one
-// without opens with the account's password. open: this sign-in switches to it without asking.
-export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; locked: boolean; open: boolean; pin: number }
+// One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered,
+// which also opens with the account's password. pin: this device keeps an M-Pin for it (Settings → Devices); every switch asks for it.
+export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; pin: boolean }
 export const maxFirms = 5;
 // The sign-in risk check's decisions on this account (the API's risk.go): each try's score (low passes, medium is checked, high is
 // dropped), what counted, and what became of it. wrongNow: wrong tries on its logins in the last 15 minutes.
@@ -372,16 +378,15 @@ export const printOf = (c: Company): PrintSettings => { const d = defaultPrint()
 // Files and folders removed
 // A browser signed in to your account (a session); only the main device signs out the others.
 // pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
-export interface DevicePin { id: string; company: string; companyId: string }
+export interface DevicePin { id: string; company: string; companyId: string; savedAt: string; usedAt: string }
 export interface Device { id: string; name: string; ip: string; signedInAt: string; lastSeen: string; current: boolean; main: boolean; pins?: DevicePin[]; signedOut?: boolean }
-// thisPin: this device is saved with its M-Pin, which signs in to the registered company (company); canPin: this device can save
-// one (a session from before devices cannot).
-export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; thisPin: boolean; canPin: boolean; company?: string }
-// What the sign-in page of a saved device learns: whose it is, and every company of that account (the one worked in last first;
-// company and length are that one's). own: it takes the company's own M-Pin, the same on every device; else this device's M-Pin.
-// length: that M-Pin's digits.
-export interface PinCompany { id: string; name: string; length: number; own: boolean }
-export interface PinStatus { set: boolean; name?: string; company?: string; length?: number; companies?: PinCompany[] }
+// companies: every company of the account, with the M-Pin this device keeps for it (pin; none: not on this device). canPin: this
+// device can save M-Pins (a session from before devices cannot).
+export interface PinPlace { id: string; name: string; main: boolean; pin?: DevicePin }
+export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; canPin: boolean; companies: PinPlace[] }
+// What the sign-in page of a device with M-Pins learns: whose they are, and the companies they open (the one worked in last first).
+export interface PinCompany { id: string; name: string; main: boolean }
+export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[] }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
 export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[] }
@@ -389,19 +394,26 @@ export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] 
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
 export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
 export const kinds: Kind[] = ['customers','products','racks','invoices','retail','estimates','payments','orders','expenses','commodities','employees','works','wages'];
-export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
+// Formatters are made once and reused: making one costs far more than formatting with it, and a long list, statement or PDF
+// formats thousands of figures.
+const moneyFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const money = (paise: number) => moneyFormat.format(paise / 100);
 // Weights show the decimals and unit of the metal the app works in (Settings.metals), set by setWeightFormat when the company or metal changes.
 // weightNumber is always grams (inputs and PDFs); grams() shows the metal's unit, g or kg.
-let weightDecimals = 3, weightUnit: 'g'|'kg' = 'g';
-export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { weightDecimals = m.decimals; weightUnit = m.unit; };
-const fixed = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: weightDecimals, maximumFractionDigits: weightDecimals });
+const decimalFormat = (d: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
+let weightUnit: 'g'|'kg' = 'g', weightFormat = decimalFormat(3);
+export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { weightUnit = m.unit; weightFormat = decimalFormat(m.decimals); };
+const fixed = (n: number) => weightFormat.format(n);
 export const weightNumber = (mg: number) => fixed(mg / 1000);
 export const grams = (mg: number) => weightUnit === 'kg' ? `${fixed(mg / 1000000)} kg` : `${weightNumber(mg)} g`;
 // A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
 export const signedGrams = (mg: number) => `${mg > 0 ? '+' : mg < 0 ? '-' : ''}${grams(Math.abs(mg))}`;
-export const percent = (bps: number) => `${(bps / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`;
-export const today = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date());
-export const dateLabel = (date: string) => date ? new Intl.DateTimeFormat('en-IN', {day:'2-digit',month:'short',year:'numeric'}).format(new Date(date.slice(0,10)+'T12:00:00')) : '—';
+const percentFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
+export const percent = (bps: number) => `${percentFormat.format(bps / 100)}%`;
+const todayFormat = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit', day:'2-digit'});
+export const today = () => todayFormat.format(new Date());
+const dateFormat = new Intl.DateTimeFormat('en-IN', {day:'2-digit',month:'short',year:'numeric'});
+export const dateLabel = (date: string) => date ? dateFormat.format(new Date(date.slice(0,10)+'T12:00:00')) : '—';
 // crypto.randomUUID only exists on HTTPS or localhost; phones on the LAN use plain HTTP.
 export const uid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
 export const imageSrc = (image: string) => image.startsWith('data:') ? image : `/api/images/${image}`;

@@ -84,11 +84,21 @@ type Device struct {
 	SignedOut bool        `json:"signedOut,omitempty"`
 }
 
-// DevicePin is one M-Pin a device keeps: its ID (to remove it) and the company it opens.
+// DevicePin is one M-Pin a device keeps: its ID (to remove it), the company it opens, when it was saved and used.
 type DevicePin struct {
-	ID        string `json:"id"`
-	Company   string `json:"company"`
-	CompanyID string `json:"companyId"`
+	ID        string    `json:"id"`
+	Company   string    `json:"company"`
+	CompanyID string    `json:"companyId"`
+	At        time.Time `json:"savedAt"`
+	Used      time.Time `json:"usedAt"`
+}
+
+// PinPlace is one company of the account and the M-Pin this device keeps for it, if any (Settings → Devices).
+type PinPlace struct {
+	ID   string     `json:"id"`
+	Name string     `json:"name"`
+	Main bool       `json:"main"`
+	Pin  *DevicePin `json:"pin,omitempty"`
 }
 
 // sessionsOf reads a person's live sessions by their Redis key; ended ones leave the person's list.
@@ -131,15 +141,21 @@ func (a *App) listDevices(c *gin.Context) {
 	}
 	// Each company's M-Pin is named by its company.
 	names := map[string]string{}
-	if companies, e := a.firmCompanies(c.Request.Context(), u); e == nil {
-		for _, f := range companies {
-			names[f.ID] = f.Name
-		}
+	companies, err := a.firmCompanies(c.Request.Context(), u)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	for _, f := range companies {
+		names[f.ID] = f.Name
+	}
+	pinOf := func(p MPin) DevicePin {
+		return DevicePin{ID: p.Ref, Company: cmp.Or(names[p.TenantID], "A removed company"), CompanyID: p.TenantID, At: p.At, Used: p.Used}
 	}
 	listOf := func(device string) []DevicePin {
 		out := []DevicePin{}
 		for _, p := range pins[device] {
-			out = append(out, DevicePin{ID: p.Ref, Company: cmp.Or(names[p.TenantID], "A removed company"), CompanyID: p.TenantID})
+			out = append(out, pinOf(p))
 		}
 		return out
 	}
@@ -166,10 +182,17 @@ func (a *App) listDevices(c *gin.Context) {
 		}
 	}
 	slices.SortFunc(devices, func(x, y Device) int { return y.Seen.Compare(x.Seen) })
-	// thisPin: this device is saved with its M-Pin, which signs in to the registered company (company), and which Set
-	// M-Pin saves from any company.
-	thisPin := this != "" && slices.ContainsFunc(pins[this], func(p MPin) bool { return p.TenantID == u.TenantID })
-	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "thisPin": thisPin, "canPin": this != "", "company": names[u.TenantID]})
+	// companies: every company of the account, with the M-Pin this device keeps for it.
+	places := []PinPlace{}
+	for _, f := range companies {
+		place := PinPlace{ID: f.ID, Name: f.Name, Main: f.ID == u.TenantID}
+		if i := slices.IndexFunc(pins[this], func(p MPin) bool { return p.TenantID == f.ID }); this != "" && i >= 0 {
+			pin := pinOf(pins[this][i])
+			place.Pin = &pin
+		}
+		places = append(places, place)
+	}
+	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "canPin": this != "" && deviceOf(c) == this, "companies": places})
 }
 
 // removeDevice signs one device out. Any device signs itself out; others only from the main device, once

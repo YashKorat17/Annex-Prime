@@ -43,11 +43,6 @@ type Company struct {
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
 	// own; the unique business email index covers those only (own: null).
 	Owner string `bson:"own,omitempty" json:"-"`
-	// PinHash: a firm's own M-Pin (firms.go), PinLength its digits. Firms have no password of their own: the account's
-	// password opens the registered company and every firm without an M-Pin; a firm with one asks for it. Backups
-	// leave both out, as a short PIN falls to a guess offline.
-	PinHash   string `bson:"pin_h,omitempty" json:"-"`
-	PinLength int    `bson:"pin_n,omitempty" json:"-"`
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate. Days: how many
@@ -211,9 +206,8 @@ type Session struct {
 	IP       string    `json:"ip,omitempty"`
 	At       time.Time `json:"at"`
 	Seen     time.Time `json:"seen"`
-	// Open: the companies of the account this sign-in may work in without a password: the ones the password or
-	// M-Pin it signed in with opens, and each one unlocked since (see firms.go). Nil on sessions from before.
-	Open []string `json:"open,omitempty"`
+	// Home: this sign-in proved the account itself, with its password or the registered company's M-Pin (firms.go).
+	Home bool `json:"home,omitempty"`
 }
 
 // Metal is "Gold", "Silver" or a metal the company added (Settings.Metals) in the API. Gold and Silver are

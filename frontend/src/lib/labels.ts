@@ -1,27 +1,29 @@
 import QRCode from 'qrcode';
 import { fullRackLabel, grams, percent, piecesOf, qtyLabel, stockTotal, type ERPRecord, type LabelSize } from './types';
-// Label size is kept per browser: each computer has its own label printer. Racks and products each have their own size.
-export type LabelUse = 'product' | 'rack';
+// Label size is kept per browser: each computer has its own label printer. Racks, products and pay slips each have their own size.
+export type LabelUse = 'product' | 'rack' | 'slip';
 export const labelPresets: { name: string; w: number; h: number }[] = [
  { name: '4 × 6 inch (101.6 × 152.4 mm)', w: 101.6, h: 152.4 }, { name: '50 × 25 mm', w: 50, h: 25 }, { name: '25 × 50 mm', w: 25, h: 50 }, { name: '60 × 40 mm (6 × 4 cm)', w: 60, h: 40 }, { name: '40 × 60 mm (4 × 6 cm)', w: 40, h: 60 },
  { name: '38 × 25 mm', w: 38, h: 25 }, { name: '50 × 30 mm', w: 50, h: 30 }, { name: '75 × 50 mm', w: 75, h: 50 }, { name: '100 × 50 mm', w: 100, h: 50 }, { name: '100 × 150 mm', w: 100, h: 150 },
 ];
 // A clear edge that suits the paper, so the QR code scans and nothing is cut off; Settings can change it for a printer that feeds off-centre.
 export const marginFor = (w: number, h: number) => Math.min(6, Math.max(2, Math.round(Math.min(w, h) * 0.08)));
-const keys: Record<LabelUse, string> = { product: 'annexprime-label-size', rack: 'annexprime-rack-label-size' };
+const keys: Record<LabelUse, string> = { product: 'annexprime-label-size', rack: 'annexprime-rack-label-size', slip: 'annexprime-slip-label-size' };
 export function getLabelSize(use: LabelUse = 'product'): LabelSize {
  try { const s = JSON.parse(localStorage.getItem(keys[use]) || 'null'); if (s && s.w >= 10 && s.h >= 10) return { m: marginFor(s.w, s.h), ...s }; } catch { /* no storage */ }
- return use === 'rack' ? { w: 101.6, h: 152.4, m: 6 } : { w: 50, h: 25, m: 2 };
+ // A pay slip lists works, so it starts on the big shipping label (4 × 6 inch) with a narrower edge.
+ return use === 'rack' ? { w: 101.6, h: 152.4, m: 6 } : use === 'slip' ? { w: 101.6, h: 152.4, m: 4 } : { w: 50, h: 25, m: 2 };
 }
 export function setLabelSize(use: LabelUse, size: LabelSize) { try { localStorage.setItem(keys[use], JSON.stringify(size)); } catch { /* no storage */ } }
 export interface Label { qr: string; title: string; lines: string[] }
 // The QR value is the record's QR code, so the search box or a scanner opens it.
 export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] });
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+export const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 // SVG stays sharp at any size, which small labels and thermal printers need for a QR code that scans.
 const qrCode = (text: string) => QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
-// Prints through a hidden frame, so the app page stays as it is.
-function printPage(title: string, style: string, body: string, ready?: (page: Document) => void) {
+// Prints through a hidden frame, so the app page stays as it is. A page of plain HTML goes straight to the print dialog: no PDF to
+// build first, and no PDF viewer to open it. ready runs once the page is laid out, before it prints (to fit text, size pages).
+export function printPage(title: string, style: string, body: string, ready?: (page: Document) => void) {
  const frame = Object.assign(document.createElement('iframe'), { title });
  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>${style}</style></head><body>${body}</body></html>`;

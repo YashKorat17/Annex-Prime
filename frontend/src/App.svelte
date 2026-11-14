@@ -23,6 +23,7 @@
  import RecordForm from '$lib/components/RecordForm.svelte';
  import RecordDetail from '$lib/components/RecordDetail.svelte';
  import CustomerStatement from '$lib/components/CustomerStatement.svelte';
+ import EmployeeStatement from '$lib/components/EmployeeStatement.svelte';
  import ActivityLog from '$lib/components/ActivityLog.svelte';
  import Team from '$lib/components/Team.svelte';
   import Backups from '$lib/components/Backups.svelte';
@@ -85,6 +86,8 @@
  $effect(()=>{document.title=`${!user&&authMode?{login:'Sign in',register:'Register',forgot:'Reset password'}[authMode]:title} · AnnexPrime`});
  // ?print=1 (the Print action in lists) prints the record once its page has drawn; documents print as their PDF.
  $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
+ // A little after signing in, the PDF code and its fonts load in the background, so the first PDF or print does not wait for them.
+ $effect(()=>{if(!user)return;const t=setTimeout(()=>{void import('$lib/pdf').then(p=>p.warmPDF()).catch(()=>{/* the first PDF loads it instead */})},2500);return()=>clearTimeout(t)});
  onMount(()=>{
   onSignedOut(()=>{if(store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}});
   start();
@@ -215,7 +218,7 @@
  {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}
 {/if}
 
-<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>Opening amount, invoices, payments and running balance.</Dialog.Description></Dialog.Header>{#if record?.kind==='customers'}<CustomerStatement customer={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
+<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if record?.kind==='customers'}<CustomerStatement customer={record} company={store.company} records={store.records} metal={store.metal}/>{:else if record?.kind==='employees'}<EmployeeStatement employee={record} company={store.company} records={store.records}/>{/if}</Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Role</span><select class="select" name="role"><option value="staff">Staff: customers, estimates, orders</option><option value="accountant">Accountant: sales, finance</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</select></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}

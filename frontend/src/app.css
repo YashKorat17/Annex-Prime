@@ -230,6 +230,23 @@
 		bottom: calc(var(--tabbar-h) + 1rem);
 		margin-right: env(safe-area-inset-right, 0px);
 	}
+	/* A list's ticked rows: how many, what they add up to and what to do with them, floating above the page (and the tab bar
+	   and add button below lg), so ticking a row never moves the rows under the pointer. */
+	.select-bar {
+		@apply fixed z-30 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-red-500/40 bg-white px-3 py-2 shadow-lg;
+		left: calc(0.75rem + env(safe-area-inset-left, 0px));
+		right: calc(5.5rem + env(safe-area-inset-right, 0px));
+		bottom: calc(var(--tabbar-h) + 1rem);
+	}
+	@media (min-width: 1024px) {
+		.select-bar {
+			left: 50%;
+			right: auto;
+			bottom: 1.25rem;
+			min-width: 28rem;
+			transform: translateX(-50%);
+		}
+	}
 	/* M-Pin keypad keys: round, thumb-sized. */
 	.pad-key {
 		@apply grid aspect-square w-full place-items-center rounded-full border bg-white text-2xl font-medium tabular-nums select-none hover:bg-muted active:bg-muted disabled:opacity-50;

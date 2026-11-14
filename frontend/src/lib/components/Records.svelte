@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, FileDown, BookOpen, ClipboardCheck, Layers, Store, Hammer } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, FileDown, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { Button } from '$lib/components/ui/button';
@@ -16,6 +16,7 @@
  import CreditScore from './CreditScore.svelte';
  import WorkTemplates from './WorkTemplates.svelte';
  import WorksBoard from './WorksBoard.svelte';
+ import PaySlips from './PaySlips.svelte';
  import { money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, lowGroups, inGroup, imageSrc, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
@@ -67,7 +68,7 @@
  // What the labels and bulk edit act on: every ticked row, also one a search now hides, or all listed.
  let picked=$derived(chosenRows.length?chosenRows:filtered);
  let bulkOpen=$state(false);let statementOpen=$state(false);
- async function confirmBulk(){deleteBusy=true;try{toast.success((await removeMany(chosenRows)).message);chosen=[];bulkOpen=false}catch(e){toast.error((e as Error).message)}finally{deleteBusy=false}}
+ async function confirmBulk(){deleteBusy=true;const n=chosenRows.length;try{await removeMany(chosenRows);toast.success(`Deleted ${n} ${n===1?kindLabels[kind].one.toLowerCase():label}`);chosen=[];bulkOpen=false}catch(e){toast.error((e as Error).message)}finally{deleteBusy=false}}
  // Racks tick for labels and deleting, products for bulk edit (the ticked ones, or all listed).
  let ticks=$derived(kind==='racks'||(kind==='products'&&writable));
  // By id, not bind:group, which keeps only the boxes on screen: rows on another page or in a collapsed group stay ticked.
@@ -80,6 +81,8 @@
  let settles=$derived(kind==='customers'||kind==='employees');
  // Work templates: the company's names for types of work (Works and Employees lists).
  let templatesOpen=$state(false);
+ // Pay slips: many employees' works and what is to pay, printed together (Works, Work payments and Employees lists).
+ let slipsOpen=$state(false);
  let groupOpen=$state(false);let groupStart=$state({group:'',parent:'',ids:[] as string[]});
  function openGroup(group:string,ids:string[],parent=''){groupStart={group,parent,ids};groupOpen=true}
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
@@ -124,6 +127,7 @@
  {#if grouped&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>{kindLabels[kind].one} group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
  {#if kind==='invoices'&&!imit}<Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
+ {#if kind==='works'||kind==='wages'||kind==='employees'}<Button variant="outline" onclick={()=>slipsOpen=true}><ReceiptText data-icon="inline-start"/>Pay slips</Button>{/if}
  {#if kind==='racks'}
   <!-- Racks print and export only as labels, at the size in Settings: the ticked racks, or all listed. -->
   <Button variant="outline" disabled={!filtered.length} onclick={()=>printRackSheets(picked,records).catch(e=>toast.error((e as Error).message))}><Printer data-icon="inline-start"/>Print label{picked.length===1?'':'s'} ({picked.length})</Button>
@@ -141,7 +145,7 @@
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
 {#if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
-{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r}/>
+{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true}/>
 {:else if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
 {:else}
 <!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
@@ -183,11 +187,12 @@
 {/if}
 {/if}
 <Dialog.Root open={!!deleting} onOpenChange={o=>{if(!o)deleting=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {deleting?.code}?</Dialog.Title><Dialog.Description>{deleting?.name||deleting?.customerName} disappears from lists but stays saved, with its history, in the activity log.{kind==='commodities'&&deleting?.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{deleting&&isPosted(deleting)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{kind==='works'||kind==='wages'?' The employee’s balance moves back.':''}</Dialog.Description></Dialog.Header><div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>deleting=null}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy?'Deleting…':'Delete'}</Button></div></Dialog.Content></Dialog.Root>
-<!-- Ticked racks are deleted after one confirmation that lists them. -->
-<Dialog.Root bind:open={bulkOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {chosenRows.length} rack{chosenRows.length===1?'':'s'}?</Dialog.Title><Dialog.Description>They disappear from lists but stay saved in the activity log. Product stock stays as it is.</Dialog.Description></Dialog.Header>
- <ul class="label max-h-48 overflow-y-auto">{#each chosenRows as r (r.id)}<li>{r.name} · {r.code}{r.rackItems.length?` · holds ${grams(r.weightMg)}`:''}</li>{/each}</ul>
+<!-- Ticked racks or works are deleted after one confirmation that lists them. -->
+<Dialog.Root bind:open={bulkOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {chosenRows.length} {kind==='works'?'work':'rack'}{chosenRows.length===1?'':'s'}?</Dialog.Title><Dialog.Description>{#if kind==='works'}They disappear from lists but stay saved, with their history, in the activity log. Each employee’s balance moves back by the work’s amount, {money(chosenRows.reduce((t,r)=>t+r.amountPaise,0))} in all. This cannot be undone from here.{:else}They disappear from lists but stay saved in the activity log. Product stock stays as it is.{/if}</Dialog.Description></Dialog.Header>
+ <ul class="label max-h-48 overflow-y-auto">{#each chosenRows as r (r.id)}<li>{#if kind==='works'}{r.code} · {r.customerName||'—'} · {dateLabel(r.date)} · {money(r.amountPaise)}{:else}{r.name} · {r.code}{r.rackItems.length?` · holds ${grams(r.weightMg)}`:''}{/if}</li>{/each}</ul>
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>bulkOpen=false}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmBulk}>{deleteBusy?'Deleting…':`Delete ${chosenRows.length}`}</Button></div></Dialog.Content></Dialog.Root>
 {#if editOpen}<ProductBulkEdit bind:open={editOpen} rows={picked} categories={[...new Set(all.map(x=>x.category).filter(Boolean))].sort()} save={saveBulk}/>{/if}
 {#if groupOpen}<GroupForm bind:open={groupOpen} {kind} {...groupStart} rows={all} save={saveBulk}/>{/if}
 {#if kind==='commodities'}<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Metal stock statement</Dialog.Title><Dialog.Description>Fine {metal.toLowerCase()} added and removed, with the running balance.</Dialog.Description></Dialog.Header><MetalStatement {company} {records} {metal}/></Dialog.Content></Dialog.Root>{/if}
 {#if kind==='works'||kind==='employees'}<WorkTemplates {store} bind:open={templatesOpen} {writable}/>{/if}
+{#if slipsOpen}<PaySlips bind:open={slipsOpen} {store}/>{/if}

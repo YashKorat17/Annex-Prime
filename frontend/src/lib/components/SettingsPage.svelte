@@ -27,9 +27,9 @@
  function open(v:string){go(`/settings?tab=${v}`,chosen);if(!chosen)scrollTo({top:0})}
  let tabLabel=$derived(tabs.find(([v])=>v===tab)?.[1]??'Settings');
  const card='grid min-w-0 gap-4 rounded-lg border bg-white p-4 sm:p-5';
- let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product')});let busy=$state(false);let error=$state('');
+ let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product'),slip:getLabelSize('slip')});let busy=$state(false);let error=$state('');
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
- const testLabel=(use:LabelUse)=>use==='rack'?printRackSheets([{...blankRecord('racks'),name:'A-01',code:'RAC-TEST'}],[],labelSizes.rack):printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSizes.product.w} × ${labelSizes.product.h} mm`,'AnnexPrime']}],labelSizes.product);
+ const testLabel=(use:LabelUse)=>use==='rack'?printRackSheets([{...blankRecord('racks'),name:'A-01',code:'RAC-TEST'}],[],labelSizes.rack):printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSizes[use].w} × ${labelSizes[use].h} mm`,'AnnexPrime']}],labelSizes[use]);
  // Your own sign-in name; the API refuses one someone else holds.
  let username=$state((()=>store.user?.username||'')());let nameBusy=$state(false);let nameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();nameBusy=true;nameError='';try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){nameError=(err as Error).message}finally{nameBusy=false}}
@@ -41,24 +41,14 @@
  async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);pass={current:'',next:'',again:''}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
  // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books.
- // Only the registered company has a password (the account's); every other one has only an M-Pin of its own, the same on every
- // device, set or changed here with the account's password and nothing else. It is never taken off.
+ // Only the registered company has a password (the account's). Every company opens on a device with the M-Pin that device keeps for
+ // it, set only under Devices; every switch asks for it.
  let firmBusy=$state(false);let firmError=$state('');
- const pinRule=/^[0-9]{4,6}$/;
  async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
- async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const {confirm:again,mpin,...f}=Object.fromEntries(new FormData(form)) as Record<string,string>;
+ async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const f=Object.fromEntries(new FormData(form)) as Record<string,string>;
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
-  if(!pinRule.test(mpin)){firmError='The M-Pin is 4 to 6 digits.';return}
-  if(mpin!==again){firmError='The two M-Pins do not match.';return}
-  firmBusy=true;try{const reply=await store.addFirm({...f,mpin});for(const n of ['name','gstin','pan','mpin','confirm'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void switchTo(reply.data.id)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
- // A firm's own M-Pin, set or changed with the account's password only (not the old M-Pin); other sign-ins then need the new one.
- let firmPin=$state({id:'',current:'',next:'',again:'',busy:false,error:''});
- const pinFor=(id:string)=>{firmPin={id:firmPin.id===id?'':id,current:'',next:'',again:'',busy:false,error:''}};
- async function saveFirmPin(e:SubmitEvent){e.preventDefault();firmPin.error='';
-  if(!pinRule.test(firmPin.next)){firmPin.error='The M-Pin is 4 to 6 digits.';return}
-  if(firmPin.next!==firmPin.again){firmPin.error='The two M-Pins do not match.';return}
-  firmPin.busy=true;try{toast.success((await store.setFirmPin(firmPin.id,firmPin.next,firmPin.current)).message);pinFor('')}catch(err){firmPin.error=(err as Error).message}finally{firmPin.busy=false}}
+  firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Add to this device',onClick:()=>go(`/settings?tab=devices&add=${encodeURIComponent(reply.data.id)}`)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. The bank is always there to type into; blank is none.
  let ps=$state((()=>{const p=printOf(store.company);return {...p,accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',upi:p.upi??'',bank:{name:'',holder:'',account:'',ifsc:'',branch:'',...p.bank}}})());
  let printBusy=$state(false);let printError=$state('');
@@ -177,26 +167,18 @@
  </Tabs.Content>
 
  <Tabs.Content value="companies" class="grid min-w-0 gap-4">
-  {@render top('Companies',`Your account runs up to ${maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. The company you registered opens with your account's password; every other one has no password, only an M-Pin of its own.`)}
+  {@render top('Companies',`Your account runs up to ${maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. The company you registered opens with your account's password; every company opens with the M-Pin it has on a device, set under Devices and safety.`)}
   <section class={card}>
-   {@render head('Your companies','Switch company from the top of the sidebar. Every company but the one you registered opens with its own M-Pin, the same on every device: asked for the first time you switch to it after signing in, and on the sign-in page of a device saved with an M-Pin. Five wrong M-Pins lock it for 15 minutes. Setting or changing an M-Pin takes only your account’s password. Signing in again starts in the company you were last working in.')}
+   {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password). Add a company to a device, and set or change its M-Pin, under Devices and safety: each device has only the companies you add to it.')}
    <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
-    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.main}<KeyRound class="size-3.5"/>Opens with your account’s password{:else if f.locked}<LockKeyhole class="size-3.5"/>Opens with its own {f.pin?`${f.pin}-digit `:''}M-Pin{:else}<LockKeyholeOpen class="size-3.5"/>No M-Pin yet: set one to open it{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
-     {#if !f.main}<Button size="sm" variant="ghost" aria-expanded={firmPin.id===f.id} onclick={()=>pinFor(f.id)}><KeyRound data-icon="inline-start"/>{f.locked?'Change M-Pin':'Set M-Pin'}</Button>{/if}
-     {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}>{#if !f.open||(!f.main&&!f.locked)}<LockKeyhole data-icon="inline-start"/>{/if}Switch</Button>{/if}</div>
-    {#if firmPin.id===f.id}<form class="grid gap-3 border-t pt-3 sm:grid-cols-3" onsubmit={saveFirmPin}>
-     <label class="grid gap-1.5"><span class="label">Your account’s password</span><Input type="password" bind:value={firmPin.current} required maxlength={72} autocomplete="current-password"/></label>
-     <label class="grid gap-1.5"><span class="label">New M-Pin of {f.name} (4–6 digits)</span><Input type="password" bind:value={firmPin.next} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="tracking-[0.4em]"/></label>
-     <label class="grid gap-1.5"><span class="label">Confirm it</span><Input type="password" bind:value={firmPin.again} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="tracking-[0.4em]"/></label>
-     <p class="label sm:col-span-3">Only your account’s password is needed, not the old M-Pin. Not a run like 1111 or 1234. Your other devices then need the new M-Pin to open {f.name}; a device working in it is signed out.</p>
-     {#if firmPin.error}<p class="text-destructive sm:col-span-3" role="alert">{firmPin.error}</p>{/if}
-     <div class="flex gap-2 sm:col-span-3"><Button type="submit" disabled={firmPin.busy}>{firmPin.busy?'Saving…':'Save M-Pin'}</Button><Button type="button" variant="ghost" onclick={()=>pinFor('')}>Cancel</Button></div>
-    </form>{/if}
+    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
+     {#if !f.pin}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
+     {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}</div>
    </li>{/each}</ul>
   </section>
   <section class={card}>
    {#if store.firms.length<maxFirms}
-    {@render head('Register another company','It starts empty with the default settings; switch to it to add its logo, settings, team and records. It has no password: its M-Pin opens it.')}
+    {@render head('Register another company','It starts empty with the default settings. Add it to this device with an M-Pin under Devices and safety, then switch to it to add its logo, settings, team and records.')}
     <form class="grid gap-4" onsubmit={register}>
      <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
@@ -209,8 +191,6 @@
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
       <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
       <label class="grid gap-1.5"><span class="label">State</span><Input name="state" required minlength={2} maxlength={80} oninput={title} value={c.state??''}/></label>
-      <label class="grid gap-1.5"><span class="label">Company M-Pin (4–6 digits, not 1111 or 1234)</span><Input name="mpin" type="password" required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="tracking-[0.4em]"/></label>
-      <label class="grid gap-1.5"><span class="label">Confirm the M-Pin</span><Input name="confirm" type="password" required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="tracking-[0.4em]"/></label>
      </fieldset>
      {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
      <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>
@@ -393,6 +373,7 @@
   {@render top('Label printing','Labels print one per page at these sizes, saved for this computer and its label printer.')}
   {@render labelFields('rack','Rack labels','From 90 × 130 mm up, the label also lists what is on the rack. Smaller labels hold the QR code and the rack name side by side, or one above the other on a tall label, with the name as large as it fits.')}
   {@render labelFields('product','Product labels','The QR code, product name, code, metal and stock.')}
+  {@render labelFields('slip','Pay slip labels','Work pay slips printed on the label printer (Works → Pay slips), one employee a label. A slip with many works prints smaller, and if it still does not fit, its works added up by template.')}
  </Tabs.Content>
 
  <Tabs.Content value="account" class="grid min-w-0 gap-4">

@@ -1,23 +1,31 @@
 import { jsPDF } from 'jspdf';
-import { autoTable, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
+import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { oldestFirst, billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workValue, workGroups, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
-import { buildCustomerStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
+import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 
+/** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
 let fontPromise: Promise<PDFFonts> | undefined;
 // Portrait sheets in millimetres.
 const sheets: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
 
+// Formatters are made once: a statement formats thousands of figures, and making a formatter costs far more than using one.
+const amountFormat = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dateFormat = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+const pctFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
+const countFormat = new Intl.NumberFormat('en-IN');
+const todayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
 const safeText = (value: unknown) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[‑‒–—]/g, '-');
-const amount = (paise: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
-const date = (value: string) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(`${value.slice(0, 10)}T12:00:00Z`)) : '-';
+const amount = (paise: number) => amountFormat.format(paise / 100);
+const date = (value: string) => value ? dateFormat.format(new Date(`${value.slice(0, 10)}T12:00:00Z`)) : '-';
 // Weights follow the company's decimals (Settings), like the app.
 const weight = weightNumber;
 const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.abs(mg))}` : '-';
-const pct = (bps: number) => `${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(bps / 100)}%`;
+const pct = (bps: number) => `${pctFormat.format(bps / 100)}%`;
 const fileName = (name: string) => `AnnexPrime-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
-const businessToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const businessToday = () => todayFormat.format(new Date());
+const plural = (n: number, word: string) => `${countFormat.format(n)} ${word}${n === 1 ? '' : 's'}`;
 // Dr: the party owes us; Cr: we owe them.
 const owedText = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} Dr` : v < 0 ? `${format(-v)} Cr` : 'Nil';
 // An amount in words, the Indian way (lakh, crore): "Rupees One Lakh Twenty Thousand Five Hundred and Fifty Paise Only".
@@ -40,22 +48,28 @@ export const amountInWords = (paise: number) => { const p = Math.abs(Math.round(
 const upiLink = (upi: string, name: string, paise: number, reference: string) => `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(name.slice(0, 50))}${paise > 0 ? `&am=${(paise / 100).toFixed(2)}` : ''}&cu=INR&tn=${encodeURIComponent(reference)}`;
 // A work field in a PDF: figures without signs, as in the other tables, and INR for the rupee.
 const workShow = { date, grams: weight, rupees: amount };
+// A work's figures in one line (a statement's particulars): with their units, as the line has no column heads.
+const workLine = { date, grams: (mg: number) => `${weight(mg)} g`, rupees: (paise: number) => `${amount(paise)} INR` };
 const workHead = (f: WorkField) => safeText(f.unit ? `${f.label} (${f.unit.replace('₹', 'INR')})` : f.type === 'rupees' ? `${f.label} (INR)` : f.label);
 
-async function loadFonts(): Promise<PDFFonts> {
+// The fonts are fetched once per page load and kept as the files' bytes: jsPDF reads a TrueType file as it is, where base64 (as
+// before) was decoded again for every document.
+function loadFonts(): Promise<PDFFonts> {
   if (!fontPromise) fontPromise = Promise.all(['Inter-Regular.ttf', 'Inter-SemiBold.ttf'].map(async file => {
     const response = await fetch(`/fonts/${file}`);
     if (!response.ok) throw new Error('PDF font could not be loaded. Refresh the page and try again.');
     const bytes = new Uint8Array(await response.arrayBuffer());
     let binary = '';
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    return btoa(binary);
+    return binary;
   })).then(([regular, semibold]) => ({ regular, semibold })).catch(error => { fontPromise = undefined; throw error; });
   return fontPromise;
 }
 
-async function withFonts(doc: jsPDF, fonts?: PDFFonts) {
-  const face = fonts || await loadFonts();
+/** Loads the PDF fonts ahead (the app calls this a little after it opens), so the first PDF or print does not wait for them. */
+export const warmPDF = () => loadFonts().then(() => undefined, () => undefined);
+
+function withFonts(doc: jsPDF, face: PDFFonts) {
   doc.addFileToVFS('Inter-Regular.ttf', face.regular);
   doc.addFont('Inter-Regular.ttf', 'Inter', 'normal');
   doc.addFileToVFS('Inter-SemiBold.ttf', face.semibold);
@@ -64,16 +78,56 @@ async function withFonts(doc: jsPDF, fonts?: PDFFonts) {
   return doc;
 }
 
-// An uploaded image (the signature, the logo) as a data URL, fetched once per document; a missing one prints
-// without it: a blank line to sign on, no logo.
-async function imageData(id: string | undefined) {
-  if (!id || typeof window === 'undefined') return '';
-  try {
-    const response = await fetch(`/api/images/${id}`, { credentials: 'same-origin' });
-    if (!response.ok) return '';
-    const blob = await response.blob();
-    return await new Promise<string>((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.onerror = fail; r.readAsDataURL(blob); });
-  } catch { return ''; }
+/** An image ready for jsPDF: JPEG bytes, which it embeds as they are, with their size in pixels and a name that lets every page
+ * and copy of a document reuse one embedded copy. */
+interface PDFImage { data: Uint8Array; width: number; height: number; alias: string }
+const images = new Map<string, Promise<PDFImage | null>>();
+// An uploaded image (the signature, the logo), fetched once per page load and made small: at most 800 pixels across, as a JPEG on
+// white. Uploads are photos of up to 1600 pixels; drawn a few centimetres wide, the extra pixels only made every PDF slower to build,
+// bigger, and slower to open and print. A missing one prints without it: a blank line to sign on, no logo.
+function imageData(id: string | undefined): Promise<PDFImage | null> {
+  if (!id || typeof window === 'undefined') return Promise.resolve(null);
+  let loading = images.get(id);
+  if (!loading) {
+    loading = (async () => {
+      try {
+        const response = await fetch(`/api/images/${id}`, { credentials: 'same-origin' });
+        if (!response.ok) return null;
+        const bitmap = await createImageBitmap(await response.blob());
+        const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height));
+        const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
+        const g = canvas.getContext('2d')!;
+        g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', 0.9));
+        return blob ? { data: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height, alias: `image-${id}` } : null;
+      } catch { return null; }
+    })();
+    images.set(id, loading);
+    // A failure is not kept: the next document tries again.
+    void loading.then(image => { if (!image) images.delete(id); });
+  }
+  return loading;
+}
+
+/** A QR code drawn as black squares (one per run of dark modules in a row) with a one-module quiet zone: sharp at any size, and
+ * far quicker than drawing it as a picture, encoding that and having jsPDF decode and pack it again. */
+function drawQR(doc: jsPDF, text: string, x: number, y: number, side: number) {
+  const { modules } = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const n = modules.size, cell = side / (n + 2);
+  doc.setFillColor(255, 255, 255); doc.rect(x, y, side, side, 'F');
+  doc.setFillColor(0, 0, 0);
+  for (let row = 0; row < n; row++) {
+    let start = -1;
+    for (let col = 0; col <= n; col++) {
+      const dark = col < n && !!modules.get(row, col);
+      if (dark && start < 0) start = col;
+      // A hair taller than a module, so rows meet without a seam in viewers that smooth edges.
+      else if (!dark && start >= 0) { doc.rect(x + (start + 1) * cell, y + (row + 1) * cell, (col - start) * cell, cell + 0.02, 'F'); start = -1; }
+    }
+  }
+  doc.setFillColor(255, 255, 255);
 }
 
 /** What a document's body draws with: `table` keeps every table inside this copy's area and repeats the
@@ -88,9 +142,10 @@ async function render(company: Company, title: string, reference: string, status
   const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
   const per = settings.perPage === 2 ? 2 : 1;
   const [W, H] = per === 2 ? [ph, pw] : [pw, ph];
-  const doc = await withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), fonts);
+  // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
+  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
+  const doc = withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), face);
   doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexPrime' });
-  const [sign, logo] = await Promise.all([imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
   // Each copy's frame; type and spacing shrink with it, and rows tighten on frames narrower than A4.
   const fw = W / per;
   const s = Math.min(1, Math.max(0.78, fw / 210));
@@ -113,7 +168,7 @@ async function render(company: Company, title: string, reference: string, status
   let fx = 0, copy = '', pages = new Set<number>();
   const left = () => fx + m, right = () => fx + fw - m;
   // The logo sits at the top left, up to 20 mm high and 34 mm wide (for A4), and the business name and details beside it.
-  const logoSize = (() => { if (!logo) return [0, 0]; const p = doc.getImageProperties(logo), h = 20 * s, wd = Math.min(34 * s, h * p.width / p.height); return [wd, wd * p.height / p.width]; })();
+  const logoSize = (() => { if (!logo) return [0, 0]; const h = 20 * s, wd = Math.min(34 * s, h * logo.width / logo.height); return [wd, wd * logo.height / logo.width]; })();
   const textLeft = () => left() + (logoSize[0] ? logoSize[0] + 4 * s : 0);
   const textWidth = width * 0.6 - (logoSize[0] ? logoSize[0] + 4 * s : 0);
   // The header's height depends on the business details shown, not on the page, so it is measured once.
@@ -129,7 +184,7 @@ async function render(company: Company, title: string, reference: string, status
   const header = () => {
     pages.add(doc.getCurrentPageInfo().pageNumber);
     const y = pad + lineMm(f(15), 0.8);
-    if (logo) doc.addImage(logo, left(), pad, logoSize[0], logoSize[1]);
+    if (logo) doc.addImage(logo.data, 'JPEG', left(), pad, logoSize[0], logoSize[1], logo.alias);
     doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
     doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
@@ -159,8 +214,8 @@ async function render(company: Company, title: string, reference: string, status
     didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = 15 * s; if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; },
     didDrawCell: ({ row, cell }) => {
       if (row.index !== 1 || !sign) return;
-      const p = doc.getImageProperties(sign), h = cell.height - 2, wd = Math.min(cell.width - 4, h * p.width / p.height);
-      doc.addImage(sign, cell.x + (cell.width - wd) / 2, cell.y + 1, wd, wd * p.height / p.width);
+      const h = cell.height - 2, wd = Math.min(cell.width - 4, h * sign.width / sign.height);
+      doc.addImage(sign.data, 'JPEG', cell.x + (cell.width - wd) / 2, cell.y + 1, wd, wd * sign.height / sign.width, sign.alias);
     } });
 
   let slot = 0, startPage = 1;
@@ -197,7 +252,7 @@ function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set
 /** Builds a downloadable document without invoking browser print. Optional fonts support repeatable server-side QA. */
 export async function buildRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   if (record.kind === 'customers') return buildCustomerStatementPDF(record, company, records, {}, metal, demo, fonts);
-  if (record.kind === 'employees') return buildWorkStatementPDF(record, company, records, demo, fonts);
+  if (record.kind === 'employees') return buildEmployeeStatementPDF(record, company, records, {}, demo, fonts);
   const settings = printOf(company);
   const show = new Set(settings.show);
   const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
@@ -215,7 +270,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   const bank = billed ? settings.bank : undefined;
   const bankLines = bank ? [bank.name && `Bank: ${bank.name}`, bank.holder && `Account name: ${bank.holder}`, bank.account && `Account no.: ${bank.account}`, bank.ifsc && `IFSC: ${bank.ifsc}`, bank.branch && `Branch: ${bank.branch}`].filter(Boolean) as string[] : [];
   const upi = billed && settings.upi && show.has('upiQr') && payDue > 0 ? settings.upi : '';
-  const upiQr = upi ? await QRCode.toDataURL(upiLink(upi, company.name, payDue, record.code), { margin: 1, width: 360, errorCorrectionLevel: 'M' }) : '';
+  const upiQr = upi ? upiLink(upi, company.name, payDue, record.code) : '';
   const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ doc, table, top, left, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
       body: [[record.kind === 'retail' ? safeText([record.name, record.businessName, record.phones.join(', '), record.city].filter(Boolean).join('\n')) : record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
@@ -274,7 +329,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         y = table({ startY: y + gap(6), head: [[upi ? { content: 'PAY TO', colSpan: 2 } : 'PAY TO']], body: [upi ? [lines.join('\n'), ''] : [lines.join('\n')]], pageBreak: 'avoid',
           columnStyles: upi ? { 0: { cellWidth: w(140) }, 1: { cellWidth: w(36), minCellHeight: w(34) } } : { 0: { cellWidth: w(176) } },
           styles: { fontSize: f(8.3), lineWidth: 0 },
-          didDrawCell: ({ section, column, cell }) => { if (section === 'body' && column.index === 1 && upiQr) { const side = Math.min(cell.width, cell.height) - 2; doc.addImage(upiQr, 'PNG', cell.x + cell.width - side - 1, cell.y + 1, side, side); } } });
+          didDrawCell: ({ section, column, cell }) => { if (section === 'body' && column.index === 1 && upiQr) { const side = Math.min(cell.width, cell.height) - 2; drawQR(doc, upiQr, cell.x + cell.width - side - 1, cell.y + 1, side); } } });
       }
       if (billed && settings.terms) y = table({ startY: y + gap(6), head: [['TERMS AND CONDITIONS']], body: [[safeText(settings.terms)]], pageBreak: 'avoid', styles: { fontSize: f(7.8), textColor: 70, lineWidth: 0 } });
       if (record.kind === 'estimates' || record.status === 'draft') y = table({ startY: y + gap(5), body: [[record.kind === 'estimates' ? 'This estimate is a quotation and does not record a sale or payment.' : 'DRAFT - This invoice has not been issued and has not deducted stock.']], styles: { textColor: 85, cellPadding: gap(3), fillColor: 247, lineWidth: 0 }, pageBreak: 'avoid' });
@@ -363,7 +418,7 @@ function smallRackLabel(doc: jsPDF, qr: string, name: string, { w, h, m }: Label
   const side = wide ? Math.min(h - 2 * m, (w - 3 * m) * 0.55) : Math.min(w - 2 * m, (h - 3 * m) * 0.6);
   const [x, y] = wide ? [2 * m + side, m] : [m, 2 * m + side];
   const [boxW, boxH] = [w - m - x, h - m - y];
-  doc.addImage(qr, 'PNG', wide ? m : (w - side) / 2, wide ? (h - side) / 2 : m, side, side);
+  drawQR(doc, qr, wide ? m : (w - side) / 2, wide ? (h - side) / 2 : m, side);
   doc.setFont('Inter', 'bold'); doc.setTextColor(0);
   const words = name.split(/\s+/);
   let pt = 61, lines: string[];
@@ -377,11 +432,13 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
   const size: [number, number] = [label.w, label.h];
   const pad = label.m;
   const orientation = label.w > label.h ? 'landscape' : 'portrait';
-  const doc = await withFonts(new jsPDF({ unit: 'mm', format: size, orientation, compress: true, putOnlyUsedFonts: true }), fonts);
+  const doc = withFonts(new jsPDF({ unit: 'mm', format: size, orientation, compress: true, putOnlyUsedFonts: true }), fonts || await loadFonts());
   doc.setProperties({ title: safeText(racks.length === 1 ? `Rack ${racks[0].name}` : 'Rack labels'), creator: 'AnnexPrime' });
+  // Products by id, so each rack's lines find their metal at once.
+  const products = new Map(records.filter(p => p.kind === 'products').map(p => [p.id, p]));
   for (const [i, r] of racks.entries()) {
     if (i) doc.addPage(size, orientation);
-    const qr = await QRCode.toDataURL(r.qrCode || r.code, { margin: 1, width: 600, errorCorrectionLevel: 'M' });
+    const qr = r.qrCode || r.code;
     if (!fullRackLabel(label)) { smallRackLabel(doc, qr, safeText(r.name), label); continue; }
     // An imitation metal's lines have no touch (0): they list their pieces instead.
     const byProduct = new Map<string, { name: string; touches: string[]; weight: number; pieces: number }>();
@@ -397,7 +454,7 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
     doc.text(name.slice(0, 3), size[0] / 2, pad + fontSize * 0.3, { align: 'center', lineHeightFactor: 1.05 });
     let y = pad + fontSize * 0.36 * Math.min(name.length, 3) + 3;
     const qrSide = byProduct.size > 8 ? 42 : 54;
-    doc.addImage(qr, 'PNG', (size[0] - qrSide) / 2, y, qrSide, qrSide);
+    drawQR(doc, qr, (size[0] - qrSide) / 2, y, qrSide);
     y += qrSide + 4.5;
     doc.setFontSize(11); doc.text(safeText(r.qrCode || r.code), size[0] / 2, y, { align: 'center' });
     y += 4;
@@ -405,7 +462,7 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
     doc.setFontSize(10);
     doc.text(`${byProduct.size} product${byProduct.size === 1 ? '' : 's'}`, pad, y + 5);
     doc.text(`Total ${weight(r.weightMg)} g`, size[0] - pad, y + 5, { align: 'right' });
-    const metalOf = (id: string) => records.find(p => p.id === id)?.metal || '';
+    const metalOf = (id: string) => products.get(id)?.metal || '';
     const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`}`), `${weight(p.weight)} g`]);
     autoTable(doc, {
       startY: y + 8, theme: 'plain', margin: { left: pad, right: pad, top: pad, bottom: pad }, head: [['Product type · touch', 'Weight']],
@@ -470,49 +527,70 @@ export async function exportCustomerStatementPDF(customer: ERPRecord, company: C
   result.document.save(result.filename);
 }
 
-/** An employee's work statement: the balances, their work under each template with its own columns, and what they were paid.
- * `settled`: the period that settlement closed (see buildSettlementPDF). */
-export async function buildWorkStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts, settled?: Settlement) {
-  const rows = (kind: string) => oldestFirst(records).filter(r => r.kind === kind && r.customerId === employee.id).sort((a, b) => a.date.localeCompare(b.date));
-  const total = (list: ERPRecord[]) => list.reduce((sum, r) => sum + r.amountPaise, 0);
-  const works = rows('works'), wages = rows('wages');
-  const closing = employee.openingPaise - total(works) + total(wages);
+/** An employee's statement for a period: the balances, their work added up template by template, then every work and work payment in
+ * date order with the running balance. A work's line names its template and work and gives its figures in one line (weights, pieces
+ * × rate) without its products, which can run to many lines and are on the work's own page. `settled`: the period that settlement
+ * closed (see buildSettlementPDF). */
+export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement) {
+  const s = buildEmployeeStatement(employee, records, company, range);
   const show = new Set(printOf(company).show);
-  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'WORK STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
-    let y = table({ startY: top, head: [['EMPLOYEE']], body: [[partyLines(employee, employee.name, show)]] });
-    y = table({ startY: y + gap(8), head: [['Opening balance', 'Work', 'Paid', 'Closing balance']], body: [[owedText(employee.openingPaise, amount), amount(total(works)), amount(total(wages)), owedText(closing, amount)]],
-      styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid' });
-    for (const [key, template] of workGroups()) {
-      const own = works.filter(r => r.type === key);
-      if (!own.length) continue;
-      const fields = template.fields;
-      const figure = (x: WorkField) => x.type === 'grams' || x.type === 'rupees';
-      const wide = (x: WorkField) => !figure(x) && x.type !== 'date';
-      // The last row totals the weights and the amount; a rate has no total.
-      const sum = (x: WorkField) => x.key === 'name' ? 'Total' : x.type === 'grams' ? weight(own.reduce((s, r) => s + Number(workValue(r, x.key) ?? 0), 0)) : x.key === 'amountPaise' ? amount(total(own)) : '';
-      y = table({ startY: y + gap(10), head: [[{ content: safeText(template.label.toUpperCase()), colSpan: fields.length, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], fields.map(workHead)],
-        body: [...own.map(r => fields.map(x => safeText(workCell(r, x, workShow)))), fields.map(sum)],
-        // The text column takes what the others leave.
-        // Text columns (name, pieces, products, comment) share what the 22 mm figure and date columns leave.
-        columnStyles: Object.fromEntries(fields.map((x, i) => [i, { cellWidth: w(wide(x) ? (176 - 22 * fields.filter(y => !wide(y)).length) / fields.filter(wide).length : 22), halign: figure(x) ? 'right' : 'left' }])),
+  const owed = (v: number) => owedText(v, amount);
+  const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Since the last settlement'} to ${range.to ? date(range.to) : 'the latest entry'}`;
+  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'EMPLOYEE STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+    const title = (content: string, colSpan: number): CellInput => ({ content, colSpan, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } });
+    // The total row of a table stands out.
+    const total = (row: number, data: CellHookData) => { if (data.section === 'body' && data.row.index === row) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fillColor = 245; } };
+    let y = table({ startY: top, head: [['EMPLOYEE', 'STATEMENT PERIOD']], body: [[partyLines(employee, employee.name, show), `${period}\nCurrency: INR\nWorks and work payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
+    y = table({ startY: y + gap(8), head: [['Opening balance', 'Work done', 'Paid', 'Closing balance']], pageBreak: 'avoid',
+      body: [[owed(s.openingPaise), amount(s.workPaise), amount(s.paidPaise), owed(s.closingPaise)],
+        [range.from ? `Before ${date(range.from)}` : settled ? 'When the period opened' : 'At the last settlement', `${plural(s.works, 'work')}${s.open ? `, ${s.open} unfinished` : ''}`, plural(s.wages, 'payment'), s.closingPaise < 0 ? 'Owed to the employee' : s.closingPaise > 0 ? 'Advance with the employee' : 'Nothing due']],
+      styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 },
+      didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 1) { cell.styles.fontSize = f(7.8); cell.styles.fontStyle = 'normal'; cell.styles.textColor = 90; } },
+      columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } } });
+    // Their work added up: a row a template, then the total.
+    if (s.templates.length) {
+      const figures = (x: { works: number; open: number; weightMg: number; netMg: number; pieces: number }, paise: number) => [`${countFormat.format(x.works)}${x.open ? ` (${x.open} unfinished)` : ''}`, weight(x.weightMg), x.netMg ? weight(x.netMg) : '-', x.pieces ? countFormat.format(x.pieces) : '-', amount(paise)];
+      y = table({ startY: y + gap(10), head: [[title('WORK BY TEMPLATE', 6)], ['Template', 'Works', 'Weight (g)', 'Net (g)', 'Pieces', 'Amount (INR)']],
+        body: [...s.templates.map(t => [safeText(t.name), ...figures(t, t.amountPaise)]), ['Total', ...figures(s, s.workPaise)]],
+        columnStyles: { 0: { cellWidth: w(52) }, 1: { cellWidth: w(26), halign: 'right' }, 2: { cellWidth: w(26), halign: 'right' }, 3: { cellWidth: w(24), halign: 'right' }, 4: { cellWidth: w(20), halign: 'right' }, 5: { cellWidth: w(28), halign: 'right' } },
         styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
-        didParseCell: ({ section, row, column, cell }) => { if (section === 'head' && row.index === 1 && figure(fields[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === own.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } },
-      });
+        didParseCell: data => { if (data.section === 'head' && data.row.index === 1 && data.column.index) data.cell.styles.halign = 'right'; total(s.templates.length, data); } });
     }
-    y = table({ startY: y + gap(10), head: [['Date', 'Reference', 'Method', 'Paid (INR)']],
-      body: wages.length ? [...wages.map(r => [date(r.date), safeText(r.code), safeText(r.method), amount(r.amountPaise)]), ['', '', 'Total', amount(total(wages))]] : [[{ content: 'No payments in this period.', colSpan: 4, styles: { halign: 'center', textColor: 100, cellPadding: gap(6) } }]],
-      columnStyles: { 0: { cellWidth: w(36) }, 1: { cellWidth: w(50) }, 2: { cellWidth: w(50) }, 3: { cellWidth: w(40), halign: 'right' } }, styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) },
-      didParseCell: ({ section, row, cell }) => { if (section === 'body' && wages.length && row.index === wages.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
-    y = table({ startY: y + gap(8), body: [['Dr: payable by the employee, as an advance; Cr: owed to the employee.']], styles: { fontSize: f(8.5), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
+    // The account: the opening, each work (what it earned) and payment with the balance after it, and the closing.
+    const billed = (e: { netMg: number; weightMg: number }) => e.netMg || e.weightMg;
+    const lines = s.entries.map(e => [date(e.date),
+      safeText(`${e.reference}  ${e.title}${e.name ? ` · ${e.name}` : ''}${e.open ? '  (unfinished)' : ''}${e.kind === 'work' && workDetail(e.record, workLine) ? `\n${workDetail(e.record, workLine)}` : ''}`),
+      e.kind === 'work' && billed(e) ? weight(billed(e)) : '-', e.pieces ? countFormat.format(e.pieces) : '-',
+      e.kind === 'wage' ? '-' : e.open && !e.workPaise ? 'Unfinished' : amount(e.workPaise), e.kind === 'wage' ? amount(e.paidPaise) : '-', owed(e.balancePaise)]);
+    const weightTotal = s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0);
+    y = table({ startY: y + gap(10), head: [[title('ACCOUNT', 7)], ['Date', 'Reference / particulars', 'Weight (g)', 'Pieces', 'Work (INR)', 'Paid (INR)', 'Balance (INR)']],
+      body: [['', 'Opening balance', '', '', '', '', owed(s.openingPaise)], ...(lines.length ? lines : [['', { content: 'No works or work payments in this period.', colSpan: 5, styles: { textColor: 100 } }, '']]),
+        ['', 'Total', weightTotal ? weight(weightTotal) : '-', s.pieces ? countFormat.format(s.pieces) : '-', amount(s.workPaise), amount(s.paidPaise), owed(s.closingPaise)]],
+      columnStyles: { 0: { cellWidth: w(21) }, 1: { cellWidth: w(57) }, 2: { cellWidth: w(19), halign: 'right' }, 3: { cellWidth: w(13), halign: 'right' }, 4: { cellWidth: w(21), halign: 'right' }, 5: { cellWidth: w(20), halign: 'right' }, 6: { cellWidth: w(25), halign: 'right' } },
+      styles: { fontSize: f(7.9), textColor: 40, cellPadding: gap(2.6) },
+      didParseCell: data => { if (data.section === 'head' && data.row.index === 1 && data.column.index > 1) data.cell.styles.halign = 'right'; if (data.section === 'body' && data.row.index === 0) data.cell.styles.fontStyle = 'bold'; total((lines.length || 1) + 1, data); } });
+    y = table({ startY: y + gap(8), body: [['Cr: owed to the employee; Dr: an advance, payable by the employee. Weight is the net weight a work is paid on, else the weight given. Unfinished works (given out, not back yet) carry no amount until their net weight or pieces are filled in.']],
+      styles: { fontSize: f(8.2), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
     sign(y);
   });
-  return { document, filename: fileName(`Work-statement-${settled?.code || employee.code || employee.id}`) };
+  const span = [range.from, range.to].filter(Boolean).join('-to-');
+  return { document, filename: fileName(`Statement-${settled?.code || employee.code || employee.id}${span ? `-${span}` : ''}`) };
+}
+
+export async function exportEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}) {
+  const result = await buildEmployeeStatementPDF(employee, company, records, range);
+  result.document.save(result.filename);
+}
+
+export async function printEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}) {
+  const result = await buildEmployeeStatementPDF(employee, company, records, range);
+  printPDF(result.document, result.filename);
 }
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
 export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine, openingAmounts: s.openingAmounts };
-  return party.kind === 'employees' ? buildWorkStatementPDF(opened, company, docs, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
+  return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s) :buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
 
 export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold') {

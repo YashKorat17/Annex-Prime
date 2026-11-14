@@ -1,5 +1,5 @@
 <script lang="ts">
- import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck } from '@lucide/svelte';
+ import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { loadWorkDue, type WorkDue } from '$lib/ai';
  import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, processHref, selfCustomer, selfLabel, isCommission, commissionType, worksByStep, workBilled, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
@@ -7,7 +7,9 @@
  // Grouped: one row a job (a product made for one customer) and employee, with the entries, weight, pieces and amount added up, opening to
  // the works it holds; Return adds the next work to it with the employee, template and process filled in. Works on no process group by
  // employee alone. Groups are worked out from the works, never stored, so an edit or delete can never leave a stale total.
- let { rows, records, company, writable, remove }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void } = $props();
+ // chosen: the works ticked to delete together (by id, so ticks on another page, tab or closed group stay); tick adds or takes ids;
+ // removeChosen asks to delete them all, after one confirmation that lists them.
+ let { rows, records, company, writable, remove, chosen = [], tick = () => {}, removeChosen = () => {} }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void; chosen?: string[]; tick?: (ids: string[], on: boolean) => void; removeChosen?: () => void } = $props();
  const size = 15;
  let tab = $state('all'); let view = $state<'records' | 'grouped'>('records'); let page = $state(1); let open = $state<Record<string, boolean>>({});
  let templates = $derived(company.workTemplates ?? []);
@@ -39,8 +41,9 @@
   return `${d.learned ? `learned from ${plural(d.learned, 'finished work')}` : 'the template’s starting days'}${pace ? ` · ${r.customerName || 'this employee'} is usually ${Math.abs(pace)}% ${pace > 0 ? 'slower' : 'faster'}` : ''}`; };
  const templateName = (r: ERPRecord) => templates.find(t => t.id === r.templateId)?.name ?? r.name;
  // A template's tab shows its type's own columns; date, name, comment and amount have places of their own. Other tabs show one Work column.
+ // A work's products are left out here (a work can hold many, a line each, which made rows too tall); they show on the work's own page.
  let template = $derived(templates.find(t => t.id === tab));
- let fields = $derived(template ? (workTypes[template.type]?.fields ?? []).filter(f => !['date', 'name', 'notes', 'amountPaise'].includes(f.key)) : []);
+ let fields = $derived(template ? (workTypes[template.type]?.fields ?? []).filter(f => !['date', 'name', 'notes', 'amountPaise', 'workItems'].includes(f.key)) : []);
  const show = { date: dateLabel, grams, rupees: money };
  const align = (type: string) => type === 'grams' || type === 'rupees' ? 'num' : '';
  // The product step a work is linked to, and its job: the product and the customer it is made for.
@@ -92,6 +95,12 @@
  }
  const span = (g: Group) => g.first === g.last ? dateLabel(g.last) : `${dateLabel(g.first)} – ${dateLabel(g.last)}`;
  function pick(id: string) { tab = id; page = 1; }
+ // Only works that can be deleted tick; the box of a page or group ticks those of its works that can.
+ const deletable = (r: ERPRecord) => writable && canDelete(r);
+ let chosenCount = $derived(rows.filter(r => chosen.includes(r.id)).length);
+ const allTicked = (list: ERPRecord[]) => { const ok = list.filter(deletable); return ok.length > 0 && ok.every(r => chosen.includes(r.id)); };
+ const someTicked = (list: ERPRecord[]) => list.some(r => chosen.includes(r.id)) && !allTicked(list);
+ const tickAll = (list: ERPRecord[], on: boolean) => tick(list.filter(deletable).map(r => r.id), on);
 </script>
 {#snippet job(r: ERPRecord)}{@const product=productOf(r)}{@const step=stepOf(r)}
  {#if product && step}<a class="font-medium hover:underline" href={`/products/${product.id}`}>{product.name}</a><div class="label">{step.code ? `${step.code} · ` : ''}{step.name}{customerName(step.customerId) ? ` · for ${customerName(step.customerId)}` : ''}</div>
@@ -102,6 +111,7 @@
  {#if r.open}{@const s=dueState(r)}<span class={['mr-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', s.tone]} title={dueBasis(r)}>{s.text}</span>{/if}
  {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
 {/snippet}
+{#snippet box(r: ERPRecord)}<input type="checkbox" class="relative z-10 size-4" aria-label={`Select ${r.code}`} title={deletable(r) ? 'Select to delete with others' : writable ? deleteLock(r) : 'Your role cannot delete'} disabled={!deletable(r)} checked={chosen.includes(r.id)} onchange={e => tick([r.id], e.currentTarget.checked)}/>{/snippet}
 {#snippet actions(r: ERPRecord)}<div class="flex justify-end gap-0.5">
  <Button variant="ghost" size="icon-sm" href={`/works/${r.id}`} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
  {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`} title="Edit"><Pencil/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be edited`} title={writable ? editLock(r) : 'Your role cannot edit'}><Pencil/></Button>{/if}
@@ -115,7 +125,7 @@
    <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md bg-white px-3 py-2 text-sm md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,12rem)_6rem_minmax(0,14rem)_auto_auto]">
     <a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
     <span class="col-start-1 min-w-0 truncate md:col-start-auto"><span class="font-medium">{templateName(r)}</span>{r.customerName ? ` · ${r.customerName}` : ''}</span>
-    <span class="label col-start-1 truncate md:col-start-auto">Given {dateLabel(r.date)}{r.workItems?.length ? ` · ${r.workItems.map(p => p.name).join(', ')}` : ''}</span>
+    <span class="label col-start-1 truncate md:col-start-auto">Given {dateLabel(r.date)}</span>
     <span class="col-start-1 tabular-nums md:col-start-auto md:text-right">{grams(r.weightMg)}</span>
     <span class="label col-start-1 md:col-start-auto" title={dueBasis(r)}>{d ? `${plural(d.days, 'day')} · by ${dateLabel(d.dueDate)}` : 'Working out its days…'}{d ? ` · ${dueBasis(r)}` : ''}</span>
     <span class={['col-start-2 row-start-1 justify-self-end rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap md:col-start-auto md:row-start-auto', s.tone]}>{s.text}</span>
@@ -131,22 +141,29 @@
    {#if writable}<Button href={template ? `/works/new?template=${template.id}` : '/works/new'}><Plus data-icon="inline-start"/>New {template?.name ?? 'work'}</Button>{/if}
   </div>
  </div>
+ {#if writable && chosenCount}<div class="select-bar no-print" role="region" aria-label="Selected works">
+  <span class="font-medium">{chosenCount} work{chosenCount === 1 ? '' : 's'} selected</span>
+  <span class="label">· {money(rows.filter(r => chosen.includes(r.id)).reduce((t, r) => t + r.amountPaise, 0))}</span>
+  <div class="ml-auto flex gap-2"><Button variant="ghost" size="sm" onclick={() => tick(chosen, false)}><X data-icon="inline-start"/>Clear</Button><Button variant="destructive" size="sm" onclick={removeChosen}><Trash2 data-icon="inline-start"/>Delete {chosenCount}</Button></div>
+ </div>{/if}
 
  {#if view === 'records'}
   <!-- Phones: a card a work; wider screens and printing: the table. -->
   {#if pageRows.length}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{@const step=stepOf(r)}
-   <article class="record-card">
-    <div class="flex items-start justify-between gap-3"><div class="min-w-0"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
+   <article class={['record-card', chosen.includes(r.id) && 'ring-2 ring-red-500/60']}>
+    <div class="flex items-start justify-between gap-3">{#if writable}<span class="pt-1">{@render box(r)}</span>{/if}<div class="min-w-0 flex-1"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
     <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>
     {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
    </article>{/each}</div>{/if}
   <div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
    {#if pageRows.length}<table class="data-table w-full"><thead><tr>
+    {#if writable}<th class="no-print w-8"><input type="checkbox" class="size-4" aria-label="Select every work on this page that can be deleted" disabled={!pageRows.some(deletable)} checked={allTicked(pageRows)} indeterminate={someTicked(pageRows)} onchange={e => tickAll(pageRows, e.currentTarget.checked)}/></th>{/if}
     <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
     {#if template}{#each fields as f (f.key)}<th class={align(f.type)}>{f.label}{f.unit ? ` (${f.unit})` : ''}</th>{/each}{:else}<th>Work</th>{/if}
     <th class="num">Amount</th><th class="num" title="What the customer pays for the work, less its amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th>
    </tr></thead><tbody>
-    {#each pageRows as r (r.id)}<tr>
+    {#each pageRows as r (r.id)}<tr class={[chosen.includes(r.id) && 'bg-red-50/60']}>
+     {#if writable}<td class="no-print">{@render box(r)}</td>{/if}
      <td><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a><div class="label">{r.name}</div></td>
      <td class="whitespace-nowrap">{dateLabel(r.date)}</td>
      <td class="font-medium">{r.customerName || '—'}{#if r.notes}<div class="label max-w-56 truncate font-normal">{r.notes}</div>{/if}</td>
@@ -160,9 +177,10 @@
  {:else}
   <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
   <div class="overflow-x-auto rounded-lg border px-2">
-   {#if pageGroups.length}<table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   {#if pageGroups.length}<table class="data-table w-full"><thead><tr>{#if writable}<th class="no-print w-8"><input type="checkbox" class="size-4" aria-label="Select every work in the groups on this page that can be deleted" disabled={!pageGroups.some(g => g.works.some(deletable))} checked={allTicked(pageGroups.flatMap(g => g.works))} indeterminate={someTicked(pageGroups.flatMap(g => g.works))} onchange={e => tickAll(pageGroups.flatMap(g => g.works), e.currentTarget.checked)}/></th>{/if}<th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each pageGroups as g (g.key)}
-     <tr>
+     <tr class={[allTicked(g.works) && 'bg-red-50/60']}>
+      {#if writable}<td class="no-print"><input type="checkbox" class="size-4" aria-label={`Select the works of this group (${g.works.length})`} disabled={!g.works.some(deletable)} checked={allTicked(g.works)} indeterminate={someTicked(g.works)} onchange={e => tickAll(g.works, e.currentTarget.checked)}/></td>{/if}
       <td><Button variant="ghost" size="icon-sm" aria-expanded={!!open[g.key]} aria-label={open[g.key] ? 'Close group' : 'Open group'} onclick={() => open[g.key] = !open[g.key]}>{#if open[g.key]}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button></td>
       <td class="min-w-40">{#if g.product}<a class="font-medium hover:underline" href={processHref(g.product.id, g.customerId)} title="Open the process">{g.product.name}</a><div class="label">{g.product.code}{customerName(g.customerId) ? ` · for ${customerName(g.customerId)}` : ''}</div>{:else}<span class="font-medium">No job</span>{/if}<div class="label">{span(g)}</div></td>
       <td class="font-medium">{g.employee || '—'}</td>
@@ -170,16 +188,16 @@
       <td><div class="flex flex-wrap gap-1">{#if g.running}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium', tone('in-process')]}>{g.running} in process</span>{/if}{#if g.done}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium', tone('done')]}>{g.done} done</span>{/if}{#if !g.running && !g.done}<span class="label">{g.product ? 'Pending' : 'Not linked'}</span>{/if}</div></td>
       <td class="no-print text-right">{#if writable}<Button variant="outline" size="sm" href={returnHref(g)} title="Add the next work to this group"><Plus data-icon="inline-start"/>Return</Button>{/if}</td>
      </tr>
-     {#if open[g.key]}<tr class="bg-muted/40"><td></td><td colspan="9" class="p-2"><div class="grid gap-1">
-      {#each g.works as r (r.id)}<div class="grid grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto] items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm">
-       <span class="label whitespace-nowrap">{dateLabel(r.date)}</span><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
+     {#if open[g.key]}<tr class="bg-muted/40"><td></td>{#if writable}<td></td>{/if}<td colspan="9" class="p-2"><div class="grid gap-1">
+      {#each g.works as r (r.id)}<div class={['grid items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm', writable ? 'grid-cols-[1rem_6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]' : 'grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]', chosen.includes(r.id) && 'ring-1 ring-red-500/60']}>
+       {#if writable}{@render box(r)}{/if}<span class="label whitespace-nowrap">{dateLabel(r.date)}</span><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
        <span class="min-w-0 truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}{r.notes ? ` · ${r.notes}` : ''}</span>
        {@render status(r)}<span class="num font-semibold">{money(r.amountPaise)}</span>
        {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{:else}<span></span>{/if}
       </div>{/each}
      </div></td></tr>{/if}
     {/each}
-   </tbody><tfoot><tr class="font-semibold"><td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td class="num">{@render profit(totals.billedWorks || totals.billed ? totals.billed : undefined, totals.billedWorks)}</td><td colspan="2"></td></tr></tfoot></table>
+   </tbody><tfoot><tr class="font-semibold">{#if writable}<td class="no-print"></td>{/if}<td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td class="num">{@render profit(totals.billedWorks || totals.billed ? totals.billed : undefined, totals.billedWorks)}</td><td colspan="2"></td></tr></tfoot></table>
    {:else}<p class="label px-4 py-12 text-center">Nothing to group yet: works you save show up here, added up by job and employee.</p>{/if}
   </div>
  {/if}

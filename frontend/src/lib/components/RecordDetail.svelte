@@ -1,7 +1,7 @@
 <script lang="ts">
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake } from '@lucide/svelte';
+ import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -12,6 +12,7 @@
  import LineTable from './LineTable.svelte';
  import PayDialog from './PayDialog.svelte';
  import WorkTable from './WorkTable.svelte';
+ import PaySlips from './PaySlips.svelte';
  import SettleDialog from './SettleDialog.svelte';
  import Settlements from './Settlements.svelte';
  import CreditScore from './CreditScore.svelte';
@@ -26,6 +27,8 @@
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
+ // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
+ let slipOpen=$state(false);
  // A retail bill's save lands here with ?pay=1 to take its payment.
  let payOpen=$state(false);
  $effect(()=>{if(route.query.has('pay')){payOpen=r.amountPaise>r.paidPaise;go(route.path,true)}});
@@ -335,10 +338,11 @@
    <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print label</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
-   {#if r.kind==='customers'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
+   {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
    <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
   {/if}
+  {#if r.kind==='employees'}<Button variant="outline" onclick={()=>slipOpen=true}><ReceiptText data-icon="inline-start"/>Pay slip</Button>{/if}
   {#if r.kind==='employees'&&writable}<Button href={`/works/new?employee=${r.id}`}><Hammer data-icon="inline-start"/>Add work</Button><Button href={`/wages/new?employee=${r.id}`}><Banknote data-icon="inline-start"/>Pay money</Button>{/if}
   {#if settleable}<Button variant="outline" onclick={()=>settleOpen=true}><Handshake data-icon="inline-start"/>Settlement</Button>{/if}
   {#if writable}
@@ -369,3 +373,4 @@
 </div>
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}
+{#if slipOpen}<PaySlips bind:open={slipOpen} {store} employees={[r.id]}/>{/if}

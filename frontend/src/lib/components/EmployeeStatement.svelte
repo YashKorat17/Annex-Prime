@@ -1,0 +1,67 @@
+<script lang="ts">
+ import { Download, Printer, ReceiptText } from '@lucide/svelte';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import * as Alert from '$lib/components/ui/alert';
+ import { buildEmployeeStatement } from '$lib/statement';
+ import { dateLabel, today, grams, money, owed, workDetail, type Company, type ERPRecord } from '$lib/types';
+ // An employee's account for a period: the balances, their work added up template by template, and every work and work payment with
+ // the running balance. A work's line gives its figures in one line, without its products (on the work's own page). Works credit the
+ // employee (owed to them, payable) and payments debit them, as on the employee's page.
+ let { employee, company, records }: { employee: ERPRecord; company: Company; records: ERPRecord[] } = $props();
+ let from = $state('');
+ let to = $state(today());
+ let busy = $state<'' | 'pdf' | 'print'>('');
+ let exportError = $state('');
+ let result = $derived.by(() => {
+  try { return { statement: buildEmployeeStatement(employee, records, company, { from, to }), error: '' }; }
+  catch (error) { return { statement: null, error: (error as Error).message }; }
+ });
+ const count = (n: number) => n.toLocaleString('en-IN');
+ const billed = (e: { netMg: number; weightMg: number }) => e.netMg || e.weightMg;
+ async function make(how: 'pdf' | 'print') {
+  if (!result.statement) return;
+  busy = how; exportError = '';
+  try { const pdf = await import('$lib/pdf'); await (how === 'pdf' ? pdf.exportEmployeeStatementPDF : pdf.printEmployeeStatementPDF)(employee, company, records, { from, to }); }
+  catch (error) { exportError = (error as Error).message; }
+  finally { busy = ''; }
+ }
+</script>
+
+<section class="grid gap-5 pt-1" aria-label={`Statement for ${employee.name}`}>
+ <div class="flex flex-wrap items-center justify-between gap-3">
+  <div><h3 class="text-xl font-semibold">Employee statement</h3><p class="label">{employee.name} · {employee.code}</p></div>
+  <div class="flex gap-2"><Button variant="outline" onclick={() => make('print')} disabled={!!busy || !result.statement}><Printer data-icon="inline-start"/>{busy === 'print' ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => make('pdf')} disabled={!!busy || !result.statement}><Download data-icon="inline-start"/>{busy === 'pdf' ? 'Preparing…' : 'Statement PDF'}</Button></div>
+ </div>
+ <div class="grid grid-cols-2 gap-4">
+  <label class="grid gap-1.5"><span class="text-sm font-medium">From</span><Input type="date" bind:value={from} max={to || undefined}/><span class="label">Leave blank for everything since the last settlement.</span></label>
+  <label class="grid gap-1.5"><span class="text-sm font-medium">To</span><Input type="date" bind:value={to} min={from || undefined}/></label>
+ </div>
+ {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
+ {#if result.statement}
+  {@const s = result.statement}
+  <div class="grid grid-cols-2 gap-4 rounded-lg border bg-muted p-4 sm:grid-cols-4">
+   {#each [['Opening balance', owed(s.openingPaise, money), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Work done', money(s.workPaise), `${count(s.works)} work${s.works === 1 ? '' : 's'}${s.open ? `, ${s.open} unfinished` : ''}`], ['Paid', money(s.paidPaise), `${count(s.wages)} payment${s.wages === 1 ? '' : 's'}`], ['Closing balance', owed(s.closingPaise, money), s.closingPaise < 0 ? 'Owed to the employee' : s.closingPaise > 0 ? 'Advance with the employee' : 'Nothing due']] as [label, value, note] (label)}
+    <div class="grid min-w-0 gap-1"><span class="label">{label}</span><strong class="text-lg font-semibold tabular-nums break-words">{value}</strong><span class="label">{note}</span></div>
+   {/each}
+  </div>
+  {#if s.templates.length}<section class="grid gap-2"><h4 class="font-medium">Work by template</h4>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Template</th><th class="num">Works</th><th class="num">Weight</th><th class="num">Net</th><th class="num">Pieces</th><th class="num">Amount</th></tr></thead><tbody>
+    {#each s.templates as t (t.key)}<tr><td class="font-medium">{t.name}</td><td class="num">{count(t.works)}{#if t.open}<div class="label">{t.open} unfinished</div>{/if}</td><td class="num">{grams(t.weightMg)}</td><td class="num">{t.netMg ? grams(t.netMg) : '—'}</td><td class="num">{t.pieces ? count(t.pieces) : '—'}</td><td class="num">{money(t.amountPaise)}</td></tr>{/each}
+   </tbody><tfoot><tr class="font-semibold"><td>Total</td><td class="num">{count(s.works)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{s.netMg ? grams(s.netMg) : '—'}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td></tr></tfoot></table></div>
+  </section>{/if}
+  <section class="grid gap-2"><h4 class="font-medium">Account</h4>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Date</th><th>Reference / particulars</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Work</th><th class="num">Paid</th><th class="num">Balance</th></tr></thead><tbody>
+    <tr class="font-medium"><td></td><td>Opening balance</td><td></td><td></td><td></td><td></td><td class="num whitespace-nowrap">{owed(s.openingPaise, money)}</td></tr>
+    {#each s.entries as e (e.id)}<tr>
+     <td class="whitespace-nowrap">{dateLabel(e.date)}</td>
+     <td class="min-w-56"><a class="font-medium hover:underline" href={`/${e.kind === 'work' ? 'works' : 'wages'}/${e.id}`}>{e.reference}</a> · {e.title}{e.name ? ` · ${e.name}` : ''}{#if e.open}<span class="ml-1.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800">Unfinished</span>{/if}
+      {#if e.kind === 'work' && workDetail(e.record)}<div class="label">{workDetail(e.record)}</div>{/if}</td>
+     <td class="num">{e.kind === 'work' && billed(e) ? grams(billed(e)) : '—'}</td><td class="num">{e.pieces ? count(e.pieces) : '—'}</td>
+     <td class="num">{e.kind === 'wage' ? '—' : e.open && !e.workPaise ? 'Unfinished' : money(e.workPaise)}</td><td class="num">{e.kind === 'wage' ? money(e.paidPaise) : '—'}</td><td class="num whitespace-nowrap">{owed(e.balancePaise, money)}</td>
+    </tr>{:else}<tr><td colspan="7"><div class="grid justify-items-center gap-2 py-6 text-muted-foreground"><ReceiptText class="size-5"/><p>No works or work payments in this period.</p></div></td></tr>{/each}
+   </tbody><tfoot><tr class="font-semibold"><td></td><td>Total</td><td class="num">{grams(s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0))}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td><td class="num">{money(s.paidPaise)}</td><td class="num whitespace-nowrap">{owed(s.closingPaise, money)}</td></tr></tfoot></table></div>
+  </section>
+  <p class="label">Payable: owed to the employee; receivable: an advance they owe. Weight is the net weight a work is paid on, else the weight given. Unfinished works have no amount until their net weight or pieces are filled in. A work’s products are on its own page.</p>
+ {/if}
+</section>

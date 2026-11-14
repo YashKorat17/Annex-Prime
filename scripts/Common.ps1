@@ -50,14 +50,14 @@ $EnvDefaults = [ordered]@{
     WSL_DISTRO = 'Ubuntu'; FRONTEND_PORT = '5173'; PROD_PORT = '443'; HOST_IP = ''
     MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
     MONGODB_DOCKER_URI = 'mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true'
-    DOMAIN = ''; MONGO_PASSWORD = ''; MONGO_KEY = ''
+    DOMAIN = ''; MONGO_PASSWORD = ''; MONGO_KEY = ''; MPIN_KEY = ''
 }
 # Settings that never stay blank: a new setup gets them like any missing one, and a .env that has the line with no
 # value gets the default written into it. ROOT_EMAIL is the root account of every new application (backups).
 $EnvRequired = @('ROOT_EMAIL')
 # Secrets made once when missing, as random bytes in base64 or hex (hex where the value goes into an address);
-# MONGO_KEY is a replica set key file, 1008 base64 characters.
-$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64') }
+# MONGO_KEY is a replica set key file, 1008 base64 characters; MPIN_KEY is the server key M-Pins are hashed under.
+$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); MPIN_KEY = @(32, 'hex') }
 function New-Secret([int]$size, [string]$format) {
     $bytes = New-Object byte[] $size
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()

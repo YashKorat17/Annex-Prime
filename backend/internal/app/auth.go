@@ -150,15 +150,12 @@ func (a *App) authenticate(c *gin.Context) {
 	c.Next()
 }
 
-// newSession signs in to company, with open the companies of the account the password or M-Pin it took opens
-// (firms.go). The account remembers it as the company to start in next time.
-func (a *App) newSession(c *gin.Context, u User, company Company, open []string) {
+// newSession signs in to company; home: what it signed in with proves the account (its password, or the registered
+// company's M-Pin; see firms.go). The account remembers it as the company to start in next time.
+func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 	token := randomToken()
 	now := time.Now().UTC()
-	if !slices.Contains(open, company.ID) {
-		open = append(open, company.ID)
-	}
-	s := Session{UserID: u.ID, TenantID: company.ID, CSRF: randomToken(), Device: a.deviceID(c), Agent: c.Request.UserAgent(), IP: c.ClientIP(), At: now, Seen: now, Open: open}
+	s := Session{UserID: u.ID, TenantID: company.ID, CSRF: randomToken(), Device: a.deviceID(c), Agent: c.Request.UserAgent(), IP: c.ClientIP(), At: now, Seen: now, Home: home}
 	if len(s.Agent) > 300 {
 		s.Agent = s.Agent[:300]
 	}
@@ -178,8 +175,8 @@ func (a *App) newSession(c *gin.Context, u User, company Company, open []string)
 		dbError(c, err)
 		return
 	}
-	// resume (set by login): the company worked in last, which the password did not open. The app asks for its
-	// M-Pin at once, so signing in comes back to it; it stays the company to start in until then.
+	// resume (set by login): the company worked in last, which the password does not open but this device keeps an
+	// M-Pin for. The app asks for it at once, so signing in comes back to it; it stays the company to start in until then.
 	resume := c.GetString("resume")
 	if u.Role == "owner" && u.LastFirm != company.ID && resume == "" {
 		if _, err := a.db.Collection("users").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID}, bson.M{"$set": bson.M{"last_tid": company.ID}}); err != nil {
@@ -357,7 +354,7 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 		u.Root = true
 		c.Set("user", u)
 	}
-	a.newSession(c, u, company, []string{company.ID})
+	a.newSession(c, u, company, true)
 }
 
 // findAccount finds an active user by email or username; each belongs to one account.
@@ -376,15 +373,9 @@ func (a *App) login(c *gin.Context) {
 		Login    string `json:"login"`
 		Password string `json:"password"`
 		Keep     bool   `json:"keep"` // stop the deletion of an account in its lock-in (see account.go)
-		Pin      string `json:"mpin"` // save this device with a new M-Pin as it signs in (see mpin.go)
 	}
 	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || strings.TrimSpace(in.Login) == "" || len(in.Login) > 254 {
 		fail(c, 400, "Enter your email or username, and your password")
-		return
-	}
-	// A weak M-Pin is refused before the password is tried, so fixing it costs no wrong-password count.
-	if words := pinProblem(in.Pin); in.Pin != "" && words != "" {
-		fail(c, 400, words)
 		return
 	}
 	fails := failKey(c.ClientIP(), strings.ToLower(strings.TrimSpace(in.Login)))
@@ -399,46 +390,26 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
-	// The account's password opens the registered company and every firm without an M-Pin of its own (firms.go), and
-	// the sign-in starts in the one worked in last when it is among them.
-	companies, err := a.firmCompanies(c.Request.Context(), u)
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	open := passwordOpens(u, companies, in.Password)
-	if len(open) == 0 {
+	// The account's password opens the company it registered (firms.go); the others open with their M-Pin on a device.
+	if !accountPassword(u, in.Password) {
 		a.countFail(c.Request.Context(), fails)
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
-	// The company left last that this password does not open (it is locked with its M-Pin): the app asks for it next.
-	if u.Role == "owner" && u.LastFirm != "" && !slices.Contains(open, u.LastFirm) && slices.ContainsFunc(companies, func(f Company) bool { return f.ID == u.LastFirm }) {
-		c.Set("resume", u.LastFirm)
-	}
-	if start := startIn(u, open); start != company.ID {
-		if err = a.readCompany(c.Request.Context(), start, &company); err != nil {
-			dbError(c, err)
-			return
+	// The company left last, when this device keeps an M-Pin for it: the app asks for it next.
+	if u.Role == "owner" && u.LastFirm != "" && u.LastFirm != u.TenantID && slices.Contains(firmIDs(u), u.LastFirm) {
+		if _, here := a.devicePins(c.Request.Context(), u.ID, deviceOf(c))[u.LastFirm]; here {
+			c.Set("resume", u.LastFirm)
 		}
 	}
 	if !a.lockIn(c, &u, &company, in.Keep) {
 		return
 	}
-	// The device's M-Pin stands for the password, so it is kept for the registered company (mpin.go), whichever
-	// company the sign-in starts in.
-	if in.Pin != "" && len(companies) > 0 && companies[0].ID == u.TenantID {
-		asUser(c, u)
-		if err = a.savePin(c.Request.Context(), c, u, companies[0], a.deviceID(c), in.Pin); err != nil {
-			dbError(c, err)
-			return
-		}
-	}
 	if old, e := c.Cookie("annexprime_session"); e == nil {
 		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
 	}
-	a.newSession(c, u, company, open)
+	a.newSession(c, u, company, true)
 }
 
 // resetPassword sets a new password once the emailed code is confirmed, and ends every session of that account.

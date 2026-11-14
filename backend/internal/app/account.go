@@ -320,7 +320,7 @@ func (a *App) claimRoot(ctx context.Context) string {
 
 func (a *App) requireRoot(c *gin.Context) bool {
 	if a.isRoot(actor(c)) && !fullAccess(c) {
-		fail(c, 403, "Sign in with your account's password to use backups")
+		fail(c, 403, "Switch to the company you registered (its M-Pin or your account's password) to use backups")
 		return false
 	}
 	if !a.isRoot(actor(c)) {
