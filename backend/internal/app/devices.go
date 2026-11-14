@@ -166,9 +166,10 @@ func (a *App) listDevices(c *gin.Context) {
 		}
 	}
 	slices.SortFunc(devices, func(x, y Device) int { return y.Seen.Compare(x.Seen) })
-	// thisPin: this device has an M-Pin for the company the session works in, which Set M-Pin saves.
-	thisPin := this != "" && slices.ContainsFunc(pins[this], func(p MPin) bool { return p.TenantID == s.TenantID })
-	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "thisPin": thisPin, "canPin": this != "", "company": names[s.TenantID]})
+	// thisPin: this device is saved with its M-Pin, which signs in to the registered company (company), and which Set
+	// M-Pin saves from any company.
+	thisPin := this != "" && slices.ContainsFunc(pins[this], func(p MPin) bool { return p.TenantID == u.TenantID })
+	ok(c, 200, "Signed-in devices", gin.H{"devices": devices, "mainSet": u.MainDevice != "", "thisIsMain": u.MainDevice != "" && this == u.MainDevice, "email": u.Email, "thisPin": thisPin, "canPin": this != "", "company": names[u.TenantID]})
 }
 
 // removeDevice signs one device out. Any device signs itself out; others only from the main device, once

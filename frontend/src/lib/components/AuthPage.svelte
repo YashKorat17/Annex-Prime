@@ -9,19 +9,21 @@
  import { businessTypes, indianStates, type PinStatus } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, titleWords, title } from '$lib/validate';
  let {mode, authenticate}:{mode:'login'|'register'|'forgot';authenticate:(r:AuthResponse)=>Promise<void>}=$props();
- // M-Pin: a device saved with one asks for it instead of the password (mpin.go). Use password instead shows the form. Each company
- // of the account has its own M-Pin on the device: the one worked in last is picked first, the others are a tap away.
+ // M-Pin: a device saved with one asks for an M-Pin instead of the password (mpin.go). Use password instead shows the form. Every
+ // company of the account is listed: the registered one takes this device's M-Pin, each other company its own M-Pin (the same on
+ // every device). The one worked in last is picked first, the others are a tap away.
  let device=$state<PinStatus|null>(null);let usePassword=$state(false);let pinValue=$state('');let pinCompany=$state('');
  let saveDevice=$state(false);let newPin=$state({pin:'',confirm:''});
- $effect(()=>{if(mode==='login')api<Reply<PinStatus>>('/auth/mpin').then(r=>{device=r.data;pinCompany=r.data.companies?.[0]?.id??''}).catch(()=>device=null)});
+ function loadDevice(){return api<Reply<PinStatus>>('/auth/mpin').then(r=>{device=r.data;if(!r.data.companies?.some(p=>p.id===pinCompany))pinCompany=r.data.companies?.[0]?.id??'';if(!r.data.set)usePassword=true}).catch(()=>device=null)}
+ $effect(()=>{if(mode==='login')void loadDevice()});
  let pinMode=$derived(mode==='login'&&!!device?.set&&!usePassword);
  let pinCompanies=$derived(device?.companies??[]);
  let chosenPin=$derived(pinCompanies.find(p=>p.id===pinCompany)??pinCompanies[0]);
  const initials=(s='')=>s.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase();
- // A company's M-Pin gone (removed, or too many wrong tries) leaves the others; with none left the password form shows.
- function dropPinCompany(id:string){const left=pinCompanies.filter(p=>p.id!==id);if(!left.length||!id){device={set:false};usePassword=true;return}device={...device!,companies:left};pinCompany=left[0].id}
- function pinLogin(pin:string){void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/mpin','POST',{pin,company:chosenPin?.id??'',keep:keepable&&keep}))}catch(err){pinValue='';const status=(err as {status?:number}).status;if(status===423)keepable=true;if(status===404||status===410)dropPinCompany(chosenPin?.id??'');throw err}})}
- function forgetPin(){const id=chosenPin?.id??'';void run(async()=>{const r=await api<Reply>(`/auth/mpin${id?`?company=${encodeURIComponent(id)}`:''}`,'DELETE');toast.success(r.message);dropPinCompany(id)})}
+ // The device's M-Pin gone (removed, too many wrong tries) or a company no longer on the account: ask again what this device
+ // offers; with nothing left the password form shows.
+ function pinLogin(pin:string){void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/mpin','POST',{pin,company:chosenPin?.id??'',keep:keepable&&keep}))}catch(err){pinValue='';const status=(err as {status?:number}).status;if(status===423)keepable=true;if(status===404||status===410)void loadDevice();throw err}})}
+ function forgetPin(){void run(async()=>{const r=await api<Reply>('/auth/mpin','DELETE');toast.success(r.message);device={set:false};usePassword=true})}
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
@@ -73,20 +75,21 @@
     <div class="grid justify-items-center gap-2 text-center">
      <span class="grid size-16 place-items-center rounded-full bg-black text-xl font-semibold text-white">{initials(device.name)||'AP'}</span>
      <h2 class="mt-2 text-2xl font-semibold tracking-tight">Welcome back, {device.name?.split(/\s+/)[0]}</h2>
-     <p class="label text-sm">{chosenPin?`${chosenPin.name} · `:device.company?`${device.company} · `:''}Enter its M-Pin</p>
+     <p class="label text-sm">{chosenPin?`${chosenPin.name} · ${chosenPin.own?'Enter the company’s M-Pin':'Enter this device’s M-Pin'}`:`${device.company?`${device.company} · `:''}Enter your M-Pin`}</p>
     </div>
-    {#if pinCompanies.length>1}<div class="flex flex-wrap justify-center gap-1.5" role="radiogroup" aria-label="Company to sign in to">{#each pinCompanies as p (p.id)}<button type="button" role="radio" aria-checked={p.id===chosenPin?.id} disabled={busy} class={['max-w-44 truncate rounded-full border px-3 py-1 text-sm font-medium',p.id===chosenPin?.id?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>{pinCompany=p.id;pinValue='';error=''}}>{p.name}</button>{/each}</div>{/if}
-    {#key chosenPin?.id}<PinPad length={chosenPin?.length??device.length} bind:value={pinValue} {busy} label={chosenPin?`M-Pin of ${chosenPin.name}`:'M-Pin'} done={pinLogin}/>{/key}
+    {#if pinCompanies.length>1}<div class="flex flex-wrap justify-center gap-1.5" role="radiogroup" aria-label="Company to sign in to">{#each pinCompanies as p (p.id)}<button type="button" role="radio" aria-checked={p.id===chosenPin?.id} disabled={busy} title={p.name} class={['max-w-52 truncate rounded-full border px-3 py-1 text-sm font-medium',p.id===chosenPin?.id?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>{pinCompany=p.id;pinValue='';error=''}}>{p.name}</button>{/each}</div>{/if}
+    {#key chosenPin?.id}<PinPad length={chosenPin?.length||device.length||undefined} bind:value={pinValue} {busy} label={chosenPin?(chosenPin.own?`M-Pin of ${chosenPin.name}`:'M-Pin of this device'):'M-Pin'} done={pinLogin}/>{/key}
     {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><input type="checkbox" bind:checked={keep}/>Keep my account: stop its deletion, then enter the M-Pin again</label>{/if}
     {#if error}<p class="text-destructive text-center" role="alert">{error}</p>{:else if busy}<p class="label text-center">Signing in…</p>{/if}
-    {#if !(chosenPin?.length??device.length)}<Button size="lg" disabled={busy||pinValue.length<4} onclick={()=>pinLogin(pinValue)}>Sign in<ArrowRight data-icon="inline-end"/></Button>{/if}
-    <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><button type="button" class="font-medium underline underline-offset-2" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</button><button type="button" class="label underline underline-offset-2" disabled={busy} onclick={forgetPin}>Remove {pinCompanies.length>1&&chosenPin?`${chosenPin.name}'s M-Pin`:'M-Pin'} from this device</button></div>
+    {#if !(chosenPin?.length||device.length)}<Button size="lg" disabled={busy||pinValue.length<4} onclick={()=>pinLogin(pinValue)}>Sign in<ArrowRight data-icon="inline-end"/></Button>{/if}
+    {#if chosenPin?.own}<p class="label text-center text-xs">Forgot it? Sign in with your password, then give {chosenPin.name} a new M-Pin under Settings → Companies.</p>{/if}
+    <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><button type="button" class="font-medium underline underline-offset-2" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</button><button type="button" class="label underline underline-offset-2" disabled={busy} onclick={forgetPin} title="This device then signs in with the password">Forget this device</button></div>
    {:else if mode==='login'}
-    <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password. Each company has its own password; you start in the company you were last working in when the password opens it.</p></div>
+    <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password: it opens the company you registered. Your other companies have no password, only an M-Pin of their own, asked for when you switch to one. You start in the company you were last working in.</p></div>
     <form class="grid gap-4" onsubmit={login}>
      <label class="grid gap-1.5"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocapitalize="none" autocomplete="username" autofocus/></label>
      <label class="grid gap-1.5"><span class="flex justify-between"><span class="label">Password</span><a href="/forgot-password" class="label underline underline-offset-2">Forgot password?</a></span><Input name="password" type="password" required maxlength={72} autocomplete="current-password"/></label>
-     <label class="flex items-start gap-2.5 rounded-md border p-3"><input type="checkbox" class="mt-0.5" bind:checked={saveDevice}/><span><span class="flex items-center gap-1.5 font-medium"><KeyRound class="size-4"/>Save this device with an M-Pin</span><span class="label block">Next time, sign in here with a 4–6 digit M-Pin. It works on this device only, for the company this password opens.</span></span></label>
+     <label class="flex items-start gap-2.5 rounded-md border p-3"><input type="checkbox" class="mt-0.5" bind:checked={saveDevice}/><span><span class="flex items-center gap-1.5 font-medium"><KeyRound class="size-4"/>Save this device with an M-Pin</span><span class="label block">Next time, sign in here with a 4–6 digit M-Pin instead of the password. It works on this device only. The sign-in page then lists all your companies; the others take their own M-Pin.</span></span></label>
      {#if saveDevice}<div class="grid grid-cols-2 gap-3">
       <label class="grid gap-1.5"><span class="label">New M-Pin</span><Input type="password" bind:value={newPin.pin} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
       <label class="grid gap-1.5"><span class="label">Confirm M-Pin</span><Input type="password" bind:value={newPin.confirm} required inputmode="numeric" pattern={'[0-9]{4,6}'} minlength={4} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>

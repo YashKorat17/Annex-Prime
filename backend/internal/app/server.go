@@ -129,6 +129,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.claimRoot(ctx)
 	a.movePins(ctx)
 	a.dropFirmPasswords(ctx)
+	a.firmPinsFromDevices(ctx) // after movePins, so old device M-Pins of firms count too
 	a.retireMultiWorks(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)

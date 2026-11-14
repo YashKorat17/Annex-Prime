@@ -17,14 +17,17 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// M-Pin: a saved device signs in with a short number instead of the password. An M-Pin belongs to one device, the
-// browser holding the device cookie (devices.go), and works on that device alone: the server keeps it under the
-// device's ID, which no other browser has. Every company of an account can have its own sign-in M-Pin on a device:
-// saving one takes the account's password while working in that company, and it signs in to that company. (A firm's
-// own M-Pin, the one that unlocks it on any device, is another thing: see firms.go.) A device holds the M-Pins of one
-// account; saving one for another account removes the others. Five wrong
-// tries in a row remove an M-Pin, and so do signing that device out from another one, a password reset by email and a
-// password change (on the other devices). Signing out on the device itself keeps them: that is when they are used.
+// M-Pin: a saved device signs in with a short number instead of the password. A device's M-Pin belongs to one device,
+// the browser holding the device cookie (devices.go), and works on that device alone: the server keeps it under the
+// device's ID, which no other browser has. It stands for the account's password, so it signs in to the company the
+// account registered (and every firm without an M-Pin yet); saving or changing it takes the account's password. A
+// device keeps one M-Pin, of one account; saving another replaces it.
+//
+// A saved device's sign-in page lists every company of the account: the registered one takes the device's M-Pin, and
+// each other firm takes its own M-Pin (firms.go), the one M-Pin that firm has on every device. Wrong firm M-Pins lock
+// that firm for 15 minutes, as when switching to it; five wrong device M-Pins in a row remove the device's M-Pin, and
+// so do signing that device out from another one, a password reset by email and a password change (on the other
+// devices). Signing out on the device itself keeps it: that is when it is used.
 
 const maxPinTries = 5
 
@@ -102,8 +105,8 @@ func asUser(c *gin.Context, u User) {
 	c.Set("user", u)
 }
 
-// savePin keeps a new M-Pin for this device, person and company, in place of the one the device had for that
-// company. The device's M-Pins of any other account go: a device keeps one account's.
+// savePin keeps a new M-Pin for this device and person, for the company the account registered (home), in place of
+// any the device had: a device keeps one, of one account.
 func (a *App) savePin(ctx context.Context, c *gin.Context, u User, company Company, device, pin string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
 	if err != nil {
@@ -115,7 +118,7 @@ func (a *App) savePin(ctx context.Context, c *gin.Context, u User, company Compa
 	}
 	p := MPin{ID: pinKey(device, company.ID), Device: device, Ref: uuid.NewString(), UserID: u.ID, TenantID: company.ID, Hash: string(hash), Length: len(pin), Agent: agent, IP: c.ClientIP(), At: time.Now().UTC()}
 	return a.tx(ctx, func(ctx context.Context) error {
-		if _, e := a.db.Collection("mpins").DeleteMany(ctx, bson.M{"dev": device, "uid": bson.M{"$ne": u.ID}}); e != nil {
+		if _, e := a.db.Collection("mpins").DeleteMany(ctx, bson.M{"dev": device, "_id": bson.M{"$ne": p.ID}}); e != nil {
 			return e
 		}
 		if _, e := a.db.Collection("mpins").ReplaceOne(ctx, bson.M{"_id": p.ID}, p, options.Replace().SetUpsert(true)); e != nil {
@@ -171,54 +174,69 @@ func (a *App) devicePins(ctx context.Context, userID, device string) map[string]
 	return out
 }
 
-// PinCompany is one company this device has an M-Pin for, as the sign-in page offers it.
+// PinCompany is one company the sign-in page of a saved device offers. Own: it takes the firm's own M-Pin (the same on
+// every device); else this device's M-Pin. Length: that M-Pin's digits.
 type PinCompany struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Length int    `json:"length"`
+	Own    bool   `json:"own"`
 }
 
-// devicePinsFor reads the M-Pins on this device that still sign someone in: their active person, and for each, the
-// company, while it is still on the account. The company the account worked in last comes first.
-func (a *App) devicePinsFor(ctx context.Context, device string) (User, []MPin, []PinCompany, error) {
+// devicePinsFor reads the M-Pin this device keeps, the person it is of, and every company of their account in order
+// with how the sign-in page opens it: a firm locked with its own M-Pin by that, the registered company and any firm
+// without an M-Pin yet by the device's. The company the account worked in last comes first in the list.
+// mongo.ErrNoDocuments: the device keeps no M-Pin of an account that is still there.
+func (a *App) devicePinsFor(ctx context.Context, device string) (User, MPin, []Company, []PinCompany, error) {
 	var u User
-	cur, err := a.db.Collection("mpins").Find(ctx, bson.M{"dev": device}, options.Find().SetSort(bson.D{{Key: "c_at", Value: 1}}))
+	var p MPin
+	cur, err := a.db.Collection("mpins").Find(ctx, bson.M{"dev": device}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}))
 	if err != nil {
-		return u, nil, nil, err
+		return u, p, nil, nil, err
 	}
 	var pins []MPin
-	if err = cur.All(ctx, &pins); err != nil || len(pins) == 0 {
-		return u, nil, nil, err
+	if err = cur.All(ctx, &pins); err != nil {
+		return u, p, nil, nil, err
 	}
-	if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": pins[len(pins)-1].UserID, "active": true}).Decode(&u); err != nil {
-		return u, nil, nil, err
+	if len(pins) == 0 {
+		return u, p, nil, nil, mongo.ErrNoDocuments
 	}
+	if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": pins[0].UserID}).Decode(&u); err != nil {
+		return u, p, nil, nil, err
+	}
+	i := slices.IndexFunc(pins, func(x MPin) bool { return x.UserID == u.ID && x.TenantID == u.TenantID })
+	if i < 0 {
+		return u, p, nil, nil, mongo.ErrNoDocuments
+	}
+	p = pins[i]
 	companies, err := a.firmCompanies(ctx, u)
 	if err != nil {
-		return u, nil, nil, err
+		return u, p, nil, nil, err
 	}
-	kept, list := []MPin{}, []PinCompany{}
+	list := make([]PinCompany, 0, len(companies))
 	for _, f := range companies {
-		if i := slices.IndexFunc(pins, func(p MPin) bool { return p.UserID == u.ID && p.TenantID == f.ID }); i >= 0 {
-			kept, list = append(kept, pins[i]), append(list, PinCompany{ID: f.ID, Name: f.Name, Length: pins[i].Length})
+		if pinLock(u, f) {
+			list = append(list, PinCompany{ID: f.ID, Name: f.Name, Length: f.PinLength, Own: true})
+		} else {
+			list = append(list, PinCompany{ID: f.ID, Name: f.Name, Length: p.Length})
 		}
 	}
-	if i := slices.IndexFunc(list, func(p PinCompany) bool { return p.ID == u.LastFirm }); i > 0 {
+	if i := slices.IndexFunc(list, func(x PinCompany) bool { return x.ID == u.LastFirm }); i > 0 {
 		list = append([]PinCompany{list[i]}, slices.Delete(list, i, i+1)...)
 	}
-	return u, kept, list, nil
+	return u, p, companies, list, nil
 }
 
-// pinStatus tells the sign-in page whether this device has M-Pins, whose, and for which companies (the one the
-// account worked in last first), so it can ask for one.
+// pinStatus tells the sign-in page whether this device is saved with an M-Pin, whose, and every company of that
+// account with the M-Pin that opens it (the one worked in last first), so it can ask for one.
 func (a *App) pinStatus(c *gin.Context) {
 	ctx, device := c.Request.Context(), deviceOf(c)
 	if device == "" {
 		ok(c, 200, "No M-Pin on this device", gin.H{"set": false})
 		return
 	}
-	u, _, list, err := a.devicePinsFor(ctx, device)
-	if err != nil || len(list) == 0 {
+	u, _, _, list, err := a.devicePinsFor(ctx, device)
+	if err != nil || !u.Active || len(list) == 0 {
 		ok(c, 200, "No M-Pin on this device", gin.H{"set": false})
 		return
 	}
@@ -232,7 +250,7 @@ func (a *App) takePinTry(c *gin.Context, key string) (MPin, bool) {
 	var p MPin
 	err := a.db.Collection("mpins").FindOneAndUpdate(ctx, bson.M{"_id": key}, bson.M{"$inc": bson.M{"fails": 1}}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&p)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		fail(c, 404, "No M-Pin is saved on this device for this company. Use the password.")
+		fail(c, 404, "No M-Pin is saved on this device. Use the password.")
 		return p, false
 	} else if err != nil {
 		dbError(c, err)
@@ -275,8 +293,10 @@ func (a *App) pinMatches(c *gin.Context, p MPin, u User, pin string, wrong int) 
 	return true
 }
 
-// pinLogin signs in on this device with the M-Pin of one of its companies (company; blank: the first the sign-in
-// page offers) and starts in that company.
+// pinLogin signs in on a saved device to one company of its account (company; blank: the first the sign-in page
+// offers) and starts there. A firm locked with its own M-Pin takes that M-Pin and opens alone (wrong ones lock the firm
+// for 15 minutes, as when switching); the registered company and firms without an M-Pin take the device's M-Pin, which
+// stands for the account's password and opens all of those.
 func (a *App) pinLogin(c *gin.Context) {
 	var in struct {
 		Pin     string `json:"pin"`
@@ -292,42 +312,46 @@ func (a *App) pinLogin(c *gin.Context) {
 		fail(c, 404, "No M-Pin is saved on this device. Sign in with your password.")
 		return
 	}
-	if in.Company == "" {
-		if _, _, list, err := a.devicePinsFor(ctx, device); err == nil && len(list) > 0 {
-			in.Company = list[0].ID
-		}
-	}
-	p, found := a.takePinTry(c, pinKey(device, in.Company))
-	if !found {
-		return
-	}
-	gone := func(words string) {
-		_, _ = a.db.Collection("mpins").DeleteOne(ctx, bson.M{"_id": p.ID, "ref": p.Ref})
-		fail(c, 410, words)
-	}
-	var u User
-	if err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": p.UserID, "active": true}).Decode(&u); errors.Is(err, mongo.ErrNoDocuments) {
-		gone("The account of this M-Pin is no longer active. Sign in with your password.")
+	u, home, companies, list, err := a.devicePinsFor(ctx, device)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		fail(c, 404, "No M-Pin is saved on this device. Sign in with your password.")
 		return
 	} else if err != nil {
 		dbError(c, err)
 		return
 	}
-	companies, err := a.firmCompanies(ctx, u)
-	if err != nil {
-		dbError(c, err)
+	if !u.Active {
+		_, _ = a.db.Collection("mpins").DeleteMany(ctx, bson.M{"dev": device})
+		fail(c, 410, "The account of this M-Pin is no longer active. Sign in with your password.")
 		return
 	}
-	i := slices.IndexFunc(companies, func(f Company) bool { return f.ID == p.TenantID })
+	if in.Company == "" && len(list) > 0 {
+		in.Company = list[0].ID
+	}
+	i := slices.IndexFunc(companies, func(f Company) bool { return f.ID == in.Company })
 	if i < 0 {
-		gone("The company of this M-Pin is no longer on the account. Sign in with your password.")
+		fail(c, 404, "This company is no longer on the account. Pick another one, or sign in with your password.")
 		return
 	}
-	if !a.pinMatches(c, p, u, in.Pin, 401) {
-		return
+	target, open := companies[i], []string{}
+	if pinLock(u, target) {
+		asUser(c, u) // the audit names who a firm locked after wrong M-Pins belongs to
+		if !a.firmPinOpens(c, u, target, in.Pin, 401) {
+			return
+		}
+		open = append(open, target.ID)
+	} else {
+		p, found := a.takePinTry(c, home.ID)
+		if !found {
+			return
+		}
+		if !a.pinMatches(c, p, u, in.Pin, 401) {
+			return
+		}
+		open = accountOpens(u, companies)
 	}
 	var company Company
-	if err = a.readCompany(ctx, p.TenantID, &company); err != nil {
+	if err = a.readCompany(ctx, target.ID, &company); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -337,20 +361,11 @@ func (a *App) pinLogin(c *gin.Context) {
 	if old, e := c.Cookie("annexprime_session"); e == nil {
 		_ = a.redis.Del(ctx, sessionKey(old)).Err()
 	}
-	a.newSession(c, u, company, pinOpens(u, companies, companies[i]))
+	a.newSession(c, u, company, open)
 }
 
-// pinOpens: what a device's sign-in M-Pin opens: a firm locked with an M-Pin of its own opens alone; the others open
-// with the account's password, so their M-Pin opens all of those.
-func pinOpens(u User, companies []Company, company Company) []string {
-	if pinLock(u, company) {
-		return []string{company.ID}
-	}
-	return accountOpens(u, companies)
-}
-
-// forgetPin removes this device's M-Pin of one company (?company=), or all of them, from the sign-in page, for
-// whoever holds the device.
+// forgetPin removes this device's M-Pin from the sign-in page, for whoever holds the device: it is no longer saved,
+// so every company of the account signs in with the password again (firms keep their own M-Pins for switching).
 func (a *App) forgetPin(c *gin.Context) {
 	ctx, device := c.Request.Context(), deviceOf(c)
 	if device == "" {
@@ -358,9 +373,6 @@ func (a *App) forgetPin(c *gin.Context) {
 		return
 	}
 	filter := bson.M{"dev": device}
-	if company := c.Query("company"); company != "" {
-		filter["tid"] = company
-	}
 	cur, err := a.db.Collection("mpins").Find(ctx, filter, options.Find().SetProjection(bson.M{"pin_h": 0}))
 	var pins []MPin
 	if err != nil || cur.All(ctx, &pins) != nil || len(pins) == 0 {
@@ -384,8 +396,8 @@ func (a *App) forgetPin(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("%d M-Pins removed from this device", len(pins)), nil)
 }
 
-// setPin saves or changes this device's sign-in M-Pin for the company the session works in, once the account's
-// password checks out.
+// setPin saves or changes this device's M-Pin, for the company the account registered, from any company it works in,
+// once the account's password checks out: the password is all it takes.
 func (a *App) setPin(c *gin.Context) {
 	var in struct {
 		Pin      string `json:"pin"`
@@ -405,19 +417,27 @@ func (a *App) setPin(c *gin.Context) {
 		return
 	}
 	var company Company
-	if err := a.readCompany(ctx, s.TenantID, &company); err != nil {
+	if err := a.readCompany(ctx, u.TenantID, &company); err != nil {
 		dbError(c, err)
 		return
 	}
-	if !accountPassword(u, in.Password) {
-		fail(c, 422, "Your password is not right")
+	fails := failKey(c.ClientIP(), "firm:"+u.ID)
+	if a.lockedOut(ctx, fails) {
+		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
 		return
 	}
+	if !accountPassword(u, in.Password) {
+		a.countFail(ctx, fails)
+		fail(c, 422, "Your account's password is not right")
+		return
+	}
+	_ = a.redis.Del(ctx, fails).Err()
 	if err := a.savePin(ctx, c, u, company, s.Device, in.Pin); err != nil {
 		dbError(c, err)
 		return
 	}
-	ok(c, 200, "M-Pin saved for "+company.Name+". Sign in or switch to it on this device with it.", nil)
+	a.changed(u.TenantID, "devices", "")
+	ok(c, 200, "M-Pin saved on this device. Sign in here with it to "+company.Name+"; your other companies take their own M-Pin.", nil)
 }
 
 // removePin removes one M-Pin of one of the person's devices. This device's always; another's, like signing it

@@ -39,8 +39,8 @@ export class WorkspaceStore {
  company = $state<Company>(noCompany());
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
  firms = $state<Firm[]>([]);
- // A company with a password of its own that this sign-in has not opened: switching to it waits for its password or its
- // M-Pin on this device (FirmUnlock).
+ // A company switching waits on (FirmUnlock): a firm this sign-in has not opened (its own M-Pin; the registered company: this
+ // device's M-Pin or the account's password), or a firm with no M-Pin yet, which is given one first.
  unlocking = $state<Firm | null>(null);
  settings = $derived(settingsOf(this.company));
  // Why the workspace last failed to load; blank once a load works. A list that fails (a server older than this
@@ -55,11 +55,11 @@ export class WorkspaceStore {
   await this.authenticate(auth);
  }
  async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (canRead(auth.user.role, 'expenses')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
- // The page starts afresh in the firm: its own records, metals, live updates and lists. A firm locked with its M-Pin that this
- // sign-in has not opened asks for it first (unlock); one without opens with the account's password.
+ // The page starts afresh in the firm: its own records, metals, live updates and lists. A firm this sign-in has not opened asks
+ // for its M-Pin first (unlock); a firm with no M-Pin yet is given one first (other companies have no password, only an M-Pin).
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
   const firm = this.firms.find(f => f.id === id);
-  if (!unlock && firm && !firm.open) { this.unlocking = firm; return; }
+  if (!unlock && firm && (!firm.open || (!firm.main && !firm.locked))) { this.unlocking = firm; return; }
   try { await api<AuthResponse>(`/firms/${id}/switch`, 'POST', unlock ?? {}); }
   catch (e) { if ((e as { status?: number }).status === 423 && firm && !unlock) { this.unlocking = firm; return; } throw e; }
   this.unlocking = null;
@@ -68,8 +68,8 @@ export class WorkspaceStore {
  }
  private async loadFirms() { this.firms = (await api<Reply<Firm[]>>('/firms')).data; }
  async addFirm(input: Partial<Company> & { mpin: string }) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
- // A firm's own M-Pin, set, changed or (remove) taken off with the account's password.
- async setFirmPin(id: string, mpin: string, current: string, remove = false) { const reply = await api<Reply>(`/firms/${id}`, 'PATCH', remove ? { remove, current } : { mpin, current }); await this.loadFirms(); return reply; }
+ // A firm's own M-Pin, set or changed with the account's password (current) and nothing else.
+ async setFirmPin(id: string, mpin: string, current: string) { const reply = await api<Reply>(`/firms/${id}`, 'PATCH', { mpin, current }); await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
  async signInSafety() { return (await api<Reply<SignInSafety>>('/account/safety')).data; }
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
@@ -193,8 +193,8 @@ export class WorkspaceStore {
  // One address: no code emails one, the code makes this device the main one.
  mainDeviceCode() { return api<Reply>('/devices/main', 'POST', {}); }
  setMainDevice(code: string) { return this.withDevices(api('/devices/main', 'POST', { code })); }
- // An M-Pin signs this device in without the password; it works on this device alone, for the company it was saved in,
- // with that company's password (mpin.go).
+ // This device's M-Pin signs it in without the password, on this device alone, to the registered company; set or changed with
+ // the account's password only (mpin.go). Other companies sign in with their own M-Pin.
  async setPin(pin: string, password: string) { const reply = await this.withDevices(api<Reply>('/devices/mpin', 'POST', { pin, password })); quiet(this.loadFirms()); return reply; }
  async removePin(id: string) { const reply = await this.withDevices(api<Reply>(`/devices/pins/${id}`, 'DELETE')); quiet(this.loadFirms()); return reply; }
  // The company is one API changed in parts, each named by its key: details, print, settings, templates, processTypes.

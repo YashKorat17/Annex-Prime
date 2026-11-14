@@ -374,12 +374,13 @@ export const printOf = (c: Company): PrintSettings => { const d = defaultPrint()
 // pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
 export interface DevicePin { id: string; company: string; companyId: string }
 export interface Device { id: string; name: string; ip: string; signedInAt: string; lastSeen: string; current: boolean; main: boolean; pins?: DevicePin[]; signedOut?: boolean }
-// thisPin: this device has an M-Pin for the company worked in now (company); canPin: this device can save one (a session from
-// before devices cannot).
+// thisPin: this device is saved with its M-Pin, which signs in to the registered company (company); canPin: this device can save
+// one (a session from before devices cannot).
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; thisPin: boolean; canPin: boolean; company?: string }
-// What the sign-in page learns of this device's M-Pins: whose they are, and each company's with how many digits it has
-// (the company worked in last first; company and length are that one's).
-export interface PinCompany { id: string; name: string; length: number }
+// What the sign-in page of a saved device learns: whose it is, and every company of that account (the one worked in last first;
+// company and length are that one's). own: it takes the company's own M-Pin, the same on every device; else this device's M-Pin.
+// length: that M-Pin's digits.
+export interface PinCompany { id: string; name: string; length: number; own: boolean }
 export interface PinStatus { set: boolean; name?: string; company?: string; length?: number; companies?: PinCompany[] }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
 export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }

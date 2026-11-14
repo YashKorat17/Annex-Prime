@@ -426,9 +426,11 @@ func (a *App) login(c *gin.Context) {
 	if !a.lockIn(c, &u, &company, in.Keep) {
 		return
 	}
-	if in.Pin != "" {
+	// The device's M-Pin stands for the password, so it is kept for the registered company (mpin.go), whichever
+	// company the sign-in starts in.
+	if in.Pin != "" && len(companies) > 0 && companies[0].ID == u.TenantID {
 		asUser(c, u)
-		if err = a.savePin(c.Request.Context(), c, u, company, a.deviceID(c), in.Pin); err != nil {
+		if err = a.savePin(c.Request.Context(), c, u, companies[0], a.deviceID(c), in.Pin); err != nil {
 			dbError(c, err)
 			return
 		}

@@ -6,7 +6,8 @@
  import { maxFirms, type Company, type Firm, type User } from '$lib/types';
  import { outside, closeOnTabOut } from '$lib/outside';
  // firms: the companies an owner's account runs (empty for team members); the company at the top switches between them. A lock marks
- // one this sign-in has not opened: switching asks for its own password or M-Pin. logout signs out.
+ // one this sign-in has not opened: switching asks for its M-Pin (the registered company: this device's M-Pin or the password).
+ // logout signs out.
  let {user, company, firms, choose, collapsed, open, close, logout}:{user:User;company:Company;firms:Firm[];choose:(id:string)=>void;collapsed:boolean;open:boolean;close:()=>void;logout:()=>void}=$props();
  let sections=$derived(menu(user));
  let appLinks=$derived(apps(user).flatMap(s=>s.items.map(i=>i.href)));
@@ -39,7 +40,7 @@
    <summary class={cn('flex cursor-pointer list-none items-center gap-2.5 rounded-md border px-2.5 py-2 hover:bg-muted [&::-webkit-details-marker]:hidden',collapsed&&'lg:justify-center lg:px-0')} title={`${company.name} · switch company`} aria-label={`Company: ${company.name}. Switch company`}>{@render card()}<ChevronsUpDown class={cn('text-muted-foreground size-4 shrink-0',collapsed&&'lg:hidden')}/></summary>
    <div class="mt-1 rounded-md border bg-white p-1 shadow-sm lg:absolute lg:left-0 lg:z-50 lg:w-60 lg:shadow-lg" role="group" aria-label="Companies">
     <div class="label px-2.5 py-1">Companies · {firms.length} of {maxFirms}</div>
-    {#each firms as f (f.id)}<button type="button" class="flex w-full touch-manipulation items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-muted active:bg-muted pointer-coarse:py-2.5" aria-current={f.id===company.id} onclick={()=>pick(f.id)}>{#if f.id===company.id}<Check class="size-4 shrink-0"/>{:else}<Building2 class="text-muted-foreground size-4 shrink-0"/>{/if}<span class="min-w-0 flex-1"><span class="block truncate">{f.name}</span><span class="label block truncate">{f.gstin||'No GSTIN'}{f.main?' · registered first':''}</span></span>{#if f.id!==company.id&&!f.open}<LockKeyhole class="text-muted-foreground size-3.5 shrink-0" aria-label="Asks for its password or M-Pin"/>{/if}</button>{/each}
+    {#each firms as f (f.id)}<button type="button" class="flex w-full touch-manipulation items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-muted active:bg-muted pointer-coarse:py-2.5" aria-current={f.id===company.id} onclick={()=>pick(f.id)}>{#if f.id===company.id}<Check class="size-4 shrink-0"/>{:else}<Building2 class="text-muted-foreground size-4 shrink-0"/>{/if}<span class="min-w-0 flex-1"><span class="block truncate">{f.name}</span><span class="label block truncate">{f.gstin||'No GSTIN'}{f.main?' · registered first':''}</span></span>{#if f.id!==company.id&&(!f.open||(!f.main&&!f.locked))}<LockKeyhole class="text-muted-foreground size-3.5 shrink-0" aria-label={!f.main&&!f.locked?'Needs an M-Pin set first':'Asks for its M-Pin'}/>{/if}</button>{/each}
     <div class="mt-1 border-t pt-1">
      {#if firms.length<maxFirms}<a href="/settings?tab=companies" onclick={()=>{shut();close()}} class="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-muted pointer-coarse:py-2.5"><Plus class="size-4 shrink-0"/>Register another company</a>{/if}
      <a href="/settings?tab=business" onclick={()=>{shut();close()}} class="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-muted pointer-coarse:py-2.5"><Settings class="size-4 shrink-0"/>Company settings</a>

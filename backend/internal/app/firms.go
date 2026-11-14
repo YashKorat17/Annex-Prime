@@ -26,8 +26,9 @@ import (
 // firm it left is turned back by the X-Firm check in authenticate.
 //
 // Only the registered company has a password: the account's. Every other firm has no password, only one M-Pin of its
-// own (Company.PinHash), the same on every device: given when it is registered, changed by the owner under Settings →
-// Companies with the old M-Pin or the account's password. It is the firm's one M-Pin: it opens the firm when switching
+// own (Company.PinHash), the same on every device: given when it is registered, set or changed by the owner (Settings →
+// Companies, or when switching to it) with the account's password and nothing else; it is never taken off, as a firm
+// has nothing else to open with. It is the firm's one M-Pin: it opens the firm when switching
 // to it, and it signs in to the firm on a device saved with an M-Pin (mpin.go). A device's own M-Pin signs in to the
 // registered company only. A firm from before M-Pins that still has none opens like the registered company, and the
 // app has it given one before switching to it. Signing in with the password (or the device's M-Pin) opens the
@@ -529,10 +530,11 @@ func (a *App) homeOpens(c *gin.Context, u User, target Company, pin, password st
 	}
 }
 
-// setFirmPin: PATCH /firms/:id {mpin, current}, a firm's own M-Pin, set or changed with the account's password;
-// {remove: true, current} takes it off, so the firm opens with the account's password again. Other sign-ins lose the
-// firm (those working in it are signed out), and the sign-in M-Pins other devices keep for it go. The registered
-// company opens with the account's password, changed under Account.
+// setFirmPin: PATCH /firms/:id {mpin, current}, a firm's own M-Pin, set or changed with the account's password
+// (current) and nothing else: not the old M-Pin, so a forgotten one is changed the same way. The password stands for
+// the whole account, so any sign-in may do it, also one that opened only a firm. Other sign-ins lose the firm (those
+// working in it are signed out); this one has it open. The registered company opens with the account's password,
+// changed under Account.
 func (a *App) setFirmPin(c *gin.Context) {
 	u, id := actor(c), c.Param("id")
 	if id == u.TenantID {
@@ -545,19 +547,14 @@ func (a *App) setFirmPin(c *gin.Context) {
 	}
 	var in struct {
 		Pin     string `json:"mpin"`
-		Remove  bool   `json:"remove"`
 		Current string `json:"current"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.Current == "" || len(in.Current) > 72 {
 		fail(c, 400, "Enter your account's password")
 		return
 	}
-	if words := pinProblem(in.Pin); !in.Remove && words != "" {
+	if words := pinProblem(in.Pin); words != "" {
 		fail(c, 400, words)
-		return
-	}
-	if !fullAccess(c) {
-		fail(c, 403, "Sign in with your account's password to set a company's M-Pin")
 		return
 	}
 	ctx, s := c.Request.Context(), c.MustGet("session").(Session)
@@ -572,55 +569,57 @@ func (a *App) setFirmPin(c *gin.Context) {
 		return
 	}
 	_ = a.redis.Del(ctx, fails).Err()
-	var company Company
-	if err := a.readCompany(ctx, id, &company); err != nil {
+	// What this sign-in has open, read before the firm is locked: a session from before kept none and opens what the
+	// account's password opened, which no longer counts a locked firm.
+	rows, err := a.firmCompanies(ctx, u)
+	if err != nil {
 		dbError(c, err)
 		return
 	}
-	update := bson.M{"$unset": bson.M{"pin_h": "", "pin_n": ""}}
-	if !in.Remove {
-		hash, err := bcrypt.GenerateFromPassword([]byte(in.Pin), 12)
-		if err != nil {
-			fail(c, 500, "Unable to secure the M-Pin")
-			return
-		}
-		update = bson.M{"$set": bson.M{"pin_h": string(hash), "pin_n": len(in.Pin)}}
+	open := slices.Clone(sessionOpens(s, u, rows))
+	var company Company
+	if err = a.readCompany(ctx, id, &company); err != nil {
+		dbError(c, err)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Pin), 12)
+	if err != nil {
+		fail(c, 500, "Unable to secure the M-Pin")
+		return
 	}
 	had := company.PinHash != ""
-	err := a.tx(ctx, func(ctx context.Context) error {
-		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": id, "own": u.ID}, update); e != nil {
+	err = a.tx(ctx, func(ctx context.Context) error {
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": id, "own": u.ID}, bson.M{"$set": bson.M{"pin_h": string(hash), "pin_n": len(in.Pin)}}); e != nil {
 			return e
 		}
 		words := u.Name + " set the M-Pin of " + company.Name
-		if in.Remove {
-			words = u.Name + " removed the M-Pin of " + company.Name
+		if had {
+			words = u.Name + " changed the M-Pin of " + company.Name
 		}
-		return a.auditChange(ctx, c, "changed firm M-Pin", "companies", id, words, map[string]any{"locked": had}, map[string]any{"locked": !in.Remove})
+		return a.auditChange(ctx, c, "changed firm M-Pin", "companies", id, words, map[string]any{"locked": had}, map[string]any{"locked": true})
 	})
 	if err != nil {
 		dbError(c, err)
 		return
 	}
 	_ = a.redis.Del(ctx, firmPinKey(u.ID, id)).Err()
-	if !in.Remove {
-		if _, err = a.db.Collection("mpins").DeleteMany(ctx, bson.M{"uid": u.ID, "tid": id, "dev": bson.M{"$ne": s.Device}}); err != nil {
-			log.Printf("firm M-Pin: could not remove the device M-Pins of %s: %v", id, err)
-		}
-		if err = a.closeFirm(ctx, u.ID, id, c.GetString("sessionKey")); err != nil {
-			log.Printf("firm M-Pin: could not close %s on the other sign-ins: %v", id, err)
-		}
+	if err = a.closeFirm(ctx, u.ID, id, c.GetString("sessionKey")); err != nil {
+		log.Printf("firm M-Pin: could not close %s on the other sign-ins: %v", id, err)
 	}
 	// This sign-in knows the M-Pin, so the firm stays open here.
-	if s.Open != nil && !slices.Contains(s.Open, id) {
-		s.Open = append(slices.Clone(s.Open), id)
+	if !slices.Contains(open, id) {
+		open = append(open, id)
+	}
+	if !slices.Equal(open, s.Open) {
+		s.Open = open
 		_ = a.saveSession(ctx, c, s)
 	}
 	a.changed(u.TenantID, "devices", "")
-	if in.Remove {
-		ok(c, 200, company.Name+" has no M-Pin now: it opens with your account's password.", nil)
+	if had {
+		ok(c, 200, company.Name+" has its new M-Pin. Your other devices need it to open "+company.Name+".", nil)
 		return
 	}
-	ok(c, 200, company.Name+" is locked with its new M-Pin. Your other devices need it to switch to it.", nil)
+	ok(c, 200, company.Name+" is locked with its M-Pin now. It opens with it on every device.", nil)
 }
 
 // closeFirm takes a firm off every other sign-in of the account: those working in it are signed out, the rest must
