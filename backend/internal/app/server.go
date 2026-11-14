@@ -177,7 +177,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live"
+	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || strings.HasPrefix(route, "/api/printing/stream")
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -217,8 +217,8 @@ func (a *App) Router() *gin.Engine {
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) {
-			// Scan and live streams stay open while their page does (the browser reconnects if one drops).
+		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || strings.HasPrefix(p, "/api/printing/stream") {
+			// Scan, live and printing streams stay open while their page/app does (the browser reconnects if one drops).
 			timeout = 12 * time.Hour
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Time{})
@@ -320,6 +320,19 @@ func (a *App) Router() *gin.Engine {
 	api.DELETE("/settlements/:id", a.undoSettlement)
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
+	// AnnexPrime Printing Desktop App & SSE
+	api.GET("/printing/stream", a.printingStream)
+	api.POST("/printing/devices/register", a.registerPrintingDevice)
+	api.POST("/printing/devices/heartbeat", a.printingHeartbeat)
+	api.GET("/printing/devices", a.listPrintingDevices)
+	api.POST("/printing/devices/:id/default", a.setDefaultPrintingDevice)
+	api.DELETE("/printing/devices/:id", a.deletePrintingDevice)
+	api.POST("/printing/jobs", a.submitPrintJob)
+	api.POST("/printing/jobs/:id/status", a.updateJobStatus)
+	api.GET("/printing/jobs", a.listPrintJobs)
+	api.GET("/printing/layouts", a.listPrintingLayouts)
+	api.POST("/printing/layouts", a.savePrintingLayout)
+	api.DELETE("/printing/layouts/:id", a.deletePrintingLayout)
 	api.POST("/records/:kind/:id/comments", a.addComment)
 	api.GET("/search", a.searchRecords)
 	// AnnexPrime AI (ai.go): worked out here from the company's bills; reorders become purchase orders.
@@ -410,7 +423,10 @@ func (a *App) static(c *gin.Context) {
 // tokens are still required on top.
 func (a *App) allowedOrigin(c *gin.Context) bool {
 	origin := c.GetHeader("Origin")
-	if slices.Contains(a.cfg.Origins, origin) {
+	if origin == "" {
+		return true
+	}
+	if slices.Contains(a.cfg.Origins, origin) || origin == "tauri://localhost" || origin == "http://tauri.localhost" {
 		return true
 	}
 	u, err := url.Parse(origin)

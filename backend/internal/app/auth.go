@@ -109,7 +109,18 @@ func (a *App) countFail(ctx context.Context, key string) {
 }
 func (a *App) authenticate(c *gin.Context) {
 	token, err := c.Cookie("annexprime_session")
+	isBearer := false
 	if err != nil || len(token) != 64 {
+		auth := c.GetHeader("Authorization")
+		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+			token = strings.TrimSpace(auth[7:])
+			isBearer = true
+		} else if q := c.Query("token"); len(q) == 64 {
+			token = q
+			isBearer = true
+		}
+	}
+	if len(token) != 64 {
 		fail(c, 401, "Please sign in")
 		return
 	}
@@ -134,7 +145,7 @@ func (a *App) authenticate(c *gin.Context) {
 		fail(c, 401, "Account unavailable")
 		return
 	}
-	if c.Request.Method != "GET" && subtle.ConstantTimeCompare([]byte(c.GetHeader("X-CSRF-Token")), []byte(s.CSRF)) != 1 {
+	if !isBearer && c.Request.Method != "GET" && subtle.ConstantTimeCompare([]byte(c.GetHeader("X-CSRF-Token")), []byte(s.CSRF)) != 1 {
 		fail(c, 403, "Invalid security token")
 		return
 	}

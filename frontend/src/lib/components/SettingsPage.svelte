@@ -13,6 +13,7 @@
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
+ import PrintingDevices from './PrintingDevices.svelte';
  import SignaturePad from './SignaturePad.svelte';
  import SignInSafety from './SignInSafety.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
@@ -310,6 +311,7 @@
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
   {@render top('Printing','Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business. Preview shows a sample invoice with what is on screen, saved or not.')}
+  <PrintingDevices />
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit||printBusy}>
    <section class={card}>
     {@render head('Paper and layout','The sheet, how many copies share it, the room around the edges and the size of the text.')}

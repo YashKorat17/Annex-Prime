@@ -1,4 +1,4 @@
-import type { Company, ERPRecord, Firm, User, Workspace } from './types';
+import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintingLayout, PrintJobPayload } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
@@ -87,3 +87,13 @@ export async function shrinkImage(file: File): Promise<Blob> {
  for (const quality of [0.85, 0.7, 0.5]) { const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', quality)); if (blob && blob.size < 4_500_000) return blob; }
  throw new Error('This image is too detailed to upload. Try a smaller photo.');
 }
+
+// AnnexPrime Printing Desktop App & Layouts
+export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
+export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
+export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');
+export const getPrintingLayouts = () => api<Reply<PrintingLayout[]>>('/printing/layouts');
+export const savePrintingLayout = (layout: Partial<PrintingLayout>) => api<Reply<PrintingLayout>>('/printing/layouts', 'POST', layout);
+export const deletePrintingLayout = (id: string) => api<Reply>(`/printing/layouts/${id}`, 'DELETE');
+export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);
+export const getPrintJobs = () => api<Reply<any[]>>('/printing/jobs');

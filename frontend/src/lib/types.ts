@@ -406,6 +406,81 @@ export interface Device { id: string; name: string; ip: string; signedInAt: stri
 // device can save M-Pins (a session from before devices cannot).
 export interface PinPlace { id: string; name: string; main: boolean; pin?: DevicePin }
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; canPin: boolean; companies: PinPlace[] }
+
+// Printing Application types
+export interface PrinterInfo {
+  name: string;
+  isDefault: boolean;
+  status?: string;
+  kind?: string;
+}
+
+export interface PrintingDevice {
+  id: string;
+  tenantId?: string;
+  name: string;
+  hostname: string;
+  os: string;
+  ip: string;
+  version: string;
+  printers: PrinterInfo[];
+  defaultPrinter: string;
+  isDefault: boolean;
+  online: boolean;
+  lastSeen: string;
+  createdAt?: string;
+}
+
+export interface LayoutElement {
+  id: string;
+  type: 'text' | 'field' | 'barcode' | 'qrcode' | 'line' | 'image';
+  field?: string;
+  label?: string;
+  value?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize?: number;
+  fontWeight?: 'normal' | 'bold';
+  align?: 'left' | 'center' | 'right';
+  barcodeType?: 'CODE128' | 'QR';
+}
+
+export interface PrintingLayout {
+  id: string;
+  tenantId?: string;
+  name: string;
+  type: 'label' | 'receipt' | 'invoice';
+  widthMm: number;
+  heightMm: number;
+  margins: { top: number; right: number; bottom: number; left: number };
+  isDefault?: boolean;
+  elements: LayoutElement[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PrintJobPayload {
+  deviceId?: string;
+  printerName?: string;
+  type: 'receipt' | 'label' | 'invoice' | 'html' | 'raw' | 'template';
+  title?: string;
+  autoPrint?: boolean;
+  copies?: number;
+  page?: {
+    size?: string;
+    width?: number;
+    height?: number;
+    unit?: string;
+    orientation?: string;
+    margins?: { top: number; right: number; bottom: number; left: number };
+  };
+  data?: any;
+  html?: string;
+  raw?: string;
+  templateId?: string;
+}
 // What the sign-in page of a device with M-Pins learns: whose they are, and the companies they open (the one worked in last first).
 export interface PinCompany { id: string; name: string; main: boolean }
 export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[] }
