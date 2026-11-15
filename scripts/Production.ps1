@@ -275,29 +275,37 @@ function Stop-KeepAlive($state) {
     $p = Get-Process -Id $state.KeepAlive -ErrorAction SilentlyContinue
     if ($p -and $p.ProcessName -eq 'wsl') { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 }
-# What /api/health says. The certificate is this PC's own self-signed one, so only this call skips checking it.
+# What /api/status says, as JSON (a browser opening it gets the HTML page). The certificate is this PC's own
+# self-signed one, so only this call skips checking it.
 function Test-Health([int]$Port) {
     $ProgressPreference = 'SilentlyContinue'
-    $uri = "https://127.0.0.1:$Port/api/health"
+    $uri = "https://127.0.0.1:$Port/api/status"
+    $headers = @{ Accept = 'application/json' }
     try {
         if ($PSVersionTable.PSVersion.Major -ge 6) {
-            $reply = Invoke-RestMethod -Uri $uri -TimeoutSec 5 -SkipCertificateCheck
+            $reply = Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 5 -SkipCertificateCheck
         }
         else {
             $protocol = [Net.ServicePointManager]::SecurityProtocol
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-            try { $reply = Invoke-RestMethod -Uri $uri -TimeoutSec 5 }
+            try { $reply = Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 5 }
             finally {
                 [Net.ServicePointManager]::ServerCertificateValidationCallback = $null
                 [Net.ServicePointManager]::SecurityProtocol = $protocol
             }
         }
-        return "ok: $($reply.message)"
+        $load = ''
+        if ($reply.computer -and $reply.computer.cpuPercent -ge 0) { $load = " (CPU $($reply.computer.cpuPercent)%)" }
+        return "ok: $($reply.message)$load"
     }
     catch {
         $detail = $_.Exception.Message
-        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = $_.ErrorDetails.Message }
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+            # A 503 carries the whole report; its error says which service is down.
+            $detail = $_.ErrorDetails.Message
+            try { $down = $detail | ConvertFrom-Json; if ($down.error) { $detail = $down.error } } catch { }
+        }
         return "failing: $detail"
     }
 }
@@ -399,6 +407,7 @@ function Start-Api([string]$Name, [string]$Db) {
     }
     Write-Host "AnnexPrime is running release $Name." -ForegroundColor Green
     Write-Row 'Health' (Test-Health $port)
+    Write-Row 'Status page' "https://localhost$suffix/api/status"
     Write-Row 'This PC' "https://localhost$suffix"
     Write-Row 'Wi-Fi' "https://$hostIp$suffix  (phones and PCs on this network)"
     Write-Row 'Log' '.\scripts\Production.ps1 logs -f'
@@ -551,6 +560,7 @@ function Show-Status {
             $color = 'Gray'
             if ($health -notlike 'ok*') { $color = 'Red' }
             Write-Row 'Health' $health $color
+            Write-Row 'Status page' "https://localhost$suffix/api/status"
             Write-Row 'Addresses' "https://localhost$suffix   https://$(Get-HostIp $settings.HOST_IP)$suffix"
         }
         else { Write-Row 'Health' "starting: not answering on port $port yet" 'Yellow' }

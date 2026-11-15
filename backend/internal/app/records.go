@@ -304,13 +304,20 @@ func sumBags(line *Line) error {
 // touch, wastage or fine, and may be counted in pieces alone.
 func priceLine(line *Line, p Record, imitation bool) error {
 	hsn, gst := line.HSN, line.TaxBps
-	line.Description, line.HSN, line.Metal, line.TaxBps = p.Name, p.HSN, p.Metal, p.TaxBps
+	if p.ID != "" {
+		line.Description, line.HSN, line.Metal, line.TaxBps = p.Name, p.HSN, p.Metal, p.TaxBps
+	} else {
+		if strings.TrimSpace(line.Description) == "" {
+			line.Description = "Custom Item"
+		}
+		line.Description = titleWords(line.Description)
+	}
 	if line.WastageBps < 0 || line.WastageBps > 10000 || line.RatePaise < 0 || line.RatePaise > maxMoney || line.FineRatePaise < 0 || line.FineRatePaise > maxMoney || line.Pieces < 0 || line.Pieces > 1000000 {
 		return businessError("Wastage, rate and pieces are outside the supported range")
 	}
 	if imitation {
 		if line.RateType == "retail" {
-			return businessError(string(p.Metal) + " has no touch, so it has no retail lines; use a sales invoice")
+			return businessError(string(line.Metal) + " has no touch, so it has no retail lines; use a sales invoice")
 		}
 		line.TouchBps, line.WastageBps, line.StockTouchBps = 0, 0, 0
 	}
@@ -405,7 +412,9 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 	// One query for all of a bill's products and racks, not one for each of up to 100 lines inside a transaction.
 	productIDs, rackIDs := make([]string, 0, len(r.Lines)), make([]string, 0, len(r.Lines))
 	for _, line := range r.Lines {
-		productIDs = append(productIDs, line.ProductID)
+		if line.ProductID != "" {
+			productIDs = append(productIDs, line.ProductID)
+		}
 		if line.RackID != "" {
 			rackIDs = append(rackIDs, line.RackID)
 		}
@@ -433,11 +442,16 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 			return businessError("Each line needs a weight and a touch of 0.01–100%")
 		}
 		p, known := products[line.ProductID]
-		if !known {
-			return businessError("A selected product is unavailable")
-		}
-		if p.Metal != r.Metal {
-			return businessError("Every product on a " + string(r.Metal) + " document must be " + string(r.Metal) + "; " + p.Name + " is " + string(p.Metal))
+		if known {
+			if p.Metal != r.Metal {
+				return businessError("Every product on a " + string(r.Metal) + " document must be " + string(r.Metal) + "; " + p.Name + " is " + string(p.Metal))
+			}
+		} else {
+			line.ProductID = ""
+			line.Metal = r.Metal
+			line.StockTouchBps = 0
+			line.RackID = ""
+			p = Record{Metal: r.Metal}
 		}
 		if (r.Type == "retail") != (line.RateType == "retail") {
 			return businessError("A retail invoice takes retail lines, and only a retail invoice does")

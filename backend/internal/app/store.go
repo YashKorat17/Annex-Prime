@@ -287,7 +287,9 @@ func (a *App) withNames(ctx context.Context, rows []Record) {
 		r.CustomerName = name(partyKind(*r), r.TenantID, r.CustomerID)
 		r.AESName = name("companies", "", r.AESTo)
 		for j := range r.Lines {
-			r.Lines[j].Description = name("products", r.TenantID, r.Lines[j].ProductID)
+			if n := name("products", r.TenantID, r.Lines[j].ProductID); n != "" {
+				r.Lines[j].Description = n
+			}
 			r.Lines[j].RackName = name("racks", r.TenantID, r.Lines[j].RackID)
 		}
 		for j := range r.RackItems {

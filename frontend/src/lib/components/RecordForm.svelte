@@ -75,7 +75,7 @@
  // Cash this payment already set against an invoice is free again while it is edited.
  const due=(inv:ERPRecord)=>inv.amountPaise-inv.paidPaise+(start.id&&start.kind==='payments'&&inv.id===start.invoiceId?start.amountPaise:0);
  // Line entry. Inputs show grams, percent and rupees; lines keep milligrams, hundredths of a percent and paise.
- let lineProduct=$state('');let lineWeight=$state<number|undefined>();let bagRows=$state<{count?:number;bag?:number}[]>([{}]);
+ let lineProduct=$state('');let lineDescription=$state('');let lineWeight=$state<number|undefined>();let bagRows=$state<{count?:number;bag?:number}[]>([{}]);
  // editIndex: the line being changed in the line entry, or −1 while adding a new one.
  let editIndex=$state(-1);
  let lineTouch=$state<number|undefined>();let lineWastage=$state<number|undefined>();let lineRack=$state('');let lineRateType=$state<'weight'|'piece'>('weight');let lineRate=$state<number|undefined>();let linePieces=$state<number|undefined>();
@@ -151,11 +151,12 @@
  // Typing a touch the product holds takes the stock from that line; any other touch only changes the bill.
  function typedTouch(e:Event){const t=(e.currentTarget as HTMLInputElement).valueAsNumber;if(!stockIn&&product?.stocks.some(s=>s.touchBps===Math.round(t*100)))lineStockTouch=t}
  // Each bag row is a number of bags and the weight of one bag; their total is deducted from the weight.
- const lineInput=():LineInput=>({rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:Math.round((lineWeight||0)*1000),bags:entry==='full'?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:Math.round((b.bag||0)*1000)})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:entry==='full'||imit?Math.round(linePieces||0):0,ratePaise:Math.round((lineRate||0)*100),fineRatePaise:isRetail?Math.round((lineFineRate||0)*100):0,hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)});
- let draft=$derived(product&&(lineWeight||(imit&&linePieces))?priceLine(product,lineInput()):undefined);
+ const lineInput=():LineInput=>({description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:Math.round((lineWeight||0)*1000),bags:entry==='full'?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:Math.round((b.bag||0)*1000)})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:entry==='full'||imit?Math.round(linePieces||0):0,ratePaise:Math.round((lineRate||0)*100),fineRatePaise:isRetail?Math.round((lineFineRate||0)*100):0,hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)});
+ let hasLineProd=$derived(!!product||!!lineDescription.trim());
+ let draft=$derived(hasLineProd&&(lineWeight||(imit&&linePieces))?priceLine(product??{name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},lineInput()):undefined);
  // Bills that take stock out warn before saving when the stock line holds too little.
  let lineStock=$derived(Math.round(((entry!=='tax'&&lineStockTouch)||lineTouch||0)*100));
- let stockNote=$derived.by(()=>{if(product&&imit&&!stockIn&&draft){const held=product.stocks[0];return draft.netWeightMg>(held?.weightMg??0)||draft.pieces>(held?.pieces??0)?`Only ${qtyLabel(held?.weightMg??0,held?.pieces??0)} in stock.`:''}
+ let stockNote=$derived.by(()=>{if(!product&&lineDescription)return `${lineDescription} is not in your products: stock is not touched.`;if(product&&imit&&!stockIn&&draft){const held=product.stocks[0];return draft.netWeightMg>(held?.weightMg??0)||draft.pieces>(held?.pieces??0)?`Only ${qtyLabel(held?.weightMg??0,held?.pieces??0)} in stock.`:''}
   if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
  let sign=$derived(direction==='paid'?-1:1);
  // Each row as the API keeps it; a fine cut's amount is fine × rate per gram, rounded like the API.
@@ -318,10 +319,11 @@
  let rackView=$state('single');
  let rackByGroup=$derived(byStockGroup(rackRows.filter(x=>x.productId&&x.touch),x=>Math.round((x.touch||0)*100),products));
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
- function pickProduct(){pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
+ function pickProduct(){lineDescription='';pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;
   if(product)setTimeout(()=>weightEl?.focus())}
+ function typeProduct(text:string){lineProduct='';lineDescription=titleWords(text);formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
  function loadScan(s:Scan){lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}
  // A box sells whole: scanning or picking it on a bill that takes stock out adds every line it holds, each taken off the box, at the product's
@@ -383,21 +385,22 @@
  async function bagKey(e:KeyboardEvent,i:number){if(e.key!=='Enter')return;e.preventDefault();if(i===bagRows.length-1)bagRows.push({});await tick();document.querySelectorAll<HTMLInputElement>('[data-bag-count]')[i+1]?.focus()}
  function addLine(){
   const input=lineInput();
-  if(imit?(!product||input.weightMg<0||input.weightMg+input.pieces<1):(!product||input.touchBps<1||input.touchBps>10000||input.weightMg<1)){formError=imit?`Choose a product, and a ${entry==='full'?'weight':'quantity'} or pieces.`:`Choose a product, a ${entry==='full'?'weight':'quantity'} and a touch of 0.01–100%.`;return}
+  const hasProd=!!product||!!lineDescription.trim();
+  if(imit?(!hasProd||input.weightMg<0||input.weightMg+input.pieces<1):(!hasProd||input.touchBps<1||input.touchBps>10000||input.weightMg<1)){formError=imit?`Choose or type a product, and a ${entry==='full'?'weight':'quantity'} or pieces.`:`Choose or type a product, a ${entry==='full'?'weight':'quantity'} and a touch of 0.01–100%.`;return}
   if(input.bags.some(b=>b.count<1||b.bagWeightMg<0)){formError='Each bag row needs a number of bags and a bag weight.';return}
   if(input.wastageBps<0||input.wastageBps>10000||input.ratePaise<0){formError='Wastage and rate cannot be negative.';return}
   if(input.rateType==='piece'&&input.pieces<1){formError='Enter the number of pieces for a per-piece rate.';return}
   if(entry==='tax'&&(input.ratePaise<1||!(input.taxBps!<=10000&&input.taxBps!>=0)||!new RegExp(`^(?:${patterns.hsn})?$`).test(input.hsn!))){formError='Enter a rate, an HSN code of 4–8 digits and a GST of 0–100%.';return}
   if(isRetail&&input.fineRatePaise!<1){formError='Enter the current fine rate per gram.';return}
-  if(!product)return;
-  const line=priceLine(product,input);if(imit?line.netWeightMg<0||(!line.netWeightMg&&line.pieces<1):line.netWeightMg<1){formError='Net weight must be more than zero; check the bags.';return}
+  if(!hasProd)return;
+  const line=priceLine(product??{id:'',name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},input);if(imit?line.netWeightMg<0||(!line.netWeightMg&&line.pieces<1):line.netWeightMg<1){formError='Net weight must be more than zero; check the bags.';return}
   if(editIndex>=0)lines[editIndex]=line;else lines.push(line);
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineProduct='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1}
+ function clearLine(){lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineProduct=l.productId;lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // A new piece or product row on work, with its name ready to type in.
  async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({productId:'',name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>(hasPieces(workType)?'input[aria-label="Piece name"]':'input[aria-label^="Work product"]');names?.[names.length-1]?.focus()}
@@ -492,7 +495,7 @@
 <!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
 {#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
-{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} onchange={pickLine}/></div>{/snippet}
+{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} free={typeProduct} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{/snippet}
 {#snippet rackField()}{#if kind==='invoices'&&!isRetail}<label class="field"><span class="label">{stockIn?'Store on rack':'Take from rack'}</span><select class="select" bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}><option value="">No rack</option>{#each rackChoices as {r,held} (r.id)}<option value={r.id}>{r.name}{held?` · ${grams(held)} here`:''}</option>{/each}</select></label>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}

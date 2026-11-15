@@ -25,8 +25,12 @@ type Company struct {
 	Pincode      string `bson:"pin,omitempty" json:"pincode"`
 	GSTIN        string `bson:"gstin,omitempty" json:"gstin"`
 	PAN          string `bson:"pan,omitempty" json:"pan"`
-	GoldMg       int64  `bson:"fg,omitempty" json:"goldMg"`
-	SilverMg     int64  `bson:"fs,omitempty" json:"silverMg"`
+	// Bank is the account the business is paid into and UPI its UPI ID, saved with the business details (Settings →
+	// Business); bills, estimates and orders print them as Pay to, and a UPI QR code pays what is due (print show "upiQr").
+	Bank     *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
+	UPI      string       `bson:"upi,omitempty" json:"upi"`
+	GoldMg   int64        `bson:"fg,omitempty" json:"goldMg"`
+	SilverMg int64        `bson:"fs,omitempty" json:"silverMg"`
 	// MetalsMg is the metal stock of the metals the company made itself (Settings.Metals), by name.
 	MetalsMg  map[string]int64 `bson:"fx,omitempty" json:"metalsMg,omitempty"`
 	CreatedAt time.Time        `bson:"c_at,omitempty" json:"-"`
@@ -145,28 +149,29 @@ type Settings struct {
 	WorkMinutes int `bson:"e_mins,omitempty" json:"workMinutes"`
 }
 
-// PrintSettings: page size, how many copies share one sheet, which copies print (Original, Duplicate,
-// Triplicate), which business, party and document details show, the business's logo and the authorised
+// PrintSettings: page size, which way the sheet lies, how many copies share one sheet, which copies print (Original,
+// Duplicate, Triplicate), which business, party and document details show, the business's logo and the authorised
 // signature (uploaded, or drawn on the signature pad and stored as an image).
 type PrintSettings struct {
-	PageSize  string   `bson:"size,omitempty" json:"pageSize"`
-	PerPage   int      `bson:"per_pg,omitempty" json:"perPage"`
-	Copies    []string `bson:"copies,omitempty" json:"copies"`
-	Show      []string `bson:"show" json:"show"`                    // stored even when empty: nothing ticked is a choice, unlike no choice yet
-	SignImage string   `bson:"sign_img,omitempty" json:"signImage"` // an uploaded image's ID, or none for a blank line
-	SignLabel string   `bson:"sign_l,omitempty" json:"signLabel"`
-	LogoImage string   `bson:"logo,omitempty" json:"logoImage"` // an uploaded image's ID, printed beside the business name; none for no logo
+	PageSize string `bson:"size,omitempty" json:"pageSize"`
+	// Orientation: "landscape", or blank for portrait. Two copies on one sheet lie side by side, so PerPage 2 is always
+	// landscape (updatePrint sets it).
+	Orientation string   `bson:"orient,omitempty" json:"orientation"`
+	PerPage     int      `bson:"per_pg,omitempty" json:"perPage"`
+	Copies      []string `bson:"copies,omitempty" json:"copies"`
+	Show        []string `bson:"show" json:"show"`                    // stored even when empty: nothing ticked is a choice, unlike no choice yet
+	SignImage   string   `bson:"sign_img,omitempty" json:"signImage"` // an uploaded image's ID, or none for a blank line
+	SignLabel   string   `bson:"sign_l,omitempty" json:"signLabel"`
+	LogoImage   string   `bson:"logo,omitempty" json:"logoImage"` // an uploaded image's ID, printed beside the business name; none for no logo
 	// How printouts look: the colour of the title, rules and table heads (printAccents; blank: black), the text size
 	// (small, normal or large) and the page margins (narrow, normal or wide).
 	Accent   string `bson:"accent,omitempty" json:"accent"`
 	TextSize string `bson:"txt,omitempty" json:"textSize"`
 	Margin   string `bson:"mrg,omitempty" json:"margin"`
-	// Bills, estimates and orders: terms and conditions under the totals, the bank account to pay into, and a UPI ID
-	// whose QR code (show "upiQr") pays what is due. Footer: a line at the foot of every page, such as a thank-you.
-	Terms  string       `bson:"terms,omitempty" json:"terms"`
-	Footer string       `bson:"foot,omitempty" json:"footer"`
-	Bank   *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
-	UPI    string       `bson:"upi,omitempty" json:"upi"`
+	// Bills, estimates and orders: terms and conditions under the totals (the bank account and UPI ID they carry are
+	// business details: Company.Bank, Company.UPI). Footer: a line at the foot of every page, such as a thank-you.
+	Terms  string `bson:"terms,omitempty" json:"terms"`
+	Footer string `bson:"foot,omitempty" json:"footer"`
 }
 
 // PrintRoutes says where Instant Print sends each kind of document: AnnexPrime Printing on the company's printing
@@ -360,7 +365,7 @@ type Bag struct {
 // FineRatePaise × (touch + wastage), and amount = net × that rate + net × RatePaise (labour per gram).
 type Line struct {
 	ProductID   string `bson:"pro_id,omitempty" json:"productId"`
-	Description string `bson:"-" json:"description"` // the product's name, read by withNames, never stored
+	Description string `bson:"desc,omitempty" json:"description"` // the product's name, stored for non-database products and read by withNames
 	HSN         string `bson:"hsn,omitempty" json:"hsn"`
 	Metal       Metal  `bson:"c,omitempty" json:"metal"`
 	TouchBps    int64  `bson:"touch,omitempty" json:"touchBps"`

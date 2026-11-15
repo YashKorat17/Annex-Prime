@@ -51,8 +51,8 @@
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
   firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Add to this device',onClick:()=>go(`/settings?tab=devices&add=${encodeURIComponent(reply.data.id)}`)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
- // Print settings belong to the company: everyone's printouts and PDFs follow them. The bank is always there to type into; blank is none.
- let ps=$state((()=>{const p=printOf(store.company);return {...p,accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',upi:p.upi??'',bank:{name:'',holder:'',account:'',ifsc:'',branch:'',...p.bank}}})());
+ // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
+ let ps=$state((()=>{const p=printOf(store.company);return {...p,orientation:(p.perPage===2?'landscape':p.orientation??'') as ''|'landscape',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??''}})());
  let printBusy=$state(false);let printError=$state('');
  // A sample invoice with the settings as they are on screen, saved or not, in a new tab opened by the click itself.
  let previewing=$state(false);
@@ -95,9 +95,7 @@
  let padOpen=$state(false);
  async function drawnSign(file:File){ps.signImage=await store.addImage(file,'signatures');padOpen=false;toast.success('Signature ready. Save print settings to use it.')}
  async function savePrint(){printError='';if(!ps.copies.length){printError='Choose at least one copy to print.';return}
-  if(ps.upi.trim()&&!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.]{2,64}$/.test(ps.upi.trim())){printError='Enter a UPI ID like shop@okaxis, or leave it blank.';return}
-  if(ps.bank.ifsc.trim()&&!/^[A-Za-z]{4}0[A-Za-z0-9]{6}$/.test(ps.bank.ifsc.trim())){printError='An IFSC is 11 characters, like SBIN0001234.';return}
-  if(ps.bank.account.trim()&&!/^[0-9 ]{6,24}$/.test(ps.bank.account.trim())){printError='An account number is 6 to 20 digits.';return}
+  if(ps.perPage===2)ps.orientation='landscape';
   printBusy=true;try{toast.success((await store.updatePrint(printInput())).message)}catch(err){printError=(err as Error).message}finally{printBusy=false}}
  async function saveSettings(){setError='';const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
   if(emails.some(x=>!validEmail(x))||emails.length>5){setError='Enter up to 5 valid email addresses, separated by commas.';return}
@@ -111,10 +109,15 @@
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){setError='Choose the metal the app opens in from the list.';return}
   setBusy=true;try{toast.success((await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:Math.round((rackLow||0)*1000),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60)})).message)}catch(err){setError=(err as Error).message}finally{setBusy=false}}
- async function save(e:SubmitEvent){e.preventDefault();error='';const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
+ // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
+ async function save(e:SubmitEvent){e.preventDefault();error='';const {bankName='',bankHolder='',bankAccount='',bankIfsc='',bankBranch='',upi='',...f}=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>;
   if(!validPhone(f.phone)){error='Enter a valid business phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
-  busy=true;try{toast.success((await store.updateCompany({...c,...f})).message)}catch(err){error=(err as Error).message}finally{busy=false}}
+  const bank={name:bankName.trim(),holder:bankHolder.trim(),account:bankAccount.replace(/\s+/g,''),ifsc:bankIfsc.trim().toUpperCase(),branch:bankBranch.trim()};
+  if(bank.account&&!/^[0-9]{6,20}$/.test(bank.account)){error='An account number is 6 to 20 digits.';return}
+  if(bank.ifsc&&!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bank.ifsc)){error='An IFSC is 11 characters, like SBIN0001234.';return}
+  if(upi.trim()&&!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.]{2,64}$/.test(upi.trim())){error='Enter a UPI ID like shop@okaxis, or leave it blank.';return}
+  busy=true;try{toast.success((await store.updateCompany({...c,...f,bank,upi:upi.trim()})).message)}catch(err){error=(err as Error).message}finally{busy=false}}
 </script>
 {#snippet onlyAdmins(what:string)}<p class="label">Only the owner and administrators can change {what}.</p>{/snippet}
 {#snippet head(heading:string,note?:string)}<div class="grid gap-0.5"><h3 class="font-semibold">{heading}</h3>{#if note}<p class="label">{note}</p>{/if}</div>{/snippet}
@@ -142,7 +145,7 @@
  <a href="/settings" class="no-print label flex items-center gap-1.5 justify-self-start py-1 text-sm hover:text-black md:hidden" aria-label={`All settings (now ${tabLabel})`}><ArrowLeft class="size-4"/>All settings</a>
 
  <Tabs.Content value="business" class="grid min-w-0 gap-4">
-  {@render top('Business','Who the business is: printed on statements, bills and record printouts.')}
+  {@render top('Business','Who the business is and the bank account it is paid into: printed on statements, bills and record printouts.')}
   <section class={card}>
    {@render head('Business details',`Company ID: ${c.slug}`)}
    <form class="grid gap-4" onsubmit={save}>
@@ -157,6 +160,13 @@
      <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" value={c.address} required minlength={5} maxlength={500}/></label>
      <label class="grid gap-1.5"><span class="label">City</span><Input name="city" value={c.city} required minlength={2} maxlength={80} oninput={title}/></label>
      <label class="grid gap-1.5"><span class="label">State</span><Input name="state" value={c.state} required minlength={2} maxlength={80} oninput={title}/></label>
+     <div class="grid gap-0.5 border-t pt-4 sm:col-span-2"><h4 class="font-medium">Bank account and UPI (optional)</h4><p class="label">Printed as Pay to on sales bills, retail bills, estimates and orders. With a UPI ID and “UPI QR code to pay what is due” ticked under Settings → Printing → Details to show, a bill also prints a QR code that pays its balance in any UPI app.</p></div>
+     <label class="grid gap-1.5"><span class="label">Bank</span><Input name="bankName" value={c.bank?.name??''} maxlength={80} placeholder="State Bank of India"/></label>
+     <label class="grid gap-1.5"><span class="label">Account name</span><Input name="bankHolder" value={c.bank?.holder??''} maxlength={100} placeholder={c.name}/></label>
+     <label class="grid gap-1.5"><span class="label">Account number</span><Input name="bankAccount" value={c.bank?.account??''} inputmode="numeric" maxlength={24}/></label>
+     <label class="grid gap-1.5"><span class="label">IFSC</span><Input name="bankIfsc" value={c.bank?.ifsc??''} maxlength={11} oninput={upper} placeholder="SBIN0001234"/></label>
+     <label class="grid gap-1.5"><span class="label">Branch</span><Input name="bankBranch" value={c.bank?.branch??''} maxlength={80}/></label>
+     <label class="grid gap-1.5"><span class="label">UPI ID</span><Input name="upi" value={c.upi??''} maxlength={130} autocapitalize="none" placeholder="shop@okaxis"/></label>
     </fieldset>
     {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
     {#if canEdit}<Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={busy}><Save data-icon="inline-start"/>{busy?'Saving…':'Save business details'}</Button>{:else}{@render onlyAdmins('business details')}{/if}
@@ -314,10 +324,12 @@
   {@render top('Printing','Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business. Preview shows a sample invoice with what is on screen, saved or not. AnnexPrime Printing shows and changes the same settings.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit||printBusy}>
    <section class={card}>
-    {@render head('Paper and layout','The sheet, how many copies share it, the room around the edges and the size of the text.')}
+    {@render head('Paper and layout','The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text.')}
     <div class="grid gap-4 sm:grid-cols-2">
      <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
-     <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={ps.perPage}/>{label}</label>{/each}</div></div>
+     <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={ps.perPage} onchange={e=>{if(e.currentTarget.value==='2')ps.orientation='landscape'}}/>{label}</label>{/each}</div></div>
+     <!-- Two copies a page lie side by side, so the page is landscape; one a page lies either way. -->
+     <div class="grid gap-1.5"><span class="label">Page orientation</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Page orientation">{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<label class={cn('choice',ps.perPage===2&&value===''&&'opacity-50')} title={ps.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}><input type="radio" class="sr-only" {value} disabled={ps.perPage===2&&value===''} bind:group={ps.orientation}/>{label}</label>{/each}</div>{#if ps.perPage===2}<span class="label">Two copies on one page always print landscape.</span>{/if}</div>
      <div class="grid gap-1.5"><span class="label">Margins</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Margins">{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.margin}/>{label}</label>{/each}</div></div>
      <div class="grid gap-1.5"><span class="label">Text size</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Text size">{#each [['small','Small'],['','Normal'],['large','Large']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.textSize}/>{label}</label>{/each}</div></div>
     </div>
@@ -350,17 +362,6 @@
     </section>
    </div>
    {#if padOpen}<SignaturePad save={drawnSign} cancel={()=>padOpen=false}/>{/if}
-   <section class={card}>
-    {@render head('Bank account and UPI','Printed as Pay to on sales bills, retail bills, estimates and orders. With a UPI ID and “UPI QR code to pay what is due” ticked under Details to show, a bill also prints a QR code that pays its balance in any UPI app.')}
-    <div class="grid gap-3 sm:grid-cols-2">
-     <label class="grid gap-1.5"><span class="label">Bank</span><Input bind:value={ps.bank.name} maxlength={80} placeholder="State Bank of India"/></label>
-     <label class="grid gap-1.5"><span class="label">Account name</span><Input bind:value={ps.bank.holder} maxlength={100} placeholder={c.name}/></label>
-     <label class="grid gap-1.5"><span class="label">Account number</span><Input bind:value={ps.bank.account} inputmode="numeric" maxlength={24}/></label>
-     <label class="grid gap-1.5"><span class="label">IFSC</span><Input bind:value={ps.bank.ifsc} maxlength={11} oninput={upper} placeholder="SBIN0001234"/></label>
-     <label class="grid gap-1.5"><span class="label">Branch</span><Input bind:value={ps.bank.branch} maxlength={80}/></label>
-     <label class="grid gap-1.5"><span class="label">UPI ID</span><Input bind:value={ps.upi} maxlength={130} autocapitalize="none" placeholder="shop@okaxis"/></label>
-    </div>
-   </section>
    <section class={card}>
     {@render head('Terms and footer','Terms print under the totals of sales bills, retail bills, estimates and orders; the footer line prints at the foot of every page of every document.')}
     <label class="grid gap-1.5"><span class="label">Terms and conditions (up to 16 lines)</span><Textarea bind:value={ps.terms} maxlength={1500} rows={4} placeholder={'Goods once sold will not be taken back.\nSubject to local jurisdiction.'}/></label>

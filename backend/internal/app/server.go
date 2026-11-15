@@ -47,6 +47,9 @@ type App struct {
 	// pinSecret is the server key M-Pins are hashed under (mpin.go); pinSecretID names it on each M-Pin.
 	pinSecret   []byte
 	pinSecretID string
+	// started is when this API started; statusLast is the status page's last report (status.go).
+	started    time.Time
+	statusLast statusCache
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -122,7 +125,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now()}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -134,6 +137,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	a.claimRoot(ctx)
 	a.dropFirmPasswords(ctx)
+	a.moveBankToDetails(ctx)
 	a.pinsV2(ctx)
 	a.retireMultiWorks(ctx)
 	go safely("search index", a.indexWorker)

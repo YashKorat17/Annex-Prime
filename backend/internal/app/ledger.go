@@ -595,6 +595,14 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 	imitation := isImitation(s, r.Metal)
 	var fine int64
 	for _, line := range r.Lines {
+		fine += line.FineMg // every line is in the bill's metal (priceLines)
+		if line.ProductID == "" {
+			continue // Product not in database: do not deduct or add any stock
+		}
+		product, e := a.getRecord(ctx, tenant(c), "products", line.ProductID)
+		if e != nil {
+			continue // Product not found in database: do not deduct or add any stock
+		}
 		net := line.NetWeightMg
 		if net == 0 && !imitation {
 			net = line.WeightMg // drafts saved before bags existed
@@ -602,10 +610,6 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 		pcs := int64(0)
 		if imitation {
 			pcs = line.Pieces
-		}
-		product, e := a.getRecord(ctx, tenant(c), "products", line.ProductID)
-		if e != nil {
-			return nil, businessError("A product on " + r.Code + " is unavailable")
 		}
 		touch := line.stockTouch()
 		ok, e := a.moveStock(ctx, tenant(c), product.ID, touch, -sign*net, -sign*pcs)
@@ -667,7 +671,6 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 				return nil, e
 			}
 		}
-		fine += line.FineMg // every line is in the bill's metal (priceLines)
 	}
 	// A box the bill emptied is sold whole, and goes.
 	if dir > 0 && sign > 0 {

@@ -558,6 +558,10 @@ func (a *App) submitPrintJob(c *gin.Context) {
 			job.File, job.FileType, job.Size, in.URL = true, mime, int64(len(data)), ""
 		}
 		job.Content, job.URL, job.Page = in.Content, in.URL, in.Page
+		// A page lies portrait or landscape; the web app sends a PDF's own sheet, so a landscape bill prints landscape.
+		if p := job.Page; p != nil && p.Orientation != "" && p.Orientation != "landscape" {
+			p.Orientation = "portrait"
+		}
 		if in.Data != nil {
 			job.Data = in.Data
 		}
@@ -654,28 +658,6 @@ func cmpOr(values ...string) string {
 	return ""
 }
 
-// listPrintJobs: GET /printing/jobs, the company's latest 50 jobs.
-func (a *App) listPrintJobs(c *gin.Context) {
-	a.sendJobs(c, bson.M{"tid": tenant(c)})
-}
-
-func (a *App) sendJobs(c *gin.Context, filter bson.M) {
-	ctx := c.Request.Context()
-	var list []PrintJob
-	cur, err := a.db.Collection("printing_jobs").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(50).SetProjection(bson.M{"data": 0, "layout": 0, "content": 0, "url": 0}))
-	if err == nil {
-		err = cur.All(ctx, &list)
-	}
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	if list == nil {
-		list = []PrintJob{}
-	}
-	ok(c, 200, fmt.Sprintf("%d print job(s)", len(list)), list)
-}
-
 // ----- layouts -----
 
 // el and fieldEl build the built-in layouts' elements.
@@ -748,20 +730,10 @@ func (a *App) findLayout(id, typeKey string) (PrintingLayout, error) {
 	return PrintingLayout{}, businessError("Only the product tag and the product barcode print with a layout; everything else prints as its PDF")
 }
 
-// listPrintingLayouts: GET /printing/layouts and /printer/layouts, the two built-in layouts.
+// listPrintingLayouts: GET /printer/layouts, the two built-in layouts.
 func (a *App) listPrintingLayouts(c *gin.Context) {
 	list := presetLayouts()
 	ok(c, 200, fmt.Sprintf("%d layouts", len(list)), list)
-}
-
-// getPrintingLayout: GET /printer/layouts/:id.
-func (a *App) getPrintingLayout(c *gin.Context) {
-	layout, err := a.findLayout(c.Param("id"), "")
-	if err != nil {
-		operationError(c, err)
-		return
-	}
-	ok(c, 200, layout.Name, layout)
 }
 
 // ----- hardware device & COM port input (weighing scales, scanners) -----
@@ -834,21 +806,6 @@ func (a *App) controlDevicePort(c *gin.Context) {
 	}
 	a.changed(tid, "printing", "")
 	ok(c, 200, msg, cfg)
-}
-
-// getDevicePorts: GET /api/printing/devices/:id/ports returns detected COM ports on the device.
-func (a *App) getDevicePorts(c *gin.Context) {
-	id, tid, ctx := c.Param("id"), tenant(c), c.Request.Context()
-	var dev PrintingDevice
-	if err := a.db.Collection("printing_devices").FindOne(ctx, bson.M{"_id": id, "tid": tid}).Decode(&dev); err != nil {
-		fail(c, 404, "Printing device not found")
-		return
-	}
-	ok(c, 200, "Device ports", gin.H{
-		"ports":      dev.Ports,
-		"portConfig": dev.PortConfig,
-		"lastInput":  dev.LastInput,
-	})
 }
 
 // printerDeviceInput: POST /api/printer/input receives serial device readings from AnnexPrime Printing.

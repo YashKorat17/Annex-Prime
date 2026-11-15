@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -149,7 +150,15 @@ func (a *App) printerLogin(c *gin.Context) {
 	}
 	a.changed(company.ID, "printing", "")
 	dev.UserName, dev.Connected = u.Name, true
-	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"token": token, "device": dev, "user": printerUser(u), "company": printerCompany(company)})
+	companiesRows, _ := a.firmCompanies(ctx, u)
+	var allCompanies []gin.H
+	for _, comp := range companiesRows {
+		allCompanies = append(allCompanies, printerCompany(comp))
+	}
+	if len(allCompanies) == 0 {
+		allCompanies = []gin.H{printerCompany(company)}
+	}
+	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"token": token, "device": dev, "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies})
 }
 
 // printerAuth admits a request with a printer token (Authorization: Bearer apt_…) whose computer is signed in and
@@ -212,7 +221,8 @@ func (a *App) endPrinters(ctx context.Context, userID string) error {
 }
 
 // printerPrintSettings: GET /printer/print-settings, the company's print settings (the web app's Settings → Printing:
-// page, copies, colour, details, bank, terms), which every PDF it sends follows; canEdit says if this sign-in may change them.
+// page size and orientation, copies, colour, details, terms), which every PDF it sends follows; canEdit says if this
+// sign-in may change them. The bank account and UPI ID are business details, changed in the web app only.
 func (a *App) printerPrintSettings(c *gin.Context) {
 	var company Company
 	if err := a.readCompany(c.Request.Context(), tenant(c), &company); err != nil {
@@ -240,7 +250,109 @@ func (a *App) printerMe(c *gin.Context) {
 		return
 	}
 	a.withPrinterState(ctx, list)
-	ok(c, 200, "Signed in as "+actor(c).Name+" · "+company.Name, gin.H{"device": list[0], "user": printerUser(actor(c)), "company": printerCompany(company)})
+	u := actor(c)
+	companiesRows, _ := a.firmCompanies(ctx, u)
+	var allCompanies []gin.H
+	for _, comp := range companiesRows {
+		allCompanies = append(allCompanies, printerCompany(comp))
+	}
+	if len(allCompanies) == 0 {
+		allCompanies = []gin.H{printerCompany(company)}
+	}
+	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"device": list[0], "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies})
+}
+
+// printerSwitchCompany: POST /api/printer/switch-company {companyId, mpin} switches printer to another of the user's companies using M-PIN.
+func (a *App) printerSwitchCompany(c *gin.Context) {
+	var in struct {
+		CompanyID string `json:"companyId"`
+		MPin      string `json:"mpin"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.CompanyID == "" {
+		fail(c, 400, "Select a company and enter its M-PIN")
+		return
+	}
+	u, dev, ctx := actor(c), printerOf(c), c.Request.Context()
+	if !slices.Contains(firmIDs(u), in.CompanyID) {
+		fail(c, 404, "This company is not on your account")
+		return
+	}
+	var targetCompany Company
+	if err := a.readCompany(ctx, in.CompanyID, &targetCompany); err != nil {
+		dbError(c, err)
+		return
+	}
+	if targetCompany.DeleteAt != nil {
+		fail(c, 423, "This company is locked while it is being deleted")
+		return
+	}
+
+	// Verify M-Pin (or account password if main firm)
+	matched := false
+	cur, err := a.db.Collection("mpins").Find(ctx, bson.M{"uid": u.ID, "tid": in.CompanyID})
+	if err == nil {
+		var pins []MPin
+		if err = cur.All(ctx, &pins); err == nil {
+			for _, p := range pins {
+				if subtle.ConstantTimeCompare(a.pinHash(p.Device, p.TenantID, in.MPin, p.Salt), p.Hash) == 1 {
+					matched = true
+					break
+				}
+			}
+		}
+	}
+	if !matched && (in.CompanyID == u.TenantID || accountPassword(u, in.MPin)) {
+		matched = accountPassword(u, in.MPin)
+	}
+	if !matched {
+		fail(c, 422, "Incorrect M-PIN for "+targetCompany.Name)
+		return
+	}
+
+	token, now := printerTokenPrefix+randomToken(), time.Now().UTC()
+	devices := a.db.Collection("printing_devices")
+	var newDev PrintingDevice
+	err = devices.FindOneAndUpdate(ctx, bson.M{"tid": targetCompany.ID, "cid": dev.ClientID},
+		bson.M{
+			"$set": bson.M{
+				"name": dev.Name, "hostname": dev.Hostname, "os": dev.OS, "ver": dev.Version,
+				"ip": c.ClientIP(), "seen": now, "uid": u.ID, "in_at": now, "tok_h": printerTokenHash(token),
+			},
+			"$setOnInsert": bson.M{"_id": uuid.NewString(), "c_at": now},
+		},
+		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&newDev)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+
+	// Unset old device token so previous connection retires
+	if dev.TenantID != targetCompany.ID {
+		_, _ = devices.UpdateOne(ctx, bson.M{"_id": dev.ID}, bson.M{"$unset": bson.M{"tok_h": ""}})
+		_, _ = a.toPrinter(ctx, dev.TenantID, dev.ID, "revoked", gin.H{"message": "Switched to " + targetCompany.Name})
+		_ = a.redis.Del(ctx, a.printDeviceKey(dev.TenantID, dev.ID)).Err()
+		a.changed(dev.TenantID, "printing", "")
+	}
+
+	a.changed(targetCompany.ID, "printing", "")
+	newDev.UserName, newDev.Connected = u.Name, true
+
+	companiesRows, _ := a.firmCompanies(ctx, u)
+	var allCompanies []gin.H
+	for _, comp := range companiesRows {
+		allCompanies = append(allCompanies, printerCompany(comp))
+	}
+	if len(allCompanies) == 0 {
+		allCompanies = []gin.H{printerCompany(targetCompany)}
+	}
+
+	ok(c, 200, "Switched to "+targetCompany.Name, gin.H{
+		"token":     token,
+		"device":    newDev,
+		"user":      printerUser(u),
+		"company":   printerCompany(targetCompany),
+		"companies": allCompanies,
+	})
 }
 
 // printerLogout: POST /printer/logout signs the app out; its token stops working at once.
@@ -399,12 +511,6 @@ func (a *App) printerEvents(c *gin.Context) {
 			return
 		}
 	}
-}
-
-// printerJobs: GET /printer/jobs, this computer's latest 50 jobs.
-func (a *App) printerJobs(c *gin.Context) {
-	dev := printerOf(c)
-	a.sendJobs(c, bson.M{"tid": dev.TenantID, "dev": dev.ID})
 }
 
 // printerJobFile: GET /printer/jobs/:id/file, the PDF or picture sent with one of this computer's jobs (job.file).

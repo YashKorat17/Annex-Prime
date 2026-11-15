@@ -573,7 +573,8 @@ func (a *App) updateAccount(c *gin.Context) {
 	ok(c, 200, "Username saved", after)
 }
 
-// updateCompany edits the business details; the company ID and metal balances stay as they are.
+// updateCompany edits the business details, with the bank account and UPI ID bills carry; the company ID and metal
+// balances stay as they are.
 func (a *App) updateCompany(c *gin.Context) {
 	if !requireWrite(c, "team") {
 		return
@@ -584,6 +585,9 @@ func (a *App) updateCompany(c *gin.Context) {
 		return
 	}
 	in, msg := cleanCompany(in)
+	if msg == "" {
+		msg = cleanPayTo(&in)
+	}
 	if msg != "" {
 		fail(c, 400, msg)
 		return
@@ -605,6 +609,7 @@ func (a *App) updateCompany(c *gin.Context) {
 		}
 		after, oldGSTIN = before, before.GSTIN
 		after.Name, after.BusinessType, after.Email, after.Phone, after.Address, after.City, after.State, after.Pincode, after.GSTIN, after.PAN = in.Name, in.BusinessType, in.Email, in.Phone, in.Address, in.City, in.State, in.Pincode, in.GSTIN, in.PAN
+		after.Bank, after.UPI = in.Bank, in.UPI
 		if _, e := a.db.Collection("companies").ReplaceOne(ctx, bson.M{"_id": tenant(c)}, after); e != nil {
 			return e
 		}
@@ -639,14 +644,21 @@ func (a *App) updatePrint(c *gin.Context) {
 		return
 	}
 	in.SignLabel = strings.TrimSpace(in.SignLabel)
-	valid := slices.Contains(pageSizes, in.PageSize) && (in.PerPage == 1 || in.PerPage == 2) && len(in.Copies) >= 1 && len(in.SignLabel) <= 60
+	// Portrait is stored as blank; two copies on one sheet lie side by side, so the sheet is landscape.
+	if in.Orientation == "portrait" {
+		in.Orientation = ""
+	}
+	if in.PerPage == 2 {
+		in.Orientation = "landscape"
+	}
+	valid := slices.Contains(pageSizes, in.PageSize) && (in.Orientation == "" || in.Orientation == "landscape") && (in.PerPage == 1 || in.PerPage == 2) && len(in.Copies) >= 1 && len(in.SignLabel) <= 60
 	for _, list := range []struct{ got, allowed []string }{{in.Copies, copyNames}, {in.Show, printParts}} {
 		for i, x := range list.got {
 			valid = valid && slices.Contains(list.allowed, x) && !slices.Contains(list.got[:i], x)
 		}
 	}
 	if !valid {
-		fail(c, 400, "Choose a page size, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters")
+		fail(c, 400, "Choose a page size, portrait or landscape, 1 or 2 copies a sheet, at least one copy and a signature label of up to 60 characters")
 		return
 	}
 	if msg := cleanPrintLook(&in); msg != "" {
@@ -686,10 +698,9 @@ var (
 	upiPattern     = regexp.MustCompile(`^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.]{2,64}$`)
 )
 
-// cleanPrintLook tidies and checks how printouts look and the bank, UPI, terms and footer they carry; the message
-// says what to fix. A bank with nothing filled in is none.
+// cleanPrintLook tidies and checks how printouts look and the terms and footer they carry; the message says what to fix.
 func cleanPrintLook(p *PrintSettings) string {
-	p.Terms, p.Footer, p.UPI = strings.TrimSpace(p.Terms), strings.TrimSpace(p.Footer), strings.TrimSpace(p.UPI)
+	p.Terms, p.Footer = strings.TrimSpace(p.Terms), strings.TrimSpace(p.Footer)
 	if p.Accent == "black" {
 		p.Accent = ""
 	}
@@ -698,13 +709,6 @@ func cleanPrintLook(p *PrintSettings) string {
 	}
 	if p.Margin == "normal" {
 		p.Margin = ""
-	}
-	if b := p.Bank; b != nil {
-		b.Name, b.Holder, b.Branch = titleWords(b.Name), strings.Join(strings.Fields(b.Holder), " "), titleWords(b.Branch)
-		b.Account, b.IFSC = strings.ReplaceAll(strings.TrimSpace(b.Account), " ", ""), strings.ToUpper(strings.TrimSpace(b.IFSC))
-		if *b == (BankDetails{}) {
-			p.Bank = nil
-		}
 	}
 	switch {
 	case p.Accent != "" && !slices.Contains(printAccents, p.Accent):
@@ -717,10 +721,25 @@ func cleanPrintLook(p *PrintSettings) string {
 		return "Terms and conditions are up to 1500 characters on up to 16 lines"
 	case len(p.Footer) > 150 || strings.ContainsAny(p.Footer, "\r\n"):
 		return "The footer is one line of up to 150 characters"
-	case p.UPI != "" && !upiPattern.MatchString(p.UPI):
+	}
+	return ""
+}
+
+// cleanPayTo tidies and checks the business's bank account and UPI ID (business details); the message says what to
+// fix. A bank with nothing filled in is none.
+func cleanPayTo(c *Company) string {
+	c.UPI = strings.TrimSpace(c.UPI)
+	if b := c.Bank; b != nil {
+		b.Name, b.Holder, b.Branch = titleWords(b.Name), strings.Join(strings.Fields(b.Holder), " "), titleWords(b.Branch)
+		b.Account, b.IFSC = strings.ReplaceAll(strings.TrimSpace(b.Account), " ", ""), strings.ToUpper(strings.TrimSpace(b.IFSC))
+		if *b == (BankDetails{}) {
+			c.Bank = nil
+		}
+	}
+	if c.UPI != "" && !upiPattern.MatchString(c.UPI) {
 		return "Enter a UPI ID like shop@okaxis, or leave it blank"
 	}
-	if b := p.Bank; b != nil {
+	if b := c.Bank; b != nil {
 		switch {
 		case len(b.Name) > 80 || len(b.Holder) > 100 || len(b.Branch) > 80:
 			return "The bank, account name and branch are up to 80, 100 and 80 characters"
@@ -731,6 +750,20 @@ func cleanPrintLook(p *PrintSettings) string {
 		}
 	}
 	return ""
+}
+
+// moveBankToDetails moves the bank account and UPI ID that print settings held before they became business details,
+// once at start-up (and after a restore of an older backup).
+func (a *App) moveBankToDetails(ctx context.Context) {
+	companies := a.db.Collection("companies")
+	for _, key := range []string{"bank", "upi"} {
+		res, err := companies.UpdateMany(ctx, bson.M{"print." + key: bson.M{"$exists": true}}, bson.A{bson.M{"$set": bson.M{key: "$print." + key}}, bson.M{"$unset": "print." + key}})
+		if err != nil {
+			log.Printf("companies: moving print.%s to the business details failed: %v", key, err)
+		} else if res.ModifiedCount > 0 {
+			log.Printf("companies: %d %s details moved from print settings to business details", res.ModifiedCount, key)
+		}
+	}
 }
 
 // settingsOf is the company's settings, or the defaults before they are first saved:

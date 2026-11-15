@@ -31,10 +31,21 @@ const target = (company: Company, kind: string) => {
   return { deviceId: route.deviceId || undefined, printer: route.printer || undefined, autoPrint: true };
 };
 
-/** Instant Print: AnnexPrime Printing prints the PDF at once, at the PDF's own page size; the answer says where it went. */
+/** The PDF's own sheet (in mm, as every PDF here is made), the way it lies: a landscape bill (two copies side by side, or
+ * landscape chosen under Settings → Printing) prints landscape on the paper, not shrunk onto a portrait page. A label (short
+ * side under 105 mm, an A6) is sent as it is: its media is that shape, so it never turns. */
+export function pageOf(doc: jsPDF) {
+  const w = doc.internal.pageSize.getWidth(), h = doc.internal.pageSize.getHeight();
+  const margins = { top: 0, right: 0, bottom: 0, left: 0 };
+  if (Math.min(w, h) < 105) return { width: w, height: h, orientation: 'portrait', margins };
+  return { width: Math.min(w, h), height: Math.max(w, h), orientation: w > h ? 'landscape' : 'portrait', margins };
+}
+
+/** Instant Print: AnnexPrime Printing prints the PDF at once, at the PDF's own page size and orientation; the answer says
+ * where it went. */
 export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print'): Promise<string> {
   const [{ submitPrintJob }, { document }] = await Promise.all([import('./api.ts'), build()]);
-  return (await submitPrintJob({ ...target(company, record.kind), type: 'pdf', base64: document.output('datauristring'), title })).message;
+  return (await submitPrintJob({ ...target(company, record.kind), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title })).message;
 }
 
 /** Instant Print of a product's tag or barcode (50 × 25 mm): the API fills the label from the product. */

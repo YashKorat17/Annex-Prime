@@ -301,7 +301,8 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
 export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
+// bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -368,7 +369,6 @@ export interface TrackedOrder { code: string; status: string; name: string; meta
 export interface PublicTicket { code: string; topic: string; status: string; name: string; messages: TicketMessage[]; seller: string; createdAt: string }
 // A date and time in the viewer's own zone, for end times and messages.
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
-// How documents print, shared by the company: page size, copies on one sheet, which copies, which details, the signature.
 // One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered,
 // which also opens with the account's password. pin: this device keeps an M-Pin for it (Settings → Devices); every switch asks for it.
 export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; pin: boolean }
@@ -377,11 +377,15 @@ export const maxFirms = 5;
 // dropped), what counted, and what became of it. wrongNow: wrong tries on its logins in the last 15 minutes.
 export interface RiskEvent { at: string; action: string; decision: 'signed in'|'went through'|'wrong'|'challenged'|'dropped'|'locked'; level: 'low'|'medium'|'high'; score: number; ip: string; device: string; reasons?: string[] }
 export interface SignInSafety { events: RiskEvent[]; wrongNow: number; medium: number; high: number; lockAt: number }
-// accent: the colour of the title, rules and table heads; textSize and margin scale the page; terms, bank and the UPI QR code (show upiQr)
-// print on bills, estimates and orders; footer is a line at the foot of every page. Mirrors the API's PrintSettings.
+// How documents print, shared by the company: page size and orientation (blank: portrait; two copies on one sheet are always
+// landscape), copies on one sheet, which copies, which details, the signature. accent: the colour of the title, rules and table
+// heads; textSize and margin scale the page; terms (and the UPI QR code, show upiQr) print on bills, estimates and orders; footer
+// is a line at the foot of every page. Mirrors the API's PrintSettings. The bank account and UPI ID are business details (Company).
 export interface BankDetails { name: string; holder: string; account: string; ifsc: string; branch: string }
-export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
- accent?: PrintAccent; textSize?: ''|'small'|'large'; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; bank?: BankDetails; upi?: string }
+export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientation?: ''|'landscape'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
+ accent?: PrintAccent; textSize?: ''|'small'|'large'; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string }
+// Whether a document's sheet lies landscape: chosen so, or two copies side by side.
+export const landscapeOf = (p: PrintSettings) => p.perPage === 2 || p.orientation === 'landscape';
 export type PrintAccent = ''|'blue'|'green'|'maroon'|'gold'|'purple';
 // Each accent as RGB for the PDF and as a swatch on screen; blank is black.
 export const printAccents: Record<PrintAccent, { label: string; rgb: [number, number, number] }> = { '': { label:'Black', rgb:[23,23,23] }, blue: { label:'Blue', rgb:[29,78,216] }, green: { label:'Green', rgb:[21,128,61] }, maroon: { label:'Maroon', rgb:[136,19,55] }, gold: { label:'Gold', rgb:[161,98,7] }, purple: { label:'Purple', rgb:[109,40,217] } };
@@ -393,7 +397,7 @@ export const printParts: [group: string, parts: [key: string, label: string][]][
  ['Customer or supplier', [['partyBusiness','Business name'],['partyAddress','Address'],['partyPhone','Phone numbers'],['partyEmail','Email'],['partyGstin','GSTIN']]],
  ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature'],['amountWords','Total in words'],['upiQr','UPI QR code to pay what is due']]],
 ];
-export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'', accent:'', textSize:'', margin:'', terms:'', footer:'', upi:'' });
+export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', orientation:'', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'', accent:'', textSize:'', margin:'', terms:'', footer:'' });
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
@@ -651,14 +655,14 @@ export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverM
 export const amountOf = (c: Pick<ERPRecord,'kind'|'openingPaise'|'closingPaise'|'openingAmounts'|'closingAmounts'>, metal: string, opening = false) => c.kind === 'customers' ? ((opening ? c.openingAmounts : c.closingAmounts)?.[metal] ?? 0) : opening ? c.openingPaise : c.closingPaise;
 // The company's metal stock of one metal.
 export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
-export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number };
+export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
 // Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRate.
 export const retailRate = (l: Pick<Line,'fineRatePaise'|'touchBps'|'wastageBps'>) => Math.round((l.fineRatePaise ?? 0) * (l.touchBps + l.wastageBps) / 10000);
 export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'>) => Math.round(l.netWeightMg * l.ratePaise / 1000);
 // Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight;
 // net = weight − bag weight; fine = net × (touch + wastage);
 // amount = net × labour rate per kg, or pieces × rate per piece; With Tax and retail lines as Line says; tax from the product's slab.
-export function priceLine(p: ERPRecord, input: LineInput): Line {
+export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineInput): Line {
  const bags = input.bags ?? [];
  const weightMg = input.weightMg;
  const bagCount = bags.reduce((s, b) => s + b.count, 0);
@@ -669,8 +673,8 @@ export function priceLine(p: ERPRecord, input: LineInput): Line {
  const amountPaise = input.rateType === 'retail' ? Math.round(netWeightMg * retailRate(input) / 1000) + retailLabour({ netWeightMg, ratePaise: input.ratePaise })
   : input.rateType === 'qty' ? Math.round(netWeightMg * input.ratePaise / 1000)
   : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000000);
- const [hsn, taxBps] = input.rateType === 'qty' ? [input.hsn ?? p.hsn, input.taxBps ?? p.taxBps] : [p.hsn, p.taxBps];
- return { ...input, rackId: input.rackId ?? '', rackName: input.rackName ?? '', bags, weightMg, bagCount, bagWeightMg, productId: p.id, description: p.name, hsn, metal: p.metal, netWeightMg, fineMg, taxBps, amountPaise, taxPaise: Math.round(amountPaise * taxBps / 10000) };
+ const [hsn, taxBps] = input.rateType === 'qty' ? [input.hsn ?? p?.hsn ?? '', input.taxBps ?? p?.taxBps ?? 0] : [p?.hsn ?? input.hsn ?? '', p?.taxBps ?? input.taxBps ?? 0];
+ return { ...input, rackId: input.rackId ?? '', rackName: input.rackName ?? '', bags, weightMg, bagCount, bagWeightMg, productId: p?.id ?? '', description: p?.name ?? input.description ?? '', hsn, metal: p?.metal ?? input.metal ?? ('' as Metal), netWeightMg, fineMg, taxBps, amountPaise, taxPaise: Math.round(amountPaise * taxBps / 10000) };
 }
 // Mirrors the API's shareDiscount: a bill's discount over its lines by amount, the last taking the rounding.
 export function discountShares(lines: Pick<Line,'amountPaise'>[], discount: number) {

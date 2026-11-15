@@ -442,6 +442,8 @@ func (a *App) restoreBackup(c *gin.Context) {
 	if err = a.auditChange(ctx, c, "restored backup", "backups", b.ID, fmt.Sprintf("Restored %s from the backup of %s; safety backup %s", what, m.CreatedAt.Format(time.DateTime), safety.ID), nil, counts); err != nil {
 		log.Printf("restore audit failed: %v", err)
 	}
+	// A backup from before the bank account became a business detail has it in the print settings.
+	a.moveBankToDetails(ctx)
 	if b.Whole {
 		a.claimRoot(ctx) // the root claim came back with the meta collection
 		a.spawn("search resync", a.syncSearchIndex)

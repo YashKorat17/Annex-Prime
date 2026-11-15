@@ -99,17 +99,15 @@ export async function shrinkImage(file: File): Promise<Blob> {
  throw new Error('This image is too detailed to upload. Try a smaller photo.');
 }
 
-// AnnexPrime Printing Desktop App & Layouts
+// AnnexPrime Printing Desktop App
 export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');
 export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);
-export const getPrintJobs = () => api<Reply<any[]>>('/printing/jobs');
 
 // Hardware Device & COM Port Input (Weighing Scale, Scanners)
 export const controlDevicePort = (id: string, action: 'open' | 'close', config?: Partial<DevicePortConfig>) =>
   api<Reply<DevicePortConfig>>(`/printing/devices/${id}/port`, 'POST', { action, ...config });
-export const getDevicePorts = (id: string) => api<Reply<{ ports: string[]; portConfig?: DevicePortConfig; lastInput?: DeviceInput }>>(`/printing/devices/${id}/ports`);
 export const sendDeviceInput = (input: Partial<DeviceInput>) => api<Reply<DeviceInput>>('/printing/input', 'POST', input);
 export function listenDeviceInput(onInput: (data: DeviceInput) => void, onState?: (connected: boolean) => void) {
   const events = new EventSource('/api/printing/input/stream');

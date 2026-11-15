@@ -1,6 +1,6 @@
 import { esc, printPage } from './labels';
 import type { EmployeeStatement } from './statement';
-import { dateLabel, grams, money, printOf, today, workDetail, type Company, type ERPRecord, type LabelSize } from './types';
+import { dateLabel, grams, landscapeOf, money, printOf, today, workDetail, type Company, type ERPRecord, type LabelSize } from './types';
 
 /** Work pay slips: one an employee, with the works in the period, what was paid, and what is to pay now. They print as plain HTML
  * through a hidden frame, straight to the print dialog, on any of three printers: a normal one (the company's page size, slips one
@@ -77,8 +77,8 @@ export function printSlips(c: Company, slips: Slip[], choice: SlipChoice, label:
  const body = slips.map(s => slipHTML(c, s, narrow)).join('').replaceAll('class="slip"', `class="slip${each ? '' : ' compact'}"`);
  const mm = (px: number) => Math.ceil(px * 25.4 / 96) + 1;
  if (printer === 'normal') {
-  const size = printOf(c).pageSize;
-  return printPage('Pay slips', `${common}@page{size:${size} portrait;margin:10mm}body{font-size:9.5pt}
+  const p = printOf(c), size = p.pageSize;
+  return printPage('Pay slips', `${common}@page{size:${size} ${landscapeOf(p) ? 'landscape' : 'portrait'};margin:10mm}body{font-size:9.5pt}
 .slip{border:.3mm solid #000;border-radius:2mm;padding:4mm;margin-bottom:5mm;break-inside:avoid;overflow:visible}.slip+.slip{position:relative}
 .slip+.slip::before{content:'';position:absolute;left:-4mm;right:-4mm;top:-3mm;border-top:.3mm dashed #777}`, body);
  }

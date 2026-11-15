@@ -1,16 +1,15 @@
 package app
 
 import (
-	"context"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-// The API, one module at a time. The paths are the ones the web app and AnnexPrime Printing call; each module puts
-// its guards (guard.go) on its group, so a route inherits them:
+// The API, one module at a time. The paths are the ones the web app, AnnexPrime Printing and Caddy call (nothing
+// else is kept); each module puts its guards (guard.go) on its group, so a route inherits them:
 //
-//	/api/health                 open
+//	/api/status                 open: the status page (status.go), HTML, or JSON when asked
 //	/api/auth/*                 sign-in, codes, M-Pins: rateLimit, riskCheck
 //	/api/printer/*              AnnexPrime Printing: printerAuth, rateLimit, ownBody, ownData
 //	/api/public/*               links, shops, customer care: rateLimit, publicLink
@@ -30,7 +29,7 @@ func (a *App) Router() *gin.Engine {
 		_ = r.SetTrustedProxies([]string{})
 	}
 	r.Use(recoverPanic(), a.requestGuard, logSlow, gzipJSON)
-	r.GET("/api/health", a.health)
+	r.GET("/api/status", a.status)
 	a.authRoutes(r)
 	a.printerRoutes(r)
 	a.publicRoutes(r)
@@ -49,17 +48,6 @@ func (a *App) Router() *gin.Engine {
 		r.NoRoute(a.static)
 	}
 	return r
-}
-
-// health: GET /api/health answers while MongoDB and Redis do, with the app's version.
-func (a *App) health(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
-	defer cancel()
-	if a.mongo.Ping(ctx, nil) != nil || a.redis.Ping(ctx).Err() != nil {
-		fail(c, 503, "Database services are unavailable")
-		return
-	}
-	c.JSON(200, gin.H{"status": "ok", "message": "All services are running", "version": a.cfg.Version})
 }
 
 // authRoutes: signing in, registering, codes and M-Pins. Every call that tries a password, code or M-Pin is scored
@@ -86,17 +74,16 @@ func (a *App) printerRoutes(r *gin.Engine) {
 	r.POST("/api/printer/login", a.rateLimit("printer-login", 10, time.Minute), a.riskCheck("printer sign-in"), a.printerLogin)
 	p := r.Group("/api/printer", a.printerAuth, a.rateLimit("printer", 240, time.Minute), ownBody)
 	p.GET("/me", a.printerMe)
+	p.POST("/switch-company", a.printerSwitchCompany)
 	p.POST("/logout", a.printerLogout)
 	p.POST("/heartbeat", a.printerHeartbeat)
 	p.GET("/events", a.printerEvents)
-	p.GET("/jobs", a.printerJobs)
 	job := p.Group("/jobs/:id", a.ownData(ownDeviceJob))
 	job.POST("/status", a.printerJobStatus)
 	job.GET("/file", a.printerJobFile)
 	// The two built-in product label layouts; nothing makes or changes a layout.
 	p.GET("/layout-types", a.listLayoutTypes)
 	p.GET("/layouts", a.listPrintingLayouts)
-	p.GET("/layouts/:id", a.getPrintingLayout)
 	// The company's print settings, the same as the web app's Settings → Printing.
 	p.GET("/print-settings", a.printerPrintSettings)
 	p.PUT("/print-settings", a.printerSavePrintSettings)
@@ -186,9 +173,9 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 	settlements.DELETE("/:id", a.ownData(ownSettle), a.undoSettlement)
 }
 
-// printingRoutes: printing (printing.go) from the web app: the company's computers running AnnexPrime Printing, its
-// print jobs, the two product label layouts and the COM ports of those computers. The app itself never uses these; it has
-// /api/printer/* with its own token.
+// printingRoutes: printing (printing.go) from the web app: the company's computers running AnnexPrime Printing, the
+// print jobs sent to them and the COM ports of those computers. The app itself never uses these; it has /api/printer/*
+// with its own token.
 func (a *App) printingRoutes(api *gin.RouterGroup) {
 	p := api.Group("/printing")
 	p.GET("/devices", a.listPrintingDevices)
@@ -196,13 +183,9 @@ func (a *App) printingRoutes(api *gin.RouterGroup) {
 	device.POST("/default", a.setDefaultPrintingDevice)
 	device.DELETE("", a.deletePrintingDevice)
 	device.POST("/port", a.controlDevicePort)
-	device.GET("/ports", a.getDevicePorts)
 	p.GET("/input/stream", a.deviceInputStream)
 	p.POST("/input", a.sendDeviceInput)
 	p.POST("/jobs", a.rateLimit("print-jobs", 120, time.Minute), a.submitPrintJob)
-	p.GET("/jobs", a.listPrintJobs)
-	p.GET("/layout-types", a.listLayoutTypes)
-	p.GET("/layouts", a.listPrintingLayouts)
 }
 
 // toolRoutes: scanning, search, AnnexPrime AI and images. An image's own query names the company (images.go), so
@@ -211,7 +194,6 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
 	api.GET("/search", a.searchRecords)
-	api.GET("/products/search", func(c *gin.Context) { c.Request.URL.RawQuery += "&kind=products"; a.searchRecords(c) })
 	// AnnexPrime AI (ai.go): worked out here from the company's bills; reorders become purchase orders.
 	ai := api.Group("/ai", a.rateLimit("ai", 30, time.Minute))
 	ai.GET("", a.aiInsights)

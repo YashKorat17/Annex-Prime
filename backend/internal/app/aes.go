@@ -343,7 +343,7 @@ func sharedCopy(r Record) Record {
 // sharedCompany is the seller as its bills show it. Its signature image is readable only inside its
 // company, so a received copy prints the line to sign on instead.
 func sharedCompany(c Company) Company {
-	out := Company{ID: c.ID, Name: c.Name, BusinessType: c.BusinessType, Email: c.Email, Phone: c.Phone, Address: c.Address, City: c.City, State: c.State, Pincode: c.Pincode, GSTIN: c.GSTIN, PAN: c.PAN}
+	out := Company{ID: c.ID, Name: c.Name, BusinessType: c.BusinessType, Email: c.Email, Phone: c.Phone, Address: c.Address, City: c.City, State: c.State, Pincode: c.Pincode, GSTIN: c.GSTIN, PAN: c.PAN, Bank: c.Bank, UPI: c.UPI}
 	if c.Print != nil {
 		p := *c.Print
 		p.SignImage = ""

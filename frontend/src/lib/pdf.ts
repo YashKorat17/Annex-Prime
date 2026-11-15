@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint } from './printroute.ts';
 
@@ -135,14 +135,15 @@ function drawQR(doc: jsPDF, text: string, x: number, y: number, side: number) {
  * header and footer on each page it runs onto; `f` scales a font size and `w` a column width given for A4. */
 interface Pen { doc: jsPDF; table: (options: UserOptions) => number; top: number; left: number; width: number; f: (pt: number) => number; gap: (mm: number) => number; w: (mm: number) => number; sign: (y: number) => number }
 
-/** Draws one copy of a document per entry of `copies` (Original, Duplicate…) at the company's page size.
- * Two copies a sheet turn the sheet landscape and put them side by side (two A5 on an A4), with a cut line. */
+/** Draws one copy of a document per entry of `copies` (Original, Duplicate…) at the company's page size, portrait or
+ * landscape as the print settings say. Two copies a sheet always turn the sheet landscape and put them side by side (two A5
+ * on an A4), with a cut line. */
 async function render(company: Company, title: string, reference: string, status: string, demo: boolean, fonts: PDFFonts | undefined, copies: string[], body: (pen: Pen) => void) {
   const settings = printOf(company);
   const show = new Set(settings.show);
   const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
   const per = settings.perPage === 2 ? 2 : 1;
-  const [W, H] = per === 2 ? [ph, pw] : [pw, ph];
+  const [W, H] = landscapeOf(settings) ? [ph, pw] : [pw, ph];
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
   const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
   const doc = withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), face);
@@ -268,9 +269,10 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   // order) and the terms, as the print settings give them; a purchase or a return is not paid this way.
   const billed = ['invoices', 'retail', 'estimates', 'orders'].includes(record.kind) && !vendor && !['sales_return', 'purchase_return'].includes(record.type);
   const payDue = record.kind === 'invoices' || record.kind === 'retail' ? Math.max(0, record.amountPaise - record.paidPaise) : record.amountPaise;
-  const bank = billed ? settings.bank : undefined;
+  // The bank account and UPI ID are business details (Settings → Business).
+  const bank = billed ? company.bank : undefined;
   const bankLines = bank ? [bank.name && `Bank: ${bank.name}`, bank.holder && `Account name: ${bank.holder}`, bank.account && `Account no.: ${bank.account}`, bank.ifsc && `IFSC: ${bank.ifsc}`, bank.branch && `Branch: ${bank.branch}`].filter(Boolean) as string[] : [];
-  const upi = billed && settings.upi && show.has('upiQr') && payDue > 0 ? settings.upi : '';
+  const upi = billed && company.upi && show.has('upiQr') && payDue > 0 ? company.upi : '';
   const upiQr = upi ? upiLink(upi, company.name, payDue, record.code) : '';
   const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ doc, table, top, left, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
@@ -326,7 +328,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       if (style !== 'retail') y = balanceTable(record, y);
       // Pay to: the bank account and the UPI ID, with the QR code that pays what is due beside them.
       if (bankLines.length || upi) {
-        const lines = [...bankLines, ...(settings.upi && billed ? [`UPI: ${settings.upi}`] : []), ...(upi ? [`Scan to pay ${amount(payDue)} INR with any UPI app`] : [])].map(safeText);
+        const lines = [...bankLines, ...(company.upi && billed ? [`UPI: ${company.upi}`] : []),...(upi ? [`Scan to pay ${amount(payDue)} INR with any UPI app`] : [])].map(safeText);
         y = table({ startY: y + gap(6), head: [[upi ? { content: 'PAY TO', colSpan: 2 } : 'PAY TO']], body: [upi ? [lines.join('\n'), ''] : [lines.join('\n')]], pageBreak: 'avoid',
           columnStyles: upi ? { 0: { cellWidth: w(140) }, 1: { cellWidth: w(36), minCellHeight: w(34) } } : { 0: { cellWidth: w(176) } },
           styles: { fontSize: f(8.3), lineWidth: 0 },
