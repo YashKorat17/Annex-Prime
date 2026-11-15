@@ -546,7 +546,7 @@ func (a *App) setPin(c *gin.Context) {
 		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
 		return
 	}
-	if !accountPassword(u, in.Password) {
+	if !accountPassword(a.withHash(ctx, u), in.Password) {
 		a.countFail(ctx, fails)
 		fail(c, 422, "Your account's password is not right")
 		return

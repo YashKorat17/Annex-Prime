@@ -32,6 +32,11 @@ type Company struct {
 	CreatedAt time.Time        `bson:"c_at,omitempty" json:"-"`
 	// Print is how documents print; nil until first saved, when the app uses its defaults.
 	Print *PrintSettings `bson:"print,omitempty" json:"print,omitempty"`
+	// PrintRoutes is where Print sends invoices, payments and statements (Settings → Printing & I/O Devices); nil:
+	// the browser prints the app's own PDF.
+	PrintRoutes *PrintRoutes `bson:"p_rt,omitempty" json:"printRoutes,omitempty"`
+	// HiddenLayouts are built-in printing layouts (preset-…) the company removed from its list (printing.go).
+	HiddenLayouts []string `bson:"hid_lay,omitempty" json:"hiddenLayouts,omitempty"`
 	// Settings is how the company works; nil until first saved (see settingsOf).
 	Settings *Settings `bson:"set,omitempty" json:"settings,omitempty"`
 	// WorkTemplates are the company's own names for types of work, each on one work type (see work.go).
@@ -164,6 +169,25 @@ type PrintSettings struct {
 	Footer string       `bson:"foot,omitempty" json:"footer"`
 	Bank   *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
 	UPI    string       `bson:"upi,omitempty" json:"upi"`
+}
+
+// PrintRoutes says where the Print button of each kind of document sends it. Via "app": to AnnexPrime Printing on
+// the company's printing computer; blank: this browser's print dialog. On the app, a document whose route names a
+// layout prints with that layout; with none, the app prints the very PDF the web app shows.
+type PrintRoutes struct {
+	Via       string     `bson:"via,omitempty" json:"via"`
+	Invoice   PrintRoute `bson:"inv,omitempty" json:"invoice"`   // invoices, retail bills, estimates and orders
+	Payment   PrintRoute `bson:"pay,omitempty" json:"payment"`   // payment receipts
+	Statement PrintRoute `bson:"stm,omitempty" json:"statement"` // customer and employee statements
+}
+
+// PrintRoute is one kind of document's print structure: LayoutID (blank: the same PDF the app shows; "default": the
+// default layout of the document's type, as AnnexPrime Printing marks it), and the
+// computer (blank: the company's default printing computer) and its printer (blank: that computer's default).
+type PrintRoute struct {
+	LayoutID string `bson:"lay,omitempty" json:"layoutId"`
+	DeviceID string `bson:"dev,omitempty" json:"deviceId"`
+	Printer  string `bson:"printer,omitempty" json:"printer"`
 }
 
 // BankDetails is the account a business is paid into, as printed on its bills.

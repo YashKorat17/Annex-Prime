@@ -72,8 +72,9 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: one("firms")},
 			{Keys: one("del_at")},
 		},
-		"images":  {{Keys: key("use", 1, "c_at", -1)}},
-		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}},
+		"images": {{Keys: key("use", 1, "c_at", -1)}},
+		// Backups are of the whole database: the list and the last automatic one read across companies.
+		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}, {Keys: bson.D{{Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "auto", Value: 1}, {Key: "all", Value: 1}, {Key: "status", Value: 1}, {Key: "c_at", Value: -1}}}},
 		// The activity log lists newest first by at, then _id; each filter (record, kind of record, person,
 		// action) has an index holding that whole sort, so a page never sorts the log in memory.
 		"audit": {
@@ -84,8 +85,9 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: key("action", 1, "at", -1, "_id", -1)},
 		},
 		"notices": {{Keys: key("at", -1, "_id", 1)}},
-		// M-Pins open by device and company (_id, pinKey); the sign-in page reads a device's (dev); a person's devices list, password changes and removing one read by uid.
-		"mpins": {{Keys: key("uid", 1, "ref", 1)}, {Keys: one("dev")}},
+		// M-Pins open by device and company (_id, pinKey); the sign-in page reads a device's (dev); a person's devices
+		// list (oldest first), password changes and removing one (by ref) read by uid, with no company.
+		"mpins": {{Keys: key("uid", 1, "ref", 1)}, {Keys: one("dev")}, {Keys: bson.D{{Key: "uid", Value: 1}, {Key: "c_at", Value: 1}}}, {Keys: bson.D{{Key: "ref", Value: 1}, {Key: "uid", Value: 1}}}},
 		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
 		"links": {
 			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
@@ -94,14 +96,19 @@ func indexModels() map[string][]mongo.IndexModel {
 		// Every shop page reads the stock its products' waiting web orders hold.
 		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}},
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
-		// Annex Reminder lists a company's reminders soonest first.
-		"reminders": {{Keys: key("due", 1, "_id", 1)}},
+		// Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
+		// reminders that email (mail) due within the next days.
+		"reminders": {{Keys: key("due", 1, "_id", 1)}, {Keys: one("due"), Options: options.Index().SetPartialFilterExpression(bson.M{"mail": true})}},
 		// AnnexPrime Printing (printer.go): a printer token opens its computer by the token's hash; signing in again on
-		// a computer finds it by the app's install ID; a password reset finds a person's computers by uid.
-		"printing_devices": {once("tok_h"), {Keys: key("cid", 1), Options: unique().SetPartialFilterExpression(bson.M{"cid": bson.M{"$gt": ""}})}, {Keys: one("uid")}},
-		// A computer's waiting jobs when it connects, and a company's latest jobs.
-		"printing_jobs":    {{Keys: key("dev", 1, "status", 1, "c_at", 1)}, {Keys: key("c_at", -1)}},
-		"printing_layouts": {{Keys: key("type", 1, "name", 1)}},
+		// a computer finds it by the app's install ID; a password reset finds a person's computers by uid. Settings lists
+		// a company's computers by name; a job goes to the default one, else the one seen last.
+		"printing_devices": {once("tok_h"), {Keys: key("cid", 1), Options: unique().SetPartialFilterExpression(bson.M{"cid": bson.M{"$gt": ""}})}, {Keys: one("uid")},
+			{Keys: key("name", 1)}, {Keys: key("is_def", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"is_def": true})}, {Keys: key("seen", -1)}},
+		// A computer's waiting jobs when it connects, and a company's latest jobs. A job is kept for 90 days (TTL), its
+		// file (printing_files, the PDF a bill was sent with) for two: long enough to reprint, and the list stays small.
+		"printing_jobs":    {{Keys: key("dev", 1, "status", 1, "c_at", 1)}, {Keys: key("c_at", -1)}, {Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(90 * 24 * 3600)}},
+		"printing_files":   {{Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(2 * 24 * 3600)}},
+		"printing_layouts": {{Keys: key("type", 1, "name", 1)}, {Keys: key("type", 1, "is_def", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"is_def": true})}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are

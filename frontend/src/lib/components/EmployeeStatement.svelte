@@ -1,5 +1,6 @@
 <script lang="ts">
  import { Download, Printer, ReceiptText } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Alert from '$lib/components/ui/alert';
@@ -22,7 +23,7 @@
  async function make(how: 'pdf' | 'print') {
   if (!result.statement) return;
   busy = how; exportError = '';
-  try { const pdf = await import('$lib/pdf'); await (how === 'pdf' ? pdf.exportEmployeeStatementPDF : pdf.printEmployeeStatementPDF)(employee, company, records, { from, to }); }
+  try { const pdf = await import('$lib/pdf'); if (how === 'pdf') await pdf.exportEmployeeStatementPDF(employee, company, records, { from, to }); else { const sent = await pdf.printEmployeeStatementPDF(employee, company, records, { from, to }); if (sent.message) (sent.via === 'app' ? toast.success : toast.warning)(sent.message); } }
   catch (error) { exportError = (error as Error).message; }
   finally { busy = ''; }
  }

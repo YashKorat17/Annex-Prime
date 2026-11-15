@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Download, ReceiptText } from '@lucide/svelte';
+  import { Download, Printer, ReceiptText } from '@lucide/svelte';
+  import { toast } from 'svelte-sonner';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import * as Field from '$lib/components/ui/field';
@@ -13,6 +14,7 @@
   let from = $state('');
   let to = $state(today());
   let busy = $state(false);
+  let printing = $state(false);
   let exportError = $state('');
   let result = $derived.by(() => {
     try { return { statement: buildCustomerStatement(customer.id, records, { from, to }, metal), error: '' }; }
@@ -30,10 +32,21 @@
     } catch (error) { exportError = (error as Error).message; }
     finally { busy = false; }
   }
+  // Print goes where Settings → Printing & I/O Devices says: AnnexPrime Printing (its statement layout, or this PDF) or this browser.
+  async function printIt() {
+    if (!result.statement || demo) return;
+    printing = true; exportError = '';
+    try {
+      const { printCustomerStatement } = await import('$lib/pdf');
+      const sent = await printCustomerStatement(customer, company, records, { from, to }, metal);
+      if (sent.message) (sent.via === 'app' ? toast.success : toast.warning)(sent.message);
+    } catch (error) { exportError = (error as Error).message; }
+    finally { printing = false; }
+  }
 </script>
 
 <section class="customer-statement" aria-label={`Statement for ${customer.name}`}>
-  <div class="statement-heading"><div><h3>Customer statement</h3><p>{customer.name} · {customer.code}</p></div><Button variant="outline" onclick={download} disabled={busy || !result.statement}><Download data-icon="inline-start"/>{busy ? 'Preparing…' : 'Statement PDF'}</Button></div>
+  <div class="statement-heading"><div><h3>Customer statement</h3><p>{customer.name} · {customer.code}</p></div><div class="flex gap-2">{#if !demo}<Button variant="outline" onclick={printIt} disabled={printing || !result.statement}><Printer data-icon="inline-start"/>{printing ? 'Preparing…' : 'Print'}</Button>{/if}<Button variant="outline" onclick={download} disabled={busy || !result.statement}><Download data-icon="inline-start"/>{busy ? 'Preparing…' : 'Statement PDF'}</Button></div></div>
   <Field.FieldGroup class="statement-date-fields"><Field.Field><Field.FieldLabel for="statement-from">From</Field.FieldLabel><Input id="statement-from" type="date" bind:value={from} max={to || undefined}/><Field.FieldDescription>Leave blank for all history.</Field.FieldDescription></Field.Field><Field.Field><Field.FieldLabel for="statement-to">To</Field.FieldLabel><Input id="statement-to" type="date" bind:value={to} min={from || undefined}/></Field.Field></Field.FieldGroup>
   {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
   {#if result.statement}

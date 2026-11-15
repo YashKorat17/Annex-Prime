@@ -26,8 +26,8 @@ const deleteLockIn = 15 * 24 * time.Hour
 func dayLabel(t time.Time) string { return t.In(time.FixedZone("IST", 19800)).Format("2 Jan 2006") }
 
 // passwordIs checks the signed-in person's password for a step that cannot be undone.
-func passwordIs(c *gin.Context, password string) bool {
-	if password == "" || len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(actor(c).PasswordHash), []byte(password)) != nil {
+func (a *App) passwordIs(c *gin.Context, password string) bool {
+	if password == "" || len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(a.withHash(c.Request.Context(), actor(c)).PasswordHash), []byte(password)) != nil {
 		fail(c, 422, "Your password is not right")
 		return false
 	}
@@ -52,7 +52,7 @@ func (a *App) deleteCode(c *gin.Context) {
 	if rootStays(c) {
 		return
 	}
-	if c.ShouldBindJSON(&in) != nil || !passwordIs(c, in.Password) {
+	if c.ShouldBindJSON(&in) != nil || !a.passwordIs(c, in.Password) {
 		if !c.IsAborted() {
 			fail(c, 400, "Enter your password")
 		}
@@ -71,7 +71,7 @@ func (a *App) deleteAccount(c *gin.Context) {
 	if rootStays(c) {
 		return
 	}
-	if c.ShouldBindJSON(&in) != nil || !passwordIs(c, in.Password) {
+	if c.ShouldBindJSON(&in) != nil || !a.passwordIs(c, in.Password) {
 		if !c.IsAborted() {
 			fail(c, 400, "Enter your password and the emailed code")
 		}
@@ -107,6 +107,7 @@ func (a *App) deleteAccount(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.forgetUser(ctx, u.ID)
 	// Every device is signed out: the whole team's when the business is locked.
 	ids := []string{u.ID}
 	if owner {
@@ -167,6 +168,7 @@ func (a *App) lockIn(c *gin.Context, u *User, company *Company, keep bool) bool 
 		dbError(c, err)
 		return false
 	}
+	a.forgetUser(ctx, u.ID)
 	u.DeleteAt, company.DeleteAt = nil, nil
 	return true
 }
@@ -211,6 +213,7 @@ func (a *App) deleteDueAccounts() {
 			_ = a.endSessions(ctx, u.ID, "")
 			_ = a.dropPins(ctx, u.ID, "")
 			if _, err = a.db.Collection("users").DeleteOne(ctx, merge(bson.M{"_id": u.ID}, due)); err == nil {
+				a.forgetUser(ctx, u.ID)
 				_, err = a.db.Collection("audit").InsertOne(ctx, Audit{ID: uuid.NewString(), TenantID: u.TenantID, Actor: "Automatic", Action: "deleted account", Entity: "users", RecordID: u.ID, Detail: u.Name + "'s account was deleted, as they asked 15 days before", At: time.Now().UTC()})
 				a.changed(u.TenantID, "team", "")
 			}

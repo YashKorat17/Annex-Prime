@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -101,6 +104,11 @@ type PrintJob struct {
 	Page      *PrintPageConfig `bson:"page,omitempty" json:"page,omitempty"`
 	Content   string           `bson:"content,omitempty" json:"content,omitempty"`
 	URL       string           `bson:"url,omitempty" json:"url,omitempty"`
+	// File: the job's PDF or picture was sent with it (the web app's own PDF of a bill, say) and waits in
+	// printing_files; the app downloads it from /api/printer/jobs/:id/file with its token. FileType is its type.
+	File      bool             `bson:"file,omitempty" json:"file,omitempty"`
+	FileType  string           `bson:"f_type,omitempty" json:"fileType,omitempty"`
+	Size      int64            `bson:"size,omitempty" json:"size,omitempty"`
 	Layout    *PrintingLayout  `bson:"layout,omitempty" json:"layout,omitempty"`
 	// Data is stored as its JSON (DataJSON): its keys are the sender's, which MongoDB field names may not hold.
 	Data      any       `bson:"-" json:"data,omitempty"`
@@ -154,6 +162,7 @@ type PrintingLayout struct {
 	Margins   MarginsConfig   `bson:"mrg" json:"margins"`
 	IsDefault bool            `bson:"is_def,omitempty" json:"isDefault"`
 	Preset    bool            `bson:"-" json:"preset,omitempty"`
+	Hidden    bool            `bson:"-" json:"hidden,omitempty"` // a built-in the company removed from its list
 	Elements  []LayoutElement `bson:"elements,omitempty" json:"elements"`
 	UpdatedBy string          `bson:"u_by,omitempty" json:"updatedBy,omitempty"`
 	CreatedAt time.Time       `bson:"c_at,omitempty" json:"createdAt,omitzero"`
@@ -243,13 +252,30 @@ func (a *App) withPrinterState(ctx context.Context, list []PrintingDevice) {
 		ids = append(ids, d.UserID)
 	}
 	names := a.lookup(ctx, "users", "name", bson.M{}, ids)
+	online := a.onlineDevices(ctx, list)
 	for i := range list {
 		list[i].UserName = names[list[i].UserID]
 		list[i].Connected = list[i].TokenHash != ""
-		if n, err := a.redis.Exists(ctx, a.printDeviceKey(list[i].TenantID, list[i].ID)).Result(); err == nil {
-			list[i].Online = n > 0 && list[i].Connected
-		}
+		list[i].Online = online[i] && list[i].Connected
 	}
+}
+
+// onlineDevices says, in one Redis round trip, which of the computers have their live stream open now.
+func (a *App) onlineDevices(ctx context.Context, list []PrintingDevice) []bool {
+	out := make([]bool, len(list))
+	if len(list) == 0 {
+		return out
+	}
+	pipe := a.redis.Pipeline()
+	checks := make([]*redis.IntCmd, len(list))
+	for i, d := range list {
+		checks[i] = pipe.Exists(ctx, a.printDeviceKey(d.TenantID, d.ID))
+	}
+	_, _ = pipe.Exec(ctx)
+	for i, cmd := range checks {
+		out[i] = cmd.Val() > 0
+	}
+	return out
 }
 
 // listPrintingDevices: GET /printing/devices.
@@ -359,9 +385,9 @@ func (a *App) targetDevice(ctx context.Context, tid, id string) (PrintingDevice,
 	if err != nil {
 		return dev, err
 	}
-	for _, d := range all {
-		if n, _ := a.redis.Exists(ctx, a.printDeviceKey(tid, d.ID)).Result(); n > 0 {
-			return d, nil
+	for i, on := range a.onlineDevices(ctx, all) {
+		if on {
+			return all[i], nil
 		}
 	}
 	if len(all) > 0 {
@@ -399,9 +425,45 @@ func (a *App) deliverJob(ctx context.Context, job *PrintJob) error {
 
 var readyJobTypes = []string{"html", "text", "receipt", "image", "pdf", "raw"}
 
+// maxPrintFile is the largest PDF or picture a print job carries (a bill's PDF is a few hundred KB).
+const maxPrintFile = 10 << 20
+
+// printFile reads a job's base64 file (plain, or a data: URL) and says what it is; only PDFs and pictures print.
+func printFile(kind, b64 string) ([]byte, string, error) {
+	if _, rest, found := strings.Cut(b64, ";base64,"); found && strings.HasPrefix(b64, "data:") {
+		b64 = rest
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(b64), ""))
+	if err != nil {
+		return nil, "", businessError("The print job's file is not valid base64")
+	}
+	if len(data) > maxPrintFile {
+		return nil, "", businessError("The file is over 10 MB; print a shorter period or fewer pages")
+	}
+	mime := http.DetectContentType(data)
+	switch {
+	case kind == "pdf" && bytes.HasPrefix(data, []byte("%PDF-")):
+		return data, "application/pdf", nil
+	case kind == "image" && (mime == "image/png" || mime == "image/jpeg" || mime == "image/gif" || mime == "image/webp"):
+		return data, mime, nil
+	}
+	return nil, "", businessError("A " + kind + " job's file must be a " + map[bool]string{true: "PDF", false: "PNG, JPEG, GIF or WebP picture"}[kind == "pdf"])
+}
+
+// printFileDoc is a job's file, kept beside its job for two days (TTL on c_at) while the app downloads it.
+type printFileDoc struct {
+	ID        string    `bson:"_id"`
+	TenantID  string    `bson:"tid"`
+	DeviceID  string    `bson:"dev"`
+	Type      string    `bson:"type"`
+	Data      []byte    `bson:"data"`
+	CreatedAt time.Time `bson:"c_at"`
+}
+
 // submitPrintJob: POST /printing/jobs prints on a printing computer. Either a layout, by layoutId or by layoutType
 // (the type's default layout), with data from a record ({record: {kind, id}}) and the job's own data over it; or
-// ready content: {type: html|text|raw, content}, {type: receipt, data}, {type: image|pdf, url}.
+// ready content: {type: html|text|raw, content}, {type: receipt, data}, {type: image|pdf, url} or {type: image|pdf,
+// base64}: the file itself, such as the PDF the web app shows for a bill, which the app prints as it is.
 func (a *App) submitPrintJob(c *gin.Context) {
 	if actor(c).Role == "viewer" {
 		fail(c, 403, "Your role does not allow printing")
@@ -418,6 +480,7 @@ func (a *App) submitPrintJob(c *gin.Context) {
 		Page        *PrintPageConfig `json:"page"`
 		Content     string           `json:"content"`
 		URL         string           `json:"url"`
+		Base64      string           `json:"base64"`
 		Data        map[string]any   `json:"data"`
 		LayoutID    string           `json:"layoutId"`
 		LayoutType  string           `json:"layoutType"`
@@ -431,6 +494,7 @@ func (a *App) submitPrintJob(c *gin.Context) {
 		return
 	}
 	tid, ctx := tenant(c), c.Request.Context()
+	var file *printFileDoc
 	job := PrintJob{ID: "JOB-" + strings.ToUpper(uuid.NewString()[:8]), TenantID: tid, Type: strings.ToLower(strings.TrimSpace(in.Type)), Title: strings.TrimSpace(in.Title), AutoPrint: in.AutoPrint == nil || *in.AutoPrint, Copies: min(99, max(1, in.Copies)), By: actor(c).Name}
 	if len(job.Title) > 120 {
 		job.Title = job.Title[:120]
@@ -482,9 +546,18 @@ func (a *App) submitPrintJob(c *gin.Context) {
 		case job.Type == "receipt" && len(in.Data) == 0:
 			fail(c, 400, "A receipt job needs its data")
 			return
-		case (job.Type == "image" || job.Type == "pdf") && !strings.HasPrefix(in.URL, "https://") && !strings.HasPrefix(in.URL, "http://"):
-			fail(c, 400, "An "+job.Type+" job needs the http(s) address of the file")
+		case (job.Type == "image" || job.Type == "pdf") && in.Base64 == "" && !strings.HasPrefix(in.URL, "https://") && !strings.HasPrefix(in.URL, "http://"):
+			fail(c, 400, "An "+job.Type+" job needs the file (base64) or its http(s) address")
 			return
+		}
+		if in.Base64 != "" && (job.Type == "image" || job.Type == "pdf") {
+			data, mime, err := printFile(job.Type, in.Base64)
+			if err != nil {
+				operationError(c, err)
+				return
+			}
+			file = &printFileDoc{ID: job.ID, TenantID: tid, Type: mime, Data: data}
+			job.File, job.FileType, job.Size, in.URL = true, mime, int64(len(data)), ""
 		}
 		job.Content, job.URL, job.Page = in.Content, in.URL, in.Page
 		if in.Data != nil {
@@ -500,6 +573,14 @@ func (a *App) submitPrintJob(c *gin.Context) {
 		return
 	}
 	job.DeviceID, job.Printer = dev.ID, cmpOr(in.Printer, in.PrinterName, dev.DefaultPrinter)
+	if file != nil {
+		// The file first: the app asks for it as soon as the job reaches it.
+		file.DeviceID, file.CreatedAt = dev.ID, time.Now().UTC()
+		if _, err = a.db.Collection("printing_files").InsertOne(ctx, file); err != nil {
+			dbError(c, err)
+			return
+		}
+	}
 	if err = a.deliverJob(ctx, &job); err != nil {
 		operationError(c, err)
 		return
@@ -512,6 +593,77 @@ func (a *App) submitPrintJob(c *gin.Context) {
 		message = dev.Name + " is offline; the job prints when it connects"
 	}
 	ok(c, 200, message, job)
+}
+
+// updatePrintRoutes: PATCH /company {printRoutes: {via, invoice, payment, statement}} saves where Print sends each
+// kind of document and the layout (print structure) it prints with; a route with no layout prints the app's own PDF.
+func (a *App) updatePrintRoutes(c *gin.Context) {
+	if !requireWrite(c, "printing") {
+		return
+	}
+	var in PrintRoutes
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid print settings", err)
+		return
+	}
+	if in.Via != "" && in.Via != "app" {
+		fail(c, 400, "Print on AnnexPrime Printing or in this browser")
+		return
+	}
+	tid, ctx := tenant(c), c.Request.Context()
+	for _, r := range []struct {
+		route *PrintRoute
+		types []string
+		name  string
+	}{{&in.Invoice, []string{"invoice", "retail"}, "Invoices"}, {&in.Payment, []string{"payment"}, "Payments"}, {&in.Statement, []string{"statement"}, "Statements"}} {
+		r.route.LayoutID, r.route.DeviceID, r.route.Printer = strings.TrimSpace(r.route.LayoutID), strings.TrimSpace(r.route.DeviceID), shortText(r.route.Printer, 200)
+		// "default": the type's default layout, as AnnexPrime Printing's Layouts page marks it (its star).
+		if r.route.LayoutID != "" && r.route.LayoutID != "default" {
+			layout, err := a.findLayout(ctx, tid, r.route.LayoutID, "")
+			if err != nil {
+				operationError(c, err)
+				return
+			}
+			if !slices.Contains(r.types, layout.Type) {
+				fail(c, 400, r.name+" print with "+strings.Join(r.types, " or ")+" layouts; "+layout.Name+" is a "+layout.Type+" layout")
+				return
+			}
+		}
+		if r.route.DeviceID == "" {
+			continue
+		}
+		var dev PrintingDevice
+		if err := a.db.Collection("printing_devices").FindOne(ctx, bson.M{"_id": r.route.DeviceID, "tid": tid}).Decode(&dev); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				fail(c, 400, "That printing computer is no longer there; choose another")
+				return
+			}
+			dbError(c, err)
+			return
+		}
+		if r.route.Printer != "" && !slices.ContainsFunc(dev.Printers, func(p PrinterInfo) bool { return p.Name == r.route.Printer }) {
+			fail(c, 400, dev.Name+" has no printer named "+r.route.Printer)
+			return
+		}
+	}
+	var after Company
+	err := a.tx(ctx, func(ctx context.Context) error {
+		var before Company
+		if e := a.readCompany(ctx, tid, &before); e != nil {
+			return e
+		}
+		after = before
+		after.PrintRoutes = &in
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"p_rt": in}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated print routes", "companies", tid, after.Name, before.PrintRoutes, in)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, "Printing saved", after)
 }
 
 // cmpOr is the first of values that is not blank.
@@ -532,7 +684,7 @@ func (a *App) listPrintJobs(c *gin.Context) {
 func (a *App) sendJobs(c *gin.Context, filter bson.M) {
 	ctx := c.Request.Context()
 	var list []PrintJob
-	cur, err := a.db.Collection("printing_jobs").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(50).SetProjection(bson.M{"data": 0, "layout": 0, "content": 0}))
+	cur, err := a.db.Collection("printing_jobs").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(50).SetProjection(bson.M{"data": 0, "layout": 0, "content": 0, "url": 0}))
 	if err == nil {
 		err = cur.All(ctx, &list)
 	}
@@ -740,6 +892,29 @@ func presetLayouts() []PrintingLayout {
 			},
 		},
 		{
+			ID: "preset-statement-a4", Name: "Statement A4", Type: "statement", Paper: "sheet", WidthMm: 210, HeightMm: 297, Margins: m(10),
+			Elements: []LayoutElement{
+				fieldEl("s1", "companyName", "", 10, 10, 120, 9, 17, true, "left"),
+				textEl("s2", "{{companyAddress}}, {{companyCity}}, {{companyState}}\nPhone {{companyPhone}} · GSTIN {{companyGstin}}", 10, 20, 120, 10, 8.5, false, "left"),
+				fieldEl("s3", "title", "", 130, 10, 70, 8, 14, true, "right"),
+				fieldEl("s4", "number", "", 130, 19, 70, 5, 9.5, true, "right"),
+				fieldEl("s5", "period", "", 110, 24.5, 90, 5, 8.5, false, "right"),
+				lineEl("s6", 10, 33, 190, 0.4),
+				fieldEl("s7", "partyName", "", 10, 36, 120, 6, 12, true, "left"),
+				textEl("s8", "{{partyAddress}}, {{partyCity}}, {{partyState}}\nPhone {{partyPhone}} · GSTIN {{partyGstin}}", 10, 42.5, 130, 10, 8.5, false, "left"),
+				el("s9", "qrcode", "qrCode", 182, 35, 18, 18),
+				fieldEl("s10", "opening", "Opening  ", 10, 57, 45, 5, 9, true, "left"),
+				fieldEl("s11", "debits", "Debits  ", 58, 57, 45, 5, 9, false, "left"),
+				fieldEl("s12", "credits", "Credits  ", 106, 57, 45, 5, 9, false, "left"),
+				fieldEl("s13", "closing", "Closing  ", 150, 57, 50, 5, 9, true, "right"),
+				lineEl("s14", 10, 64, 190, 0.3),
+				tableEl("s15", "entries", 10, 66, 190, 190, 8.5, col("date", "Date", 13, "left"), col("reference", "Reference", 15, "left"), col("description", "Particulars", 26, "left"),
+					col("fine", "Fine g", 10, "right"), col("debit", "Debit", 12, "right"), col("credit", "Credit", 12, "right"), col("balance", "Balance", 12, "right")),
+				fieldEl("s16", "notes", "", 10, 262, 120, 10, 7.5, false, "left"),
+				textEl("s17", "For {{companyName}}\n\n\nAuthorised signatory", 140, 262, 60, 22, 9, false, "right"),
+			},
+		},
+		{
 			ID: "preset-work-80", Name: "Work slip 80 mm roll", Type: "work", Paper: "roll", WidthMm: 80, Margins: m(2),
 			Elements: []LayoutElement{
 				fieldEl("w1", "companyName", "", 2, 1, 72, 6, 12, true, "center"),
@@ -789,6 +964,18 @@ func (a *App) findLayout(ctx context.Context, tid, id, typeKey string) (Printing
 	if !errors.Is(err, mongo.ErrNoDocuments) {
 		return layout, err
 	}
+	// With no default of its own, the type's first built-in the company kept, else its first one of its own,
+	// else its first built-in even if removed from the list: a job of a type always has something to print with.
+	hidden := a.hiddenLayouts(ctx, tid)
+	for _, p := range presetLayouts() {
+		if p.Type == typeKey && !slices.Contains(hidden, p.ID) {
+			p.Preset = true
+			return p, nil
+		}
+	}
+	if e := a.db.Collection("printing_layouts").FindOne(ctx, bson.M{"tid": tid, "type": typeKey}, options.FindOne().SetSort(bson.D{{Key: "name", Value: 1}})).Decode(&layout); e == nil {
+		return layout, nil
+	}
 	for _, p := range presetLayouts() {
 		if p.Type == typeKey {
 			p.Preset = true
@@ -796,6 +983,15 @@ func (a *App) findLayout(ctx context.Context, tid, id, typeKey string) (Printing
 		}
 	}
 	return layout, businessError("There is no layout for " + typeKey + " yet; make one in AnnexPrime Printing")
+}
+
+// hiddenLayouts are the built-in layouts the company removed from its list.
+func (a *App) hiddenLayouts(ctx context.Context, tid string) []string {
+	var company Company
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}, options.FindOne().SetProjection(bson.M{"hid_lay": 1})).Decode(&company); err != nil {
+		return nil
+	}
+	return company.HiddenLayouts
 }
 
 // listPrintingLayouts: GET /printing/layouts and /printer/layouts, the presets and the company's own, each type's
@@ -815,16 +1011,49 @@ func (a *App) listPrintingLayouts(c *gin.Context) {
 	for _, l := range own {
 		hasDefault[l.Type] = hasDefault[l.Type] || l.IsDefault
 	}
+	// Built-ins the company removed stay out of the list (?hidden=1 lists them too, marked, to bring back).
+	hidden, withHidden := a.hiddenLayouts(ctx, tenant(c)), c.Query("hidden") == "1"
 	list := []PrintingLayout{}
 	seen := map[string]bool{}
 	for _, p := range presetLayouts() {
-		p.Preset = true
-		p.IsDefault = !hasDefault[p.Type] && !seen[p.Type]
-		seen[p.Type] = true
+		gone := slices.Contains(hidden, p.ID)
+		if gone && !withHidden {
+			continue
+		}
+		p.Preset, p.Hidden = true, gone
+		p.IsDefault = !gone && !hasDefault[p.Type] && !seen[p.Type]
+		seen[p.Type] = seen[p.Type] || !gone
 		list = append(list, p)
 	}
 	list = append(list, own...)
 	ok(c, 200, fmt.Sprintf("%d layouts", len(list)), list)
+}
+
+// restoreLayouts: POST /printing/layouts/restore (and /printer/layouts/restore) {ids} brings back built-in layouts
+// the company removed; no ids brings back every one.
+func (a *App) restoreLayouts(c *gin.Context) {
+	if !requireWrite(c, "printing") {
+		return
+	}
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	_ = c.ShouldBindJSON(&in)
+	tid, ctx := tenant(c), c.Request.Context()
+	update := bson.M{"$unset": bson.M{"hid_lay": ""}}
+	if len(in.IDs) > 0 {
+		update = bson.M{"$pullAll": bson.M{"hid_lay": in.IDs}}
+	}
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, update); err != nil {
+		dbError(c, err)
+		return
+	}
+	if err := a.auditChange(ctx, c, "restored layouts", "printing_layouts", tid, "Built-in layouts back in the list", nil, in.IDs); err != nil {
+		log.Printf("printing: audit of restoring layouts failed: %v", err)
+	}
+	_, _ = a.toPrinter(ctx, tid, "", "layouts", gin.H{"restored": true})
+	a.changed(tid, "printing", "")
+	ok(c, 200, "Built-in layouts are back", nil)
 }
 
 // getPrintingLayout: GET /printer/layouts/:id.
@@ -1015,7 +1244,27 @@ func (a *App) deletePrintingLayout(c *gin.Context) {
 	}
 	id, tid, ctx := c.Param("id"), tenant(c), c.Request.Context()
 	if strings.HasPrefix(id, "preset-") {
-		fail(c, 400, "Built-in layouts cannot be deleted")
+		// A built-in is never deleted, only taken off the company's list; Restore brings it back.
+		var preset PrintingLayout
+		for _, p := range presetLayouts() {
+			if p.ID == id {
+				preset = p
+			}
+		}
+		if preset.ID == "" {
+			fail(c, 404, "There is no such built-in layout")
+			return
+		}
+		if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$addToSet": bson.M{"hid_lay": id}}); err != nil {
+			dbError(c, err)
+			return
+		}
+		if err := a.auditChange(ctx, c, "removed layout", "printing_layouts", id, preset.Name+" (built in) removed from the list", nil, nil); err != nil {
+			log.Printf("printing: audit of removing layout %s failed: %v", id, err)
+		}
+		_, _ = a.toPrinter(ctx, tid, "", "layouts", gin.H{"id": id})
+		a.changed(tid, "printing", "")
+		ok(c, 200, preset.Name+" removed; Restore built-in layouts brings it back", nil)
 		return
 	}
 	var layout PrintingLayout

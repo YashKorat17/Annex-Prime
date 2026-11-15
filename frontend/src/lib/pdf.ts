@@ -3,6 +3,7 @@ import { autoTable, type CellHookData, type CellInput, type Color, type UserOpti
 import QRCode from 'qrcode';
 import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
+import { printDocument, printInBrowser, customerStatementData, employeeStatementData, type PrintResult } from './printroute.ts';
 
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
@@ -395,20 +396,24 @@ export async function exportRecordPDF(record: ERPRecord, company: Company, recor
 /** Prints a PDF through a hidden frame, so Print and PDF follow the same print settings. Browsers that
  * cannot show PDFs (most phones) download it instead; one that blocks printing the frame opens it in a tab. */
 export function printPDF(doc: jsPDF, filename: string) {
-  if (navigator.pdfViewerEnabled === false) { doc.save(filename); return; }
-  const url = URL.createObjectURL(doc.output('blob'));
-  const frame = Object.assign(document.createElement('iframe'), { title: 'Print', src: url });
-  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
-  frame.onload = () => {
-    try { frame.contentWindow!.focus(); frame.contentWindow!.print(); } catch { window.open(url, '_blank', 'noopener'); }
-    setTimeout(() => { frame.remove(); URL.revokeObjectURL(url); }, 60000);
-  };
-  document.body.append(frame);
+  printInBrowser(doc, filename);
 }
 
 export async function printRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold') {
   const result = await buildRecordPDF(record, company, records, metal);
   printPDF(result.document, result.filename);
+}
+
+/** Print of one of the company's own records, sent where Settings → Printing & I/O Devices says (printroute.ts): AnnexPrime
+ * Printing with the document's layout or this very PDF, or this browser. */
+export async function printRecord(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold'): Promise<PrintResult> {
+  const data = record.kind === 'customers' ? () => customerStatementData(record, records, {}, metal) : record.kind === 'employees' ? () => employeeStatementData(record, records, company, {}) : undefined;
+  return printDocument({ company, record, data, build: () => buildRecordPDF(record, company, records, metal) });
+}
+
+/** A customer's statement for a period, printed as Settings → Printing & I/O Devices says. */
+export async function printCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold'): Promise<PrintResult> {
+  return printDocument({ company, record: customer, title: `Statement ${customer.code || customer.name}`, data: () => customerStatementData(customer, records, range, metal), build: () => buildCustomerStatementPDF(customer, company, records, range, metal) });
 }
 
 // A small rack label: the QR code and the name side by side (one above the other on a tall label),
@@ -582,9 +587,8 @@ export async function exportEmployeeStatementPDF(employee: ERPRecord, company: C
   result.document.save(result.filename);
 }
 
-export async function printEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}) {
-  const result = await buildEmployeeStatementPDF(employee, company, records, range);
-  printPDF(result.document, result.filename);
+export async function printEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}): Promise<PrintResult> {
+  return printDocument({ company, record: employee, title: `Statement ${employee.code || employee.name}`, data: () => employeeStatementData(employee, records, company, range), build: () => buildEmployeeStatementPDF(employee, company, records, range) });
 }
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */

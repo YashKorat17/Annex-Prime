@@ -134,8 +134,9 @@ func (q *searchIndex) ensure(ctx context.Context) error {
 		} `json:"result"`
 	}
 	// IDF weighs rare words and trigrams above ones most records share ("payal" over "silver").
+	// The payload (three small fields) stays on disk too; its indexes below are what filters read.
 	if q.call(ctx, "GET", "", nil, &info) != nil {
-		if err := q.call(ctx, "PUT", "", gin.H{"sparse_vectors": gin.H{"text": gin.H{"modifier": "idf", "index": gin.H{"on_disk": true}}}}, nil); err != nil {
+		if err := q.call(ctx, "PUT", "", gin.H{"sparse_vectors": gin.H{"text": gin.H{"modifier": "idf", "index": gin.H{"on_disk": true}}}, "on_disk_payload": true}, nil); err != nil {
 			return err
 		}
 	} else if index := info.Result.Config.Params.Sparse["text"].Index; index == nil || ((index.OnDisk == nil || !*index.OnDisk) && index.Memory != "cold") {
@@ -144,8 +145,13 @@ func (q *searchIndex) ensure(ctx context.Context) error {
 			log.Printf("search: moving the Qdrant index to disk failed: %v", err)
 		}
 	}
-	// Every search filters by company, and most by kind; a sync deletes by stamp.
-	for _, field := range []gin.H{{"field_name": "tenantId", "field_schema": gin.H{"type": "keyword", "is_tenant": true}}, {"field_name": "kind", "field_schema": "keyword"}, {"field_name": "sync", "field_schema": "integer"}} {
+	// Every search filters by company (is_tenant: Qdrant keeps each company's points together, so a search reads only
+	// its own), and most by kind; a sync deletes by stamp, only ever by range, so the stamp needs no lookup index.
+	for _, field := range []gin.H{
+		{"field_name": "tenantId", "field_schema": gin.H{"type": "keyword", "is_tenant": true}},
+		{"field_name": "kind", "field_schema": gin.H{"type": "keyword"}},
+		{"field_name": "sync", "field_schema": gin.H{"type": "integer", "lookup": false, "range": true}},
+	} {
 		if err := q.call(ctx, "PUT", "/index?wait=true", field, nil); err != nil {
 			return err
 		}
@@ -256,7 +262,8 @@ func (q *searchIndex) search(ctx context.Context, tid, kind, text string, limit 
 	if kind != "" {
 		must = append(must, gin.H{"key": "kind", "match": gin.H{"value": kind}})
 	}
-	err := q.call(ctx, "POST", "/points/query", gin.H{"query": vector, "using": "text", "limit": limit, "filter": gin.H{"must": must}, "with_payload": false, "with_vector": false}, &out)
+	// Qdrant gives up after 2 s rather than hold a search; the caller then searches MongoDB.
+	err := q.call(ctx, "POST", "/points/query?timeout=2", gin.H{"query": vector, "using": "text", "limit": limit, "filter": gin.H{"must": must}, "with_payload": false, "with_vector": false}, &out)
 	if err != nil {
 		q.failed()
 		return nil, err

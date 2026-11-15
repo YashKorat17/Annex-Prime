@@ -85,7 +85,7 @@
  let title=$derived(crumbs.at(-1)!.label);
  $effect(()=>{document.title=`${!user&&authMode?{login:'Sign in',register:'Register',forgot:'Reset password'}[authMode]:title} · AnnexPrime`});
  // ?print=1 (the Print action in lists) prints the record once its page has drawn; documents print as their PDF.
- $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
+ $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecord(r,store.company,store.records,store.metal)).then(sent=>{if(sent.message)(sent.via==='app'?toast.success:toast.warning)(sent.message)}).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
  // A little after signing in, the PDF code and its fonts load in the background, so the first PDF or print does not wait for them.
  $effect(()=>{if(!user)return;const t=setTimeout(()=>{void import('$lib/pdf').then(p=>p.warmPDF()).catch(()=>{/* the first PDF loads it instead */})},2500);return()=>clearTimeout(t)});
  onMount(()=>{

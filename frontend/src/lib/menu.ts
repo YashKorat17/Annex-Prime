@@ -1,4 +1,4 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing } from '@lucide/svelte';
+import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing } from '@lucide/svelte';
 import { canRead, canWrite, type User } from './types';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
@@ -41,5 +41,5 @@ export const tabBar = (user: User): MenuItem[] => [
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.
-export const settingsTabs = [['business', 'Business', Building2], ['companies', 'Companies', Building], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices and safety', MonitorSmartphone]] as const;
+export const settingsTabs = [['business', 'Business', Building2], ['companies', 'Companies', Building], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['io', 'Printing & I/O Devices', Cable], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices and safety', MonitorSmartphone]] as const;
 export const settingsTabsFor = (user: User | null) => settingsTabs.filter(([v]) => v !== 'companies' || user?.role === 'owner');

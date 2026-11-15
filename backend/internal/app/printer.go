@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -169,8 +171,7 @@ func (a *App) printerAuth(c *gin.Context) {
 		fail(c, 401, "This computer was signed out of AnnexPrime Printing. Sign in again.")
 		return
 	}
-	var u User
-	err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": dev.UserID, "$or": bson.A{bson.M{"tid": dev.TenantID}, bson.M{"firms": dev.TenantID}}, "active": true, "del_at": bson.M{"$exists": false}}).Decode(&u)
+	u, err := a.activeUser(ctx, dev.UserID, dev.TenantID)
 	if err != nil || !slices.Contains(printerRoles, u.Role) {
 		_, _ = devices.UpdateOne(ctx, bson.M{"_id": dev.ID}, bson.M{"$unset": bson.M{"tok_h": ""}})
 		fail(c, 401, "The account that signed in this computer can no longer print for the company. Sign in again.")
@@ -384,6 +385,22 @@ func (a *App) printerEvents(c *gin.Context) {
 func (a *App) printerJobs(c *gin.Context) {
 	dev := printerOf(c)
 	a.sendJobs(c, bson.M{"tid": dev.TenantID, "dev": dev.ID})
+}
+
+// printerJobFile: GET /printer/jobs/:id/file, the PDF or picture sent with one of this computer's jobs (job.file).
+func (a *App) printerJobFile(c *gin.Context) {
+	dev, ctx := printerOf(c), c.Request.Context()
+	var f printFileDoc
+	if err := a.db.Collection("printing_files").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": dev.TenantID, "dev": dev.ID}).Decode(&f); err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			fail(c, 404, "This job's file is gone (files are kept for two days); send the job again")
+			return
+		}
+		dbError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Data(200, f.Type, f.Data)
 }
 
 var jobStatuses = []string{"received", "printing", "printed", "failed", "cancelled"}

@@ -14,6 +14,7 @@
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
  import PrintingDevices from './PrintingDevices.svelte';
+ import PrintRoutesCard from './PrintRoutesCard.svelte';
  import SignaturePad from './SignaturePad.svelte';
  import SignInSafety from './SignInSafety.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
@@ -310,8 +311,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
-  {@render top('Printing','Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business. Preview shows a sample invoice with what is on screen, saved or not.')}
-  <PrintingDevices {store} {canEdit} />
+  {@render top('Printing','Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business. Preview shows a sample invoice with what is on screen, saved or not. Where Print sends them is under Printing & I/O Devices.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit||printBusy}>
    <section class={card}>
     {@render head('Paper and layout','The sheet, how many copies share it, the room around the edges and the size of the text.')}
@@ -369,6 +369,12 @@
   </fieldset>
   {#if printError}<p class="text-destructive" role="alert">{printError}</p>{/if}
   <div class="flex flex-wrap gap-2">{#if canEdit}<Button class="max-sm:w-full" onclick={savePrint} disabled={printBusy}><Save data-icon="inline-start"/>{printBusy?'Saving…':'Save print settings'}</Button>{/if}<Button variant="outline" class="max-sm:w-full" onclick={preview} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button>{#if !canEdit}{@render onlyAdmins('print settings')}{/if}</div>
+ </Tabs.Content>
+
+ <Tabs.Content value="io" class="grid min-w-0 gap-4">
+  {@render top('Printing & I/O Devices','The computers running AnnexPrime Printing beside your printers, where Print sends invoices, payments and statements, and the weighing scales and scanners on those computers’ COM ports.')}
+  <PrintRoutesCard {store} {canEdit} />
+  <PrintingDevices {store} {canEdit} />
  </Tabs.Content>
 
  <Tabs.Content value="labels" class="grid min-w-0 gap-4">

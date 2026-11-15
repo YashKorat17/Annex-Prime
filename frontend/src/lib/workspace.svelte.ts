@@ -1,6 +1,6 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
-import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
+import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -212,6 +212,7 @@ export class WorkspaceStore {
  // The company is one API changed in parts, each named by its key: details, print, settings, templates, processTypes.
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', { details: input }); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { print: input }); this.setCompany(reply.data); return reply; }
+ async updatePrintRoutes(input: PrintRoutes) { const reply = await api<Reply<Company>>('/company', 'PATCH', { printRoutes: input }); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
  // Work templates: names for types of work, kept by the company; whoever enters works can change them.
  async saveWorkTemplates(templates: WorkTemplate[]) { const reply = await api<Reply<Company>>('/company', 'PATCH', { templates }); this.setCompany(reply.data); return reply; }

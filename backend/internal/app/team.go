@@ -116,6 +116,7 @@ func (a *App) updateUser(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.forgetUser(c.Request.Context(), c.Param("id"))
 	if !in.Active {
 		_ = a.endSessions(c.Request.Context(), c.Param("id"), "")
 	}

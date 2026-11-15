@@ -139,9 +139,10 @@ func (a *App) authenticate(c *gin.Context) {
 			_ = swapScript.Run(c.Request.Context(), a.redis, []string{key}, data, seen).Err()
 		}
 	}
-	// The session works in the account's own company or one of its firms (see firms.go).
-	var u User
-	if err = a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": s.UserID, "$or": bson.A{bson.M{"tid": s.TenantID}, bson.M{"firms": s.TenantID}}, "active": true, "del_at": bson.M{"$exists": false}}).Decode(&u); err != nil {
+	// The session works in the account's own company or one of its firms (see firms.go). The person comes from
+	// Redis for a few seconds after each read (activeUser), so most requests make no MongoDB read for it.
+	u, err := a.activeUser(c.Request.Context(), s.UserID, s.TenantID)
+	if err != nil {
 		fail(c, 401, "Account unavailable")
 		return
 	}
@@ -193,6 +194,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 		if _, err := a.db.Collection("users").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID}, bson.M{"$set": bson.M{"last_tid": company.ID}}); err != nil {
 			log.Printf("sign-in: could not remember the company of %s: %v", u.ID, err)
 		}
+		a.forgetUser(c.Request.Context(), u.ID)
 	}
 	c.SetSameSite(http.SameSiteStrictMode)
 	c.SetCookie("annexprime_session", token, int(sessionTTL.Seconds()), "/api", "", a.cfg.SecureCookies, true)
@@ -470,6 +472,7 @@ func (a *App) resetPassword(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.forgetUser(c.Request.Context(), u.ID)
 	if err = a.endSessions(c.Request.Context(), u.ID, ""); err != nil {
 		log.Printf("password reset: could not end the old sessions of %s: %v", u.ID, err)
 	}
@@ -518,6 +521,7 @@ func (a *App) changePassword(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.forgetUser(c.Request.Context(), u.ID)
 	if err = a.endSessions(c.Request.Context(), u.ID, c.GetString("sessionKey")); err != nil {
 		log.Printf("password change: could not end the old sessions of %s: %v", u.ID, err)
 	}
@@ -560,6 +564,7 @@ func (a *App) updateAccount(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.forgetUser(c.Request.Context(), before.ID)
 	// A username leads to the company the account registered, whichever firm it is working in.
 	var company Company
 	if e := a.readCompany(c.Request.Context(), before.TenantID, &company); e == nil {

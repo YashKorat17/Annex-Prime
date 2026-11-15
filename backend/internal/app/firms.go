@@ -223,6 +223,7 @@ func (a *App) createFirm(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.forgetUser(ctx, u.ID)
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
 	ok(c, 201, firm.Name+" registered. Add it to this device with an M-Pin under Settings → Devices, then switch to it.", firm)
@@ -287,7 +288,7 @@ func (a *App) switchFirm(c *gin.Context) {
 			fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
 			return
 		}
-		if !accountPassword(u, in.Password) {
+		if !accountPassword(a.withHash(ctx, u), in.Password) {
 			a.countFail(ctx, fails)
 			fail(c, 422, "That is not your account's password")
 			return
@@ -312,6 +313,7 @@ func (a *App) switchFirm(c *gin.Context) {
 	if _, err := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID}, bson.M{"$set": bson.M{"last_tid": id}}); err != nil {
 		log.Printf("switch: could not remember the company of %s: %v", u.ID, err)
 	}
+	a.forgetUser(ctx, u.ID)
 	if err := a.auditChange(ctx, c, "switched firm", "companies", id, u.Name+" started working in "+company.Name, nil, map[string]any{"companyId": id}); err != nil {
 		dbError(c, err)
 		return

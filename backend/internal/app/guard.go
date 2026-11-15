@@ -1,0 +1,338 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// The API's middleware, by name (routes.go puts them in front of the routes). Every request passes the first four;
+// the others guard the routes they are named on.
+//
+//	recoverPanic   a panic answers 500 instead of ending the API
+//	requestGuard   security headers, body size and time limits, the browser-origin check
+//	logSlow        logs failed and slow requests by route (server.go)
+//	gzipJSON       compresses API replies and the app's files (server.go)
+//	rateLimit      requests a minute per person (signed in) or address (auth.go)
+//	riskCheck      scores every sign-in, code and M-Pin try first (risk.go)
+//	authenticate   a browser session: the person and their company (auth.go)
+//	printerAuth    an AnnexPrime Printing token: its computer and company (printer.go)
+//	publicLink     a public link or shop page by its token (links.go)
+//	ownBody        no request names an owner: tid, user and creator fields are taken out of JSON bodies
+//	ownData        an :id on the route must be the signed-in company's (or person's, or computer's), or it is 404
+//	permit         the role may view (GET) or add, change and delete (the rest) the route's module
+//	selfOnly       a person's own ID only, unless they are the owner or an admin
+//	watchStock     low-stock check after a change (notify.go)
+//	announce       live "changed" event to the company's open pages after a change (live.go)
+
+// recoverPanic answers a panic in a handler with a 500, so one bad request never stops the API.
+func recoverPanic() gin.HandlerFunc {
+	return gin.CustomRecovery(func(c *gin.Context, _ any) { fail(c, 500, "Something went wrong on the server. Please try again.") })
+}
+
+// Body limits: uploads and backups move large bodies, a print job may carry the PDF the app shows; everything else
+// stays small and quick.
+const (
+	smallBody = 1 << 20
+	printBody = 16 << 20 // a 10 MB PDF in base64 and its job
+)
+
+// streams are the routes that stay open while their page or app does (each reconnects if one drops).
+func streaming(p string) bool {
+	return (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || p == "/api/printer/events" || p == "/api/printing/input/stream"
+}
+
+// requestGuard sets the security headers of every reply, caps the body and the time a request may take, and refuses
+// a change sent from another site's page.
+func (a *App) requestGuard(c *gin.Context) {
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("X-Frame-Options", "DENY")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Request-ID", uuid.NewString())
+	c.Header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	// Photos, files and replies load only into this site's own pages (a shop's <slug>.DOMAIN is the same site),
+	// never as an <img> or script on another site's page.
+	c.Header("Cross-Origin-Resource-Policy", "same-site")
+	if a.cfg.SecureCookies {
+		c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
+	limit, timeout := int64(smallBody), 12*time.Second
+	p := c.Request.URL.Path
+	switch {
+	case strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images"):
+		limit, timeout = maxBackupUpload, 10*time.Minute
+		if strings.HasPrefix(p, "/api/images") {
+			limit = maxImageBytes + 1<<20
+		}
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case p == "/api/printing/jobs" || (strings.HasPrefix(p, "/api/printer/jobs/") && strings.HasSuffix(p, "/file")):
+		limit, timeout = printBody, 90*time.Second
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case streaming(p):
+		timeout = 12 * time.Hour
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+	// AnnexPrime Printing's API takes its token in the Authorization header, never a cookie, so another site's page
+	// cannot send it; the desktop app's requests carry no browser origin.
+	if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !strings.HasPrefix(p, "/api/printer/") && !a.allowedOrigin(c) {
+		fail(c, 403, "Request origin is not allowed")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	defer cancel()
+	c.Request = c.Request.WithContext(ctx)
+	c.Next()
+}
+
+// ownerKeys are fields that say whose something is. The server sets them from the session; a body that names them
+// would be trying to add or move data into another company or person, so they are taken out before any handler reads it.
+var ownerKeys = []string{"tid", "tenantId", "tenant_id", "tenant", "own", "owner", "ownerId", "root", "uid", "userId", "createdBy", "updatedBy", "deletedBy"}
+
+// ownBody takes ownerKeys out of a JSON body, at its top level and one level down (PATCH /company {details: {...}}).
+func ownBody(c *gin.Context) {
+	if c.Request.Method == "GET" || c.Request.Method == "HEAD" || c.Request.Body == nil || !strings.HasPrefix(c.ContentType(), "application/json") {
+		c.Next()
+		return
+	}
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		fail(c, 413, "The request is too large")
+		return
+	}
+	if out, changed := stripOwners(raw); changed {
+		raw = out
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	c.Request.ContentLength = int64(len(raw))
+	c.Next()
+}
+
+// stripOwners is raw without ownerKeys; changed says whether there were any.
+func stripOwners(raw []byte) ([]byte, bool) {
+	body := bytes.TrimSpace(raw)
+	if len(body) == 0 || body[0] != '{' {
+		return raw, false
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil {
+		return raw, false
+	}
+	changed := false
+	for key, value := range top {
+		if slices.Contains(ownerKeys, key) {
+			delete(top, key)
+			changed = true
+			continue
+		}
+		if v := bytes.TrimSpace(value); len(v) > 0 && v[0] == '{' {
+			var inner map[string]json.RawMessage
+			if json.Unmarshal(v, &inner) != nil {
+				continue
+			}
+			cut := false
+			for _, k := range ownerKeys {
+				if _, found := inner[k]; found {
+					delete(inner, k)
+					cut = true
+				}
+			}
+			if cut {
+				if out, e := json.Marshal(inner); e == nil {
+					top[key], changed = out, true
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(top)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
+}
+
+// owner says where the ID in a route parameter lives and whose it must be (see ownData).
+type owner struct {
+	param  string            // the route parameter holding the ID
+	coll   string            // its collection; blank: the record kind's (:kind)
+	field  string            // the field holding the ID; blank: _id
+	who    string            // "" the company; "uid" the signed-in person; "dev" the signed-in printing computer; "firm" one of the person's companies
+	skip   func(string) bool // IDs that are not stored (built-in layouts), which the handler answers
+	quiet  string            // the 404's words
+}
+
+// Owners of the API's routes.
+var (
+	ownRecord    = owner{param: "id"}
+	ownSettle    = owner{param: "id", coll: "settlements"}
+	ownReminder  = owner{param: "id", coll: "reminders"}
+	ownLink      = owner{param: "id", coll: "links"}
+	ownWebOrder  = owner{param: "id", coll: "web_orders"}
+	ownTicket    = owner{param: "id", coll: "tickets"}
+	ownImage     = owner{param: "id", coll: "images"}
+	ownAudit     = owner{param: "id", coll: "audit"}
+	ownTeam      = owner{param: "id", coll: "users"}
+	ownPrinter   = owner{param: "id", coll: "printing_devices"}
+	ownLayout    = owner{param: "id", coll: "printing_layouts", skip: func(id string) bool { return strings.HasPrefix(id, "preset-") }}
+	ownPin       = owner{param: "id", coll: "mpins", field: "ref", who: "uid"}
+	ownFirm      = owner{param: "id", who: "firm"}
+	ownDeviceJob = owner{param: "id", coll: "printing_jobs", who: "dev", quiet: "This computer has no such job"}
+)
+
+// ownData lets a request through only when the ID its route names belongs to the signed-in company (or person, or
+// printing computer). Another company's ID answers 404, as if there were none, so IDs cannot be probed. Handlers
+// still name the company in every query; this guard stops a request before any of them runs.
+func (a *App) ownData(o owner) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param(o.param)
+		words := cmpOr(o.quiet, "Not found")
+		if id == "" || len(id) > 128 {
+			fail(c, 404, words)
+			return
+		}
+		if o.skip != nil && o.skip(id) {
+			c.Next()
+			return
+		}
+		s := c.MustGet("session").(Session)
+		if o.who == "firm" {
+			if !slices.Contains(firmIDs(actor(c)), id) {
+				fail(c, 404, "This company is not on your account")
+				return
+			}
+			c.Next()
+			return
+		}
+		coll := o.coll
+		if coll == "" {
+			if _, known := kinds[c.Param("kind")]; !known {
+				fail(c, 404, "Unknown module")
+				return
+			}
+			coll = c.Param("kind")
+		}
+		filter := bson.M{cmpOr(o.field, "_id"): id}
+		switch o.who {
+		case "uid":
+			filter["uid"] = s.UserID
+		case "dev":
+			filter["tid"], filter["dev"] = s.TenantID, printerOf(c).ID
+		default:
+			filter["tid"] = s.TenantID
+		}
+		err := a.db.Collection(coll).FindOne(c.Request.Context(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			fail(c, 404, words)
+			return
+		}
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		c.Next()
+	}
+}
+
+// permit lets the person's role view (GET) a module, or add, change and delete its records (any other method), as
+// canRead and canWrite say. The module is area, or the route's :kind.
+func permit(area string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		kind, role := cmpOr(area, c.Param("kind")), actor(c).Role
+		if c.Request.Method == "GET" || c.Request.Method == "HEAD" {
+			if !canRead(role, kind) {
+				fail(c, 403, "Your role does not allow this")
+				return
+			}
+		} else if !canWrite(role, kind) {
+			fail(c, 403, "Your role does not allow this action")
+			return
+		}
+		c.Next()
+	}
+}
+
+// selfOnly lets a person act on their own ID (the route's param) only; the owner and admins act on anyone's.
+func selfOnly(param string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if u := actor(c); u.ID != c.Param(param) && u.Role != "owner" && u.Role != "admin" {
+			fail(c, 403, "You can change only your own account")
+			return
+		}
+		c.Next()
+	}
+}
+
+// ----- the signed-in person, read from Redis -----
+
+// userTTL is how long Redis keeps a copy of a user, so a request reads its signed-in person from memory instead of
+// MongoDB. Every change to a user forgets it at once (forgetUser); the short life covers any change made elsewhere.
+const userTTL = 20 * time.Second
+
+func (a *App) userKey(id string) string { return "annexprime:" + a.cfg.Database + ":user:" + id }
+
+// activeUser is the account id while it may work in company tid: active, not being deleted, and of that company
+// or running it as a firm. The copy in Redis keeps no password hash (withHash reads it when a check needs it).
+func (a *App) activeUser(ctx context.Context, id, tid string) (User, error) {
+	var u User
+	raw, err := a.redis.Get(ctx, a.userKey(id)).Bytes()
+	if err != nil || bson.Unmarshal(raw, &u) != nil || u.ID != id {
+		u = User{}
+		if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"pwd_h": 0})).Decode(&u); err != nil {
+			return User{}, err
+		}
+		if raw, err = bson.Marshal(u); err == nil {
+			_ = a.redis.Set(ctx, a.userKey(id), raw, userTTL).Err()
+		}
+	}
+	if !u.Active || u.DeleteAt != nil || (u.TenantID != tid && !slices.Contains(u.Firms, tid)) {
+		return User{}, mongo.ErrNoDocuments
+	}
+	return u, nil
+}
+
+// forgetUser drops the Redis copies of users after a change to them.
+func (a *App) forgetUser(ctx context.Context, ids ...string) {
+	keys := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			keys = append(keys, a.userKey(id))
+		}
+	}
+	if len(keys) > 0 {
+		_ = a.redis.Del(context.WithoutCancel(ctx), keys...).Err()
+	}
+}
+
+// withHash is u with its password hash, for a password check of the signed-in person.
+func (a *App) withHash(ctx context.Context, u User) User {
+	if u.PasswordHash != "" || u.ID == "" {
+		return u
+	}
+	var full User
+	if a.db.Collection("users").FindOne(ctx, bson.M{"_id": u.ID}, options.FindOne().SetProjection(bson.M{"pwd_h": 1})).Decode(&full) == nil {
+		u.PasswordHash = full.PasswordHash
+	}
+	return u
+}

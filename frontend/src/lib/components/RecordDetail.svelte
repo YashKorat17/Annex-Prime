@@ -96,7 +96,7 @@
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
- async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecord}=await import('$lib/pdf');const sent=await printRecord(r,company,records,metal);if(sent.message)(sent.via==='app'?toast.success:toast.warning)(sent.message)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // AnnexPrime Printing: the record prints on the printing computer with its type's default layout, the server
  // filling the layout's variables from the record (printvars.go). Kinds with no layout type have no button.
  const layoutTypes:Record<string,string>={products:'product',racks:'rack',customers:'customer',invoices:'invoice',estimates:'invoice',orders:'invoice',retail:'retail',payments:'payment',works:'work'};

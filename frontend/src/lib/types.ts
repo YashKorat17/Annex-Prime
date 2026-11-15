@@ -301,7 +301,7 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
 export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; hiddenLayouts?: string[]; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -437,6 +437,18 @@ export interface DeviceInput {
   timestamp: string;
 }
 
+// Where Print sends each kind of document (Settings → Printing & I/O Devices). via 'app': AnnexPrime Printing on the company's
+// printing computer; blank: this browser's print dialog. A route's layoutId is its print structure; blank prints the same PDF
+// the app shows. deviceId / printer: blank for the default computer and its default printer.
+export type PrintDoc = 'invoice' | 'payment' | 'statement';
+export interface PrintRoute { layoutId: string; deviceId: string; printer: string }
+export interface PrintRoutes { via: '' | 'app'; invoice: PrintRoute; payment: PrintRoute; statement: PrintRoute }
+export const blankRoute = (): PrintRoute => ({ layoutId: '', deviceId: '', printer: '' });
+export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => ({ via: c?.printRoutes?.via === 'app' ? 'app' : '', invoice: { ...blankRoute(), ...c?.printRoutes?.invoice }, payment: { ...blankRoute(), ...c?.printRoutes?.payment }, statement: { ...blankRoute(), ...c?.printRoutes?.statement } });
+// The document a record prints as, and the layout types its structure may be.
+export const printDocOf = (kind: string): PrintDoc | null => ['invoices','retail','estimates','orders'].includes(kind) ? 'invoice' : kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : null;
+export const printDocTypes: Record<PrintDoc, string[]> = { invoice: ['invoice', 'retail'], payment: ['payment'], statement: ['statement'] };
+
 // A computer running AnnexPrime Printing. userName signed it in at signedInAt; connected: it still holds its printer
 // token (signed out: false); online: its live stream is open now.
 export interface PrintingDevice {
@@ -496,6 +508,7 @@ export interface PrintingLayout {
   margins: { top: number; right: number; bottom: number; left: number };
   isDefault?: boolean;
   preset?: boolean;
+  hidden?: boolean;
   elements: LayoutElement[];
   updatedBy?: string;
   createdAt?: string;
@@ -517,6 +530,7 @@ export interface PrintJobPayload {
   page?: { size?: string; width?: number; height?: number; orientation?: string; margins?: { top: number; right: number; bottom: number; left: number } };
   content?: string;
   url?: string;
+  base64?: string;
   data?: Record<string, unknown>;
   layoutId?: string;
   layoutType?: string;

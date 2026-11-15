@@ -274,5 +274,6 @@ func (a *App) setMainDevice(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.forgetUser(c.Request.Context(), u.ID)
 	ok(c, 200, name+" is now your main device", nil)
 }

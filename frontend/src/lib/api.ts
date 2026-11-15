@@ -1,4 +1,4 @@
-import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintingLayout, PrintJobPayload, DevicePortConfig, DeviceInput } from './types';
+import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintingLayout, PrintJobPayload, DevicePortConfig, DeviceInput, LayoutType } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
@@ -92,7 +92,9 @@ export async function shrinkImage(file: File): Promise<Blob> {
 export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');
-export const getPrintingLayouts = () => api<Reply<PrintingLayout[]>>('/printing/layouts');
+export const getPrintingLayouts = (hidden = false) => api<Reply<PrintingLayout[]>>(`/printing/layouts${hidden ? '?hidden=1' : ''}`);
+export const getLayoutTypes = () => api<Reply<LayoutType[]>>('/printing/layout-types');
+export const restorePrintingLayouts = (ids: string[] = []) => api<Reply>('/printing/layouts/restore', 'POST', { ids });
 export const savePrintingLayout = (layout: Partial<PrintingLayout>) => api<Reply<PrintingLayout>>('/printing/layouts', 'POST', layout);
 export const deletePrintingLayout = (id: string) => api<Reply>(`/printing/layouts/${id}`, 'DELETE');
 export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);

@@ -252,6 +252,34 @@ var layoutTypes = []LayoutType{
 		}),
 	},
 	{
+		Key: "statement", Name: "Statement", Paper: "sheet", Records: []string{"customers", "employees"},
+		Description: "A customer's or employee's statement for a period: the balances, then each invoice, payment, work and work payment with the balance after it. The web app sends the period's figures and lines with the job.",
+		Variables: slices.Concat([]LayoutVar{
+			lv("title", "Title", "text", "Customer Statement"),
+			lv("number", "Party code", "text", "CUS-0021"),
+			lv("qrCode", "Code as QR", "qr", "CUS-0021"),
+			lv("period", "Period", "text", "1 Apr 2026 to 15 Nov 2026"),
+			lv("metal", "Metal", "text", "Gold"),
+		}, partyVars, []LayoutVar{
+			lv("opening", "Opening balance", "money", "₹12,500.00 Dr"),
+			lv("debits", "Debits", "money", "₹48,500.00"),
+			lv("credits", "Credits", "money", "₹25,000.00"),
+			lv("closing", "Closing balance", "money", "₹36,000.00 Dr"),
+			lv("openingFine", "Opening fine", "weight", "5.000 Dr"),
+			lv("closingFine", "Closing fine", "weight", "2.500 Dr"),
+			listVar("entries", "Entries",
+				lv("date", "Date", "date", "15 Nov 2026"),
+				lv("reference", "Reference", "text", "INV-0042"),
+				lv("description", "Particulars", "text", "Sales invoice"),
+				lv("fine", "Fine", "weight", "9.360"),
+				lv("debit", "Debit", "money", "₹48,500.00"),
+				lv("credit", "Credit", "money", ""),
+				lv("balance", "Balance", "money", "₹61,000.00 Dr"),
+			),
+			lv("notes", "Note", "text", "Dr: payable by the customer; Cr: owed to the customer."),
+		}),
+	},
+	{
 		Key: "work", Name: "Work slip", Paper: "roll", Records: []string{"works"},
 		Description: "A slip for work given to an employee or a karigar: the work type, weights and products.",
 		Variables: []LayoutVar{
@@ -331,6 +359,17 @@ func moneyOpt(paise int64) string {
 		return ""
 	}
 	return rupees(paise)
+}
+
+// owedRupees writes a balance as rupees with Dr (owed to the business) or Cr (owed by it), blank at zero.
+func owedRupees(paise int64) string {
+	switch {
+	case paise > 0:
+		return rupees(paise) + " Dr"
+	case paise < 0:
+		return rupees(-paise) + " Cr"
+	}
+	return ""
 }
 
 func countOpt(n int64) string {
@@ -571,6 +610,18 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 		if b := r.Balance; b != nil {
 			out["balanceBefore"], out["balanceAfter"], out["fineBefore"], out["fineAfter"] = rupees(b.BeforePaise), rupees(b.AfterPaise), gramsOpt(b.BeforeFineMg), gramsOpt(b.AfterFineMg)
 		}
+	case "statement":
+		// The record is the party itself. The period's figures and lines come in the job's data (the web app works
+		// them out as its own statement does); until then the balance is the party's balance now.
+		title := "Customer Statement"
+		if kind == "employees" {
+			title = "Employee Statement"
+		}
+		out["partyName"], out["partyBusiness"], out["partyPhone"] = r.Name, r.BusinessName, firstPhone(r)
+		out["partyAddress"], out["partyCity"], out["partyState"], out["partyGstin"] = r.Address, r.City, r.State, r.GSTIN
+		out["title"], out["number"], out["metal"], out["period"] = title, r.Code, string(r.Metal), "Up to "+time.Now().In(time.FixedZone("IST", 19800)).Format("2 Jan 2006")
+		out["opening"], out["debits"], out["credits"], out["closing"] = "", "", "", owedRupees(r.ClosingPaise)
+		out["openingFine"], out["closingFine"], out["entries"], out["notes"] = "", "", []map[string]string{}, ""
 	case "work":
 		employee := a.partyData(ctx, tid, "employees", r.CustomerID, map[string]any{})
 		workType := ""

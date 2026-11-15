@@ -121,7 +121,7 @@
 
  const when = (at?: string) => !at || at.startsWith('0001') ? 'never' : new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(at));
  const size = (l: PrintingLayout) => `${l.widthMm} × ${l.heightMm || 'roll'}${l.heightMm ? ' mm' : ''}`;
- const typeName: Record<string, string> = { product: 'Product tag', rack: 'Rack label', customer: 'Customer card', invoice: 'Invoice', retail: 'Retail bill', payment: 'Payment receipt', work: 'Work slip', custom: 'Custom' };
+ const typeName: Record<string, string> = { product: 'Product tag', rack: 'Rack label', customer: 'Customer card', invoice: 'Invoice', retail: 'Retail bill', payment: 'Payment receipt', statement: 'Statement', work: 'Work slip', custom: 'Custom' };
  const status = (d: PrintingDevice) => !d.connected ? { label: 'Signed out', variant: 'outline' as const } : d.online ? { label: 'Online', variant: 'default' as const } : { label: 'Offline', variant: 'secondary' as const };
 </script>
 
