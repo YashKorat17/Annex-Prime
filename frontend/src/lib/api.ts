@@ -1,4 +1,4 @@
-import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintingLayout, PrintJobPayload } from './types';
+import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintingLayout, PrintJobPayload, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
@@ -97,3 +97,18 @@ export const savePrintingLayout = (layout: Partial<PrintingLayout>) => api<Reply
 export const deletePrintingLayout = (id: string) => api<Reply>(`/printing/layouts/${id}`, 'DELETE');
 export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);
 export const getPrintJobs = () => api<Reply<any[]>>('/printing/jobs');
+
+// Hardware Device & COM Port Input (Weighing Scale, Scanners)
+export const controlDevicePort = (id: string, action: 'open' | 'close', config?: Partial<DevicePortConfig>) =>
+  api<Reply<DevicePortConfig>>(`/printing/devices/${id}/port`, 'POST', { action, ...config });
+export const getDevicePorts = (id: string) => api<Reply<{ ports: string[]; portConfig?: DevicePortConfig; lastInput?: DeviceInput }>>(`/printing/devices/${id}/ports`);
+export const sendDeviceInput = (input: Partial<DeviceInput>) => api<Reply<DeviceInput>>('/printing/input', 'POST', input);
+export function listenDeviceInput(onInput: (data: DeviceInput) => void, onState?: (connected: boolean) => void) {
+  const events = new EventSource('/api/printing/input/stream');
+  events.onopen = () => onState?.(true);
+  events.onerror = () => onState?.(false);
+  events.addEventListener('device_input', (e: MessageEvent) => {
+    try { onInput(JSON.parse(e.data)); } catch { /* ignore */ }
+  });
+  return () => events.close();
+}

@@ -177,7 +177,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || strings.HasPrefix(route, "/api/printing/stream")
+	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/printer/events" || route == "/api/printing/input/stream"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -217,15 +217,17 @@ func (a *App) Router() *gin.Engine {
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Now().Add(timeout))
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || strings.HasPrefix(p, "/api/printing/stream") {
-			// Scan, live and printing streams stay open while their page/app does (the browser reconnects if one drops).
+		} else if (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || p == "/api/printer/events" || p == "/api/printing/input/stream" {
+			// Scan, live and printing streams stay open while their page or app does (each reconnects if one drops).
 			timeout = 12 * time.Hour
 			rc := http.NewResponseController(c.Writer)
 			_ = rc.SetReadDeadline(time.Time{})
 			_ = rc.SetWriteDeadline(time.Time{})
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-		if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !a.allowedOrigin(c) {
+		// AnnexPrime Printing's API takes its token in the Authorization header, never a cookie, so another site's page
+		// cannot send it; the desktop app's requests carry no browser origin.
+		if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !strings.HasPrefix(c.Request.URL.Path, "/api/printer/") && !a.allowedOrigin(c) {
 			fail(c, 403, "Request origin is not allowed")
 			return
 		}
@@ -257,6 +259,26 @@ func (a *App) Router() *gin.Engine {
 	pub.GET("/mpin", a.pinStatus)
 	pub.POST("/mpin", a.riskCheck("M-Pin sign-in"), a.pinLogin)
 	pub.DELETE("/mpin", a.forgetPin)
+	// AnnexPrime Printing (printer.go) signs in once here and gets a printer token, which opens /api/printer/* and
+	// no other API; browser sessions open nothing there.
+	r.POST("/api/printer/login", a.rateLimit("printer-login", 10, time.Minute), a.riskCheck("printer sign-in"), a.printerLogin)
+	printer := r.Group("/api/printer")
+	printer.Use(a.printerAuth, a.rateLimit("printer", 240, time.Minute))
+	printer.GET("/me", a.printerMe)
+	printer.POST("/logout", a.printerLogout)
+	printer.POST("/heartbeat", a.printerHeartbeat)
+	printer.GET("/events", a.printerEvents)
+	printer.GET("/jobs", a.printerJobs)
+	printer.POST("/jobs/:id/status", a.printerJobStatus)
+	printer.GET("/layout-types", a.listLayoutTypes)
+	printer.GET("/layouts", a.listPrintingLayouts)
+	printer.GET("/layouts/:id", a.getPrintingLayout)
+	printer.POST("/layouts", a.savePrintingLayout)
+	printer.PUT("/layouts/:id", a.savePrintingLayout)
+	printer.POST("/layouts/:id/default", a.setDefaultLayout)
+	printer.DELETE("/layouts/:id", a.deletePrintingLayout)
+	printer.POST("/input", a.printerDeviceInput)
+	printer.POST("/ports", a.printerUpdatePorts)
 	// Pages people outside the company open: links and customer care. Nothing here reads a team session.
 	// Each page limits by address before it loads anything, so one visitor cannot use up a company's budget.
 	// The general limit is wide: every product photo is a request, and a mobile network shares one address among many people.
@@ -320,18 +342,21 @@ func (a *App) Router() *gin.Engine {
 	api.DELETE("/settlements/:id", a.undoSettlement)
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
-	// AnnexPrime Printing Desktop App & SSE
-	api.GET("/printing/stream", a.printingStream)
-	api.POST("/printing/devices/register", a.registerPrintingDevice)
-	api.POST("/printing/devices/heartbeat", a.printingHeartbeat)
+	// Printing (printing.go): the company's computers running AnnexPrime Printing, its print jobs and its layouts.
+	// The app itself never uses these; it has /api/printer/* below, with its own token.
 	api.GET("/printing/devices", a.listPrintingDevices)
 	api.POST("/printing/devices/:id/default", a.setDefaultPrintingDevice)
 	api.DELETE("/printing/devices/:id", a.deletePrintingDevice)
-	api.POST("/printing/jobs", a.submitPrintJob)
-	api.POST("/printing/jobs/:id/status", a.updateJobStatus)
+	api.POST("/printing/devices/:id/port", a.controlDevicePort)
+	api.GET("/printing/devices/:id/ports", a.getDevicePorts)
+	api.GET("/printing/input/stream", a.deviceInputStream)
+	api.POST("/printing/input", a.sendDeviceInput)
+	api.POST("/printing/jobs", a.rateLimit("print-jobs", 120, time.Minute), a.submitPrintJob)
 	api.GET("/printing/jobs", a.listPrintJobs)
+	api.GET("/printing/layout-types", a.listLayoutTypes)
 	api.GET("/printing/layouts", a.listPrintingLayouts)
 	api.POST("/printing/layouts", a.savePrintingLayout)
+	api.POST("/printing/layouts/:id/default", a.setDefaultLayout)
 	api.DELETE("/printing/layouts/:id", a.deletePrintingLayout)
 	api.POST("/records/:kind/:id/comments", a.addComment)
 	api.GET("/search", a.searchRecords)
@@ -426,7 +451,7 @@ func (a *App) allowedOrigin(c *gin.Context) bool {
 	if origin == "" {
 		return true
 	}
-	if slices.Contains(a.cfg.Origins, origin) || origin == "tauri://localhost" || origin == "http://tauri.localhost" {
+	if slices.Contains(a.cfg.Origins, origin) {
 		return true
 	}
 	u, err := url.Parse(origin)
@@ -528,7 +553,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/stream") || strings.Contains(p, "/images/") {
 		c.Next()
 		return
 	}

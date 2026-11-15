@@ -407,17 +407,40 @@ export interface Device { id: string; name: string; ip: string; signedInAt: stri
 export interface PinPlace { id: string; name: string; main: boolean; pin?: DevicePin }
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; canPin: boolean; companies: PinPlace[] }
 
-// Printing Application types
+// Printing (AnnexPrime Printing, the desktop app beside the printers; backend printing.go, printer.go, printvars.go)
 export interface PrinterInfo {
   name: string;
   isDefault: boolean;
   status?: string;
-  kind?: string;
+  kind?: 'label' | 'receipt' | 'document' | 'virtual';
 }
 
+export interface DevicePortConfig {
+  port: string;
+  baudRate: number;
+  open: boolean;
+  trimMode?: 'auto' | 'slice' | 'regex' | 'prefix_suffix';
+  sliceStart?: number;
+  sliceEnd?: number;
+  regex?: string;
+  unit?: string;
+}
+
+export interface DeviceInput {
+  deviceId: string;
+  deviceName?: string;
+  port: string;
+  rawValue: string;
+  trimmedValue: string;
+  numericValue?: number;
+  unit?: string;
+  timestamp: string;
+}
+
+// A computer running AnnexPrime Printing. userName signed it in at signedInAt; connected: it still holds its printer
+// token (signed out: false); online: its live stream is open now.
 export interface PrintingDevice {
   id: string;
-  tenantId?: string;
   name: string;
   hostname: string;
   os: string;
@@ -426,60 +449,78 @@ export interface PrintingDevice {
   printers: PrinterInfo[];
   defaultPrinter: string;
   isDefault: boolean;
+  ports?: string[];
+  portConfig?: DevicePortConfig;
+  lastInput?: DeviceInput;
+  userId?: string;
+  userName?: string;
+  signedInAt?: string;
+  connected: boolean;
   online: boolean;
-  lastSeen: string;
+  lastSeen?: string;
   createdAt?: string;
 }
 
+export interface LayoutColumn { field: string; label: string; width: number; align?: 'left' | 'center' | 'right' }
+
 export interface LayoutElement {
   id: string;
-  type: 'text' | 'field' | 'barcode' | 'qrcode' | 'line' | 'image';
+  type: 'text' | 'field' | 'qrcode' | 'barcode' | 'table' | 'line' | 'box' | 'image';
   field?: string;
   label?: string;
   value?: string;
+  suffix?: string;
   x: number;
   y: number;
   width: number;
   height: number;
   fontSize?: number;
-  fontWeight?: 'normal' | 'bold';
-  align?: 'left' | 'center' | 'right';
-  barcodeType?: 'CODE128' | 'QR';
+  fontWeight?: 'normal' | 'bold' | '';
+  align?: 'left' | 'center' | 'right' | '';
+  rotate?: 0 | 90 | 180 | 270;
+  stroke?: number;
+  upper?: boolean;
+  barcodeType?: string;
+  showValue?: boolean;
+  columns?: LayoutColumn[];
 }
 
+// type is a layout type's key (LayoutType); heightMm 0 prints as tall as its content (a roll).
 export interface PrintingLayout {
   id: string;
-  tenantId?: string;
   name: string;
-  type: 'label' | 'receipt' | 'invoice';
+  type: string;
+  paper: 'label' | 'roll' | 'sheet';
   widthMm: number;
   heightMm: number;
   margins: { top: number; right: number; bottom: number; left: number };
   isDefault?: boolean;
+  preset?: boolean;
   elements: LayoutElement[];
+  updatedBy?: string;
   createdAt?: string;
   updatedAt?: string;
 }
 
+export interface LayoutVariable { key: string; label: string; kind: string; sample?: string; items?: LayoutVariable[] }
+export interface LayoutType { key: string; name: string; description: string; paper: string; records: string[]; variables: LayoutVariable[] }
+
+// POST /printing/jobs: a layout (layoutId, or layoutType for its default) filled from a record and data, or ready content.
 export interface PrintJobPayload {
   deviceId?: string;
+  printer?: string;
   printerName?: string;
-  type: 'receipt' | 'label' | 'invoice' | 'html' | 'raw' | 'template';
+  type?: 'layout' | 'html' | 'text' | 'receipt' | 'image' | 'pdf' | 'raw';
   title?: string;
   autoPrint?: boolean;
   copies?: number;
-  page?: {
-    size?: string;
-    width?: number;
-    height?: number;
-    unit?: string;
-    orientation?: string;
-    margins?: { top: number; right: number; bottom: number; left: number };
-  };
-  data?: any;
-  html?: string;
-  raw?: string;
-  templateId?: string;
+  page?: { size?: string; width?: number; height?: number; orientation?: string; margins?: { top: number; right: number; bottom: number; left: number } };
+  content?: string;
+  url?: string;
+  data?: Record<string, unknown>;
+  layoutId?: string;
+  layoutType?: string;
+  record?: { kind: string; id: string };
 }
 // What the sign-in page of a device with M-Pins learns: whose they are, and the companies they open (the one worked in last first).
 export interface PinCompany { id: string; name: string; main: boolean }

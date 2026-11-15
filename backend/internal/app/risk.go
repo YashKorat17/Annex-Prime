@@ -345,7 +345,7 @@ func (a *App) riskOutcome(ctx context.Context, c *gin.Context, keys []string, se
 		}
 		_, _ = pipe.Exec(ctx)
 		if event.Level != "low" || c.Request.URL.Path != "/api/auth/otp" {
-			record(map[bool]string{true: "signed in", false: "went through"}[c.Request.URL.Path == "/api/auth/login" || c.Request.URL.Path == "/api/auth/mpin"])
+			record(map[bool]string{true: "signed in", false: "went through"}[c.Request.URL.Path == "/api/auth/login" || c.Request.URL.Path == "/api/auth/mpin" || c.Request.URL.Path == "/api/printer/login"])
 		}
 	}
 }

@@ -21,7 +21,6 @@
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords, submitPrintJob } from '$lib/api';
- import type { PrintJobPayload } from '$lib/types';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
  import { oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
@@ -98,42 +97,14 @@
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
  async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
- let oneClickBusy = $state(false);
- async function oneClickPrint() {
-   oneClickBusy = true; error = '';
-   try {
-     const jobType = r.kind === 'products' ? 'label' : (r.kind === 'retail' ? 'receipt' : 'invoice');
-     const title = `${r.kind === 'invoices' ? 'Invoice' : r.kind === 'retail' ? 'Receipt' : 'Record'} ${r.code || r.name}`;
-     const payload: PrintJobPayload = {
-       type: jobType,
-       title,
-       autoPrint: true,
-       data: {
-         id: r.id,
-         code: r.code,
-         name: r.name,
-         kind: r.kind,
-         amount: r.amountPaise ? (r.amountPaise / 100).toFixed(2) : undefined,
-         party: r.customerName || r.name,
-         date: r.date,
-         lines: r.lines?.map(l => ({
-           name: l.description || 'Item',
-           qty: l.pieces || 1,
-           weight: l.weightMg ? (l.weightMg / 1000).toFixed(3) : undefined,
-           rate: l.ratePaise ? (l.ratePaise / 100).toFixed(2) : undefined,
-           amount: (l.amountPaise / 100).toFixed(2)
-         })),
-         company: company.name
-       }
-     };
-     const res = await submitPrintJob(payload);
-     toast.success(res.message || '⚡ One-Click Print job sent to hardware printer!');
-   } catch (e) {
-     toast.error((e as Error).message || 'Failed to dispatch one-click print');
-   } finally {
-     oneClickBusy = false;
-   }
- }
+ // AnnexPrime Printing: the record prints on the printing computer with its type's default layout, the server
+ // filling the layout's variables from the record (printvars.go). Kinds with no layout type have no button.
+ const layoutTypes:Record<string,string>={products:'product',racks:'rack',customers:'customer',invoices:'invoice',estimates:'invoice',orders:'invoice',retail:'retail',payments:'payment',works:'work'};
+ let layoutType=$derived(layoutTypes[r.kind]);
+ let oneClickBusy=$state(false);
+ async function oneClickPrint(){if(!layoutType)return;oneClickBusy=true;error='';
+  try{const res=await submitPrintJob({layoutType,record:{kind:r.kind,id:r.id},autoPrint:true});toast.success(res.message||'Sent to the printer')}
+  catch(e){toast.error((e as Error).message||'Could not send it to the printer')}finally{oneClickBusy=false}}
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
  // Adjust stock: Add or Remove, and a typed minus picks Remove (phones whose number keypad has no minus use the switch). The weight
@@ -377,7 +348,7 @@
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
    {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-   <Button class="bg-black text-white hover:bg-neutral-800" onclick={oneClickPrint} disabled={pdfBusy||oneClickBusy} title="Instantly print via AnnexPrime Desktop Printer SSE"><Zap data-icon="inline-start"/>{oneClickBusy?'Sending…':'One-Click Print'}</Button>
+   {#if layoutType}<Button onclick={oneClickPrint} disabled={pdfBusy||oneClickBusy} title="Print on the computer running AnnexPrime Printing, with the default layout"><Zap data-icon="inline-start"/>{oneClickBusy?'Sending…':'One-Click Print'}</Button>{/if}
    <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
   {/if}

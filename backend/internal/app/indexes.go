@@ -96,6 +96,12 @@ func indexModels() map[string][]mongo.IndexModel {
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		// Annex Reminder lists a company's reminders soonest first.
 		"reminders": {{Keys: key("due", 1, "_id", 1)}},
+		// AnnexPrime Printing (printer.go): a printer token opens its computer by the token's hash; signing in again on
+		// a computer finds it by the app's install ID; a password reset finds a person's computers by uid.
+		"printing_devices": {once("tok_h"), {Keys: key("cid", 1), Options: unique().SetPartialFilterExpression(bson.M{"cid": bson.M{"$gt": ""}})}, {Keys: one("uid")}},
+		// A computer's waiting jobs when it connects, and a company's latest jobs.
+		"printing_jobs":    {{Keys: key("dev", 1, "status", 1, "c_at", 1)}, {Keys: key("c_at", -1)}},
+		"printing_layouts": {{Keys: key("type", 1, "name", 1)}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are
