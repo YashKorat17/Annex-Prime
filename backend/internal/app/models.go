@@ -32,11 +32,9 @@ type Company struct {
 	CreatedAt time.Time        `bson:"c_at,omitempty" json:"-"`
 	// Print is how documents print; nil until first saved, when the app uses its defaults.
 	Print *PrintSettings `bson:"print,omitempty" json:"print,omitempty"`
-	// PrintRoutes is where Print sends invoices, payments and statements (Settings → Printing & I/O Devices); nil:
-	// the browser prints the app's own PDF.
+	// PrintRoutes is the computer and printer Instant Print sends each kind of document to (Settings → Printing & I/O
+	// Devices); nil: the company's default printing computer and its default printer.
 	PrintRoutes *PrintRoutes `bson:"p_rt,omitempty" json:"printRoutes,omitempty"`
-	// HiddenLayouts are built-in printing layouts (preset-…) the company removed from its list (printing.go).
-	HiddenLayouts []string `bson:"hid_lay,omitempty" json:"hiddenLayouts,omitempty"`
 	// Settings is how the company works; nil until first saved (see settingsOf).
 	Settings *Settings `bson:"set,omitempty" json:"settings,omitempty"`
 	// WorkTemplates are the company's own names for types of work, each on one work type (see work.go).
@@ -171,21 +169,19 @@ type PrintSettings struct {
 	UPI    string       `bson:"upi,omitempty" json:"upi"`
 }
 
-// PrintRoutes says where the Print button of each kind of document sends it. Via "app": to AnnexPrime Printing on
-// the company's printing computer; blank: this browser's print dialog. On the app, a document whose route names a
-// layout prints with that layout; with none, the app prints the very PDF the web app shows.
+// PrintRoutes says where Instant Print sends each kind of document: AnnexPrime Printing on the company's printing
+// computer prints it at once. Print always opens the browser's print dialog. Documents go as the very PDF the web app
+// builds; product tags and barcodes print with the two built-in label layouts (printing.go).
 type PrintRoutes struct {
-	Via       string     `bson:"via,omitempty" json:"via"`
-	Invoice   PrintRoute `bson:"inv,omitempty" json:"invoice"`   // invoices, retail bills, estimates and orders
+	Invoice   PrintRoute `bson:"inv,omitempty" json:"invoice"`   // invoices, retail bills, estimates, orders and every other document
 	Payment   PrintRoute `bson:"pay,omitempty" json:"payment"`   // payment receipts
 	Statement PrintRoute `bson:"stm,omitempty" json:"statement"` // customer and employee statements
+	Label     PrintRoute `bson:"lbl,omitempty" json:"label"`     // product tags and barcodes, rack labels
 }
 
-// PrintRoute is one kind of document's print structure: LayoutID (blank: the same PDF the app shows; "default": the
-// default layout of the document's type, as AnnexPrime Printing marks it), and the
-// computer (blank: the company's default printing computer) and its printer (blank: that computer's default).
+// PrintRoute is one kind of document's computer (blank: the company's default printing computer) and its printer
+// (blank: that computer's default).
 type PrintRoute struct {
-	LayoutID string `bson:"lay,omitempty" json:"layoutId"`
 	DeviceID string `bson:"dev,omitempty" json:"deviceId"`
 	Printer  string `bson:"printer,omitempty" json:"printer"`
 }
@@ -583,18 +579,18 @@ type Record struct {
 	// Employees: cost estimates of their work (see empcost.go), saved only through PUT /records/employees/:id/costs.
 	EmployeeCosts []EmployeeCost `bson:"e_cst,omitempty" json:"employeeCosts,omitempty"`
 	RatePaise     int64          `bson:"rate,omitempty" json:"ratePaise,omitempty"`
-	AmountPaise   int64      `bson:"amt,omitempty" json:"amountPaise,omitempty"`
-	PaidPaise     int64      `bson:"paid,omitempty" json:"paidPaise,omitempty"`
-	TaxBps        int64      `bson:"tax,omitempty" json:"taxBps,omitempty"`
-	NoTax         bool       `bson:"no_tax,omitempty" json:"noTax,omitempty"`       // invoices: a without-tax bill charges no tax on any line
-	IGST          bool       `bson:"igst,omitempty" json:"igst,omitempty"`          // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
-	DiscountPaise int64      `bson:"disc,omitempty" json:"discountPaise,omitempty"` // retail invoices: taken off before tax
-	CustomerID    string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`  // the party; on works and work payments, the employee
-	CustomerName  string     `bson:"-" json:"customerName,omitempty"`               // the party's name, read by withNames, never stored
-	InvoiceID     string     `bson:"inv_id,omitempty" json:"invoiceId,omitempty"`
-	PaymentID     string     `bson:"pay_id,omitempty" json:"paymentId,omitempty"` // metal stock: the fine payment that made the entry
-	Type          string     `bson:"type,omitempty" json:"type,omitempty"`        // invoices: sales, retail, purchase, sales_return, purchase_return; works: the template; settlements: the party's kind
-	Direction     string     `bson:"dir,omitempty" json:"direction,omitempty"`    // payments: received or paid; metal stock: in, out or check
+	AmountPaise   int64          `bson:"amt,omitempty" json:"amountPaise,omitempty"`
+	PaidPaise     int64          `bson:"paid,omitempty" json:"paidPaise,omitempty"`
+	TaxBps        int64          `bson:"tax,omitempty" json:"taxBps,omitempty"`
+	NoTax         bool           `bson:"no_tax,omitempty" json:"noTax,omitempty"`       // invoices: a without-tax bill charges no tax on any line
+	IGST          bool           `bson:"igst,omitempty" json:"igst,omitempty"`          // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
+	DiscountPaise int64          `bson:"disc,omitempty" json:"discountPaise,omitempty"` // retail invoices: taken off before tax
+	CustomerID    string         `bson:"cus_id,omitempty" json:"customerId,omitempty"`  // the party; on works and work payments, the employee
+	CustomerName  string         `bson:"-" json:"customerName,omitempty"`               // the party's name, read by withNames, never stored
+	InvoiceID     string         `bson:"inv_id,omitempty" json:"invoiceId,omitempty"`
+	PaymentID     string         `bson:"pay_id,omitempty" json:"paymentId,omitempty"` // metal stock: the fine payment that made the entry
+	Type          string         `bson:"type,omitempty" json:"type,omitempty"`        // invoices: sales, retail, purchase, sales_return, purchase_return; works: the template; settlements: the party's kind
+	Direction     string         `bson:"dir,omitempty" json:"direction,omitempty"`    // payments: received or paid; metal stock: in, out or check
 	// A payment's rows (Parts) are any number of cash, fine and fine cut rows, posted together; the
 	// fields below hold their totals: cash (amount, methods), fine, and fine cut (fine and amount).
 	Parts []PayPart `bson:"parts,omitempty" json:"parts,omitempty"`

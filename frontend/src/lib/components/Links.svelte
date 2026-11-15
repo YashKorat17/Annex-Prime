@@ -2,10 +2,11 @@
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
  import QRCode from 'qrcode';
- import { BadgeCheck, Copy, ExternalLink, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert } from '@lucide/svelte';
+ import { BadgeCheck, Copy, ExternalLink, FolderOpen, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import TableMenu from './TableMenu.svelte';
  import * as Alert from '$lib/components/ui/alert';
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
@@ -41,11 +42,14 @@
  async function accept(){if(!order)return;const o=order;busy=true;try{const reply=await store.acceptWebOrder(o.id,asNew?'':customerId,o.lines.map((_,i)=>Math.round((touches[i]??0)*100)));toast.success(reply.message);order=null;go(`/orders/${reply.data.id}`)}catch(e){toast.error((e as Error).message)}finally{busy=false}}
  async function reject(){if(!order)return;const o=order;await act(()=>store.rejectWebOrder(o.id,reason));order=null}
  const stateOf=(w:WebOrder)=>w.orderStatus||w.status;
+ // Right-click a link or a web order (long-press on a phone) for what its buttons do.
+ const linkMenu=(l:Link)=>[{label:'Copy link',icon:Copy,run:()=>copy(url(l))},{label:'Open',icon:ExternalLink,run:()=>window.open(url(l),'_blank','noopener')},{label:'QR code',icon:QrCode,run:()=>showCode(l)},{label:'Edit',icon:Pencil,run:()=>form={type:l.type,link:l},separator:true},{label:l.active?'Pause':'Turn on',icon:l.active?Pause:Play,disabled:busy,run:()=>act(()=>store.setLink(l.id,{active:!l.active}))},{label:'New address',icon:RefreshCw,run:()=>moving=l},{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>removing=l}];
+ const orderMenu=(w:WebOrder)=>[{label:'Open',icon:FolderOpen,run:()=>openOrder(w)}];
 </script>
 
 {#snippet rows(list:Link[],customer:boolean)}
- <div class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Link</th>{#if customer}<th>Customer</th>{/if}<th>Status</th><th>Ends</th><th class="num">Opened</th>{#if !customer}<th class="num">Orders</th>{/if}<th class="text-right">Actions</th></tr></thead><tbody>
-  {#each list as l (l.id)}<tr>
+ <TableMenu rows={list} menu={linkMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Link</th>{#if customer}<th>Customer</th>{/if}<th>Status</th><th>Ends</th><th class="num">Opened</th>{#if !customer}<th class="num">Orders</th>{/if}<th class="text-right">Actions</th></tr></thead><tbody>
+  {#each list as l,i (l.id)}<tr data-menu={i}>
    <td><div class="font-medium">{l.name}</div><div class="label">{customer?`User ID ${l.login}`:l.productIds?.length?`${l.productIds.length} products · ${l.metal}`:l.group?`${l.group} · ${l.metal}`:`All ${l.metal.toLowerCase()} products`}</div></td>
    {#if customer}<td>{l.customerName}</td>{/if}
    <td><Status value={linkState(l)}/></td>
@@ -61,7 +65,7 @@
     <Button variant="ghost" size="icon" title="Delete" aria-label={`Delete ${l.name}`} onclick={()=>removing=l}><Trash2/></Button>
    </div></td>
   </tr>{/each}
- </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':customer?'No customer links yet. Give a customer their own ID and password to see their account.':'No shopping links yet. Make one to share your products and take orders.'}</p>{/if}</div>
+ </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':customer?'No customer links yet. Give a customer their own ID and password to see their account.':'No shopping links yet. Make one to share your products and take orders.'}</p>{/if}</TableMenu>
 {/snippet}
 
 {#if !tabs.length}<p>Your role does not allow this.</p>
@@ -76,9 +80,9 @@
   </Tabs.List>
   <Tabs.Content value="shop" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'shop'}}><Plus data-icon="inline-start"/>New shopping link</Button></div>{@render rows(shops,false)}</Tabs.Content>
   <Tabs.Content value="customer" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'customer'}}><Plus data-icon="inline-start"/>New customer link</Button></div>{@render rows(accounts,true)}</Tabs.Content>
-  <Tabs.Content value="orders"><div class="overflow-x-auto rounded-lg border px-2">{#if store.webOrders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Buyer</th><th>Link</th><th>Date</th><th class="num">Weight</th><th>Status</th></tr></thead><tbody>
-   {#each store.webOrders as w (w.id)}<tr><td><button type="button" class="font-medium hover:underline" onclick={()=>openOrder(w)}>{w.code}</button>{#if w.orderCode}<div class="label">{w.orderCode}</div>{/if}</td><td><div class="flex items-center gap-1.5 font-medium">{#if verifiedMatch(w.match)}<BadgeCheck class="size-4 shrink-0" aria-label="Verified"/>{/if}{w.buyer.name}</div><div class="label">{w.buyer.phone}</div></td><td>{w.linkName}</td><td class="whitespace-nowrap">{dateLabel(w.createdAt)}</td><td class="num">{grams(w.lines.reduce((s,l)=>s+l.weightMg,0))}</td><td><Status value={stateOf(w)}/></td></tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Orders placed on your shopping links wait here for you to accept or reject.'}</p>{/if}</div></Tabs.Content>
+  <Tabs.Content value="orders"><TableMenu rows={store.webOrders} menu={orderMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.webOrders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Buyer</th><th>Link</th><th>Date</th><th class="num">Weight</th><th>Status</th></tr></thead><tbody>
+   {#each store.webOrders as w,i (w.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>openOrder(w)}>{w.code}</button>{#if w.orderCode}<div class="label">{w.orderCode}</div>{/if}</td><td><div class="flex items-center gap-1.5 font-medium">{#if verifiedMatch(w.match)}<BadgeCheck class="size-4 shrink-0" aria-label="Verified"/>{/if}{w.buyer.name}</div><div class="label">{w.buyer.phone}</div></td><td>{w.linkName}</td><td class="whitespace-nowrap">{dateLabel(w.createdAt)}</td><td class="num">{grams(w.lines.reduce((s,l)=>s+l.weightMg,0))}</td><td><Status value={stateOf(w)}/></td></tr>{/each}
+  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Orders placed on your shopping links wait here for you to accept or reject.'}</p>{/if}</TableMenu></Tabs.Content>
  </Tabs.Root>
 </div>
 {/if}

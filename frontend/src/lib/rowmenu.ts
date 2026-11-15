@@ -1,0 +1,66 @@
+// The right-click menu (long-press on a phone) of a row in a list (TableMenu.svelte). A record's row has everything its buttons
+// do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexPrime Printing prints the same PDF at once; a product
+// its tag or barcode, a rack its label), its PDF, and Delete.
+import type { Users } from '@lucide/svelte';
+import { Barcode, Eye, FileDown, Pencil, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
+import { toast } from 'svelte-sonner';
+import { go } from './router.svelte';
+import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
+import { instantLabel } from './printroute';
+import { deleteLock, editLock, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
+
+// One choice: it runs, or opens href. disabled: greyed out (a string says why, as its tooltip). separator: a line above it.
+export interface MenuChoice { label: string; icon?: typeof Users; run?: () => unknown; href?: string; disabled?: boolean | string; danger?: boolean; separator?: boolean }
+// false, null or undefined leave a choice out, so a list can be written with conditions in it.
+export type MenuList = (MenuChoice | false | null | undefined)[];
+
+// What a record's menu works with. remove: Delete (it asks first); none: no Delete.
+export interface RecordMenu { company: Company; records: ERPRecord[]; metal: Metal; writable: boolean; remove?: (r: ERPRecord) => unknown }
+
+const fail = (e: unknown) => { toast.error((e as Error).message); };
+export const recordHref = (r: ERPRecord) => `/${kindPath(r.kind)}/${r.id}`;
+
+/** Print: a document's PDF, a rack's label, else the record's own page, in this browser's print dialog. */
+export async function printRow(r: ERPRecord, c: RecordMenu) {
+  try {
+    if (r.kind === 'racks') await printRackSheets([r], c.records);
+    else if (printsPDF(r)) await (await import('./pdf')).printRecordPDF(r, c.company, c.records, c.metal);
+    else go(`${recordHref(r)}?print=1`);
+  } catch (e) { fail(e); }
+}
+
+/** Instant Print on AnnexPrime Printing: a product's tag or barcode, else the record's PDF (a rack: its label). */
+export async function instantRow(r: ERPRecord, c: RecordMenu, label?: 'tag' | 'barcode') {
+  try { toast.success(label ? await instantLabel(c.company, r, label) : await (await import('./pdf')).instantPrintRecord(r, c.company, c.records, c.metal, getLabelSize('rack'))); }
+  catch (e) { fail(e); }
+}
+
+async function pdfRow(r: ERPRecord, c: RecordMenu) {
+  try {
+    const pdf = await import('./pdf');
+    if (r.kind === 'racks') await pdf.exportRackSheetsPDF([r], c.records, getLabelSize('rack'));
+    else await pdf.exportRecordPDF(r, c.company, c.records, c.metal);
+  } catch (e) { fail(e); }
+}
+
+/** A record's menu; extra choices (Take payment, say) come after Edit. */
+export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): MenuList {
+  const pdf = printsPDF(r) || ['customers', 'racks'].includes(r.kind);
+  const locked = (lock: string, what: string) => c.writable ? lock || false : `Your role cannot ${what}`;
+  return [
+    { label: 'View', icon: Eye, href: recordHref(r) },
+    { label: 'Edit', icon: Pencil, href: `${recordHref(r)}/edit`, disabled: locked(editLock(r), 'edit') },
+    ...extra,
+    { label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true },
+    ...(r.kind === 'products'
+      ? [{ label: 'Print label', icon: Tag, run: () => printLabels([productLabel(r)]).catch(fail) }, { label: 'Instant print tag', icon: Zap, run: () => instantRow(r, c, 'tag') }, { label: 'Instant print barcode', icon: Barcode, run: () => instantRow(r, c, 'barcode') }]
+      : [{ label: 'Instant Print', icon: Zap, run: () => instantRow(r, c) }]),
+    pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
+    c.remove && { label: 'Delete', icon: Trash2, danger: true, separator: true, run: () => c.remove!(r), disabled: locked(deleteLock(r), 'delete') },
+  ];
+}
+
+/** Delete after a plain confirmation, for lists with no delete dialog of their own. */
+export const confirmRemove = (remove: (r: ERPRecord) => Promise<unknown>) => (r: ERPRecord) => {
+  if (confirm(`Delete ${r.code || r.name}? It disappears from lists but stays saved, with its history, in the activity log.`)) remove(r).catch(fail);
+};

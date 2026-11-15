@@ -1,6 +1,8 @@
 <script lang="ts">
  import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import TableMenu from './TableMenu.svelte';
+ import type { MenuList } from '$lib/rowmenu';
  import { loadWorkDue, type WorkDue } from '$lib/ai';
  import { money, grams, dateLabel, workCell, workTypes, workDetail, canEdit, canDelete, editLock, deleteLock, processStatuses, processHref, selfCustomer, selfLabel, isCommission, commissionType, worksByStep, workBilled, type ERPRecord, type Company, type Process, type ProcessStatus } from '$lib/types';
  // Works as in Annex Enterprise: a tab for each work template with its type's own columns, and two views. Records: one row a work.
@@ -9,7 +11,9 @@
  // employee alone. Groups are worked out from the works, never stored, so an edit or delete can never leave a stale total.
  // chosen: the works ticked to delete together (by id, so ticks on another page, tab or closed group stay); tick adds or takes ids;
  // removeChosen asks to delete them all, after one confirmation that lists them.
- let { rows, records, company, writable, remove, chosen = [], tick = () => {}, removeChosen = () => {} }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void; chosen?: string[]; tick?: (ids: string[], on: boolean) => void; removeChosen?: () => void } = $props();
+ let { rows, records, company, writable, remove, chosen = [], tick = () => {}, removeChosen = () => {}, menu = () => [] }: { rows: ERPRecord[]; records: ERPRecord[]; company: Company; writable: boolean; remove: (r: ERPRecord) => void; chosen?: string[]; tick?: (ids: string[], on: boolean) => void; removeChosen?: () => void; menu?: (r: ERPRecord) => MenuList } = $props();
+ // Right-click a work (long-press on a phone) for its menu: each is marked with its place in rows.
+ let at = $derived(new Map(rows.map((x, i) => [x.id, i])));
  const size = 15;
  let tab = $state('all'); let view = $state<'records' | 'grouped'>('records'); let page = $state(1); let open = $state<Record<string, boolean>>({});
  let templates = $derived(company.workTemplates ?? []);
@@ -118,11 +122,11 @@
  {#if writable && canDelete(r)}<Button variant="ghost" size="icon-sm" aria-label={`Delete ${r.code}`} title="Delete" onclick={() => remove(r)}><Trash2/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be deleted`} title={writable ? deleteLock(r) : 'Your role cannot delete'}><Trash2/></Button>{/if}
 </div>{/snippet}
 
-<div class="mt-4 grid gap-3">
+<TableMenu {rows} {menu} class="mt-4 grid gap-3">
  {#if unfinished.length}<section class="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-50/60 p-3" aria-label="Unfinished works">
   <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="flex items-center gap-2 font-semibold"><Hourglass class="size-4"/>Unfinished works <span class="label tabular-nums">{unfinished.length}{lateCount ? ` · ${lateCount} late` : ''}</span></h2><span class="label">Given out and not back: fill in the net weight or pieces when they come back.</span></div>
   <ul class="grid max-h-96 gap-1 overflow-y-auto">{#each unfinished as r (r.id)}{@const d=due[r.id]}{@const s=dueState(r)}
-   <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md bg-white px-3 py-2 text-sm md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,12rem)_6rem_minmax(0,14rem)_auto_auto]">
+   <li data-menu={at.get(r.id)} class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md bg-white px-3 py-2 text-sm md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,12rem)_6rem_minmax(0,14rem)_auto_auto]">
     <a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
     <span class="col-start-1 min-w-0 truncate md:col-start-auto"><span class="font-medium">{templateName(r)}</span>{r.customerName ? ` · ${r.customerName}` : ''}</span>
     <span class="label col-start-1 truncate md:col-start-auto">Given {dateLabel(r.date)}</span>
@@ -150,7 +154,7 @@
  {#if view === 'records'}
   <!-- Phones: a card a work; wider screens and printing: the table. -->
   {#if pageRows.length}<div class="grid gap-2 md:hidden print:hidden">{#each pageRows as r (r.id)}{@const step=stepOf(r)}
-   <article class={['record-card', chosen.includes(r.id) && 'ring-2 ring-red-500/60']}>
+   <article data-menu={at.get(r.id)} class={['record-card', chosen.includes(r.id) && 'ring-2 ring-red-500/60']}>
     <div class="flex items-start justify-between gap-3">{#if writable}<span class="pt-1">{@render box(r)}</span>{/if}<div class="min-w-0 flex-1"><a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={`/works/${r.id}`}>{r.code}</a><div class="label truncate">{r.customerName || '—'} · {dateLabel(r.date)}</div></div><div class="shrink-0 text-right font-semibold tabular-nums">{money(r.amountPaise)}</div></div>
     <div class="label truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}</div>
     {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
@@ -162,7 +166,7 @@
     {#if template}{#each fields as f (f.key)}<th class={align(f.type)}>{f.label}{f.unit ? ` (${f.unit})` : ''}</th>{/each}{:else}<th>Work</th>{/if}
     <th class="num">Amount</th><th class="num" title="What the customer pays for the work, less its amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th>
    </tr></thead><tbody>
-    {#each pageRows as r (r.id)}<tr class={[chosen.includes(r.id) && 'bg-red-50/60']}>
+    {#each pageRows as r (r.id)}<tr data-menu={at.get(r.id)} class={[chosen.includes(r.id) && 'bg-red-50/60']}>
      {#if writable}<td class="no-print">{@render box(r)}</td>{/if}
      <td><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a><div class="label">{r.name}</div></td>
      <td class="whitespace-nowrap">{dateLabel(r.date)}</td>
@@ -189,7 +193,7 @@
       <td class="no-print text-right">{#if writable}<Button variant="outline" size="sm" href={returnHref(g)} title="Add the next work to this group"><Plus data-icon="inline-start"/>Return</Button>{/if}</td>
      </tr>
      {#if open[g.key]}<tr class="bg-muted/40"><td></td>{#if writable}<td></td>{/if}<td colspan="9" class="p-2"><div class="grid gap-1">
-      {#each g.works as r (r.id)}<div class={['grid items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm', writable ? 'grid-cols-[1rem_6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]' : 'grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]', chosen.includes(r.id) && 'ring-1 ring-red-500/60']}>
+      {#each g.works as r (r.id)}<div data-menu={at.get(r.id)} class={['grid items-center gap-3 rounded-md bg-white px-3 py-1.5 text-sm', writable ? 'grid-cols-[1rem_6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]' : 'grid-cols-[6.5rem_6rem_minmax(0,1fr)_auto_7rem_auto]', chosen.includes(r.id) && 'ring-1 ring-red-500/60']}>
        {#if writable}{@render box(r)}{/if}<span class="label whitespace-nowrap">{dateLabel(r.date)}</span><a class="font-medium hover:underline" href={`/works/${r.id}`}>{r.code}</a>
        <span class="min-w-0 truncate">{r.name}{workDetail(r) ? ` · ${workDetail(r)}` : ''}{r.notes ? ` · ${r.notes}` : ''}</span>
        {@render status(r)}<span class="num font-semibold">{money(r.amountPaise)}</span>
@@ -202,4 +206,4 @@
   </div>
  {/if}
  <div class="no-print flex flex-wrap items-center justify-between gap-2"><span class="label">{count ? `${(shown - 1) * size + 1}–${Math.min(shown * size, count)} of ${count} ${view === 'grouped' ? 'groups' : 'works'}` : '0 records'}{view === 'records' && list.length ? ` · ${money(totals.amount)} in all` : ''}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown === 1} onclick={() => page = shown - 1}>Previous</Button><Button variant="outline" size="sm" disabled={shown * size >= count} onclick={() => page = shown + 1}>Next</Button></div></div>
-</div>
+</TableMenu>

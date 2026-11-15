@@ -62,6 +62,8 @@ func (a *App) requestGuard(c *gin.Context) {
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Request-ID", uuid.NewString())
+	// The web app compares it with its own version and offers a reload when the server runs a newer one.
+	c.Header("X-App-Version", a.cfg.Version)
 	c.Header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	// Photos, files and replies load only into this site's own pages (a shop's <slug>.DOMAIN is the same site),
 	// never as an <img> or script on another site's page.
@@ -175,12 +177,11 @@ func stripOwners(raw []byte) ([]byte, bool) {
 
 // owner says where the ID in a route parameter lives and whose it must be (see ownData).
 type owner struct {
-	param  string            // the route parameter holding the ID
-	coll   string            // its collection; blank: the record kind's (:kind)
-	field  string            // the field holding the ID; blank: _id
-	who    string            // "" the company; "uid" the signed-in person; "dev" the signed-in printing computer; "firm" one of the person's companies
-	skip   func(string) bool // IDs that are not stored (built-in layouts), which the handler answers
-	quiet  string            // the 404's words
+	param string // the route parameter holding the ID
+	coll  string // its collection; blank: the record kind's (:kind)
+	field string // the field holding the ID; blank: _id
+	who   string // "" the company; "uid" the signed-in person; "dev" the signed-in printing computer; "firm" one of the person's companies
+	quiet string // the 404's words
 }
 
 // Owners of the API's routes.
@@ -195,7 +196,6 @@ var (
 	ownAudit     = owner{param: "id", coll: "audit"}
 	ownTeam      = owner{param: "id", coll: "users"}
 	ownPrinter   = owner{param: "id", coll: "printing_devices"}
-	ownLayout    = owner{param: "id", coll: "printing_layouts", skip: func(id string) bool { return strings.HasPrefix(id, "preset-") }}
 	ownPin       = owner{param: "id", coll: "mpins", field: "ref", who: "uid"}
 	ownFirm      = owner{param: "id", who: "firm"}
 	ownDeviceJob = owner{param: "id", coll: "printing_jobs", who: "dev", quiet: "This computer has no such job"}
@@ -210,10 +210,6 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 		words := cmpOr(o.quiet, "Not found")
 		if id == "" || len(id) > 128 {
 			fail(c, 404, words)
-			return
-		}
-		if o.skip != nil && o.skip(id) {
-			c.Next()
 			return
 		}
 		s := c.MustGet("session").(Session)

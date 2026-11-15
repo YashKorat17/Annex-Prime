@@ -3,6 +3,8 @@
  import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, FileDown, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
+ import { recordMenu } from '$lib/rowmenu';
+ import TableMenu from './TableMenu.svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -86,10 +88,12 @@
  let groupOpen=$state(false);let groupStart=$state({group:'',parent:'',ids:[] as string[]});
  function openGroup(group:string,ids:string[],parent=''){groupStart={group,parent,ids};groupOpen=true}
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
+ // Right-click a row (long-press on a phone) for all it can do: View, Edit, Print, Instant Print, its PDF, Delete (rowmenu.ts).
+ const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x});
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
 </script>
-{#snippet card(r:ERPRecord)}
- <article class="record-card">
+{#snippet card(r:ERPRecord,i:number)}
+ <article class="record-card" data-menu={i}>
   <div class="flex items-start gap-3">
    {#if ticks}<input type="checkbox" class="relative z-10 mt-0.5 size-5 shrink-0" aria-label={`Select ${r.name||r.code}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/>{/if}
    {#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-12 shrink-0 rounded-md border object-cover"/>{/if}
@@ -143,16 +147,16 @@
  </div>
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
-{#if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r}/>
+{#if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r} menu={rowMenu}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
-{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true}/>
-{:else if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
+{:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} menu={rowMenu}/>
+{:else if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} menu={rowMenu} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
 {:else}
 <!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
-{#if rows.length}<div class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r (r.id)}{@render card(r)}{/each}</div>{/if}
+{#if rows.length}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
 <div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
  {#if rows.length}
- <table class="data-table w-full"><thead><tr>
+ <TableMenu {rows} menu={rowMenu}><table class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><input type="checkbox" aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onchange={e=>tick(rows.map(x=>x.id),e.currentTarget.checked)}/></th>{/if}
   {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th><th class="num">Balance</th>{#if !imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th title="Average days to pay a bill: green 30 or less, black up to 60, red more">Pays in</th>
   {:else if kind==='employees'}<th>Employee</th><th>Phone</th><th>Address</th><th class="num">Balance</th>
@@ -161,7 +165,7 @@
   {:else}<th>Reference</th><th>{kind==='expenses'?'Description':kind==='wages'?'Employee':'Customer'}</th><th>{kind==='orders'?'Due':'Date'}</th>{#if lined&&!imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th class="num">Amount</th>{#if posted}<th class="num">Balance before</th><th class="num">Balance after</th>{/if}{/if}
   <th>Status</th><th class="no-print text-right">Actions</th>
  </tr></thead><tbody>
- {#each rows as r (r.id)}<tr>
+ {#each rows as r,i (r.id)}<tr data-menu={i}>
   {#if ticks}<td class="no-print"><input type="checkbox" aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/></td>{/if}
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>{#if !imit}<td class="num">{owed(fineOf(r,metal),grams)}</td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
@@ -180,7 +184,7 @@
    {:else}<Button variant="ghost" size="icon-sm" href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`} title="Print"><Printer/></Button>{/if}
   </div></td>
  </tr>{/each}
- </tbody></table>
+ </tbody></table></TableMenu>
  {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'}<Button href={`/${kindPath(kind)}/new`}><Plus data-icon="inline-start"/>Add the first one</Button>{/if}</div>{/if}
 </div>
 <div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{filtered.length?`${(shown-1)*size+1}–${Math.min(shown*size,filtered.length)} of ${filtered.length}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=filtered.length} onclick={()=>page=shown+1}>Next</Button></div></div>

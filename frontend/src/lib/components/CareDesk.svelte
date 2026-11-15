@@ -1,10 +1,11 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { Copy, Send, ShieldAlert } from '@lucide/svelte';
+ import { Copy, FolderOpen, Send, ShieldAlert } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Textarea } from '$lib/components/ui/textarea';
+ import TableMenu from './TableMenu.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
  import { route, go } from '$lib/router.svelte';
@@ -13,6 +14,9 @@
  // The team's side of customer care: reports from customers, answered here and read on their private page, and a safety report of what is open to the outside.
  let {store}:{store:WorkspaceStore}=$props();
  let tab=$derived(route.query.get('tab')==='safety'?'safety':'reports');
+ // Right-click a report (long-press on a phone) to open it or copy how to reach whoever sent it.
+ const copyText=(text:string)=>navigator.clipboard.writeText(text).then(()=>toast.success('Copied'),()=>toast.error('Copying is blocked in this browser'));
+ const reportMenu=(t:Ticket)=>[{label:'Open',icon:FolderOpen,run:()=>{openId=t.id;reply=''}},!!(t.phone||t.email)&&{label:`Copy ${t.phone?'phone':'email'}`,icon:Copy,run:()=>copyText(t.phone||t.email)}];
  let error=$state('');let loading=$state(true);let busy=$state(false);let openId=$state('');let reply=$state('');let report=$state<SafetyReport|null>(null);
  onMount(()=>{Promise.all([store.loadTickets(),store.safetyReport().then(r=>report=r)]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
  let ticket=$derived(store.tickets.find(t=>t.id===openId));
@@ -33,9 +37,9 @@
   <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Customer care">
    {#each [['reports',`Reports${waiting?` (${waiting} open)`:''}`],['safety','Safety report']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
-  <Tabs.Content value="reports"><div class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
-   {#each list as t (t.id)}<tr><td><button type="button" class="font-medium hover:underline" onclick={()=>{openId=t.id;reply=''}}>{t.code}</button>{#if t.linkName}<div class="label">{t.linkName}</div>{/if}</td><td><div class="font-medium">{t.name}</div><div class="label">{t.phone||t.email}</div></td><td><span class="inline-flex items-center gap-1.5">{#if safetyTopic(t.topic)}<ShieldAlert class="size-4 shrink-0" aria-label="Safety report"/>{/if}{careTopics[t.topic]||t.topic}</span></td><td class="whitespace-nowrap">{dateLabel(t.createdAt)}</td><td><Status value={t.status}/></td></tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No reports yet. What customers send from your links shows here.'}</p>{/if}</div></Tabs.Content>
+  <Tabs.Content value="reports"><TableMenu rows={list} menu={reportMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
+   {#each list as t,i (t.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{openId=t.id;reply=''}}>{t.code}</button>{#if t.linkName}<div class="label">{t.linkName}</div>{/if}</td><td><div class="font-medium">{t.name}</div><div class="label">{t.phone||t.email}</div></td><td><span class="inline-flex items-center gap-1.5">{#if safetyTopic(t.topic)}<ShieldAlert class="size-4 shrink-0" aria-label="Safety report"/>{/if}{careTopics[t.topic]||t.topic}</span></td><td class="whitespace-nowrap">{dateLabel(t.createdAt)}</td><td><Status value={t.status}/></td></tr>{/each}
+  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No reports yet. What customers send from your links shows here.'}</p>{/if}</TableMenu></Tabs.Content>
   <Tabs.Content value="safety" class="grid gap-3">
    {#if report}
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">

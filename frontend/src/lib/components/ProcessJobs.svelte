@@ -1,10 +1,11 @@
 <script lang="ts">
- import { Plus, ChevronDown, ChevronRight, Search, Workflow, Pencil, ExternalLink } from '@lucide/svelte';
+ import { Plus, ChevronDown, ChevronRight, Search, Workflow, Pencil, ExternalLink, Gem, ListTree } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import ProcessTree from './ProcessTree.svelte';
  import ProcessSteps from './ProcessSteps.svelte';
  import ProcessJob from './ProcessJob.svelte';
+ import TableMenu from './TableMenu.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { money, processJobs, processStatuses, processTemplate, rateBasis, rateText, selfCustomer, selfLabel, type ProcessRow, type ProcessStatus, type ProcessJob as Job, processPill as pill } from '$lib/types';
 
@@ -33,6 +34,8 @@
  function edit(j: Job) { addFor = { customer: j.customerId, product: j.product.id, job: j }; adding = true; }
  const team = (j: Job) => j.employees.map(employee).filter(Boolean);
  const tabs: ['all' | ProcessStatus, string][] = [['all', 'All'], ['pending', 'Pending'], ['in-process', 'In process'], ['done', 'Done']];
+ // Right-click a job (long-press on a phone): open it, its steps or its product, and change it.
+ const menu = (j: Job) => [{ label: 'Open', icon: ExternalLink, href: j.href }, { label: opened.includes(j.key) ? 'Hide steps' : 'Show steps', icon: ListTree, run: () => toggle(j) }, { label: 'View product', icon: Gem, href: `/products/${j.product.id}` }, writable && { label: 'Edit the whole process', icon: Pencil, run: () => edit(j), separator: true }, writable && { label: 'Add steps', icon: Plus, run: () => add(j) }];
  let cols = $derived((customer ? 9 : 10) + Number(writable));
 </script>
 <div class="grid gap-4">
@@ -47,10 +50,10 @@
   {#if !customer}<select class="select w-auto" aria-label="Customer" bind:value={party}><option value="all">All customers</option><option value="stock">For stock</option><option value={selfCustomer}>{selfLabel}</option>{#each parties as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select>{/if}
   {#if writable}<Button onclick={() => add()}><Plus data-icon="inline-start"/>New process</Button>{/if}
  </div>
- <div class="overflow-x-auto rounded-md border bg-white px-2"><table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Process</th><th>Product</th>{#if !customer}<th>Customer</th>{/if}<th>Steps</th><th>Employees</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
-  {#each shown as j (j.key)}
+ <TableMenu rows={shown} {menu} class="overflow-x-auto rounded-md border bg-white px-2"><table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Process</th><th>Product</th>{#if !customer}<th>Customer</th>{/if}<th>Steps</th><th>Employees</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
+  {#each shown as j, i (j.key)}
    {@const open=opened.includes(j.key)}{@const pct=Math.round(j.done/j.steps.length*100)}{@const names=team(j)}
-   <tr class="hover:bg-muted/30">
+   <tr data-menu={i} class="hover:bg-muted/30">
     <td><Button variant="ghost" size="icon-sm" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the steps of ${j.name}`} onclick={() => toggle(j)}>{#if open}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button></td>
     <td><a class="font-semibold text-foreground hover:underline" href={j.href} title="Open this process">{j.name}</a></td>
     <td><a class="font-medium hover:underline" href={`/products/${j.product.id}`}>{j.product.name}</a><span class="label block">{j.product.code}</span></td>
@@ -73,6 +76,6 @@
     <ProcessSteps {store} product={j.product} steps={j.steps} {writable} customer={!customer} empty="No steps."/>
    </div></td></tr>{/if}
   {:else}<tr><td colspan={cols} class="py-10 text-center"><div class="grid justify-items-center gap-2"><Workflow class="text-muted-foreground size-6"/><p class="label">{jobs.length ? 'No jobs match.' : customer ? 'No processes for this customer yet.' : 'No processes yet. A process defines making steps (Wax, Diamond, Melting, Filing, Gold) for a product.'}</p>{#if writable && !jobs.length}<Button size="sm" variant="outline" onclick={() => add()}><Plus data-icon="inline-start"/>New process</Button>{/if}</div></td></tr>{/each}
- </tbody></table></div>
+ </tbody></table></TableMenu>
 </div>
 <ProcessJob {store} bind:open={adding} customer={addFor.customer} product={addFor.product} job={addFor.job} {writable}/>

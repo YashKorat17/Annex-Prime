@@ -1,21 +1,19 @@
 <script lang="ts">
- // Settings → Printing: the computers signed in to AnnexPrime Printing (the desktop app beside the printers), who
- // signed each in, their printers, and the layouts the app prints with. Layouts are drawn and changed in the app;
- // this lists them. The list reloads on the company's live "printing" updates (a computer connecting, a job, a layout).
+ // Settings → Printing & I/O Devices: the computers signed in to AnnexPrime Printing (the desktop app beside the printers),
+ // who signed each in and their printers. The list reloads on the company's live "printing" updates (a computer connecting, a job).
  import { untrack, onMount, onDestroy } from 'svelte';
- import { Laptop, Printer, RefreshCw, Star, Trash2, Zap, Copy, Radio, Sliders, CheckCircle2, FileText, Check, ArrowRight } from '@lucide/svelte';
+ import { Laptop, Printer, RefreshCw, Star, Trash2, Zap, Copy, Radio } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Badge } from '$lib/components/ui/badge';
  import { Input } from '$lib/components/ui/input';
  import * as Table from '$lib/components/ui/table';
- import { getPrintingDevices, setDefaultPrintingDevice, deletePrintingDevice, submitPrintJob, getPrintingLayouts, controlDevicePort, listenDeviceInput, sendDeviceInput } from '$lib/api';
- import type { PrintingDevice, PrintingLayout, DeviceInput, DevicePortConfig } from '$lib/types';
+ import { getPrintingDevices, setDefaultPrintingDevice, deletePrintingDevice, submitPrintJob, controlDevicePort, listenDeviceInput, sendDeviceInput } from '$lib/api';
+ import type { PrintingDevice, DeviceInput, DevicePortConfig } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  let { store, canEdit }: { store: WorkspaceStore; canEdit: boolean } = $props();
  let devices = $state<PrintingDevice[]>([]);
- let layouts = $state<PrintingLayout[]>([]);
  let loading = $state(true);
  let busy = $state('');
  const server = location.host;
@@ -46,9 +44,6 @@
   const match = /[-+]?\s*([0-9]+\.?[0-9]*)/.exec(s);
   return match ? `${match[1]} g` : s.trim();
  })());
-
- // Layout Details Preview Modal
- let previewLayout = $state<PrintingLayout | null>(null);
 
  onMount(() => {
   stopStream = listenDeviceInput((data) => {
@@ -102,9 +97,7 @@
  async function load() {
   loading = true;
   try {
-   const [d, l] = await Promise.all([getPrintingDevices(), getPrintingLayouts()]);
-   devices = d.data ?? [];
-   layouts = l.data ?? [];
+   devices = (await getPrintingDevices()).data ?? [];
   } catch (e) { toast.error((e as Error).message); } finally { loading = false; }
  }
  $effect(() => { void store.changes.printing; void store.changes.all; untrack(() => void load()); });
@@ -120,8 +113,6 @@
  const copyServer = async () => { try { await navigator.clipboard.writeText(server); toast.success('Server address copied'); } catch { toast.error('Copy it from the address bar'); } };
 
  const when = (at?: string) => !at || at.startsWith('0001') ? 'never' : new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(at));
- const size = (l: PrintingLayout) => `${l.widthMm} × ${l.heightMm || 'roll'}${l.heightMm ? ' mm' : ''}`;
- const typeName: Record<string, string> = { product: 'Product tag', rack: 'Rack label', customer: 'Customer card', invoice: 'Invoice', retail: 'Retail bill', payment: 'Payment receipt', statement: 'Statement', work: 'Work slip', custom: 'Custom' };
  const status = (d: PrintingDevice) => !d.connected ? { label: 'Signed out', variant: 'outline' as const } : d.online ? { label: 'Online', variant: 'default' as const } : { label: 'Offline', variant: 'secondary' as const };
 </script>
 
@@ -129,7 +120,7 @@
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div class="grid gap-0.5">
    <h3 class="font-semibold">AnnexPrime Printing</h3>
-   <p class="label">The desktop app beside your printers prints tags, bills and receipts sent from here at once, with no print dialog. Install it, enter this server's address and sign in once as the owner, an admin or a manager.</p>
+   <p class="label">The desktop app beside your printers prints what Instant Print sends from here at once, with no print dialog: the PDFs this app builds, and product tags and barcodes. Install it, enter this server's address and sign in once as the owner, an admin or a manager.</p>
   </div>
   <Button variant="outline" size="sm" onclick={load} disabled={loading}><RefreshCw data-icon="inline-start" class={loading ? 'animate-spin' : ''} />Refresh</Button>
  </div>
@@ -274,75 +265,6 @@
      </div>
     </div>
    {/each}
-  </div>
- {/if}
-</section>
-
-<section class={card}>
- <div class="grid gap-0.5">
-  <h3 class="font-semibold">Printing Layout Structures</h3>
-  <p class="label">Layout structures for receipts, tags, and tax invoices. The built-in Best PDF layout matches the frontend tax invoice and estimate UI.</p>
- </div>
- <div class="overflow-x-auto rounded-md border">
-  <Table.Root>
-   <Table.Header><Table.Row><Table.Head>Name</Table.Head><Table.Head>Prints</Table.Head><Table.Head>Paper</Table.Head><Table.Head class="text-right">Elements</Table.Head><Table.Head>Structure</Table.Head></Table.Row></Table.Header>
-   <Table.Body>
-    {#each layouts as l (l.id)}
-     {@const isBestPdf = l.id === 'preset-invoice-pdf-best' || l.id === 'preset-invoice-a4'}
-     <Table.Row class={isBestPdf ? 'bg-muted/15' : ''}>
-      <Table.Cell class="font-medium">
-       <span class="flex items-center gap-1.5">
-        {l.name}
-        {#if l.id === 'preset-invoice-pdf-best'}
-         <Badge class="bg-black text-white text-[10px]">Best PDF for UI</Badge>
-        {/if}
-        {#if l.isDefault}<Badge variant="secondary">Default</Badge>{/if}
-        {#if l.preset}<Badge variant="outline">Built in</Badge>{/if}
-       </span>
-      </Table.Cell>
-      <Table.Cell>{typeName[l.type] ?? l.type}</Table.Cell>
-      <Table.Cell class="whitespace-nowrap capitalize">{l.paper} · {size(l)}</Table.Cell>
-      <Table.Cell class="text-right tabular-nums">{l.elements?.length ?? 0}</Table.Cell>
-      <Table.Cell>
-       <Button variant="ghost" size="xs" class="h-6 text-[11px] px-2 text-muted-foreground hover:text-black" onclick={() => previewLayout = l}>
-        <FileText class="size-3 mr-1" />
-        View Structure
-       </Button>
-      </Table.Cell>
-     </Table.Row>
-    {:else}
-     <Table.Row><Table.Cell colspan={5} class="label text-center">{loading ? 'Loading…' : 'No layouts'}</Table.Cell></Table.Row>
-    {/each}
-   </Table.Body>
-  </Table.Root>
- </div>
-
- {#if previewLayout}
-  <div class="mt-3 rounded-lg border bg-muted/20 p-4">
-   <div class="flex items-center justify-between pb-2 border-b">
-    <div>
-     <span class="text-sm font-semibold">{previewLayout.name} &bull; Layout Structure</span>
-     <p class="text-xs text-muted-foreground">{previewLayout.widthMm} × {previewLayout.heightMm || 'continuous'} mm &bull; {previewLayout.elements?.length || 0} Draggable Canvas Elements</p>
-    </div>
-    <Button variant="outline" size="sm" class="h-7 text-xs" onclick={() => previewLayout = null}>Close</Button>
-   </div>
-
-   <div class="mt-3 grid gap-2 sm:grid-cols-3 max-h-64 overflow-y-auto">
-    {#each (previewLayout.elements || []) as elem (elem.id)}
-     <div class="rounded border bg-white p-2 text-xs">
-      <div class="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-       <span class="uppercase font-semibold text-black">{elem.type}</span>
-       <span>{elem.x.toFixed(1)}, {elem.y.toFixed(1)} mm</span>
-      </div>
-      <div class="font-medium text-black truncate mt-1">
-       {elem.label || elem.field || elem.value || elem.id}
-      </div>
-      <div class="text-[10px] text-muted-foreground mt-0.5">
-       W: {elem.width}mm &bull; H: {elem.height}mm {elem.fontSize ? `&bull; ${elem.fontSize}pt` : ''}
-      </div>
-     </div>
-    {/each}
-   </div>
   </div>
  {/if}
 </section>

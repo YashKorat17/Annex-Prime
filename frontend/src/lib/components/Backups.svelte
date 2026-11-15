@@ -6,6 +6,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
+ import TableMenu from './TableMenu.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { bytes, kinds, type Backup } from '$lib/types';
  // Only the root account of AnnexPrime (one per server, for good) reaches this page. A backup holds the whole database, every
@@ -24,6 +25,9 @@
  // A running backup finishes in the background; check on it every few seconds.
  $effect(()=>{if(!running)return;const t=setInterval(()=>store.loadBackups().catch(()=>{}),3000);return()=>clearInterval(t)});
  async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);return true}catch(e){toast.error((e as Error).message);return false}finally{busy=false}}
+ // Right-click a backup (long-press on a phone): Download, Restore, Delete.
+ const download=(b:Backup)=>Object.assign(document.createElement('a'),{href:`/api/backups/${b.id}`,download:''}).click();
+ const menu=(b:Backup)=>[b.status==='ready'&&{label:'Download',icon:Download,run:()=>download(b)},b.status==='ready'&&{label:'Restore',icon:RotateCcw,run:()=>{restoring=b;confirm=''}},b.status!=='running'&&{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>deleting=b}];
  async function refresh(){busy=true;try{await store.loadBackups()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];input.value='';if(!file)return;if(!file.name.toLowerCase().endsWith('.zip')){toast.error('Choose an AnnexPrime backup .zip file.');return}await run(()=>store.uploadBackup(file))}
 </script>
@@ -37,9 +41,9 @@
    <Button variant="outline" disabled={busy} onclick={()=>picker?.click()}><Upload data-icon="inline-start"/>Upload backup</Button>
   </div>
  </section>
- <div class="overflow-x-auto rounded-lg border px-2">
+ <TableMenu rows={store.backups} {menu} class="overflow-x-auto rounded-lg border px-2">
   {#if store.backups.length}<table class="data-table w-full"><thead><tr><th>Backup</th><th>Contains</th><th class="num">Size</th><th>Status</th><th class="text-right">Actions</th></tr></thead><tbody>
-   {#each store.backups as b (b.id)}<tr>
+   {#each store.backups as b,i (b.id)}<tr data-menu={i}>
     <td class="whitespace-nowrap"><div class="font-medium">{when(b.createdAt)}</div><div class="label">{what(b)} · {b.auto?'automatic daily backup':b.createdByName}</div></td>
     <td class="text-xs">{contents(b)}{#if b.counts?.missingFiles}<div class="text-destructive">{b.counts.missingFiles} files were missing from storage</div>{/if}{#if b.error}<div class="text-destructive">{b.error}</div>{/if}</td>
     <td class="num">{b.size?bytes(b.size):'—'}</td>
@@ -52,7 +56,7 @@
    </tr>{/each}
   </tbody></table>
   {:else}<p class="label px-4 py-10 text-center">{loading?'Loading backups…':'No backups yet. The first automatic backup runs within the hour, or back up the whole database now.'}</p>{/if}
- </div>
+ </TableMenu>
 </div>
 <Dialog.Root open={!!restoring} onOpenChange={o=>{if(!o)restoring=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Restore this backup?</Dialog.Title><Dialog.Description>{#if restoring?.whole}The whole database, every company's records, accounts, links, orders, reports and activity log, with images and files, goes back to the backup of {when(restoring.createdAt)}. Everything changed since then is lost, in every company. Accounts keep the passwords they have now; one the backup brings back that is no longer here signs in after a password reset. A safety backup of the whole database is made first, so you can undo this.{:else if restoring}The records, product images and files of {restoring.company||'its company'} go back to the backup of {when(restoring.createdAt)}. Changes made since then are lost from its lists. A safety backup of the whole database is made first, so you can undo this. Team accounts, business details and the activity log stay as they are.{/if}</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={async e=>{e.preventDefault();if(restoring&&await run(()=>store.restoreBackup(restoring!)))restoring=null}}><label class="grid gap-1.5"><span class="label">Type RESTORE to confirm</span><Input bind:value={confirm} required pattern="RESTORE" autocomplete="off"/></label><div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={()=>restoring=null}>Cancel</Button><Button type="submit" variant="destructive" disabled={busy||confirm!=='RESTORE'}>{busy?'Restoring…':'Restore'}</Button></div></form>

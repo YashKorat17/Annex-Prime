@@ -1,12 +1,14 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { ArrowLeft, FileDown, Printer, Search } from '@lucide/svelte';
+ import { ArrowLeft, Check, Eye, FileDown, Printer, Search, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import Status from './Status.svelte';
  import LineTable from './LineTable.svelte';
+ import TableMenu from './TableMenu.svelte';
+ import { recordMenu } from '$lib/rowmenu';
  import { route, go } from '$lib/router.svelte';
  import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -47,6 +49,11 @@
  let bill=$derived(id?store.aes.find(r=>r.id===id):undefined);
  let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
+ // Right-click a bill (long-press on a phone). One received is drawn as its seller printed it; Instant Print sends that PDF to
+ // AnnexPrime Printing. One sent is your own record, with its own menu.
+ async function receivedPDF(r:AesInvoice,how:'print'|'instant'|'pdf'){try{const pdf=await import('$lib/pdf');if(how==='pdf')await pdf.exportRecordPDF(r,r.from,[r.party],store.metal);else if(how==='print')await pdf.printRecordPDF(r,r.from,[r.party],store.metal);else{const {instantPrint}=await import('$lib/printroute');toast.success(await instantPrint(store.company,r,()=>pdf.buildRecordPDF(r,r.from,[r.party],store.metal)))}}catch(e){toast.error((e as Error).message)}}
+ const receivedMenu=(r:AesInvoice)=>[{label:'View',icon:Eye,href:`/aes/${r.id}`},{label:'Print',icon:Printer,run:()=>receivedPDF(r,'print'),separator:true},{label:'Instant Print',icon:Zap,run:()=>receivedPDF(r,'instant')},{label:'Download PDF',icon:FileDown,run:()=>receivedPDF(r,'pdf')},writable&&{label:r.aesAdded?'Not in my books yet':'Added to my books',icon:r.aesAdded?X:Check,separator:true,disabled:marking===r.id,run:()=>mark(r,!r.aesAdded)}];
+ const sentMenu=(r:ERPRecord)=>recordMenu(r,{company:store.company,records:store.records,metal:store.metal,writable});
  const place=(r:AesInvoice)=>[r.from.city,r.from.state].filter(Boolean).join(', ');
  // A received bill prints as the seller's own, with the seller's print settings and this company as its customer.
  async function makePDF(use:'exportRecordPDF'|'printRecordPDF'){if(!bill)return;pdfBusy=true;error='';try{const pdf=await import('$lib/pdf');await pdf[use](bill,bill.from,[bill.party],store.metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
@@ -89,13 +96,13 @@
    <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="AES invoices">
     {#each [['received',`Received (${received.length}${toAdd?`, ${toAdd} not in your books`:''})`],['sent',`Sent (${sent.length})`],['processes',`Processes (${store.aesJobs.length}${openSteps?`, ${openSteps} not finished`:''})`],['matches',`GSTIN matches${waiting?` (${waiting} to check)`:''}`]] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
-   <Tabs.Content value="received"><div class="overflow-x-auto rounded-lg border px-2">{#if received.length}<table class="data-table w-full"><thead><tr><th>From</th><th>Invoice or payment</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th><th>In your books</th></tr></thead><tbody>
-    {#each received as r (r.id)}<tr><td><div class="font-medium">{r.from.name}</div><div class="label">{r.from.gstin||place(r)}</div></td><td><a class="font-medium hover:underline" href={`/aes/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,false)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(r.kind==='payments'?r.fineMg+r.cutFineMg:docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{r.kind==='payments'?'—':money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td>
+   <Tabs.Content value="received"><TableMenu rows={received} menu={receivedMenu} class="overflow-x-auto rounded-lg border px-2">{#if received.length}<table class="data-table w-full"><thead><tr><th>From</th><th>Invoice or payment</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th><th>In your books</th></tr></thead><tbody>
+    {#each received as r,i (r.id)}<tr data-menu={i}><td><div class="font-medium">{r.from.name}</div><div class="label">{r.from.gstin||place(r)}</div></td><td><a class="font-medium hover:underline" href={`/aes/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,false)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(r.kind==='payments'?r.fineMg+r.cutFineMg:docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{r.kind==='payments'?'—':money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td>
      <td>{#if writable}<label class="flex items-center gap-2 whitespace-nowrap"><input type="checkbox" checked={!!r.aesAdded} disabled={marking===r.id} onchange={e=>mark(r,e.currentTarget.checked)}/>{r.aesAdded?'Added':'Not yet'}</label>{:else}{r.aesAdded?'Added':'Not yet'}{/if}</td></tr>{/each}
-   </tbody></table>{:else}{@render empty('No business on AnnexPrime has sent you an invoice yet.')}{/if}</div></Tabs.Content>
-   <Tabs.Content value="sent"><div class="overflow-x-auto rounded-lg border px-2">{#if sent.length}<table class="data-table w-full"><thead><tr><th>Sent to</th><th>Invoice or payment</th><th>Date</th><th class="num">Amount</th><th>Status</th><th>In their books</th></tr></thead><tbody>
-    {#each sent as r (r.id)}<tr><td><div class="font-medium">{r.aesName}</div><div class="label">{r.customerName}</div></td><td><a class="font-medium hover:underline" href={`/${kindPath(r.kind)}/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,true)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{money(r.amountPaise)}</td><td><Status value={r.status}/></td><td>{r.aesAdded?'Added':'Not yet'}</td></tr>{/each}
-   </tbody></table>{:else}{@render empty('Invoices you save for customers on AnnexPrime show here.')}{/if}</div></Tabs.Content>
+   </tbody></table>{:else}{@render empty('No business on AnnexPrime has sent you an invoice yet.')}{/if}</TableMenu></Tabs.Content>
+   <Tabs.Content value="sent"><TableMenu rows={sent} menu={sentMenu} class="overflow-x-auto rounded-lg border px-2">{#if sent.length}<table class="data-table w-full"><thead><tr><th>Sent to</th><th>Invoice or payment</th><th>Date</th><th class="num">Amount</th><th>Status</th><th>In their books</th></tr></thead><tbody>
+    {#each sent as r,i (r.id)}<tr data-menu={i}><td><div class="font-medium">{r.aesName}</div><div class="label">{r.customerName}</div></td><td><a class="font-medium hover:underline" href={`/${kindPath(r.kind)}/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,true)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{money(r.amountPaise)}</td><td><Status value={r.status}/></td><td>{r.aesAdded?'Added':'Not yet'}</td></tr>{/each}
+   </tbody></table>{:else}{@render empty('Invoices you save for customers on AnnexPrime show here.')}{/if}</TableMenu></Tabs.Content>
    <Tabs.Content value="processes" class="grid gap-3">
     <p class="label">Processes businesses on AnnexPrime make on products for you: each step, whether it is pending, in process or finished, and what it costs you. They show here once that business has you as its customer by your username, or by your GSTIN after it confirmed you. Finished costs come on that business's invoice.</p>
     {#if jobs.length}<p class="text-sm"><span class="font-medium">{money(finishedPaise)}</span> <span class="label">for finished processes</span></p>{/if}

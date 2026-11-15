@@ -7,10 +7,13 @@ import { fileURLToPath, URL } from 'node:url'
 // scripts/Start.ps1 sets these so phones get HTTPS, which browsers require before allowing the camera.
 // ANNEX_API points the /api proxy at another API address, e.g. a second copy on 8081.
 const { ANNEX_TLS_CERT: cert, ANNEX_TLS_KEY: key, ANNEX_API: apiTarget = 'http://127.0.0.1:8080' } = process.env
+// The app's version: the VERSION file at the project's root, which the API reads too.
+const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim()
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [tailwindcss(), svelte()],
+  define: { __APP_VERSION__: JSON.stringify(version) },
   resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
   // The project's one .env is in the root; only DOMAIN (shops' own web addresses, <slug>.DOMAIN) reaches the browser.
   envDir: fileURLToPath(new URL('..', import.meta.url)),

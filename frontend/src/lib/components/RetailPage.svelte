@@ -5,6 +5,8 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import TableMenu from './TableMenu.svelte';
+ import { recordMenu, confirmRemove } from '$lib/rowmenu';
  import { money, grams, dateLabel, isImitation, settingsOf, canWrite, today, type ERPRecord } from '$lib/types';
  // /retail (Sales → Retail invoices): walk-in counter sales, kept in their own table on the API (kind retail, codes RTL-…), apart from
  // customer invoices. A retail buyer is not part of the customer base: the bill holds the buyer's name, phone and city, and the Buyers tab
@@ -116,6 +118,8 @@
   toast.success(`${shown.length} bill${shown.length === 1 ? '' : 's'} exported`);
  }
  let downloading = $state('');
+ // Right-click a bill (long-press on a phone): View, Edit, Take payment, Print, Instant Print, PDF, Delete.
+ const billMenu = (r: ERPRecord) => recordMenu(r, { company: store.company, records: store.records, metal: store.metal, writable, remove: confirmRemove(x => store.action(x, 'archive')) }, [writable && due(r) > 0 && { label: 'Take payment', icon: Banknote, href: `/retail/${r.id}?pay=1` }]);
  async function pdf(r: ERPRecord) { downloading = r.id; try { const { exportRecordPDF } = await import('$lib/pdf'); await exportRecordPDF(r, store.company, store.records, store.metal); } catch (e) { toast.error((e as Error).message); } finally { downloading = ''; } }
 </script>
 
@@ -176,9 +180,10 @@
 
   <Tabs.Content value="bills">
    <!-- Wide screens: a table. Phones: one card a bill. -->
+   <TableMenu rows={shown.slice(0, limit)} menu={billMenu}>
    <div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><table class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
-    {#each shown.slice(0, limit) as r (r.id)}{@const p=paidOf(r)}
-     <tr class="hover:bg-muted/30">
+    {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
+     <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
       <td>{r.name || '—'}{#if r.phones[0] || r.city}<span class="label block">{[r.phones[0], r.city].filter(Boolean).join(' · ')}</span>{/if}</td>
       <td class="max-w-56"><span class="block truncate" title={r.lines.map(l => l.description).join(', ')}>{items(r) || '—'}</span><span class="label block">{r.lines.length} item{r.lines.length === 1 ? '' : 's'} · {grams(netOf(r))}</span></td>
@@ -196,8 +201,8 @@
     {:else}<tr><td colspan="8" class="label py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}
    </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</table></div>
    <ul class="grid gap-2 md:hidden">
-    {#each shown.slice(0, limit) as r (r.id)}{@const p=paidOf(r)}
-     <li class="rounded-lg border bg-white p-3">
+    {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
+     <li data-menu={i} class="rounded-lg border bg-white p-3">
       <a href={`/retail/${r.id}`} class="flex items-start justify-between gap-3">
        <span class="min-w-0"><span class="block font-medium">{r.name || '—'}</span><span class="label block truncate">{r.code} · {dateLabel(r.date)}{r.phones[0] ? ` · ${r.phones[0]}` : ''}</span><span class="label block truncate">{items(r)} · {grams(netOf(r))}</span></span>
        <span class="shrink-0 text-right"><span class="block font-semibold tabular-nums">{money(r.amountPaise)}</span>{#if due(r) > 0}<span class="block text-xs font-medium text-red-700 tabular-nums">{money(due(r))} due</span>{/if}</span>
@@ -209,6 +214,7 @@
      </li>
     {:else}<li class="label rounded-lg border py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}
    </ul>
+   </TableMenu>
    {#if shown.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show {Math.min(50, shown.length - limit)} more of {shown.length - limit}</Button></div>{/if}
   </Tabs.Content>
 

@@ -1,13 +1,17 @@
 <script lang="ts">
  import { ArrowDownToLine, ArrowUpFromLine, ClipboardCheck, Eye, Pencil, Trash2, Printer, Plus, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import TableMenu from './TableMenu.svelte';
+ import type { MenuList } from '$lib/rowmenu';
  import { Input } from '$lib/components/ui/input';
  import { buildMetalStatement } from '$lib/statement';
  import { grams, signedGrams, dateLabel, today, metalStock, canEdit, canDelete, editLock, deleteLock, type Company, type ERPRecord, type Metal } from '$lib/types';
  // Metal stock (/metal-stock) as one canvas: what is in stock, then two tables side by side — stock added (green) and stock
  // deducted (red), each with its own total — and the stock checks under them, which weigh and move nothing. rows are the
  // entries the page's search leaves; From and To narrow both tables. Opening and closing count every entry, search or not.
- let {company, records, rows, metal, writable, remove}:{company:Company;records:ERPRecord[];rows:ERPRecord[];metal:Metal;writable:boolean;remove:(r:ERPRecord)=>void}=$props();
+ let {company, records, rows, metal, writable, remove, menu=()=>[]}:{company:Company;records:ERPRecord[];rows:ERPRecord[];metal:Metal;writable:boolean;remove:(r:ERPRecord)=>void;menu?:(r:ERPRecord)=>MenuList}=$props();
+ // Right-click an entry (long-press on a phone) for its menu: each row is marked with its place in rows.
+ let at=$derived(new Map(rows.map((x,i)=>[x.id,i])));
  let from=$state('');let to=$state('');
  const step=25;
  let showIn=$state(step);let showOut=$state(step);
@@ -50,7 +54,7 @@
     <table class="data-table w-full">
      <thead class={green?'bg-emerald-50':'bg-red-50'}><tr><th class="w-28">Date</th><th>Entry</th><th class="num">Fine weight</th><th class="no-print text-right">Actions</th></tr></thead>
      <tbody>
-      {#each list.slice(0,shown) as r (r.id)}<tr>
+      {#each list.slice(0,shown) as r (r.id)}<tr data-menu={at.get(r.id)}>
        <td class="whitespace-nowrap">{dateLabel(dayOf(r))}</td>
        <td class="min-w-40"><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}{r.purity?` · ${r.purity}`:''} · {source(r)}</div></td>
        <td class={['num font-semibold whitespace-nowrap',green?'text-emerald-700':'text-red-700']}>{green?'+':'−'}{grams(r.weightMg)}</td>
@@ -71,7 +75,7 @@
  </section>
 {/snippet}
 
-<div class="mt-4 grid gap-4">
+<TableMenu {rows} {menu} class="mt-4 grid gap-4">
  <!-- The canvas head: stock in hand, what was added and deducted, and the dates they cover. -->
  <div class="rounded-xl border bg-white p-4 sm:p-5">
   <div class="grid gap-4 lg:grid-cols-[1.2fr_2fr]">
@@ -109,7 +113,7 @@
   <section class="overflow-hidden rounded-xl border bg-white" aria-label="Stock checks">
    <header class="flex items-center justify-between gap-2 border-b bg-muted/60 px-4 py-2.5"><h3 class="flex items-center gap-2 font-semibold"><ClipboardCheck class="size-4"/>Stock checks</h3><span class="label">Weighed by hand; they move nothing</span></header>
    <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="w-28">Date</th><th>Entry</th><th class="num">Physical</th><th class="num">Computer</th><th class="num">Difference</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
-    {#each checks as r (r.id)}{@const diff=r.weightMg-r.bookMg}<tr>
+    {#each checks as r (r.id)}{@const diff=r.weightMg-r.bookMg}<tr data-menu={at.get(r.id)}>
      <td class="whitespace-nowrap">{dateLabel(dayOf(r))}</td>
      <td><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}</div></td>
      <td class="num">{grams(r.weightMg)}</td><td class="num">{grams(r.bookMg)}</td>
@@ -119,4 +123,4 @@
    </tbody></table></div>
   </section>
  {/if}
-</div>
+</TableMenu>

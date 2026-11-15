@@ -20,7 +20,8 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { searchRecords, submitPrintJob } from '$lib/api';
+ import { searchRecords } from '$lib/api';
+ import { instantLabel } from '$lib/printroute';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
  import { oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
@@ -96,15 +97,15 @@
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
- async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecord}=await import('$lib/pdf');const sent=await printRecord(r,company,records,metal);if(sent.message)(sent.via==='app'?toast.success:toast.warning)(sent.message)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
- // AnnexPrime Printing: the record prints on the printing computer with its type's default layout, the server
- // filling the layout's variables from the record (printvars.go). Kinds with no layout type have no button.
- const layoutTypes:Record<string,string>={products:'product',racks:'rack',customers:'customer',invoices:'invoice',estimates:'invoice',orders:'invoice',retail:'retail',payments:'payment',works:'work'};
- let layoutType=$derived(layoutTypes[r.kind]);
- let oneClickBusy=$state(false);
- async function oneClickPrint(){if(!layoutType)return;oneClickBusy=true;error='';
-  try{const res=await submitPrintJob({layoutType,record:{kind:r.kind,id:r.id},autoPrint:true});toast.success(res.message||'Sent to the printer')}
-  catch(e){toast.error((e as Error).message||'Could not send it to the printer')}finally{oneClickBusy=false}}
+ // Print is always this browser's print dialog.
+ async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
+ // Instant Print: AnnexPrime Printing on the printing computer prints at once: the same PDF (a rack: its label), or a product's tag or
+ // barcode (the two built-in labels, filled by the API from the product).
+ let instantBusy=$state(false);
+ let instant=$derived(printsPDF(r)||['customers','employees','racks'].includes(r.kind));
+ async function instantNow(label?:'tag'|'barcode'){instantBusy=true;error='';
+  try{toast.success(label?await instantLabel(company,r,label):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack')))}
+  catch(e){toast.error((e as Error).message||'Could not send it to the printer')}finally{instantBusy=false}}
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
  // Adjust stock: Add or Remove, and a typed minus picks Remove (phones whose number keypad has no minus use the switch). The weight
@@ -345,10 +346,12 @@
   {#if r.kind==='racks'}
    <!-- A rack prints and exports only as its label, at the size in Settings. -->
    <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print label</Button>
+   <Button onclick={()=>instantNow()} disabled={instantBusy} title="Print the label at once on the computer running AnnexPrime Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
    {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-   {#if layoutType}<Button onclick={oneClickPrint} disabled={pdfBusy||oneClickBusy} title="Print on the computer running AnnexPrime Printing, with the default layout"><Zap data-icon="inline-start"/>{oneClickBusy?'Sending…':'One-Click Print'}</Button>{/if}
+   {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexPrime Printing"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexPrime Printing"><Zap data-icon="inline-start"/>Instant print barcode</Button>
+   {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy} title="Print at once on the computer running AnnexPrime Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
    <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
   {/if}

@@ -1,4 +1,4 @@
-import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintingLayout, PrintJobPayload, DevicePortConfig, DeviceInput, LayoutType } from './types';
+import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintJobPayload, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
@@ -17,10 +17,21 @@ export const tabId = Math.random().toString(36).slice(2);
 const statusWords: Record<number, string> = { 400: 'The request was not valid', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 428: 'The safety check was not passed; try again', 429: 'Too many requests; wait a minute' };
 // The status rides along, so a page can answer one (423: an account in its lock-in before deletion).
 const failure = (status: number, error?: string) => Object.assign(new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`)), { status });
+// The app's version (VERSION at the project's root). The API sends its own with every reply (X-App-Version): a newer
+// one than this page was built with offers a reload, once a page.
+export const appVersion = __APP_VERSION__;
+let versionTold = false;
+function checkVersion(response: Response) {
+ const server = response.headers.get('X-App-Version');
+ if (versionTold || !server || server === appVersion || server === 'dev') return;
+ versionTold = true;
+ void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexPrime ${server} is on the server; this page is ${appVersion}.`, { duration: Infinity, action: { label: 'Reload', onClick: () => location.reload() } }));
+}
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown, proof?: string): Promise<T> {
  const form = body instanceof FormData;
  const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
   .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
+ checkVersion(response);
  const data = await response.json().catch(() => ({}));
  // The sign-in risk check asked for its quick check (428): solved here, the call goes once more with the answer.
  if (response.status === 428 && data.challenge && !proof) {
@@ -92,11 +103,6 @@ export async function shrinkImage(file: File): Promise<Blob> {
 export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');
-export const getPrintingLayouts = (hidden = false) => api<Reply<PrintingLayout[]>>(`/printing/layouts${hidden ? '?hidden=1' : ''}`);
-export const getLayoutTypes = () => api<Reply<LayoutType[]>>('/printing/layout-types');
-export const restorePrintingLayouts = (ids: string[] = []) => api<Reply>('/printing/layouts/restore', 'POST', { ids });
-export const savePrintingLayout = (layout: Partial<PrintingLayout>) => api<Reply<PrintingLayout>>('/printing/layouts', 'POST', layout);
-export const deletePrintingLayout = (id: string) => api<Reply>(`/printing/layouts/${id}`, 'DELETE');
 export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);
 export const getPrintJobs = () => api<Reply<any[]>>('/printing/jobs');
 

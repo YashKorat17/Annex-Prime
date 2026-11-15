@@ -301,7 +301,7 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
 export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; hiddenLayouts?: string[]; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -437,17 +437,18 @@ export interface DeviceInput {
   timestamp: string;
 }
 
-// Where Print sends each kind of document (Settings → Printing & I/O Devices). via 'app': AnnexPrime Printing on the company's
-// printing computer; blank: this browser's print dialog. A route's layoutId is its print structure; blank prints the same PDF
-// the app shows. deviceId / printer: blank for the default computer and its default printer.
-export type PrintDoc = 'invoice' | 'payment' | 'statement';
-export interface PrintRoute { layoutId: string; deviceId: string; printer: string }
-export interface PrintRoutes { via: '' | 'app'; invoice: PrintRoute; payment: PrintRoute; statement: PrintRoute }
-export const blankRoute = (): PrintRoute => ({ layoutId: '', deviceId: '', printer: '' });
-export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => ({ via: c?.printRoutes?.via === 'app' ? 'app' : '', invoice: { ...blankRoute(), ...c?.printRoutes?.invoice }, payment: { ...blankRoute(), ...c?.printRoutes?.payment }, statement: { ...blankRoute(), ...c?.printRoutes?.statement } });
-// The document a record prints as, and the layout types its structure may be.
-export const printDocOf = (kind: string): PrintDoc | null => ['invoices','retail','estimates','orders'].includes(kind) ? 'invoice' : kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : null;
-export const printDocTypes: Record<PrintDoc, string[]> = { invoice: ['invoice', 'retail'], payment: ['payment'], statement: ['statement'] };
+// Print always opens this browser's print dialog. Instant Print sends the document to AnnexPrime Printing on the company's printing
+// computer, which prints it at once: the very PDF this app builds, or for products their tag or barcode label. Each kind has its
+// computer and printer (Settings → Printing & I/O Devices); blank: the default computer and its default printer.
+export type PrintDoc = 'invoice' | 'payment' | 'statement' | 'label';
+export interface PrintRoute { deviceId: string; printer: string }
+export type PrintRoutes = Record<PrintDoc, PrintRoute>;
+export const printDocs: PrintDoc[] = ['invoice', 'payment', 'statement', 'label'];
+export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => Object.fromEntries(printDocs.map(d => [d, { deviceId: c?.printRoutes?.[d]?.deviceId ?? '', printer: c?.printRoutes?.[d]?.printer ?? '' }])) as PrintRoutes;
+// The kind a record instant-prints as: payments, statements (customers, employees), labels (products, racks), else a document.
+export const printDocOf = (kind: string): PrintDoc => kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : kind === 'products' || kind === 'racks' ? 'label' : 'invoice';
+// The two label layouts (the API's built-ins) a product prints with on AnnexPrime Printing.
+export const productLabels = { tag: 'preset-product-50x25', barcode: 'preset-product-barcode-50x25' } as const;
 
 // A computer running AnnexPrime Printing. userName signed it in at signedInAt; connected: it still holds its printer
 // token (signed out: false); online: its live stream is open now.
@@ -473,52 +474,7 @@ export interface PrintingDevice {
   createdAt?: string;
 }
 
-export interface LayoutColumn { field: string; label: string; width: number; align?: 'left' | 'center' | 'right' }
-
-export interface LayoutElement {
-  id: string;
-  type: 'text' | 'field' | 'qrcode' | 'barcode' | 'table' | 'line' | 'box' | 'image';
-  field?: string;
-  label?: string;
-  value?: string;
-  suffix?: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  fontSize?: number;
-  fontWeight?: 'normal' | 'bold' | '';
-  align?: 'left' | 'center' | 'right' | '';
-  rotate?: 0 | 90 | 180 | 270;
-  stroke?: number;
-  upper?: boolean;
-  barcodeType?: string;
-  showValue?: boolean;
-  columns?: LayoutColumn[];
-}
-
-// type is a layout type's key (LayoutType); heightMm 0 prints as tall as its content (a roll).
-export interface PrintingLayout {
-  id: string;
-  name: string;
-  type: string;
-  paper: 'label' | 'roll' | 'sheet';
-  widthMm: number;
-  heightMm: number;
-  margins: { top: number; right: number; bottom: number; left: number };
-  isDefault?: boolean;
-  preset?: boolean;
-  hidden?: boolean;
-  elements: LayoutElement[];
-  updatedBy?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface LayoutVariable { key: string; label: string; kind: string; sample?: string; items?: LayoutVariable[] }
-export interface LayoutType { key: string; name: string; description: string; paper: string; records: string[]; variables: LayoutVariable[] }
-
-// POST /printing/jobs: a layout (layoutId, or layoutType for its default) filled from a record and data, or ready content.
+// POST /printing/jobs: a product label layout (layoutId) filled from a product, or ready content (above all a PDF, base64).
 export interface PrintJobPayload {
   deviceId?: string;
   printer?: string;

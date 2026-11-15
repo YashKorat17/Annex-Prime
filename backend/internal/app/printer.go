@@ -211,6 +211,26 @@ func (a *App) endPrinters(ctx context.Context, userID string) error {
 	return nil
 }
 
+// printerPrintSettings: GET /printer/print-settings, the company's print settings (the web app's Settings → Printing:
+// page, copies, colour, details, bank, terms), which every PDF it sends follows; canEdit says if this sign-in may change them.
+func (a *App) printerPrintSettings(c *gin.Context) {
+	var company Company
+	if err := a.readCompany(c.Request.Context(), tenant(c), &company); err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Print settings", gin.H{"print": company.Print, "canEdit": canWrite(actor(c).Role, "team")})
+}
+
+// printerSavePrintSettings: PUT /printer/print-settings saves them as the web app does (updatePrint), and open pages
+// of the company reload them.
+func (a *App) printerSavePrintSettings(c *gin.Context) {
+	a.updatePrint(c)
+	if c.Writer.Status() < 300 {
+		a.changed(tenant(c), "company", "")
+	}
+}
+
 // printerMe: GET /printer/me, the computer, who signed it in and the company it prints for.
 func (a *App) printerMe(c *gin.Context) {
 	ctx, list := c.Request.Context(), []PrintingDevice{printerOf(c)}

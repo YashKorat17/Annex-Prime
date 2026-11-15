@@ -1,10 +1,12 @@
 <script lang="ts">
- import { Search, Download } from '@lucide/svelte';
+ import { Search, Download, Eye, Copy } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Audit } from '$lib/types';
  import { api } from '$lib/api';
+ import TableMenu from './TableMenu.svelte';
  let { events, live, canRead }: {events:Audit[];live:boolean;canRead:boolean}=$props();
  let query=$state('');let selected=$state<Audit|null>(null);let open=$state(false);let page=$state(1);let busy=$state(false);let total=$state(0);let error=$state('');let remote=$state<Audit[]>([]);
  let source=$derived(live?remote:events);
@@ -17,6 +19,8 @@
  $effect(()=>{if(live&&canRead)void load(1)});
  // The list leaves out each entry's full record before and after; opening one reads them.
  async function show(event:Audit){selected=event;open=true;try{const {data}=await api<{data:Audit}>(`/audit/${event.id}`);if(selected?.id===event.id)selected=data}catch{/* the changed fields still show */}}
+ // Right-click an entry (long-press on a phone) to open it or copy its record ID.
+ const menu=(x:Audit)=>[{label:'View details',icon:Eye,run:()=>show(x)},!!x.recordId&&{label:'Copy record ID',icon:Copy,run:()=>navigator.clipboard.writeText(x.recordId).then(()=>toast.success('Copied'),()=>toast.error('Copying is blocked in this browser'))}];
  function exportCSV(){const rows=[['Time','User ID','Name','Email','Role','Action','Entity','Record ID','Details','IP','Changes'],...filtered.map(x=>[x.at,x.actorId||'',x.actor,x.actorEmail||'',x.actorRole||'',x.action,x.entity||'',x.recordId,x.detail,x.ip||'',JSON.stringify(x.changes||[])])];const cell=(s:string)=>'"'+(/^[=+@\-\t\r]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';const url=URL.createObjectURL(new Blob([String.fromCharCode(0xfeff)+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='AnnexPrime-activity-log.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 </script>
 {#if !canRead}<p>Only the company owner and administrators can view the activity log.</p>{:else}
@@ -26,9 +30,9 @@
  <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
 </div>
 {#if error}<p class="mt-2 text-destructive" role="alert">{error}</p>{/if}
-<div class="mt-4 overflow-x-auto rounded-lg border px-2"><table class="data-table w-full"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Record</th></tr></thead><tbody>
- {#each filtered as event (event.id)}<tr><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><button class="text-left font-medium hover:underline" onclick={()=>show(event)}>{event.action}</button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
-</tbody></table></div>
+<TableMenu rows={filtered} {menu} class="mt-4 overflow-x-auto rounded-lg border px-2"><table class="data-table w-full"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Record</th></tr></thead><tbody>
+ {#each filtered as event,i (event.id)}<tr data-menu={i}><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><button class="text-left font-medium hover:underline" onclick={()=>show(event)}>{event.action}</button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
+</tbody></table></TableMenu>
 <div class="mt-3 flex items-center justify-between gap-2"><span class="label">{live?`${total} events · page ${page}`:`${filtered.length} events`}</span>{#if live}<div class="flex gap-2"><Button variant="outline" size="sm" disabled={busy||page===1} onclick={()=>load(page-1)}>Previous</Button><Button variant="outline" size="sm" disabled={busy||page*pageRows>=total} onclick={()=>load(page+1)}>Next</Button></div>{/if}</div>
 {/if}
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>{selected?.action}</Dialog.Title><Dialog.Description>{selected?.detail}</Dialog.Description></Dialog.Header>{#if selected}

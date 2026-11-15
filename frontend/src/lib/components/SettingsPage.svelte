@@ -311,7 +311,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
-  {@render top('Printing','Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business. Preview shows a sample invoice with what is on screen, saved or not. Where Print sends them is under Printing & I/O Devices.')}
+  {@render top('Printing','Invoices, estimates, orders, payments, statements and their PDFs follow these settings, for everyone in the business. Preview shows a sample invoice with what is on screen, saved or not. AnnexPrime Printing shows and changes the same settings.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit||printBusy}>
    <section class={card}>
     {@render head('Paper and layout','The sheet, how many copies share it, the room around the edges and the size of the text.')}
@@ -372,7 +372,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="io" class="grid min-w-0 gap-4">
-  {@render top('Printing & I/O Devices','The computers running AnnexPrime Printing beside your printers, where Print sends invoices, payments and statements, and the weighing scales and scanners on those computers’ COM ports.')}
+  {@render top('Printing & I/O Devices','The computers running AnnexPrime Printing beside your printers, where Instant Print sends each kind of document, and the weighing scales and scanners on those computers’ COM ports.')}
   <PrintRoutesCard {store} {canEdit} />
   <PrintingDevices {store} {canEdit} />
  </Tabs.Content>

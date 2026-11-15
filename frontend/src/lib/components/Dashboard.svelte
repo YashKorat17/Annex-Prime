@@ -3,10 +3,14 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import Status from './Status.svelte';
+ import TableMenu from './TableMenu.svelte';
+ import { recordMenu } from '$lib/rowmenu';
  import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
- let {records, company, metal, reminders=[]}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[]}=$props();
+ let {records, company, metal, reminders=[], canWrite=()=>false}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean}=$props();
+ // Right-click an invoice or order (long-press on a phone) for its menu: View, Edit, Print, Instant Print, PDF.
+ const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind)});
  // Each list shows its first 5; Show all opens the rest in place.
  const few=5;
  let all=$state<Record<string,boolean>>({});
@@ -40,9 +44,9 @@
  <div class="grid content-start gap-6">
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Recent invoices</h2><Button variant="ghost" size="sm" href="/invoices">View all<ArrowRight data-icon="inline-end"/></Button></div>
-   <div class="overflow-x-auto px-2"><table class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
-    {#each invoices.slice(0,few) as inv}<tr><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.status}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
-   </tbody></table></div>
+   <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><table class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
+    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.status}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
+   </tbody></table></TableMenu>
   </section>
   {#if due.length}<section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="flex items-center gap-2 font-semibold"><BellRing class="size-4"/>Reminders due</h2><Button variant="ghost" size="sm" href="/reminders">Annex Reminder<ArrowRight data-icon="inline-end"/></Button></div>
@@ -53,7 +57,7 @@
  <div class="grid content-start gap-6">
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Orders due</h2><Button variant="ghost" size="sm" href="/orders">All<ArrowRight data-icon="inline-end"/></Button></div>
-   <ul>{#each cap('orders',orders) as o (o.id)}<li><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">No open orders.</li>{/each}</ul>
+   <TableMenu rows={cap('orders',orders)} {menu}><ul>{#each cap('orders',orders) as o,i (o.id)}<li data-menu={i}><a href={`/orders/${o.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{o.customerName}</span><span class="label">{o.code}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</span></span><Status value={o.status}/></a></li>{:else}<li class="label px-4 py-3">No open orders.</li>{/each}</ul></TableMenu>
    {@render more('orders',orders.length)}
   </section>
   <section class="min-w-0 rounded-lg border">

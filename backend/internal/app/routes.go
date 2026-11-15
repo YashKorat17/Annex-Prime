@@ -51,7 +51,7 @@ func (a *App) Router() *gin.Engine {
 	return r
 }
 
-// health: GET /api/health answers while MongoDB and Redis do.
+// health: GET /api/health answers while MongoDB and Redis do, with the app's version.
 func (a *App) health(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
@@ -59,7 +59,7 @@ func (a *App) health(c *gin.Context) {
 		fail(c, 503, "Database services are unavailable")
 		return
 	}
-	c.JSON(200, gin.H{"status": "ok", "message": "All services are running"})
+	c.JSON(200, gin.H{"status": "ok", "message": "All services are running", "version": a.cfg.Version})
 }
 
 // authRoutes: signing in, registering, codes and M-Pins. Every call that tries a password, code or M-Pin is scored
@@ -93,15 +93,13 @@ func (a *App) printerRoutes(r *gin.Engine) {
 	job := p.Group("/jobs/:id", a.ownData(ownDeviceJob))
 	job.POST("/status", a.printerJobStatus)
 	job.GET("/file", a.printerJobFile)
+	// The two built-in product label layouts; nothing makes or changes a layout.
 	p.GET("/layout-types", a.listLayoutTypes)
 	p.GET("/layouts", a.listPrintingLayouts)
-	p.POST("/layouts", a.savePrintingLayout)
-	p.POST("/layouts/restore", a.restoreLayouts)
-	layout := p.Group("/layouts/:id", a.ownData(ownLayout))
-	layout.GET("", a.getPrintingLayout)
-	layout.PUT("", a.savePrintingLayout)
-	layout.POST("/default", a.setDefaultLayout)
-	layout.DELETE("", a.deletePrintingLayout)
+	p.GET("/layouts/:id", a.getPrintingLayout)
+	// The company's print settings, the same as the web app's Settings → Printing.
+	p.GET("/print-settings", a.printerPrintSettings)
+	p.PUT("/print-settings", a.printerSavePrintSettings)
 	p.POST("/input", a.printerDeviceInput)
 	p.POST("/ports", a.printerUpdatePorts)
 }
@@ -189,7 +187,7 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 }
 
 // printingRoutes: printing (printing.go) from the web app: the company's computers running AnnexPrime Printing, its
-// print jobs, its layouts and the COM ports of those computers. The app itself never uses these; it has
+// print jobs, the two product label layouts and the COM ports of those computers. The app itself never uses these; it has
 // /api/printer/* with its own token.
 func (a *App) printingRoutes(api *gin.RouterGroup) {
 	p := api.Group("/printing")
@@ -205,10 +203,6 @@ func (a *App) printingRoutes(api *gin.RouterGroup) {
 	p.GET("/jobs", a.listPrintJobs)
 	p.GET("/layout-types", a.listLayoutTypes)
 	p.GET("/layouts", a.listPrintingLayouts)
-	p.POST("/layouts", a.savePrintingLayout)
-	p.POST("/layouts/restore", a.restoreLayouts)
-	p.POST("/layouts/:id/default", a.ownData(ownLayout), a.setDefaultLayout)
-	p.DELETE("/layouts/:id", a.ownData(ownLayout), a.deletePrintingLayout)
 }
 
 // toolRoutes: scanning, search, AnnexPrime AI and images. An image's own query names the company (images.go), so
