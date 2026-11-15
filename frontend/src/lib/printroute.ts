@@ -41,11 +41,11 @@ export function pageOf(doc: jsPDF) {
   return { width: Math.min(w, h), height: Math.max(w, h), orientation: w > h ? 'landscape' : 'portrait', margins };
 }
 
-/** Instant Print: AnnexPrime Printing prints the PDF at once, at the PDF's own page size and orientation; the answer says
- * where it went. */
-export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print'): Promise<string> {
+/** Instant Print: AnnexPrime Printing prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
+ * 99); the answer says where it went. */
+export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies = 1): Promise<string> {
   const [{ submitPrintJob }, { document }] = await Promise.all([import('./api.ts'), build()]);
-  return (await submitPrintJob({ ...target(company, record.kind), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title })).message;
+  return (await submitPrintJob({ ...target(company, record.kind), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies })).message;
 }
 
 /** Instant Print of a product's tag or barcode (50 × 25 mm): the API fills the label from the product. */

@@ -7,6 +7,7 @@ import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
 import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
 import { instantLabel } from './printroute';
+import { askPrintOptions } from './printoptions.svelte';
 import { deleteLock, editLock, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
 
 // One choice: it runs, or opens href. disabled: greyed out (a string says why, as its tooltip). separator: a line above it.
@@ -29,10 +30,15 @@ export async function printRow(r: ERPRecord, c: RecordMenu) {
   } catch (e) { fail(e); }
 }
 
-/** Instant Print on AnnexPrime Printing: a product's tag or barcode, else the record's PDF (a rack: its label). */
+/** Instant Print on AnnexPrime Printing: a product's tag or barcode, else the record's PDF (a rack: its label). A customer's or
+ * employee's statement asks its page in the Instant Print window first; closing it prints nothing. */
 export async function instantRow(r: ERPRecord, c: RecordMenu, label?: 'tag' | 'barcode') {
-  try { toast.success(label ? await instantLabel(c.company, r, label) : await (await import('./pdf')).instantPrintRecord(r, c.company, c.records, c.metal, getLabelSize('rack'))); }
-  catch (e) { fail(e); }
+  try {
+    if (label) { toast.success(await instantLabel(c.company, r, label)); return; }
+    const options = r.kind === 'customers' || r.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${r.name}`) : undefined;
+    if (options === null) return;
+    toast.success(await (await import('./pdf')).instantPrintRecord(r, c.company, c.records, c.metal, getLabelSize('rack'), options));
+  } catch (e) { fail(e); }
 }
 
 async function pdfRow(r: ERPRecord, c: RecordMenu) {

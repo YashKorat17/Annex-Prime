@@ -1,9 +1,9 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
-import { printDocument, instantPrint } from './printroute.ts';
+import { printDocument, instantPrint, type Printable } from './printroute.ts';
 
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
@@ -400,9 +400,19 @@ export async function printRecordPDF(record: ERPRecord, company: Company, record
   await printDocument(() => buildRecordPDF(record, company, records, metal));
 }
 
-/** Instant Print: the same PDF (a rack: its label, at the rack label size) printed at once on AnnexPrime Printing; the answer says where. */
-export async function instantPrintRecord(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', rackLabel?: LabelSize): Promise<string> {
+/** Instant Print: the same PDF (a rack: its label, at the rack label size) printed at once on AnnexPrime Printing; the answer says where.
+ * options: a customer's or employee's statement as the Instant Print window chose it. */
+export async function instantPrintRecord(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', rackLabel?: LabelSize, options?: PrintOptions): Promise<string> {
+  if (options && record.kind === 'customers') return instantCustomerStatement(record, company, records, {}, metal, options);
+  if (options && record.kind === 'employees') return instantEmployeeStatement(record, company, records, {}, options);
   return instantPrint(company, record, record.kind === 'racks' ? () => buildRackSheetsPDF([record], records, undefined, rackLabel) : () => buildRecordPDF(record, company, records, metal));
+}
+
+/** Instant Print of a statement as the Instant Print window chose it (none: the company's print settings, once): the PDF is drawn on
+ * that sheet, twice side by side when two a page, and AnnexPrime Printing prints it that many times. */
+function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company, perSheet: 1 | 2) => Promise<Printable>) {
+  const sheet = options ? withPrintOptions(company, options) : company;
+  return instantPrint(sheet, party, () => build(sheet, options?.perPage ?? 1), title, options?.copies ?? 1);
 }
 
 /** A customer's statement for a period, in this browser's print dialog. */
@@ -411,8 +421,8 @@ export async function printCustomerStatement(customer: ERPRecord, company: Compa
 }
 
 /** A customer's statement for a period, printed at once on AnnexPrime Printing. */
-export async function instantCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold'): Promise<string> {
-  return instantPrint(company, customer, () => buildCustomerStatementPDF(customer, company, records, range, metal), `Statement ${customer.code || customer.name}`);
+export async function instantCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
+  return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, (sheet, perSheet) => buildCustomerStatementPDF(customer, sheet, records, range, metal, false, undefined, undefined, perSheet));
 }
 
 // A small rack label: the QR code and the name side by side (one above the other on a tall label),
@@ -486,16 +496,19 @@ export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord
   result.document.save(result.filename);
 }
 
+/** A statement prints once a sheet; two a sheet (asked in the Instant Print window) puts it twice side by side. */
+const statementCopies = (perSheet: 1 | 2) => perSheet === 2 ? ['', ''] : [''];
+
 /** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
-export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
+export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement, perSheet: 1 | 2 = 1) {
   const statement = buildCustomerStatement(customer.id, records, range, metal);
   const { invoices, payments } = statementParts(statement);
   // An imitation metal has no fine, so its statement leaves the fine rows and columns out.
   const fineShown = !isImitation(settingsOf(company), metal);
   const show = new Set(printOf(company).show);
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
-  const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+  const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(perSheet), ({ table, top, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
       body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
@@ -535,12 +548,12 @@ export async function exportCustomerStatementPDF(customer: ERPRecord, company: C
  * date order with the running balance. A work's line names its template and work and gives its figures in one line (weights, pieces
  * × rate) without its products, which can run to many lines and are on the work's own page. `settled`: the period that settlement
  * closed (see buildSettlementPDF). */
-export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement) {
+export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement, perSheet: 1 | 2 = 1) {
   const s = buildEmployeeStatement(employee, records, company, range);
   const show = new Set(printOf(company).show);
   const owed = (v: number) => owedText(v, amount);
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Since the last settlement'} to ${range.to ? date(range.to) : 'the latest entry'}`;
-  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'EMPLOYEE STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'EMPLOYEE STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(perSheet), ({ table, top, f, gap, w, sign }) => {
     const title = (content: string, colSpan: number): CellInput => ({ content, colSpan, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } });
     // The total row of a table stands out.
     const total = (row: number, data: CellHookData) => { if (data.section === 'body' && data.row.index === row) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fillColor = 245; } };
@@ -590,14 +603,19 @@ export async function printEmployeeStatementPDF(employee: ERPRecord, company: Co
   await printDocument(() => buildEmployeeStatementPDF(employee, company, records, range));
 }
 
-export async function instantEmployeeStatement(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}): Promise<string> {
-  return instantPrint(company, employee, () => buildEmployeeStatementPDF(employee, company, records, range), `Statement ${employee.code || employee.name}`);
+export async function instantEmployeeStatement(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, options?: PrintOptions): Promise<string> {
+  return instantStatement(company, employee, `Statement ${employee.code || employee.name}`, options, (sheet, perSheet) => buildEmployeeStatementPDF(employee, sheet, records, range, false, undefined, undefined, perSheet));
 }
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
-export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
+export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, perSheet: 1 | 2 = 1) {
   const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine, openingAmounts: s.openingAmounts };
-  return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s) :buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
+  return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s, perSheet) :buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s, perSheet);
+}
+
+/** A settled statement printed at once on AnnexPrime Printing, as the Instant Print window chose it. */
+export async function instantSettlement(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
+  return instantStatement(company, party, s.code, options, (sheet, perSheet) => buildSettlementPDF(s, party, docs, sheet, metal, false, undefined, perSheet));
 }
 
 export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold') {

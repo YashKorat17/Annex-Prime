@@ -7,6 +7,7 @@
   import * as Table from '$lib/components/ui/table';
   import * as Alert from '$lib/components/ui/alert';
   import { buildCustomerStatement, statementParts, statementMoney } from '$lib/statement';
+  import { askPrintOptions } from '$lib/printoptions.svelte';
   import { dateLabel, today, grams, owed, isImitation, settingsOf, type Company, type ERPRecord, type Metal } from '$lib/types';
 
   // Amounts and fine are those of the metal the app works in; another metal's bills never show here. An imitation metal has no fine.
@@ -32,13 +33,16 @@
     } catch (error) { exportError = (error as Error).message; }
     finally { busy = false; }
   }
-  // Print: this browser's print dialog. Instant Print: AnnexPrime Printing prints the same PDF at once.
+  // Print: this browser's print dialog. Instant Print: the Instant Print window asks the page (Enter keeps what printed last), then
+  // AnnexPrime Printing prints the same PDF at once; closing the window prints nothing.
   async function printIt(instant = false) {
     if (!result.statement || demo) return;
+    const options = instant ? await askPrintOptions(company, `Statement · ${customer.name}`) : undefined;
+    if (options === null) return;
     printing = true; exportError = '';
     try {
       const pdf = await import('$lib/pdf');
-      if (instant) toast.success(await pdf.instantCustomerStatement(customer, company, records, { from, to }, metal));
+      if (instant) toast.success(await pdf.instantCustomerStatement(customer, company, records, { from, to }, metal, options));
       else await pdf.printCustomerStatement(customer, company, records, { from, to }, metal);
     } catch (error) { exportError = (error as Error).message; }
     finally { printing = false; }

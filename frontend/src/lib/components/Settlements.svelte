@@ -8,6 +8,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import TableMenu from './TableMenu.svelte';
  import { recordHref } from '$lib/rowmenu';
+ import { askPrintOptions } from '$lib/printoptions.svelte';
  // Settled data: one party's settlements, or those of all customers or employees. What each closed shows only here,
  // as PDFs: the period's statement, and each document on its own.
  let {store,type,party,writable}:{store:WorkspaceStore;type:Settlement['type'];party?:ERPRecord;writable:boolean}=$props();
@@ -24,7 +25,12 @@
  // Right-click a settlement (long-press on a phone): Open, Print, Instant Print, PDF, Undo. Print: this browser's dialog; Instant Print:
  // AnnexPrime Printing prints the same statement at once. A closed document's row prints that document.
  const settledPDF=async(s:Settlement)=>{const [{buildSettlementPDF},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);return {who,build:()=>buildSettlementPDF(s,who,docs,store.company,store.metal)}};
- const printSettled=(s:Settlement,instant=false)=>step(async()=>{const [{printDocument,instantPrint},{who,build}]=await Promise.all([import('$lib/printroute'),settledPDF(s)]);if(instant)toast.success(await instantPrint(store.company,who,build,s.code));else await printDocument(build)});
+ // Instant Print asks the page in the Instant Print window first (Enter keeps what printed last); closing it prints nothing.
+ const printSettled=async(s:Settlement,instant=false)=>{
+  const options=instant?await askPrintOptions(store.company,`Settled statement · ${s.code}`):undefined;
+  if(options===null)return;
+  await step(async()=>{if(options){const [{instantSettlement},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);toast.success(await instantSettlement(s,who,docs,store.company,store.metal,options))}else{const [{printDocument},{build}]=await Promise.all([import('$lib/printroute'),settledPDF(s)]);await printDocument(build)}});
+ };
  const settleMenu=(s:Settlement)=>[{label:'Open',icon:FolderOpen,run:()=>show(s)},{label:'View '+(customers?'customer':'employee'),icon:Eye,href:`/${type}/${s.customerId}`},{label:'Print',icon:Printer,run:()=>printSettled(s),separator:true},{label:'Instant Print',icon:Zap,run:()=>printSettled(s,true)},{label:'Statement PDF',icon:FileDown,run:()=>statement(s)},writable&&{label:'Undo settlement',icon:Undo2,danger:true,separator:true,run:()=>undoing=s}];
  const docBook=()=>[opened!.party,...opened!.docs];
  const printDoc=(x:ERPRecord,instant=false)=>step(async()=>{const [{printDocument,instantPrint},{buildRecordPDF}]=await Promise.all([import('$lib/printroute'),import('$lib/pdf')]);const build=()=>buildRecordPDF(x,store.company,docBook(),store.metal);if(instant)toast.success(await instantPrint(store.company,x,build));else await printDocument(build)});

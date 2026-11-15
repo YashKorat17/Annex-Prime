@@ -22,6 +22,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
  import { instantLabel } from '$lib/printroute';
+ import { askPrintOptions } from '$lib/printoptions.svelte';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
  import { oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
@@ -103,8 +104,12 @@
  // barcode (the two built-in labels, filled by the API from the product).
  let instantBusy=$state(false);
  let instant=$derived(printsPDF(r)||['customers','employees','racks'].includes(r.kind));
- async function instantNow(label?:'tag'|'barcode'){instantBusy=true;error='';
-  try{toast.success(label?await instantLabel(company,r,label):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack')))}
+ // A customer's or employee's statement asks its page in the Instant Print window first; closing it prints nothing.
+ async function instantNow(label?:'tag'|'barcode'){
+  const options=!label&&(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`):undefined;
+  if(options===null)return;
+  instantBusy=true;error='';
+  try{toast.success(label?await instantLabel(company,r,label):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack'),options))}
   catch(e){toast.error((e as Error).message||'Could not send it to the printer')}finally{instantBusy=false}}
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}

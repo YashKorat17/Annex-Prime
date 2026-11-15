@@ -5,6 +5,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Alert from '$lib/components/ui/alert';
  import { buildEmployeeStatement } from '$lib/statement';
+ import { askPrintOptions } from '$lib/printoptions.svelte';
  import { dateLabel, today, grams, money, owed, workDetail, type Company, type ERPRecord } from '$lib/types';
  // An employee's account for a period: the balances, their work added up template by template, and every work and work payment with
  // the running balance. A work's line gives its figures in one line, without its products (on the work's own page). Works credit the
@@ -20,11 +21,14 @@
  });
  const count = (n: number) => n.toLocaleString('en-IN');
  const billed = (e: { netMg: number; weightMg: number }) => e.netMg || e.weightMg;
- // Print: this browser's print dialog. Instant Print: AnnexPrime Printing prints the same PDF at once.
+ // Print: this browser's print dialog. Instant Print: the Instant Print window asks the page (Enter keeps what printed last), then
+ // AnnexPrime Printing prints the same PDF at once; closing the window prints nothing.
  async function make(how: 'pdf' | 'print' | 'instant') {
   if (!result.statement) return;
+  const options = how === 'instant' ? await askPrintOptions(company, `Statement · ${employee.name}`) : undefined;
+  if (options === null) return;
   busy = how; exportError = '';
-  try { const pdf = await import('$lib/pdf'); if (how === 'pdf') await pdf.exportEmployeeStatementPDF(employee, company, records, { from, to }); else if (how === 'instant') toast.success(await pdf.instantEmployeeStatement(employee, company, records, { from, to })); else await pdf.printEmployeeStatementPDF(employee, company, records, { from, to }); }
+  try { const pdf = await import('$lib/pdf'); if (how === 'pdf') await pdf.exportEmployeeStatementPDF(employee, company, records, { from, to }); else if (how === 'instant') toast.success(await pdf.instantEmployeeStatement(employee, company, records, { from, to }, options)); else await pdf.printEmployeeStatementPDF(employee, company, records, { from, to }); }
   catch (error) { exportError = (error as Error).message; }
   finally { busy = ''; }
  }

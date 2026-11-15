@@ -401,6 +401,11 @@ export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', orientation:'
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
+// The Instant Print window of a statement (PrintOptionsDialog.svelte): its sheet (size, the way it lies, margins), copies side by
+// side on one sheet (two: always landscape) and how many copies print. withPrintOptions: the company with that sheet in its print
+// settings, which the statement's PDF is drawn with; the rest (details, colour, signature) stays the company's.
+export interface PrintOptions { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2; copies: number }
+export const withPrintOptions = (c: Company, o: PrintOptions): Company => ({ ...c, print: { ...printOf(c), pageSize: o.pageSize, orientation: o.perPage === 2 ? 'landscape' : o.orientation, margin: o.margin, perPage: o.perPage } });
 // Files and folders removed
 // A browser signed in to your account (a session); only the main device signs out the others.
 // pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
