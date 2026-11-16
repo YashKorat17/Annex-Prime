@@ -37,9 +37,17 @@
  // A product's stock lines it counts: where its stock goes in this group.
  const inside_=(p:ERPRecord)=>ranged&&!valid?[]:p.stocks.filter(s=>!range||inRange(range,s.touchBps));
  const held=(p:ERPRecord)=>inside_(p).reduce((sum,s)=>sum+s.weightMg,0);
+ // A group inside another lists only the products of the group it sits in, not every product: a no-range group inside Chain 50–60
+ // lists Chain 50–60's products, at its touches. When that group holds only groups, the nearest group above with products decides;
+ // none: every product. from: that group, null at the top.
+ const fromOf=(id:string)=>{const p=groups.find(g=>g.id===id);return p?[p,...groupAncestors(groups,p)].find(g=>g.productIds.length)??null:null};
+ let from_=$derived(fromOf(inside));
+ // Moved into another group: ticks outside its products go, but those the group held when opened stay listed (marked) to untick.
+ function moved(id:string){const f=fromOf(id);if(f)ids=ids.filter(x=>f.productIds.includes(x)||startIds.includes(x))}
+ const outside=(x:ERPRecord)=>!!from_&&!from_.productIds.includes(x.id);
  // Products already in the group come first and stay put while ticking.
  const order=(()=>[...products].sort((a,b)=>Number(startIds.includes(b.id))-Number(startIds.includes(a.id))||a.name.localeCompare(b.name)))();
- let listed=$derived(order.filter(x=>`${x.name} ${x.code} ${x.category}`.toLowerCase().includes(query.trim().toLowerCase())));
+ let listed=$derived(order.filter(x=>(!outside(x)||startIds.includes(x.id))&&`${x.name} ${x.code} ${x.category}`.toLowerCase().includes(query.trim().toLowerCase())));
  let total=$derived(products.filter(p=>ids.includes(p.id)).reduce((sum,p)=>sum+held(p),0));
  const plain=(n:number|null|undefined,blank:string)=>filled(n)?String(Number(n)):blank;
  let kids=$derived(first?groups.filter(g=>g.parent===first.id).length:0);
@@ -60,7 +68,7 @@
  <form class="grid gap-4" onsubmit={apply}>
   <div class="grid gap-3 sm:grid-cols-2">
    <label class="field"><span class="label">Group name</span><Input required minlength={2} maxlength={60} placeholder={ranged?`e.g. Chain ${plain(from,'50')}–${plain(to,'60')}`:'e.g. Chain'} bind:value={name} oninput={title}/></label>
-   <label class="field"><span class="label">Inside group</span><select class="select" bind:value={inside}><option value="">None: a top group</option>{#each places as p (p.id)}<option value={p.id}>{p.path}</option>{/each}</select></label>
+   <label class="field"><span class="label">Inside group</span><select class="select" bind:value={inside} onchange={e=>moved(e.currentTarget.value)}><option value="">None: a top group</option>{#each places as p (p.id)}<option value={p.id}>{p.path}</option>{/each}</select></label>
   </div>
   {#if !imitation}<div class="grid gap-3 sm:grid-cols-4">
    <div class="grid gap-1.5 sm:col-span-2"><span class="label">Touch range</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Touch range">{#each [[true,'From – to'],[false,'No range']] as const as [v,label] (label)}<label class="choice"><input type="radio" class="sr-only" value={String(v)} checked={ranged===v} onchange={()=>ranged=v}/>{label}</label>{/each}</div>
@@ -72,8 +80,9 @@
   <section class="grid gap-2">
    <div class="flex flex-wrap items-center gap-2"><div class="relative min-w-48 flex-1"><Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search products" placeholder="Search name, code or category…" bind:value={query} onkeydown={e=>{if(e.key==='Enter')e.preventDefault()}}/></div>
     <Button type="button" variant="outline" size="sm" disabled={!listed.length} onclick={()=>tickListed(true)}>Tick {query.trim()?'found':'all'}</Button><Button type="button" variant="ghost" size="sm" disabled={!ids.length} onclick={()=>tickListed(false)}>Untick {query.trim()?'found':'all'}</Button></div>
+   {#if from_}<p class="label">Only the {from_.productIds.length} product{from_.productIds.length===1?'':'s'} of {groupPath(groups,from_)}{from_.id===inside?', the group it sits in':', the nearest group above it with products'}{range?`, at touch ${rangeLabel(range)}`:''}.</p>{/if}
    <ul class="max-h-72 overflow-y-auto rounded-md border">{#each listed as x (x.id)}{@const lines=inside_(x)}<li><label class="flex items-start gap-2 border-b px-3 py-2 hover:bg-muted"><input class="mt-1" type="checkbox" checked={ids.includes(x.id)} onchange={e=>ids=e.currentTarget.checked?[...ids,x.id]:ids.filter(id=>id!==x.id)}/>
-    <span class="min-w-0 flex-1"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.code}</span>
+    <span class="min-w-0 flex-1"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.code}</span>{#if outside(x)}<span class="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">Not in {from_?.name}</span>{/if}
      <span class="mt-1 block">{#each lines as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">{ranged&&!valid?'Type the range to see its touches':'No stock it counts yet'}</span>{/each}</span></span>
     <span class="grid shrink-0 justify-items-end gap-1"><span class="num text-xs">{grams(held(x))}</span>{#if ids.includes(x.id)}<Input class="h-7 w-28 text-xs" type="number" min="0" step="0.001" aria-label={`${x.name}: own minimum (g)`} title="Its own minimum in this group (g); blank uses the group's" placeholder={`Min ${plain(minStock,'0')} g`} bind:value={mins[x.id]}/>{/if}</span></label></li>{:else}<li class="label px-3 py-2">No products found.</li>{/each}</ul>
    <span class="label tabular-nums">{ids.length} product{ids.length===1?'':'s'} ticked{ids.length?` · ${grams(total)} at ${range?`touch ${rangeLabel(range)}`:'every touch'}`:' · a group can hold only groups'}</span>

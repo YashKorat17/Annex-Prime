@@ -10,8 +10,10 @@ export interface Bag { count: number; bagWeightMg: number }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
 export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; discountPaise?: number;
- // Orders only: the name the party reads for the product (blank: its own) and a comment for them, on the order and its slip.
- label?: string; note?: string }
+ // Orders only: the name the party reads for the product (blank: its own) and a comment for them, on the order and its slip;
+ // precious metals: the touch range asked for, touchBps up to touchToBps (none: touchBps exactly; fine goes by touchBps); and the
+ // low stock rows it was ordered for (range group ids, 'own' for the product's own minimum), the only rows it tags Ordered.
+ label?: string; note?: string; touchToBps?: number; lowFor?: string[] }
 export interface Comment { id: string; text: string; by: string; at: string }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
@@ -632,6 +634,8 @@ export const lowStock = (products: ERPRecord[]) => products.filter(isLow).map(p 
 export interface TouchRange { minTouchBps: number; maxTouchBps: number }
 export const inRange = (r: TouchRange, touchBps: number) => touchBps >= r.minTouchBps && touchBps <= r.maxTouchBps;
 export const rangeLabel = (r: TouchRange) => `${percent(r.minTouchBps)} – ${percent(r.maxTouchBps)}`;
+// The touch a line asks for: "50% – 60%" for an order's range, else its touch.
+export const touchAsked = (l: { touchBps: number; touchToBps?: number }) => l.touchToBps ? rangeLabel({ minTouchBps: l.touchBps, maxTouchBps: l.touchToBps }) : percent(l.touchBps);
 // A group with a touch range of its own; one without takes its parent's, else every touch.
 export const hasRange = (g: TouchRange) => g.maxTouchBps > 0;
 // The groups above a group, nearest first (a stored loop stops the climb).

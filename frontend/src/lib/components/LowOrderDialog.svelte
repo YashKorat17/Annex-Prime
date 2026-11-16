@@ -8,21 +8,25 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import Combobox from './Combobox.svelte';
  import { sendReorder, type ReorderItem, type ReorderSent } from '$lib/ai';
- import { suggestOrder, type LowRow } from '$lib/lowstock';
- import { grams, rangeLabel, type ERPRecord, type Metal } from '$lib/types';
+ import { lowPlace, suggestOrder, type LowRow } from '$lib/lowstock';
+ import { grams, percent, rangeLabel, type ERPRecord, type Metal } from '$lib/types';
  // An order from the Low stock tab: the ticked rows as the lines of one purchase order to the party chosen, a vendor or any customer.
- // Each line starts as AnnexPrime AI suggests (touch, weight) and can be changed; it may carry the name the party knows the product
- // by and a comment for them, both printed on the order and its slip. The party starts as the one AI picks for most lines (who
- // they are usually ordered from). done: the order made, so the tab can offer its slip.
+ // Each line has the name the party knows the product by (blank: its own), the required weight, a comment for them and, for gold,
+ // silver and every metal with touch, the touch range asked for: the row's range group's, else the touch AnnexPrime AI suggests
+ // ("to" blank: that touch exactly). All of it is printed on the order and its slip. The party starts as the one AI picks for most
+ // lines (who they are usually ordered from). Each line remembers the rows it was ordered for, so only those show Ordered.
+ // done: the order made, so the tab can offer its slip.
  let {open=$bindable(),rows,items,records,metal,imitation,done}: {open:boolean;rows:LowRow[];items:Map<string,ReorderItem>;records:ERPRecord[];metal:Metal;imitation:boolean;done:(sent:ReorderSent[])=>void}=$props();
- type Draft = { key: string; productId: string; name: string; code: string; hint: string; label: string; note: string; touch: number|null|undefined; weight: number|null|undefined; pieces: number|null|undefined };
- // The lines, one a product and touch: two rows of one product at one touch (two groups) make one line of the bigger weight.
+ type Num = number|null|undefined;
+ type Draft = { key: string; productId: string; name: string; code: string; hint: string; places: string[]; label: string; note: string; from: Num; to: Num; weight: Num; pieces: Num };
+ // The lines, one a product and touch range: two rows of one product asking the same range (a group and a group inside it) make
+ // one line of the bigger weight, ordered for both rows.
  const start=untrack(()=>{const out:Draft[]=[];const votes=new Map<string,number>();
   for(const r of rows){const item=items.get(r.product.id);const s=suggestOrder(r,item,records,imitation);if(s.vendorId)votes.set(s.vendorId,(votes.get(s.vendorId)??0)+1);
-   const key=`${r.product.id}:${s.touchBps}`;const at=out.find(x=>x.key===key);
-   if(at){at.weight=Math.max(Number(at.weight)||0,s.weightMg/1000);continue}
-   const hint=[r.view?`${r.view.path}${r.range?` · ${rangeLabel(r.range)}`:''}`:'Own minimum',`short ${grams(s.shortMg)}`,s.aiMg?`AI ${grams(s.aiMg)}${item?.qtyBasis==='usual'?' (usual order)':''}`:'',r.ordered.length?`${grams(r.orderedMg)} on order`:''].filter(Boolean).join(' · ');
-   out.push({key,productId:r.product.id,name:r.product.name,code:r.product.code,hint,label:'',note:'',touch:s.touchBps?s.touchBps/100:undefined,weight:s.weightMg/1000,pieces:undefined})}
+   const key=`${r.product.id}:${s.fromBps}:${s.toBps}`;const at=out.find(x=>x.key===key);
+   if(at){at.weight=Math.max(Number(at.weight)||0,s.weightMg/1000);if(!at.places.includes(lowPlace(r.view)))at.places.push(lowPlace(r.view));at.hint+=` · also ${r.view?.path??'own minimum'}`;continue}
+   const hint=[r.view?`${r.view.path}${r.range?` · ${rangeLabel(r.range)}`:''}`:'Own minimum',`short ${grams(s.shortMg)}`,s.aiMg?`AI ${grams(s.aiMg)}${item?.qtyBasis==='usual'?' (usual order)':''}`:'',s.toBps&&s.touchBps?`mostly ${percent(s.touchBps)}`:'',r.ordered.length?`${grams(r.orderedMg)} on order`:''].filter(Boolean).join(' · ');
+   out.push({key,productId:r.product.id,name:r.product.name,code:r.product.code,hint,places:[lowPlace(r.view)],label:'',note:'',from:s.fromBps?s.fromBps/100:undefined,to:s.toBps?s.toBps/100:undefined,weight:s.weightMg/1000,pieces:undefined})}
   return {lines:out,vendor:[...votes].sort((a,b)=>b[1]-a[1])[0]?.[0]??''}});
  let lines=$state(start.lines);
  let vendorId=$state(start.vendor);
@@ -30,22 +34,23 @@
  let parties=$derived(records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:[c.businessName,c.phones[0],c.city].filter(Boolean).join(' · '),text:`${c.name} ${c.businessName} ${c.phones.join(' ')} ${c.city} ${c.code}`,exact:[c.code]})));
  // Who AnnexPrime AI suggests, for how many of these lines: the party it is usually ordered from, else the best margin.
  let suggested=$derived.by(()=>{const by=new Map<string,{name:string;n:number;orders:number}>();for(const r of rows){const v=items.get(r.product.id)?.vendor;if(!v)continue;const x=by.get(v.id)??{name:v.name,n:0,orders:0};x.n++;x.orders=Math.max(x.orders,v.orders);by.set(v.id,x)}return [...by].sort((a,b)=>b[1].n-a[1].n)});
- const filled=(n:number|null|undefined)=>n!=null&&String(n)!=='';
+ const filled=(n:Num)=>n!=null&&String(n)!=='';
  async function submit(e:SubmitEvent){
   e.preventDefault();error='';
   if(!vendorId){error='Choose who the order goes to.';return}
   if(!lines.length){error='Keep at least one line.';return}
   for(const l of lines){
-   if(!(Number(l.weight)>0)&&!(imitation&&Number(l.pieces)>0)){error=`Enter a weight for ${l.name}.`;return}
-   if(!imitation&&!(Number(l.touch)>0&&Number(l.touch)<=100)){error=`Enter a touch of 0.01–100% for ${l.name}.`;return}
+   if(!(Number(l.weight)>0)&&!(imitation&&Number(l.pieces)>0)){error=`Enter the required weight of ${l.name}.`;return}
+   if(!imitation&&!(Number(l.from)>0&&Number(l.from)<=100)){error=`Enter a touch from 0.01–100% for ${l.name}.`;return}
+   if(!imitation&&filled(l.to)&&!(Number(l.to)>=Number(l.from)&&Number(l.to)<=100)){error=`The touch range of ${l.name} runs from low to high, up to 100%; leave "to" blank for one touch.`;return}
   }
   busy=true;
-  try{const reply=await sendReorder(metal,[{vendorId,dueDate:dueDate||undefined,notes:notes.trim(),lines:lines.map(l=>({productId:l.productId,touchBps:imitation?0:Math.round(Number(l.touch)*100),weightMg:Math.round((Number(l.weight)||0)*1000),pieces:filled(l.pieces)?Math.round(Number(l.pieces)):undefined,label:l.label.trim()||undefined,note:l.note.trim()||undefined}))}]);
+  try{const reply=await sendReorder(metal,[{vendorId,dueDate:dueDate||undefined,notes:notes.trim(),lines:lines.map(l=>({productId:l.productId,touchBps:imitation?0:Math.round(Number(l.from)*100),touchToBps:!imitation&&filled(l.to)?Math.round(Number(l.to)*100):undefined,weightMg:Math.round((Number(l.weight)||0)*1000),pieces:filled(l.pieces)?Math.round(Number(l.pieces)):undefined,label:l.label.trim()||undefined,note:l.note.trim()||undefined,lowFor:l.places}))}]);
    toast.success(reply.message);done(reply.data);open=false}
   catch(err){error=(err as Error).message}finally{busy=false}
  }
 </script>
-<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>Order {lines.length} low stock line{lines.length===1?'':'s'}</Dialog.Title><Dialog.Description>One purchase order to a vendor or a customer. Lines start as AnnexPrime AI suggests; change any of them. A line can have the name your vendor knows it by and a comment for them, printed on the order slip.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>Order {lines.length} low stock line{lines.length===1?'':'s'}</Dialog.Title><Dialog.Description>One purchase order to a vendor or a customer. Each line has the name your vendor knows it by, the required weight, a comment for them{imitation?'':' and the touch range, from its range group'}; all of it is printed on the order slip. Lines start as AnnexPrime AI suggests; change any of them.</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={submit}>
   <div class="grid gap-3 sm:grid-cols-[2fr_1fr]">
    <div class="field"><span class="label">Order to (vendor or customer)</span><Combobox options={parties} bind:value={vendorId} label="Order to" placeholder="Search name, phone or city…"/>
@@ -56,10 +61,10 @@
    <div class="flex flex-wrap items-start justify-between gap-2"><span class="min-w-0"><span class="block truncate font-medium">{l.name}{l.code?` · ${l.code}`:''}</span><span class="label">{l.hint}</span></span>
     <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${l.name}`} title="Remove this line" disabled={lines.length===1} onclick={()=>lines=lines.filter((_,k)=>k!==i)}><Trash2/></Button></div>
    <div class="grid gap-2 sm:grid-cols-4">
-    <label class="field sm:col-span-2"><span class="label">Name for the vendor</span><Input maxlength={120} placeholder={l.name} bind:value={l.label}/></label>
-    {#if !imitation}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required bind:value={l.touch}/></label>{/if}
-    <label class="field"><span class="label">Weight (g)</span><Input type="number" min="0" step="0.001" required={!imitation} bind:value={l.weight}/></label>
-    {#if imitation}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={l.pieces}/></label>{/if}
+    <label class="field sm:col-span-2"><span class="label">Name for the vendor (blank: its own)</span><Input maxlength={120} placeholder={l.name} bind:value={l.label}/></label>
+    <label class="field"><span class="label">Required weight (g)</span><Input type="number" min="0" step="0.001" required={!imitation} bind:value={l.weight}/></label>
+    {#if imitation}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={l.pieces}/></label>
+    {:else}<div class="field"><span class="label">Touch range (%)</span><div class="flex items-center gap-1"><Input type="number" min="0.01" max="100" step="0.01" required aria-label={`${l.name}: touch from (%)`} placeholder="From" bind:value={l.from}/><span aria-hidden="true">–</span><Input type="number" min="0.01" max="100" step="0.01" aria-label={`${l.name}: touch to (%), blank for one touch`} placeholder="To" bind:value={l.to}/></div></div>{/if}
     <label class="field sm:col-span-4"><span class="label">Comment for the vendor</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch, hallmark" bind:value={l.note}/></label>
    </div>
   </li>{/each}</ul>

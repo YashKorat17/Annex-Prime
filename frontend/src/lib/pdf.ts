@@ -305,7 +305,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Weight (g)', 18, l => weight(l.weightMg)],
         ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${weight(l.bagWeightMg)}` : '-'] as Column] : []),
         ['Net (g)', 18, l => weight(l.netWeightMg || l.weightMg)],
-        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)} + ${pct(l.wastageBps)}`], ['Fine (g)', 18, l => weight(l.fineMg)]] as Column[]),
+        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], ['Fine (g)', 18, l => weight(l.fineMg)]] as Column[]),
         ['Rate', 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : `${amount(l.ratePaise)} / kg`], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
@@ -690,7 +690,7 @@ export async function buildLowStockPDF(company: Company, records: ERPRecord[], m
           if ('group' in r) return [{ content: safeText(r.group), colSpan: 7, styles: { fontStyle: 'bold', fillColor: 245, textColor: 30 } }];
           const n = need(r.row), x = r.row;
           return [`${priorityLabels[levels[i]!].toUpperCase()}\n\n${safeText(needWords(n, mg => `${weight(mg)} g`))}`, safeText(r.name), safeText(r.detail), weight(x.min), weight(x.held), `${weight(x.min - x.held)}\n${Math.round(shortShare(x.held, x.min) * 100)}% short`,
-            x.ordered.length ? `ORDERED\n\n${safeText(x.ordered.map(o => `${o.code} ${weight(o.weightMg)} g${o.touchBps ? ` at ${pct(o.touchBps)}` : ''} - ${o.party}${o.dueDate ? `, due ${date(o.dueDate)}` : ''}`).join('\n'))}` : '-'];
+            x.ordered.length ? `ORDERED\n\n${safeText(x.ordered.map(o => `${o.code} ${weight(o.weightMg)} g${o.touchBps ? ` at ${pct(o.touchBps)}${o.touchToBps ? ` - ${pct(o.touchToBps)}` : ''}` : ''} - ${o.party}${o.dueDate ? `, due ${date(o.dueDate)}` : ''}`).join('\n'))}` : '-'];
         }),
         columnStyles: { 0: { cellWidth: w(25) }, 1: { cellWidth: w(31) }, 2: { cellWidth: w(36) }, 3: { cellWidth: w(18), halign: 'right' }, 4: { cellWidth: w(18), halign: 'right' }, 5: { cellWidth: w(18), halign: 'right' }, 6: { cellWidth: w(30) } },
         styles: { fontSize: f(7.8), textColor: 40, cellPadding: gap(2.6) },
@@ -731,9 +731,10 @@ export async function exportLowStockPDF(company: Company, records: ERPRecord[], 
   result.document.save(result.filename);
 }
 
-/** An order slip for the party it goes to: what to make or send, without prices. Each line shows the name the party knows the product by
- * (the product's own under it when renamed), its code, touch, weight, pieces and the comment for them; then the total, the notes and
- * the signature. It prints on the invoices' sheet, one a page. */
+/** An order slip for the party it goes to: what to make or send, without prices. Each line shows its name (the one the party knows the
+ * product by when changed, else the product's own with its code), the touch range asked for (gold, silver and every metal with touch),
+ * the required weight, pieces (when any line or the metal counts them) and the comment for them; then the total, the notes and the
+ * signature. It prints on the invoices' sheet, one a page. */
 export async function buildOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
   const settings = printOf(company), show = new Set(settings.show);
   const party = records.find(r => r.kind === 'customers' && r.id === order.customerId);
@@ -743,18 +744,19 @@ export async function buildOrderSlipPDF(order: ERPRecord, company: Company, reco
     let y = table({ startY: top, head: [[order.type === 'purchase' ? 'ORDER TO' : 'ORDER FOR', 'ORDER']],
       body: [[partyLines(party, order.customerName, show), [`Order: ${order.code}`, `Date: ${date(order.date)}`, order.dueDate ? `Wanted by: ${date(order.dueDate)}` : '', `Metal: ${order.metal}`].filter(Boolean).join('\n')]],
       columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
-    const head = ['#', 'Product', ...(imitation ? [] : ['Touch']), 'Weight (g)', 'Pieces', 'Comment'];
+    const total = order.lines.reduce((t, l) => t + l.weightMg, 0), pieces = order.lines.reduce((t, l) => t + (l.pieces || 0), 0);
+    const counted = imitation || pieces > 0, numeric = ['Required weight (g)', 'Pieces'];
+    const head = ['#', 'Name', ...(imitation ? [] : ['Touch']), 'Required weight (g)', ...(counted ? ['Pieces'] : []), 'Comment'];
     const body = order.lines.map((l, i) => {
       const own = products.get(l.productId);
-      const name = l.label || l.description || own?.name || 'Item';
-      return [String(i + 1), safeText(`${name}${l.label && l.description && l.label !== l.description ? `\n(${l.description})` : ''}${own?.code ? `\n${own.code}` : ''}`), ...(imitation ? [] : [l.touchBps ? pct(l.touchBps) : '-']), weight(l.weightMg), l.pieces ? countFormat.format(l.pieces) : '-', safeText(l.note || '-')];
+      const name = l.label ? l.label : `${l.description || own?.name || 'Item'}${own?.code ? `\n${own.code}` : ''}`;
+      return [String(i + 1), safeText(name), ...(imitation ? [] : [l.touchBps ? `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''}` : '-']), weight(l.weightMg), ...(counted ? [l.pieces ? countFormat.format(l.pieces) : '-'] : []), safeText(l.note || '-')];
     });
-    const total = order.lines.reduce((t, l) => t + l.weightMg, 0), pieces = order.lines.reduce((t, l) => t + (l.pieces || 0), 0);
-    const widths = imitation ? [10, 60, 24, 18, 64] : [10, 52, 18, 24, 16, 56];
-    y = table({ startY: y + gap(9), head: [head], body: [...body, ['', 'Total', ...(imitation ? [] : ['']), weight(total), pieces ? countFormat.format(pieces) : '-', '']],
+    const widths = imitation ? [10, 60, 30, 18, 58] : counted ? [10, 46, 30, 30, 16, 44] : [10, 54, 30, 30, 52];
+    y = table({ startY: y + gap(9), head: [head], body: [...body, ['', 'Total', ...(imitation ? [] : ['']), weight(total), ...(counted ? [pieces ? countFormat.format(pieces) : '-'] : []), '']],
       styles: { fontSize: f(9), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
-      columnStyles: Object.fromEntries(widths.map((width, i) => [i, { cellWidth: w(width), halign: head[i] === 'Weight (g)' || head[i] === 'Pieces' ? 'right' : 'left' }])),
-      didParseCell: ({ section, column, row, cell }) => { if (section === 'head' && ['Weight (g)', 'Pieces'].includes(head[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
+      columnStyles: Object.fromEntries(widths.map((width, i) => [i, { cellWidth: w(width), halign: numeric.includes(head[i]) ? 'right' : 'left' }])),
+      didParseCell: ({ section, column, row, cell }) => { if (section === 'head' && numeric.includes(head[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
     if (order.notes) y = table({ startY: y + gap(8), head: [['NOTES']], body: [[safeText(order.notes)]], tableWidth: w(176) });
     sign(y);
   });

@@ -270,6 +270,20 @@ func validateRecord(r Record) error {
 }
 func touchLabel(bps int64) string { return strconv.FormatFloat(float64(bps)/100, 'f', -1, 64) + "%" }
 
+// lowPlaces cleans an order line's LowFor: trimmed, blanks and repeats dropped; up to 50 places of up to 64 characters.
+func lowPlaces(places []string) ([]string, error) {
+	var out []string
+	for _, p := range places {
+		if p = strings.TrimSpace(p); p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) > 50 || slices.ContainsFunc(out, func(p string) bool { return len(p) > 64 }) {
+		return nil, businessError("A line was ordered for too many low stock rows")
+	}
+	return out, nil
+}
+
 // cleanList trims entries and drops blanks, e.g. phone numbers typed with spare commas.
 func cleanList(values []string) []string {
 	out := []string{}
@@ -463,6 +477,19 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		}
 		if len(line.Label) > 120 || len(line.Note) > 300 || strings.Count(line.Note, "\n") > 5 {
 			return businessError("A line's name for the party is up to 120 characters, and its comment up to 300 on up to 6 lines")
+		}
+		// An order's line may ask for a touch range (touch up to TouchToBps) and remember the low stock rows it was made for.
+		if r.Kind != "orders" || imitation || line.TouchToBps == line.TouchBps {
+			line.TouchToBps = 0
+		}
+		if line.TouchToBps != 0 && (line.TouchToBps < line.TouchBps || line.TouchToBps > 10000) {
+			return businessError("A touch range runs from the line's touch up to at most 100%")
+		}
+		if r.Kind != "orders" {
+			line.LowFor = nil
+		}
+		if line.LowFor, err = lowPlaces(line.LowFor); err != nil {
+			return err
 		}
 		if (r.Type == "retail") != (line.RateType == "retail") {
 			return businessError("A retail invoice takes retail lines, and only a retail invoice does")

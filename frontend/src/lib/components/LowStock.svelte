@@ -9,11 +9,12 @@
  import { loadReorder, type ReorderItem, type ReorderPlan, type ReorderSent } from '$lib/ai';
  import type { MenuList } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { canRead, dateLabel, grams, isImitation, percent, settingsOf, stockChip, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
+ import { canRead, dateLabel, grams, isImitation, settingsOf, stockChip, touchAsked, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
  // Products → Low stock: every product at its minimum or less, group by group as the range groups nest, then those under their own
  // minimum. Each row's priority comes from AnnexPrime AI's demand forecast (what it sells a day at the touches the row counts, against
  // the time an order takes); a product never sold goes by how much of its minimum is missing. A row on an open purchase order is
- // tagged Ordered until the order is filled (made into a purchase invoice or completed) or cancelled. Tick rows to order them from a
+ // tagged Ordered until the order is filled (made into a purchase invoice or completed) or cancelled: an order made here only in the
+ // group it was ordered from, so a product low in two groups and ordered for one stays Not ordered in the other. Tick rows to order them from a
  // vendor or customer in one purchase order, then print its order slip. query: the list's search.
  let {store,company,records,metal,writable,query,menu}: {store:WorkspaceStore;company:Company;records:ERPRecord[];metal:Metal;writable:boolean;query:string;menu:(r:ERPRecord)=>MenuList}=$props();
  let imitation=$derived(isImitation(settingsOf(company),metal));
@@ -60,7 +61,7 @@
  <td class="num">{grams(r.held)}</td><td class="num">{grams(r.min)}</td><td class="num">{grams(r.min-r.held)}</td>
  <td class="min-w-44"><PriorityBadge held={r.held} min={r.min} priority={n.priority} note={needWords(n,grams)}/><div class="label mt-1">{needWords(n,grams)}</div></td>
  <td class="min-w-40">{#if r.ordered.length}<span class="inline-flex items-center rounded-full bg-blue-700 px-2 py-0.5 text-xs font-semibold text-white">Ordered</span>
-  {#each r.ordered as o,i (o.orderId+i)}<div class="label mt-1"><a class="underline hover:text-black" href={`/orders/${o.orderId}`}>{o.code}</a> · {grams(o.weightMg)}{o.touchBps&&!imitation?` at ${percent(o.touchBps)}`:''} · {o.party}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</div>{/each}
+  {#each r.ordered as o,i (o.orderId+i)}<div class="label mt-1"><a class="underline hover:text-black" href={`/orders/${o.orderId}`}>{o.code}</a> · {grams(o.weightMg)}{o.touchBps&&!imitation?` at ${touchAsked(o)}`:''} · {o.party}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</div>{/each}
   {:else}<span class="label">Not ordered</span>{/if}</td>
 </tr>{/snippet}
 {#snippet table(list:LowRow[])}<div class="overflow-x-auto border-t px-2"><table class="data-table w-full"><thead><tr>{#if writable}<th class="no-print"><input type="checkbox" aria-label="Tick all these" checked={list.length>0&&list.every(r=>chosen.includes(r.key))} onchange={e=>tick(list.map(r=>r.key),e.currentTarget.checked)}/></th>{/if}<th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th class="num">Short</th><th>Priority</th><th>Ordered</th></tr></thead>

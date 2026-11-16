@@ -443,6 +443,20 @@ type Line struct {
 	// "plain finish, 18 inch", both printed on the order and its slip.
 	Label string `bson:"lbl,omitempty" json:"label,omitempty"`
 	Note  string `bson:"note,omitempty" json:"note,omitempty"`
+	// Orders only, precious metals: the touch range asked for, TouchBps up to TouchToBps (0: TouchBps exactly). Fine and amount
+	// go by TouchBps, the low end.
+	TouchToBps int64 `bson:"t_to,omitempty" json:"touchToBps,omitempty"`
+	// Orders only: the low stock rows the line was ordered for, range group ids or "own" (the product's own minimum), so the
+	// low stock tab tags only those rows Ordered; empty for a line made in the order form, tagged wherever its touch fits.
+	LowFor []string `bson:"low,omitempty" json:"lowFor,omitempty"`
+}
+
+// orderTouch is the touch an order line asks for: the middle of its range, or its stock touch.
+func (l Line) orderTouch() int64 {
+	if l.TouchToBps > 0 && l.StockTouchBps == 0 {
+		return (l.TouchBps + l.TouchToBps) / 2
+	}
+	return l.stockTouch()
 }
 
 // stockTouch is the touch a line moves stock at.

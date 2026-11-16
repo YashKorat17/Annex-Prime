@@ -330,11 +330,11 @@ type aesInvoice struct {
 }
 
 // sharedCopy keeps what a printed bill shows. Which product and rack a line came from, the stock it moved
-// at and the seller's comments stay with the seller.
+// at, the low stock rows it was ordered for and the seller's comments stay with the seller.
 func sharedCopy(r Record) Record {
 	lines := slices.Clone(r.Lines)
 	for i := range lines {
-		lines[i].ProductID, lines[i].RackID, lines[i].RackName, lines[i].StockTouchBps = "", "", "", 0
+		lines[i].ProductID, lines[i].RackID, lines[i].RackName, lines[i].StockTouchBps, lines[i].LowFor = "", "", "", 0, nil
 	}
 	return Record{ID: r.ID, Kind: r.Kind, Code: r.Code, Metal: r.Metal, Type: r.Type, Status: r.Status, Date: r.Date, DueDate: r.DueDate, Notes: r.Notes, NoTax: r.NoTax, IGST: r.IGST,
 		DiscountPaise: r.DiscountPaise, AmountPaise: r.AmountPaise, PaidPaise: r.PaidPaise, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Lines: lines, Balance: r.Balance, AESAt: r.AESAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}

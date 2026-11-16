@@ -1313,7 +1313,7 @@ func (a *App) aiReorder(c *gin.Context) {
 			if orderMix[l.ProductID] == nil {
 				orderMix[l.ProductID] = map[int64]float64{}
 			}
-			orderMix[l.ProductID][l.stockTouch()] += decay * float64(lineNet(l))
+			orderMix[l.ProductID][l.orderTouch()] += decay * float64(lineNet(l))
 			if ordered[l.ProductID] == nil {
 				ordered[l.ProductID] = map[string]*habit{}
 			}
@@ -1602,7 +1602,8 @@ func latestTouch(p Record) int64 {
 
 // reorderSend is POST /ai/reorder: purchase orders to make, one for each party (a supplier, or any customer). The
 // AI page and the low stock tab send it. Each order may carry a due date and notes, and each line the name the party
-// knows the product by (label) and a comment for them (note), printed on the order and its slip.
+// knows the product by (label), a comment for them (note) and a touch range (touchBps up to touchToBps), printed on the
+// order and its slip, and the low stock rows it was ordered for (lowFor: range group ids, "own").
 type reorderSend struct {
 	Metal  Metal `json:"metal"`
 	Orders []struct {
@@ -1610,12 +1611,14 @@ type reorderSend struct {
 		DueDate  string `json:"dueDate"`
 		Notes    string `json:"notes"`
 		Lines    []struct {
-			ProductID string `json:"productId"`
-			TouchBps  int64  `json:"touchBps"`
-			WeightMg  int64  `json:"weightMg"`
-			Pieces    int64  `json:"pieces"`
-			Label     string `json:"label"`
-			Note      string `json:"note"`
+			ProductID  string   `json:"productId"`
+			TouchBps   int64    `json:"touchBps"`
+			TouchToBps int64    `json:"touchToBps"`
+			WeightMg   int64    `json:"weightMg"`
+			Pieces     int64    `json:"pieces"`
+			Label      string   `json:"label"`
+			Note       string   `json:"note"`
+			LowFor     []string `json:"lowFor"`
 		} `json:"lines"`
 	} `json:"orders"`
 }
@@ -1711,7 +1714,7 @@ func (a *App) aiSendReorder(c *gin.Context) {
 		r.Code = kinds["orders"] + "-" + strings.ToUpper(r.ID[:8])
 		for _, l := range o.Lines {
 			p := products[l.ProductID]
-			line := Line{ProductID: l.ProductID, TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces, RateType: "weight", WastageBps: p.PurchaseWastageBps, Label: l.Label, Note: l.Note}
+			line := Line{ProductID: l.ProductID, TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces, RateType: "weight", WastageBps: p.PurchaseWastageBps, Label: l.Label, Note: l.Note, TouchToBps: l.TouchToBps, LowFor: l.LowFor}
 			if last, seen := lastLine[l.ProductID]; seen && last.RateType != "qty" && last.RateType != "retail" {
 				line.WastageBps, line.RatePaise, line.RateType = last.WastageBps, last.RatePaise, cmp.Or(last.RateType, "weight")
 				if line.RateType == "piece" && line.Pieces == 0 {
