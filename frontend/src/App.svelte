@@ -31,6 +31,7 @@
  import GlobalSearch from '$lib/components/GlobalSearch.svelte';
  import Statistics from '$lib/components/Statistics.svelte';
  import RackAlerts from '$lib/components/RackAlerts.svelte';
+ import RangeAlerts from '$lib/components/RangeAlerts.svelte';
  import PrintOptionsDialog from '$lib/components/PrintOptionsDialog.svelte';
  import Notices from '$lib/components/Notices.svelte';
  import Aes from '$lib/components/Aes.svelte';
@@ -159,6 +160,7 @@
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`} class="hidden lg:inline-flex"><Plus data-icon="inline-start"/>New {kindLabels[newKind].one.toLowerCase()}</Button>{/if}
    <RackAlerts records={store.view} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>
+   <RangeAlerts records={store.view} company={store.company} metal={store.metal}/>
    <Notices {store}/>
    <details class="relative hidden sm:block" use:outside={()=>{if(account)account.open=false}} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>

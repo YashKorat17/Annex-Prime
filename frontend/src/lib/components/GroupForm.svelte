@@ -20,7 +20,7 @@
  // Inside a group only what that group holds is listed, and a ticked row stays listed so no tick is hidden.
  const offered=(x:ERPRecord)=>!inside||inGroup(x.group,inside)||first.ids.includes(x.id)||ids.includes(x.id);
  let listed=$derived(order.filter(x=>offered(x)&&`${x.name} ${x.code} ${x.group}`.toLowerCase().includes(query.trim().toLowerCase())));
- const edit=(ids:string[],group:string):BulkEdit=>({ids,stockGroups:[],group});
+ const edit=(ids:string[],group:string):BulkEdit=>({ids,group});
  // Moves the groups inside this one along with it, each keeping its own place under the new path. skip: rows going elsewhere.
  const moved=(to:string,skip:string[]=[])=>groupPaths(rows.map(x=>x.group)).filter(p=>first.group&&p!==first.group&&inGroup(p,first.group)&&rows.some(x=>x.group===p)).map(p=>edit(rows.filter(x=>x.group===p&&!skip.includes(x.id)).map(x=>x.id),groupJoin([...groupLevels(to),...groupLevels(p).slice(groupLevels(first.group).length)])));
  async function run(message:string,edits:BulkEdit[]){error='';busy=true;try{for(const x of edits)if(x.ids.length)await save(x);toast.success(message);open=false}catch(err){error=(err as Error).message}finally{busy=false}}

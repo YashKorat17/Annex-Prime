@@ -45,11 +45,29 @@ type Company struct {
 	WorkTemplates []WorkTemplate `bson:"w_tpl,omitempty" json:"workTemplates"`
 	// ProcessTypes are the company's catalogue of making steps (Wax, Diamond Sitting…) put on products (see process.go).
 	ProcessTypes []ProcessType `bson:"prc_t,omitempty" json:"processTypes"`
+	// RangeGroups are the company's touch range groups (Products → Range groups; ranges.go), which replaced the
+	// products' own stock groups on 2026-11-16. RangeMoved: those stock groups were copied into range groups once.
+	RangeGroups []RangeGroup `bson:"r_grp,omitempty" json:"rangeGroups"`
+	RangeMoved  bool         `bson:"r_mv,omitempty" json:"-"`
 	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
 	// own; the unique business email index covers those only (own: null).
 	Owner string `bson:"own,omitempty" json:"-"`
+}
+
+// RangeGroup is a named touch range of one metal, such as "Chain 50–60", holding the products chosen for it. Many
+// groups may share a range under other names. Its stock is its products' stock lines with a touch in the range, so
+// stock bought or added at a touch counts in every group of that product whose range holds it, with nothing stored.
+// At MinStockMg or less it is low (0: no alert).
+type RangeGroup struct {
+	ID          string   `bson:"id,omitempty" json:"id"`
+	Name        string   `bson:"name,omitempty" json:"name"`
+	Metal       Metal    `bson:"c,omitempty" json:"metal"`
+	MinTouchBps int64    `bson:"min_t,omitempty" json:"minTouchBps"`
+	MaxTouchBps int64    `bson:"max_t,omitempty" json:"maxTouchBps"`
+	MinStockMg  int64    `bson:"min_wt,omitempty" json:"minStockMg"`
+	ProductIDs  []string `bson:"pro_ids,omitempty" json:"productIds"`
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate. Days: how many
@@ -443,7 +461,8 @@ type Stock struct {
 	AddedAt  time.Time `bson:"at,omitempty" json:"addedAt,omitzero"`
 }
 
-// StockGroup is a product's own touch range with a minimum weight; every stock line in the range counts.
+// StockGroup was a product's own touch range with a minimum weight, until range groups replaced it on 2026-11-16.
+// Products keep what they had (st_grp, never sent to the app): rangeGroupsFromStock copied it into range groups.
 type StockGroup struct {
 	ID          string `bson:"id,omitempty" json:"id"`
 	Name        string `bson:"name,omitempty" json:"name"`
@@ -506,7 +525,7 @@ type Record struct {
 	PurchaseWastageBps int64        `bson:"p_wst,omitempty" json:"purchaseWastageBps,omitempty"`
 	MinStockMg         int64        `bson:"min_wt,omitempty" json:"minStockMg,omitempty"`
 	Stocks             []Stock      `bson:"stk,omitempty" json:"stocks,omitempty"`
-	StockGroups        []StockGroup `bson:"st_grp,omitempty" json:"stockGroups,omitempty"`
+	StockGroups        []StockGroup `bson:"st_grp,omitempty" json:"-"` // kept as stored; see StockGroup
 	RackItems          []RackItem   `bson:"r_items,omitempty" json:"rackItems,omitempty"`
 	// Racks: what the rack counts (weight, piece or both; blank: weight, and pieces too on an imitation metal), and
 	// whether it is a box, sold whole by scanning it on a bill and removed when a sale empties it (SoldIn: that

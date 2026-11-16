@@ -1,6 +1,6 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
-import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
+import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -215,6 +215,9 @@ export class WorkspaceStore {
  async updatePrintRoutes(input: PrintRoutes) { const reply = await api<Reply<Company>>('/company', 'PATCH', { printRoutes: input }); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
  // Work templates: names for types of work, kept by the company; whoever enters works can change them.
+ // A range group: one saved (a new one has no ID) or deleted a request, so two people editing two groups keep both.
+ async saveRangeGroup(rangeGroup: RangeGroup) { const reply = await api<Reply<Company>>('/company', 'PATCH', { rangeGroup }); this.setCompany(reply.data); return reply; }
+ async dropRangeGroup(id: string) { const reply = await api<Reply<Company>>('/company', 'PATCH', { dropRangeGroup: id }); this.setCompany(reply.data); return reply; }
  async saveWorkTemplates(templates: WorkTemplate[]) { const reply = await api<Reply<Company>>('/company', 'PATCH', { templates }); this.setCompany(reply.data); return reply; }
  // Process types: the company's catalogue of making steps, saved all at once; whoever changes products can change them.
  async saveProcessTypes(processTypes: ProcessType[]) { const reply = await api<Reply<Company>>('/company', 'PATCH', { processTypes }); this.setCompany(reply.data); return reply; }

@@ -13,8 +13,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// lowStock says why a product is low, or nothing: its total stock at or under its minimum, or a stock
-// group's stock at or under the group's minimum. The same test as the app's "Low stock" badge.
+// lowStock says why a product is low, or nothing: its total stock at or under its minimum. The same test as
+// the app's "Low stock" badge. Touch ranges are range groups now, each low on its own (lowRanges).
 func lowStock(p Record, weight func(int64) string) []string {
 	var total int64
 	for _, s := range p.Stocks {
@@ -23,17 +23,6 @@ func lowStock(p Record, weight func(int64) string) []string {
 	why := []string{}
 	if p.MinStockMg > 0 && total <= p.MinStockMg {
 		why = append(why, fmt.Sprintf("%s in stock, minimum %s", weight(total), weight(p.MinStockMg)))
-	}
-	for _, g := range p.StockGroups {
-		var held int64
-		for _, s := range p.Stocks {
-			if s.TouchBps >= g.MinTouchBps && s.TouchBps <= g.MaxTouchBps {
-				held += s.WeightMg
-			}
-		}
-		if g.MinStockMg > 0 && held <= g.MinStockMg {
-			why = append(why, fmt.Sprintf("%s (touch %s–%s): %s, minimum %s", g.Name, touchLabel(g.MinTouchBps), touchLabel(g.MaxTouchBps), weight(held), weight(g.MinStockMg)))
-		}
 	}
 	return why
 }
@@ -64,7 +53,7 @@ func lowRack(r Record, s Settings, weight func(int64) string) string {
 // change is saved.
 func (a *App) watchStock(c *gin.Context) {
 	c.Next()
-	if p := c.FullPath(); c.Request.Method != "GET" && c.Writer.Status() < 300 && (strings.HasPrefix(p, "/api/records/") || p == "/api/backups/:id/restore" || p == "/api/company/settings") {
+	if p := c.FullPath(); c.Request.Method != "GET" && c.Writer.Status() < 300 && (strings.HasPrefix(p, "/api/records/") || p == "/api/backups/:id/restore" || p == "/api/company/settings" || p == "/api/company") {
 		a.checkLowSoon(tenant(c))
 	}
 }
@@ -90,6 +79,7 @@ type lowNotice struct{ name, title, noun, intro, after string }
 var (
 	lowStockNotice = lowNotice{"low-stock", "Low stock", "product", "These products are at or under their minimum stock:", "You get one email each time a product goes low."}
 	lowRackNotice  = lowNotice{"low-racks", "Low rack alert", "rack", "These racks are at or under their low weight:", "Open AnnexPrime and press the bell at the top to fill each rack or remove it. You get one email each time a rack goes low."}
+	lowRangeNotice = lowNotice{"low-ranges", "Range group low", "range group", "These range groups hold their minimum stock or less, at the touches in their range:", "Products, Range groups shows each one's products and touches. You get one email each time a range group goes low."}
 )
 
 // notifyLow emails the company about products and racks that have just gone low, in one email for each.
@@ -118,11 +108,16 @@ func (a *App) notifyLow(tid string) {
 	} else {
 		a.mailLow(ctx, company, set, lowRackNotice, low)
 	}
+	if low, err := a.lowRanges(ctx, company, weight); err != nil {
+		log.Printf("low range groups: reading products failed: %v", err)
+	} else {
+		a.mailLow(ctx, company, set, lowRangeNotice, low)
+	}
 }
 
 // lowProducts lists the products at or under a minimum.
 func (a *App) lowProducts(ctx context.Context, tid string, weight func(int64) string) ([]lowItem, error) {
-	products, err := a.findRecords(ctx, "products", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "$or": bson.A{bson.M{"min_wt": bson.M{"$gt": 0}}, bson.M{"st_grp.min_wt": bson.M{"$gt": 0}}}})
+	products, err := a.findRecords(ctx, "products", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "min_wt": bson.M{"$gt": 0}})
 	if err != nil {
 		return nil, err
 	}

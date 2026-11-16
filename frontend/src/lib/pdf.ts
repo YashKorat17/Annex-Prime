@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, byGroup, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, byGap, rangeViews, isShort, priorityOf, priorityLabels, shortShare, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 
@@ -640,17 +640,57 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
   return { document, filename: fileName(`Metal-stock-${metal}${range.from ? `-${range.from}` : ''}${range.to ? `-${range.to}` : ''}`) };
 }
 
-/** One metal's products and stock groups at or under their minimum, product group by product group, with what is short. */
+// A priority badge's colour: High red, Medium amber, Low slate.
+const priorityTone: Record<Priority, [number, number, number]> = { high: [200, 30, 45], medium: [217, 119, 6], low: [100, 116, 139] };
+
+/** One metal's low stock. Range groups at their minimum or less come first, touch range by touch range, the lowest range
+ * first (40-50 before 50-60); within a range the biggest gap first, each with a priority badge and its products' touches
+ * in the range. Products at or under their own overall minimum (every touch) follow, the biggest gap first. */
 export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, demo = false, fonts?: PDFFonts) {
-  const rows = byGroup(records.filter(r => r.kind === 'products' && r.metal === metal), p => p.group).flatMap(g => lowStock(g.rows));
+  const groups = rangeViews(company, records, metal).filter(isShort);
+  // One section per touch range, in the order rangeViews gives (lowest range first).
+  const ranges: { label: string; rows: typeof groups }[] = [];
+  for (const v of groups) {
+    const label = `${pct(v.group.minTouchBps)} - ${pct(v.group.maxTouchBps)}`;
+    const at = ranges.find(r => r.label === label);
+    if (at) at.rows.push(v); else ranges.push({ label, rows: [v] });
+  }
+  for (const r of ranges) r.rows = byGap(r.rows);
+  const products = byGap(lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)));
+  const all = [...groups, ...products];
+  const count = (p: Priority) => all.filter(r => priorityOf(r.held, r.min) === p).length;
   const today = businessToday();
-  const document = await render(company, 'LOW STOCK STATEMENT', `${metal} products`, `As on ${date(today)}`, demo, fonts, [''], ({ table, top, f, gap, w }) => {
-    const y = table({ startY: top, head: [['Products low', 'Stock groups low']], body: [[String(new Set(rows.map(r => r.product.id)).size), String(rows.filter(r => r.key !== r.product.id).length)]],
-      styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(88) }, 1: { cellWidth: w(88) } }, pageBreak: 'avoid' });
-    table({ startY: y + gap(10), head: [['Product group', 'Product', 'Minimum (g)', 'In stock (g)', 'Short (g)']],
-      body: rows.map(r => [safeText(r.product.group || 'No group'), safeText(`${r.product.name}\n${r.label}`), weight(r.min), weight(r.held), weight(r.min - r.held)]),
-      columnStyles: { 0: { cellWidth: w(36) }, 1: { cellWidth: w(62) }, 2: { cellWidth: w(26), halign: 'right' }, 3: { cellWidth: w(26), halign: 'right' }, 4: { cellWidth: w(26), halign: 'right' } },
-      styles: { fontSize: f(8.4), textColor: 40, cellPadding: gap(3) } });
+  const document = await render(company, 'LOW STOCK STATEMENT', `${metal} range groups and products`, `As on ${date(today)}`, demo, fonts, [''], ({ doc, table, top, f, gap, w }) => {
+    let y = table({ startY: top, head: [['Range groups low', 'Products low', 'High priority', 'Medium priority', 'Low priority']],
+      body: [[String(groups.length), String(products.length), String(count('high')), String(count('medium')), String(count('low'))]],
+      styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: Object.fromEntries([0, 1, 2, 3, 4].map(i => [i, { cellWidth: w(35.2) }])), pageBreak: 'avoid' });
+    // A section: its heading, then a row each, most urgent first, the first cell a coloured badge drawn over the cell.
+    const section = (heading: string, second: string, rows: { held: number; min: number; name: string; detail: string }[]) => {
+      const levels = rows.map(r => priorityOf(r.held, r.min));
+      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 6, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', second, 'Touches in range (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)']],
+        body: rows.map((r, i) => [priorityLabels[levels[i]].toUpperCase(), safeText(r.name), safeText(r.detail), weight(r.min), weight(r.held), `${weight(r.min - r.held)}\n${Math.round(shortShare(r.held, r.min) * 100)}% short`]),
+        columnStyles: { 0: { cellWidth: w(21) }, 1: { cellWidth: w(37) }, 2: { cellWidth: w(58) }, 3: { cellWidth: w(20), halign: 'right' }, 4: { cellWidth: w(20), halign: 'right' }, 5: { cellWidth: w(20), halign: 'right' } },
+        styles: { fontSize: f(8.2), textColor: 40, cellPadding: gap(2.8) },
+        didParseCell: data => { if (data.section === 'head' && data.row.index === 1 && data.column.index > 2) data.cell.styles.halign = 'right'; if (data.section === 'body' && data.column.index === 0) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fontSize = f(7); } },
+        willDrawCell: data => { if (data.section === 'body' && data.column.index === 0) data.cell.text = []; },
+        didDrawCell: data => {
+          if (data.section !== 'body' || data.column.index !== 0) return;
+          const level = levels[data.row.index], text = priorityLabels[level].toUpperCase();
+          doc.setFont('Inter', 'bold'); doc.setFontSize(f(7));
+          const pad = f(7) * 0.3528 * 0.7, h = f(7) * 0.3528 * 1.9, bw = doc.getTextWidth(text) + pad * 2;
+          const x = data.cell.x + data.cell.padding('left'), top = data.cell.y + data.cell.padding('top');
+          doc.setFillColor(...priorityTone[level]); doc.roundedRect(x, top, bw, h, h / 2, h / 2, 'F');
+          doc.setTextColor(255); doc.text(text, x + pad, top + h / 2, { baseline: 'middle' });
+          doc.setFont('Inter', 'normal'); doc.setTextColor(40);
+        } });
+    };
+    // A group's products and their touches in its range: "Chain A: 51% 2.000, 55% 1.500", at most 30 products listed.
+    const touches = (v: (typeof groups)[number]) => [...v.members.slice(0, 30).map(m => `${m.product.name}: ${m.stocks.length ? m.stocks.map(s => `${pct(s.touchBps)} ${weight(s.weightMg)}`).join(', ') : 'none'}`), ...(v.members.length > 30 ? [`and ${v.members.length - 30} more products`] : [])].join('\n') || 'No products';
+    for (const r of ranges) section(`RANGE GROUPS AT TOUCH ${r.label}`, 'Range group', r.rows.map(v => ({ held: v.held, min: v.min, name: `${v.group.name}\n${plural(v.members.length, 'product')}`, detail: touches(v) })));
+    if (products.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', 'Product', products.map(r => ({ held: r.held, min: r.min, name: `${r.product.name}\n${[r.product.code, r.product.group].filter(Boolean).join(' - ')}`, detail: r.product.stocks.map(s => `${pct(s.touchBps)} ${weight(s.weightMg)}`).join(', ') || 'No stock' })));
+    if (!all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
+    table({ startY: y + gap(8), body: [['Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that. A range group holds its products\' stock at the touches in its range, also stock bought or added later.']],
+      styles: { fontSize: f(8.2), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
   return { document, filename: fileName(`Low-stock-${metal}-${today}`) };
 }

@@ -627,7 +627,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.Marginers = nil     // saved only by saveMarginers
 	r.EmployeeCosts = nil // saved only by saveEmployeeCosts
 	r.Processes = nil     // changed only through process.go
-	r.ReminderID = "" // set only by a payment marked on a reminder
+	r.ReminderID = ""     // set only by a payment marked on a reminder
 	if kind != "works" {
 		r.ProcessID, r.ProcessProduct = "", ""
 	}
@@ -1084,7 +1084,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
-			r.StockGroups, r.Group = cleanGroups(in.StockGroups), groupPath(in.Group)
+			r.Group = groupPath(in.Group) // stock groups stay as stored: range groups replaced them
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -1283,20 +1283,19 @@ func (a *App) updateRecord(c *gin.Context) {
 
 // bulkEdit is one change for many products: fields left out stay as they are on each product.
 type bulkEdit struct {
-	IDs                []string     `json:"ids"`
-	Category           *string      `json:"category"`
-	Group              *string      `json:"group"` // the product or rack group; blank takes them out of their group
-	HSN                *string      `json:"hsn"`
-	TaxBps             *int64       `json:"taxBps"`
-	SaleRatePaise      *int64       `json:"saleRatePaise"`
-	PurchaseRatePaise  *int64       `json:"purchaseRatePaise"`
-	SaleWastageBps     *int64       `json:"saleWastageBps"`
-	PurchaseWastageBps *int64       `json:"purchaseWastageBps"`
-	MinStockMg         *int64       `json:"minStockMg"`
-	StockGroups        []StockGroup `json:"stockGroups"`
+	IDs                []string `json:"ids"`
+	Category           *string  `json:"category"`
+	Group              *string  `json:"group"` // the product or rack group; blank takes them out of their group
+	HSN                *string  `json:"hsn"`
+	TaxBps             *int64   `json:"taxBps"`
+	SaleRatePaise      *int64   `json:"saleRatePaise"`
+	PurchaseRatePaise  *int64   `json:"purchaseRatePaise"`
+	SaleWastageBps     *int64   `json:"saleWastageBps"`
+	PurchaseWastageBps *int64   `json:"purchaseWastageBps"`
+	MinStockMg         *int64   `json:"minStockMg"`
 }
 
-// apply changes one product. A stock group is added, or replaces the product's group of the same name.
+// apply changes one product.
 func (in bulkEdit) apply(r *Record) {
 	for _, f := range []struct{ to, from *int64 }{{&r.TaxBps, in.TaxBps}, {&r.SaleRatePaise, in.SaleRatePaise}, {&r.PurchaseRatePaise, in.PurchaseRatePaise}, {&r.SaleWastageBps, in.SaleWastageBps}, {&r.PurchaseWastageBps, in.PurchaseWastageBps}, {&r.MinStockMg, in.MinStockMg}} {
 		if f.from != nil {
@@ -1312,18 +1311,6 @@ func (in bulkEdit) apply(r *Record) {
 	if in.HSN != nil {
 		r.HSN = strings.TrimSpace(*in.HSN)
 	}
-	groups := slices.Clone(r.StockGroups) // the audit's before copy shares the old slice
-	for _, g := range in.StockGroups {
-		g.Name = titleWords(g.Name)
-		if i := slices.IndexFunc(groups, func(x StockGroup) bool { return x.Name == g.Name }); i >= 0 {
-			g.ID = groups[i].ID
-			groups[i] = g
-		} else {
-			g.ID = uuid.NewString()
-			groups = append(groups, g)
-		}
-	}
-	r.StockGroups = groups
 }
 
 // bulkUpdate applies one edit to many products or racks in one transaction: if any refuses it, none change.

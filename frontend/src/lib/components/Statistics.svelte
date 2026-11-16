@@ -2,7 +2,8 @@
  import { Clock, Coins, FileDown, Hammer, PackageX, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
- import { money, grams, docFine, lowStock, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, dateLabel, metalSetting, selfCustomer, worksByStep, workBilled, stepFigures, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import PriorityBadge from './PriorityBadge.svelte';
+ import { money, grams, docFine, lowList, stockTotal, isLowRack, rackLimit, settingsOf, isImitation, today, dateLabel, metalSetting, selfCustomer, worksByStep, workBilled, stepFigures, type ERPRecord, type Company, type Metal } from '$lib/types';
  // Sales statistics for the metal the app works in, from the bills the app holds. Settled bills are in no list, so they do not count.
  let {records, company, metal}:{records:ERPRecord[];company:Company;metal:Metal}=$props();
  type Measure='amount'|'weight';
@@ -70,7 +71,7 @@
  let runningOut=$derived(pace.filter(x=>x.perDay>0).sort((a,b)=>a.days-b.days));
  let slow=$derived(pace.filter(x=>x.stock>0&&!x.perDay).sort((a,b)=>b.stock-a.stock));
  const lasts=(days:number,stock:number)=>stock<=0?'Out of stock':days<1?'Under a day':`${Math.floor(days)} day${Math.floor(days)===1?'':'s'}`;
- let low=$derived(lowStock(products));
+ let low=$derived(lowList(company,records,metal));
  let settings=$derived(settingsOf(company));
  let lowRacks=$derived(records.filter(r=>isLowRack(r,settings)).sort((a,b)=>a.weightMg-b.weightMg));
  // Profit this financial year (1 April to 31 March) on the net weight of each product sold, from the bills above (sales and retail, less
@@ -213,8 +214,8 @@
 
  <div class="grid gap-6 lg:grid-cols-3">
   <section class="min-w-0 rounded-lg border">
-   <div class="flex items-start justify-between gap-2 border-b px-4 py-3">{@render head(PackageX,'Low stock','Products and stock groups at or below their minimum.')}<Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
-   <ul>{#each cap('low',low) as r (r.key)}<li class="border-b last:border-0"><a href={`/products/${r.product.id}`} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.product.name}</span><span class="label">{r.label}</span></span><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
+   <div class="flex items-start justify-between gap-2 border-b px-4 py-3">{@render head(PackageX,'Low stock','Range groups and products at or below their minimum, the most urgent first.')}<Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
+   <ul>{#each cap('low',low) as r (r.key)}<li class="border-b last:border-0"><a href={r.href} class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.label}</span></span><span class="flex shrink-0 flex-col items-end gap-1"><PriorityBadge held={r.held} min={r.min}/><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
    {@render more('low',low.length)}
   </section>
   <section class="min-w-0 rounded-lg border">

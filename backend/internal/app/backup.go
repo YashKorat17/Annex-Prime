@@ -444,6 +444,8 @@ func (a *App) restoreBackup(c *gin.Context) {
 	}
 	// A backup from before the bank account became a business detail has it in the print settings.
 	a.moveBankToDetails(ctx)
+	// One from before range groups has the products' own stock groups; they are copied into range groups once.
+	a.rangeGroupsFromStock(ctx)
 	if b.Whole {
 		a.claimRoot(ctx) // the root claim came back with the meta collection
 		a.spawn("search resync", a.syncSearchIndex)

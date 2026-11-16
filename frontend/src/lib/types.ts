@@ -14,12 +14,15 @@ export interface Comment { id: string; text: string; by: string; at: string }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
 export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
-// A product's own touch range with a minimum weight; every stock line in the range counts.
-export interface StockGroup { id: string; name: string; minTouchBps: number; maxTouchBps: number; minStockMg: number }
 export interface RackItem extends Omit<Stock,'addedAt'> { productId: string; productName: string }
-// One edit for many products: fields left out stay as they are. A stock group replaces the product's group of the same name, or is added.
+// One edit for many products: fields left out stay as they are.
 // group is the product or rack group; blank takes them out of their group. Racks take only this.
-export type BulkEdit = { ids: string[]; stockGroups: Omit<StockGroup,'id'>[]; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
+export type BulkEdit = { ids: string[]; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
+// A range group (Products → Range groups): a named touch range of one metal, such as Chain 50–60, holding the products
+// chosen for it. Many may share a range under other names; each counts only its own products' stock lines with a touch
+// in its range, so stock bought or added at a touch lands in the groups of that product whose range holds it. Low at its
+// minimum or less (0: no alert). Kept on the company (Company.rangeGroups); they replaced the products' own stock groups.
+export interface RangeGroup { id: string; name: string; metal: Metal; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds: string[] }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexPrime username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
@@ -31,7 +34,7 @@ export interface ERPRecord {
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
  category: string; group: string; metal: string; metals?: string[]; purity: string; hsn: string; qrCode: string; images: string[];
- saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; stockGroups: StockGroup[]; rackItems: RackItem[];
+ saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; rackItems: RackItem[];
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
  rackQty?: ''|RackQty; box?: boolean; soldIn?: string;
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
@@ -302,7 +305,7 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null }
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -312,7 +315,7 @@ export interface Company { id: string; name: string; slug: string; currency: str
 export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number }
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
-// An imitation metal (Brass) has no touch: no fine, no stock per touch or stock groups; its stock and racks hold weight and pieces.
+// An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
 // Its default rates (paise a gram) and wastages count in Statistics' profit where a product has none of its own.
 export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number }
 // The company's metals in its order; before they are first saved, Gold and Silver. Gold and Silver can be removed while nothing holds them. Mirrors the API's metalsOf.
@@ -322,7 +325,7 @@ export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
  return saved.map(m => m.name === 'Gold' || m.name === 'Silver' ? { ...m, type: 'precious' as const } : m);
 }
 export const metalSetting = (s: Settings, metal: string): MetalSetting => s.metals.find(m => m.name === metal) ?? { name: metal, type: 'precious', unit: 'g', decimals: s.weightDecimals };
-// An imitation metal has no touch, fine or stock groups. Mirrors the API's isImitation.
+// An imitation metal has no touch, fine or range groups. Mirrors the API's isImitation.
 export const isImitation = (s: Settings, metal: string) => metalSetting(s, metal).type === 'imitation';
 // The imitation metals the Settings page adds in one click.
 export const imitationMetals = ['Brass', 'Merable'];
@@ -538,11 +541,11 @@ export const imageSrc = (image: string) => image.startsWith('data:') ? image : `
 // so a stable sort by date keeps the newest first among records of one day; oldestFirst turns the list round first, for sorts
 // that run oldest first.
 export const oldestFirst = <T,>(rows: T[]) => [...rows].reverse();
-export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',city:'',state:'',gstin:'',username:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],stockGroups:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':kind==='retail'?'retail':kind==='works'?'weight':'',noTax:false,igst:false,discountPaise:0,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[] });
+export const blankRecord = (kind: Kind): ERPRecord => ({ id:'',kind,code:'',name:'',businessName:'',email:'',phones:[],address:'',city:'',state:'',gstin:'',username:'',openingFineGoldMg:0,openingFineSilverMg:0,openingPaise:0,creditLimitPaise:0,debitLimitPaise:0,closingPaise:0,closingFineGoldMg:0,closingFineSilverMg:0,category:'',group:'',metal:'',purity:'',hsn:'',qrCode:'',images:[],saleRatePaise:0,purchaseRatePaise:0,saleWastageBps:0,purchaseWastageBps:0,minStockMg:0,stocks:[],rackItems:[],minTouchBps:0,maxTouchBps:0,weightMg:0,bookMg:0,ratePaise:0,amountPaise:0,paidPaise:0,taxBps:300,customerId:'',customerName:'',invoiceId:'',paymentId:'',convertedId:'',type:kind==='invoices'||kind==='estimates'?'sales':kind==='retail'?'retail':kind==='works'?'weight':'',noTax:false,igst:false,discountPaise:0,direction:kind==='payments'?'received':kind==='commodities'?'in':'',parts:[],fineMg:0,cutFineMg:0,cutPaise:0,comments:[],method:'Bank transfer',status:'active',date:today(),dueDate:'',notes:'',lines:[] });
 // API rows leave out every empty field (zero, blank, false, empty list); give every row the full shape, with zeros where a
 // field is missing, not the defaults a new form starts with (GST 3%, today, Bank transfer).
 const zeroRecord = (kind: Kind): ERPRecord => ({ ...blankRecord(kind), taxBps:0, method:'', status:'', date:'', direction:'', type:'' });
-export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], stockGroups: r.stockGroups ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
+export const normalize = (r: ERPRecord): ERPRecord => ({ ...zeroRecord(r.kind), ...r, phones: r.phones ?? [], images: r.images ?? [], stocks: r.stocks ?? [], rackItems: r.rackItems ?? [], lines: (r.lines ?? []).map(l => ({ ...l, bags: l.bags ?? [], netWeightMg: l.netWeightMg || l.weightMg, rateType: l.rateType || 'weight', rackId: l.rackId ?? '', rackName: l.rackName ?? '' })), comments: r.comments ?? [], type: r.type || blankRecord(r.kind).type, parts: r.parts?.length ? r.parts : legacyParts(r), ...(r.kind === 'retail' ? { customerName: r.name, type: 'retail', pays: r.pays ?? [] } : {}),
  // The API leaves an empty list out of what it stores, so it comes back as null: a marginer's group without lines, an estimate without works.
  ...(r.marginers ? { marginers: r.marginers.map(m => ({ ...m, notes: m.notes ?? '', groups: (m.groups ?? []).map(g => ({ ...g, lines: g.lines ?? [] })) })) } : {}),
  ...(r.employeeCosts ? { employeeCosts: r.employeeCosts.map(e => ({ ...e, notes: e.notes ?? '', costs: e.costs ?? [], outputs: e.outputs ?? [] })) } : {}) });
@@ -563,16 +566,14 @@ export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) =>
 export const qtyLabel = (mg: number, pieces = 0) => pieces ? (mg ? `${grams(mg)} · ${pieces.toLocaleString('en-IN')} pcs` : `${pieces.toLocaleString('en-IN')} pcs`) : grams(mg);
 // A stock or rack line as a chip: "91.6% · 12.500 g", or "12.500 g · 4 pcs" on an imitation metal, whose lines sit at touch 0.
 export const stockChip = (s: Stock) => s.touchBps ? `${percent(s.touchBps)} · ${qtyLabel(s.weightMg, s.pieces)}` : qtyLabel(s.weightMg, s.pieces);
-// A product's stock group holds every stock line of that product with a touch in its range, including stock added later.
-export const groupStock = (p: ERPRecord, g: StockGroup) => p.stocks.filter(s => s.touchBps >= g.minTouchBps && s.touchBps <= g.maxTouchBps).reduce((sum, s) => sum + s.weightMg, 0);
-// Rack lines by their product's stock groups, counted as groupStock counts them; lines outside every group come last, as group null.
-export function byStockGroup<T extends { productId: string }>(lines: T[], touchBps: (line: T) => number, records: ERPRecord[]) {
- const out: { productId: string; group: StockGroup | null; lines: T[] }[] = [];
+// Rack lines by the range groups of their product whose range holds their touch; lines in no group come last, as group null.
+// A line in two groups (two ranges overlap, or one product in groups of one range) shows in each.
+export function byRangeGroup<T extends { productId: string }>(lines: T[], touchBps: (line: T) => number, company: Company, metal: Metal) {
+ const out: { productId: string; group: RangeGroup | null; lines: T[] }[] = [];
  for (const productId of new Set(lines.map(x => x.productId))) {
-  const own = lines.filter(x => x.productId === productId), groups = records.find(p => p.id === productId)?.stockGroups ?? [];
-  const inRange = (g: StockGroup, x: T) => touchBps(x) >= g.minTouchBps && touchBps(x) <= g.maxTouchBps;
-  for (const group of groups) { const held = own.filter(x => inRange(group, x)); if (held.length) out.push({ productId, group, lines: held }); }
-  const loose = own.filter(x => !groups.some(g => inRange(g, x)));
+  const own = lines.filter(x => x.productId === productId), groups = rangesOf(company, productId, metal);
+  for (const group of groups) { const held = own.filter(x => inRange(group, touchBps(x))); if (held.length) out.push({ productId, group, lines: held }); }
+  const loose = own.filter(x => !groups.some(g => inRange(g, touchBps(x))));
   if (loose.length) out.push({ productId, group: null, lines: loose });
  }
  return out;
@@ -604,10 +605,43 @@ export function suggestTouches<T extends Stock>(rows: T[]) {
  return { sorted: [...new Set(latest ? [latest, ...heavy] : heavy)], top: (latest && latest !== heavy[0] ? 2 : 1) + 3, latest, heaviest: heavy[0] as T | undefined };
 }
 export const touchTag = <T extends Stock>(s: ReturnType<typeof suggestTouches<T>>, x: T) => [x === s.latest && 'Latest', x === s.heaviest && 'Highest weight'].filter(Boolean).join(' · ');
-export const lowGroups = (p: ERPRecord) => p.stockGroups.filter(g => g.minStockMg > 0 && groupStock(p, g) <= g.minStockMg);
-export const isLow = (p: ERPRecord) => p.kind === 'products' && ((p.minStockMg > 0 && stockTotal(p) <= p.minStockMg) || lowGroups(p).length > 0);
-// One row per product at or below its overall minimum and per product stock group at or below its own.
-export const lowStock = (products: ERPRecord[]) => products.flatMap(p => [...(p.minStockMg > 0 && stockTotal(p) <= p.minStockMg ? [{ key: p.id, product: p, label: p.code, held: stockTotal(p), min: p.minStockMg }] : []), ...lowGroups(p).map(g => ({ key: p.id + g.id, product: p, label: `Stock group ${g.name}`, held: groupStock(p, g), min: g.minStockMg }))]);
+// A product is low at its overall minimum or less. Touch ranges are range groups, each low on its own (lowRanges).
+export const isLow = (p: ERPRecord) => p.kind === 'products' && p.minStockMg > 0 && stockTotal(p) <= p.minStockMg;
+// One row per product at or below its overall minimum.
+export const lowStock = (products: ERPRecord[]) => products.filter(isLow).map(p => ({ key: p.id, product: p, label: p.code, held: stockTotal(p), min: p.minStockMg }));
+// Range groups (see RangeGroup).
+export const inRange = (r: { minTouchBps: number; maxTouchBps: number }, touchBps: number) => touchBps >= r.minTouchBps && touchBps <= r.maxTouchBps;
+export const rangeLabel = (r: { minTouchBps: number; maxTouchBps: number }) => `${percent(r.minTouchBps)} – ${percent(r.maxTouchBps)}`;
+const byRange = (a: RangeGroup, b: RangeGroup) => a.minTouchBps - b.minTouchBps || a.maxTouchBps - b.maxTouchBps || a.name.localeCompare(b.name);
+// The range groups a product is in; stock bought or added at a touch goes to those whose range holds it (rangesAt).
+export const rangesOf = (c: Company, productId: string, metal: Metal) => (c.rangeGroups ?? []).filter(g => g.metal === metal && g.productIds.includes(productId)).sort(byRange);
+export const rangesAt = (c: Company, productId: string, metal: Metal, touchBps: number) => rangesOf(c, productId, metal).filter(g => inRange(g, touchBps));
+export interface RangeMember { product: ERPRecord; stocks: Stock[]; held: number }
+export interface RangeView { group: RangeGroup; members: RangeMember[]; held: number; min: number }
+// A metal's range groups, the lowest range first (40–50 before 50–60), a narrower one first when two start alike, then
+// A to Z; each with its products (A to Z, deleted ones left out), their stock lines in the range and what they hold.
+export function rangeViews(c: Company, records: ERPRecord[], metal: Metal): RangeView[] {
+ const products = new Map(records.filter(r => r.kind === 'products').map(p => [p.id, p]));
+ return (c.rangeGroups ?? []).filter(g => g.metal === metal).sort(byRange).map(group => {
+  const members = group.productIds.flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => inRange(group, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
+  return { group, members, held: members.reduce((sum, m) => sum + m.held, 0), min: group.minStockMg };
+ });
+}
+// How urgent a low row is: the share of its minimum that is missing. Half or more is High, a fifth or more Medium, less Low.
+export type Priority = 'high' | 'medium' | 'low';
+export const priorityLabels: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
+export const shortShare = (held: number, min: number) => min > 0 ? Math.max(0, min - held) / min : 0;
+export const priorityOf = (held: number, min: number): Priority => { const s = shortShare(held, min); return s >= 0.5 ? 'high' : s >= 0.2 ? 'medium' : 'low'; };
+export const isShort = (x: { held: number; min: number }) => x.min > 0 && x.held <= x.min;
+const priorityRank: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
+// The most urgent first: High before Medium before Low, then the biggest gap in grams.
+export const byGap = <T extends { held: number; min: number }>(rows: T[]) => [...rows].sort((a, b) => priorityRank[priorityOf(a.held, a.min)] - priorityRank[priorityOf(b.held, b.min)] || (b.min - b.held) - (a.min - a.held));
+// Range groups at their minimum or less, the most urgent first.
+export const lowRanges = (c: Company, records: ERPRecord[], metal: Metal) => byGap(rangeViews(c, records, metal).filter(isShort));
+// Everything low in a metal for a list: range groups and products at their minimum or less, the most urgent first.
+export const lowList = (c: Company, records: ERPRecord[], metal: Metal) => byGap([
+ ...rangeViews(c, records, metal).filter(isShort).map(v => ({ key: v.group.id, name: v.group.name, label: `Range group · touch ${rangeLabel(v.group)}`, href: '/products?tab=range', held: v.held, min: v.min })),
+ ...lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => ({ key: r.key, name: r.product.name, label: r.label, href: `/products/${r.product.id}`, held: r.held, min: r.min }))]);
 // The weight a rack counts as low at: its own (minStockMg), or the default in Settings; 0 means no alert.
 export const rackLimit = (r: ERPRecord, s: Settings) => r.minStockMg || s.rackLowMg;
 // A box (sold whole) and a rack counting pieces alone have no low weight. Mirrors the API's lowRack.

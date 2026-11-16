@@ -215,7 +215,7 @@
   {@render top('Metal and weights','How the business works, for everyone in it.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit||setBusy}>
    <section class={card}>
-    {@render head('Metals','Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no touch: no fine, no stock per touch and no stock groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.')}
+    {@render head('Metals','Add precious metals, or imitation ones such as Brass. Each metal is kept apart: its own products, racks, bills, payments, customer balances and metal stock, and nothing of one metal shows in another; a new metal starts empty. An imitation metal has no touch: no fine, no stock per touch and no range groups; its stock and racks hold weight and pieces. Any metal, Gold and Silver too, can be removed while nothing holds it; one in use cannot be renamed, removed or change type. At least one metal stays.')}
     <div class="grid gap-2 xl:hidden">{#each metalRows as m,i (i)}{@const used=inUse(m.name)}
      <div class="grid gap-3 rounded-md border p-3">
       <div class="flex items-center gap-2"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-0 flex-1" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}<span class="label ml-auto shrink-0 tabular-nums">{m.type==='imitation'?'No fine':`Stock ${grams(metalStock(c,m.name))}`}</span></div>
@@ -272,7 +272,7 @@
  <Tabs.Content value="notifications" class="grid min-w-0 gap-4">
   {@render top('Notifications','Emails the business gets by itself.')}
   <section class={card}>
-   {@render head('Low stock and low racks','Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock (the product’s own, or one of its stock groups’), or a rack at or under its low weight. Each one is emailed once each time it goes low.')}
+   {@render head('Low stock and low racks','Emails go out as soon as a sale, stock adjustment or rack change leaves a product at or under its minimum stock, a range group at or under its own, or a rack at or under its low weight. Each one is emailed once each time it goes low.')}
    <fieldset class="grid gap-4" disabled={!canEdit||setBusy}>
     <label class="flex items-center gap-2"><input type="checkbox" bind:checked={lowMail}/>Email when stock or a rack is low</label>
     <label class="grid gap-1.5"><span class="label">Send to (up to 5, separated by commas; blank sends to the business email{c.email?`, ${c.email}`:''})</span><Input type="text" inputmode="email" maxlength={1300} disabled={!lowMail} bind:value={mailTo} placeholder={c.email||'owner@example.com'}/></label>

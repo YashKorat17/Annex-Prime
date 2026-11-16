@@ -6,6 +6,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import Status from './Status.svelte';
+ import PriorityBadge from './PriorityBadge.svelte';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
@@ -25,7 +26,7 @@
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, groupStock, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byStockGroup, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, rangeLabel, inRange, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -52,9 +53,11 @@
  // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
  let shiftOpen=$state(false);let shiftLine=$state(0);let shiftWeight=$state<number|undefined>();let shiftPieces=$state<number|undefined>();let shiftTo=$state('');
  let shiftItem=$derived(r.rackItems[shiftLine]);
- // A rack lists its stock line by line (Single) or by its products' stock groups (Group wise).
+ // A rack lists its stock line by line (Single) or by its products' range groups (Group wise).
  let rackView=$state('single');
- let grouped=$derived(r.kind==='racks'?byStockGroup(r.rackItems,i=>i.touchBps,records):[]);
+ let grouped=$derived(r.kind==='racks'?byRangeGroup(r.rackItems,i=>i.touchBps,company,r.metal):[]);
+ // The range groups a product is in, each with this product's stock in its range and the whole group's.
+ let ownRanges=$derived(r.kind==='products'?rangeViews(company,records,r.metal).filter(v=>v.group.productIds.includes(r.id)):[]);
  // A rack's lines move only to another rack of its metal.
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id&&x.metal===r.metal).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${qtyLabel(x.weightMg,piecesOf(x.rackItems))}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
@@ -123,6 +126,8 @@
  let adjShort=$derived(adjAfter.mg<0||adjAfter.pcs<0);
  const minusPicksRemove=(e:Event)=>{if((e.currentTarget as HTMLInputElement).valueAsNumber<0)adjOut=true};
  let adjAt=$derived(imit?'':` at ${percent(adjTouchBps)}`);
+ // The range groups this touch goes to: those of the product whose range holds it.
+ let adjRanges=$derived(r.kind==='products'&&adjTouchBps?ownRanges.filter(v=>inRange(v.group,adjTouchBps)).map(v=>v.group.name):[]);
  async function adjust(e:SubmitEvent){e.preventDefault();error='';const reason=String(new FormData(e.currentTarget as HTMLFormElement).get('reason')??'');
   if(!adjDelta&&!adjPcs){error=`Enter ${imit?'a weight or pieces':'a weight'} to ${adjOut?'remove':'add'}.`;return}
   if(adjShort){error=`Only ${qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock${adjAt}: that is less than what comes off.`;return}
@@ -244,9 +249,9 @@
    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
     {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
    </tbody></table></div></section>
-  {#if !imit}<section class="grid gap-2"><h3 class="font-medium">Stock groups</h3>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Group</th><th>Touch range</th><th class="num">Minimum</th><th class="num">In stock</th><th>Status</th></tr></thead><tbody>
-    {#each r.stockGroups as g (g.id)}{@const held=groupStock(r,g)}<tr><td>{g.name}</td><td class="tabular-nums">{percent(g.minTouchBps)} – {percent(g.maxTouchBps)}</td><td class="num">{g.minStockMg?grams(g.minStockMg):'No alert'}</td><td class="num">{grams(held)}</td><td><Status value={g.minStockMg>0&&held<=g.minStockMg?'low':'ok'}/></td></tr>{:else}<tr><td colspan="5" class="label">No stock groups. Edit the product to add touch ranges with their own minimum stock.</td></tr>{/each}
+  {#if !imit}<section class="grid gap-2"><h3 class="font-medium">Range groups<span class="label font-normal"> · stock at a touch counts in each group whose range holds it</span></h3>
+   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Group</th><th>Touch range</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
+    {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.group.name}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{rangeLabel(v.group)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{v.min?grams(v.min):'No alert'}</td><td>{#if isShort(v)}<PriorityBadge held={v.held} min={v.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a range group. Make one under Products → Range groups, such as Chain 50–60, and tick this product.</td></tr>{/each}
    </tbody></table></div></section>{/if}
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
  {:else if r.kind==='racks'}
@@ -288,7 +293,7 @@
    <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
     {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{x.lines[0].productName}</a></td><td>{x.group?.name||'No group'}</td><td class="tabular-nums">{x.group?`${percent(x.group.minTouchBps)} – ${percent(x.group.maxTouchBps)}`:x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></table></div>
-   {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups come from each product: edit a product to add its stock groups.</p>{/if}</Tabs.Content>
+   {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups are range groups: tick these products in one under Products → Range groups.</p>{/if}</Tabs.Content>
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
@@ -384,7 +389,7 @@
   {:else}<label class="grid gap-1.5"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="stock-touches" bind:value={adjTouch}/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
   <label class="grid gap-1.5"><span class="label">Weight (g) to {adjOut?'remove':'add'}</span><Input type="number" step="0.001" required={!imit} placeholder={adjOut?'e.g. 12.5 or -12.5':'e.g. 250'} bind:value={adjWeight} oninput={minusPicksRemove}/></label>
   <label class="grid gap-1.5"><span class="label">Reason</span><Input name="reason" minlength={3} maxlength={500} required placeholder={adjOut?'e.g. Broken piece sent for melting':'e.g. New stock received'}/></label>
-  {#if adjDelta||adjPcs}<p class={['text-sm tabular-nums sm:col-span-3',adjShort?'text-destructive':adjOut?'text-amber-700':'label']} role={adjShort?'alert':undefined}>{#if adjShort}Only {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock{adjAt}: removing {qtyLabel(-adjDelta,-adjPcs)} would put it below zero.{:else}{adjOut?'Removes':'Adds'} {qtyLabel(Math.abs(adjDelta),Math.abs(adjPcs))}{adjAt}: {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} → {qtyLabel(adjAfter.mg,adjAfter.pcs)} in stock.{adjOut?' Racks holding more than that give up the difference.':''}{/if}</p>{/if}
+  {#if adjDelta||adjPcs}<p class={['text-sm tabular-nums sm:col-span-3',adjShort?'text-destructive':adjOut?'text-amber-700':'label']} role={adjShort?'alert':undefined}>{#if adjShort}Only {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} in stock{adjAt}: removing {qtyLabel(-adjDelta,-adjPcs)} would put it below zero.{:else}{adjOut?'Removes':'Adds'} {qtyLabel(Math.abs(adjDelta),Math.abs(adjPcs))}{adjAt}: {qtyLabel(adjHeld?.weightMg??0,adjHeld?.pieces??0)} → {qtyLabel(adjAfter.mg,adjAfter.pcs)} in stock.{adjOut?' Racks holding more than that give up the difference.':''}{adjRanges.length?` Range group${adjRanges.length===1?'':'s'}: ${adjRanges.join(', ')}.`:''}{/if}</p>{/if}
   <div class="sm:col-span-3"><Button type="submit" variant={adjOut?'destructive':'default'} disabled={busy||adjShort}>{adjOut?'Remove from stock':'Add to stock'}</Button></div>
  </form>{/if}
 

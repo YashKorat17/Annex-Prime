@@ -138,6 +138,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.claimRoot(ctx)
 	a.dropFirmPasswords(ctx)
 	a.moveBankToDetails(ctx)
+	a.rangeGroupsFromStock(ctx)
 	a.pinsV2(ctx)
 	a.retireMultiWorks(ctx)
 	go safely("search index", a.indexWorker)

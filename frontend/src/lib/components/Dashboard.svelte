@@ -3,9 +3,10 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import Status from './Status.svelte';
+ import PriorityBadge from './PriorityBadge.svelte';
  import TableMenu from './TableMenu.svelte';
  import { recordMenu } from '$lib/rowmenu';
- import { money, grams, dateLabel, stockTotal, lowStock, kindPath, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
+ import { money, grams, dateLabel, stockTotal, lowList, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
  let {records, company, metal, reminders=[], canWrite=()=>false}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean}=$props();
@@ -20,7 +21,8 @@
  let sales=$derived(records.filter(x=>(x.kind==='invoices'||x.kind==='retail')&&x.status!=='draft'&&['sales','retail'].includes(x.type||'sales')));
  let products=$derived(records.filter(x=>x.kind==='products'));
  let orders=$derived(records.filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
- let low=$derived(lowStock(products));
+ // Range groups and products at their minimum or less, the most urgent first.
+ let low=$derived(lowList(company,records,metal));
  let due=$derived(reminders.filter(reminderDue));
  async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
  // An imitation metal has no fine: its cards show the stock products hold and what customers owe in it instead.
@@ -61,8 +63,8 @@
    {@render more('orders',orders.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
-   <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Products and their stock groups at or below their minimum.</p></div><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
-   <ul>{#each cap('low',low) as r (r.key)}<li><a href={`/${kindPath('products')}/${r.product.id}`} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.product.name}</span><span class="label">{r.label}</span></span><span class="num shrink-0 text-xs">{grams(r.held)} of {grams(r.min)}</span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
+   <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Range groups and products at or below their minimum, the most urgent first.</p></div><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
+   <ul>{#each cap('low',low) as r (r.key)}<li><a href={r.href} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.label}</span></span><span class="flex shrink-0 flex-col items-end gap-1"><PriorityBadge held={r.held} min={r.min}/><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
    {@render more('low',low.length)}
   </section>
  </div>
