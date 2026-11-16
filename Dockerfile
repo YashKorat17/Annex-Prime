@@ -1,4 +1,4 @@
-# AnnexPrime for a real server: one small image with the API and the built app it serves.
+# AnnexOne for a real server: one small image with the API and the built app it serves.
 # compose.production.yaml builds and runs it with MongoDB, Redis, Qdrant and Caddy (HTTPS).
 FROM node:26-alpine AS web
 WORKDIR /src/frontend
@@ -25,7 +25,7 @@ COPY --from=api --chown=65532:65532 /out/data /data
 COPY --from=web /src/frontend/dist /app/dist
 # The API reads its version from VERSION beside it (WORKDIR /app).
 COPY VERSION /app/VERSION
-ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads BACKUP_DIR=/data/backups COOKIE_SECURE=true
+ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads DOWNLOAD_DIR=/data/downloads BACKUP_DIR=/data/backups COOKIE_SECURE=true
 WORKDIR /app
 EXPOSE 8080
 USER nonroot

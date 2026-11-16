@@ -21,13 +21,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Printing with AnnexPrime Printing, the Windows desktop app beside a shop's printers. The app signs in once
+// Printing with AnnexOne Printing, the Windows desktop app beside a shop's printers. The app signs in once
 // (printer.go) and keeps a stream open to /api/printer/events; the web app sends it print jobs here (its Instant
 // Print). A job is either ready content (html, text, receipt, image, pdf, raw), above all the PDF the web app built,
 // or one of the two built-in product label layouts with the data its variables name (printvars.go). The web app's
 // side is /api/printing/*: the company's printing computers, its jobs and the two layouts.
 
-// PrintingDevice is a computer running AnnexPrime Printing for a company. It is made when the app signs in (by the
+// PrintingDevice is a computer running AnnexOne Printing for a company. It is made when the app signs in (by the
 // app's install ID, cid, so signing in again on the same computer keeps it) and holds the printer token's hash.
 type PrintingDevice struct {
 	ID             string            `bson:"_id,omitempty" json:"id"`
@@ -88,7 +88,7 @@ type DeviceInput struct {
 	Timestamp    time.Time `bson:"at" json:"timestamp"`
 }
 
-// PrintJob is one print job for one printing computer, in the shape AnnexPrime Printing reads (its jobs.js).
+// PrintJob is one print job for one printing computer, in the shape AnnexOne Printing reads (its jobs.js).
 // Status: queued (the computer was offline; sent when it connects), sent, received (held in the app for a person to
 // print), printing, printed, failed or cancelled.
 type PrintJob struct {
@@ -352,7 +352,7 @@ func (a *App) deletePrintingDevice(c *gin.Context) {
 	if err := a.auditChange(ctx, c, "removed printer", "printing_devices", id, "Removed the printing computer "+dev.Name, dev, nil); err != nil {
 		log.Printf("printing: audit of removing %s failed: %v", id, err)
 	}
-	ok(c, 200, dev.Name+" removed; AnnexPrime Printing there is signed out", nil)
+	ok(c, 200, dev.Name+" removed; AnnexOne Printing there is signed out", nil)
 }
 
 // ----- print jobs -----
@@ -367,7 +367,7 @@ func (a *App) targetDevice(ctx context.Context, tid, id string) (PrintingDevice,
 			return dev, err
 		}
 		if dev.TokenHash == "" {
-			return dev, businessError(dev.Name + " is signed out of AnnexPrime Printing; sign in there again")
+			return dev, businessError(dev.Name + " is signed out of AnnexOne Printing; sign in there again")
 		}
 		return dev, nil
 	}
@@ -391,7 +391,7 @@ func (a *App) targetDevice(ctx context.Context, tid, id string) (PrintingDevice,
 	if len(all) > 0 {
 		return all[0], nil
 	}
-	return dev, businessError("No computer is signed in to AnnexPrime Printing. Install it beside your printer and sign in there.")
+	return dev, businessError("No computer is signed in to AnnexOne Printing. Install it beside your printer and sign in there.")
 }
 
 // deliverJob saves a job and sends it to its computer's stream; a computer offline gets it when it connects
@@ -808,7 +808,7 @@ func (a *App) controlDevicePort(c *gin.Context) {
 	ok(c, 200, msg, cfg)
 }
 
-// printerDeviceInput: POST /api/printer/input receives serial device readings from AnnexPrime Printing.
+// printerDeviceInput: POST /api/printer/input receives serial device readings from AnnexOne Printing.
 func (a *App) printerDeviceInput(c *gin.Context) {
 	dev := printerOf(c)
 	var in DeviceInput

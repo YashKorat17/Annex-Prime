@@ -17,7 +17,7 @@ import (
 )
 
 // Subscription plans. The root account (account.go) makes plans in its root console (root.go), each opening some of
-// AnnexPrime's features (featureList) with limits on team members and companies, and gives an account one: for a time
+// AnnexOne's features (featureList) with limits on team members and companies, and gives an account one: for a time
 // or for good, paid or free of charge, or full access to everything. An account is its owner's: every company it runs
 // and its whole team share the owner's plan. Without a live subscription an account is on the default plan; while no
 // plan is marked default, it keeps every feature, as before plans existed.
@@ -26,7 +26,7 @@ import (
 // whatever a page shows or sends. The app only hides what the plan leaves out (the access every sign-in reply carries),
 // so nobody is offered what would be refused.
 
-// Feature is one part of AnnexPrime a plan can open.
+// Feature is one part of AnnexOne a plan can open.
 type Feature struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
@@ -48,12 +48,12 @@ var featureList = []Feature{
 	{"expenses", "Expenses", "Finance", "What the business spends"},
 	{"reminders", "Annex Reminder", "Finance", "Salaries, vendor bills and payments due"},
 	{"work", "Employees and works", "Work", "Workers, work given out and work payments"},
-	{"aes", "Annex Ecosystem", "Online", "Invoices between companies on AnnexPrime"},
+	{"aes", "Annex Ecosystem", "Online", "Invoices between companies on AnnexOne"},
 	{"links", "Links and shop", "Online", "Shopping and customer links, and the web orders they bring"},
 	{"care", "Customer care", "Online", "Reports from customers and the safety report"},
 	{"ai", "AI insights", "Insights", "Forecasts, reorders and customer scores"},
 	{"scanner", "Phone scanner", "Insights", "Scanning products with a phone"},
-	{"printing", "AnnexPrime Printing", "Workspace", "Instant print to the desktop app, its printers, scales and ports"},
+	{"printing", "AnnexOne Printing", "Workspace", "Instant print to the desktop app, its printers, scales and ports"},
 	{"team", "Team members", "Workspace", "People besides the owner who sign in"},
 	{"firms", "More companies", "Workspace", "Registering more companies on one account"},
 }
@@ -124,7 +124,15 @@ type Access struct {
 }
 
 // has: the access opens feature f ("" is in every plan).
-func (x Access) has(f string) bool { return f == "" || x.Full || slices.Contains(x.Features, f) }
+func (x Access) has(f string) bool {
+	if f == "" {
+		return true
+	}
+	if f == "printing" && (x.Free || strings.EqualFold(x.Plan, "free")) {
+		return false
+	}
+	return x.Full || slices.Contains(x.Features, f)
+}
 
 func planAccess(p Plan) Access {
 	return Access{Plan: p.Name, PlanID: p.ID, Features: p.Features, MaxUsers: p.MaxUsers, MaxFirms: p.MaxFirms}
@@ -355,11 +363,15 @@ func (a *App) entitled(c *gin.Context) {
 	c.Set("access", x)
 	route := c.FullPath()
 	if x.Suspended != "" && !suspendedMay(route) {
-		fail(c, 423, "AnnexPrime suspended this account: "+x.Suspended+". Report a problem from Customer care, or contact AnnexPrime.")
+		fail(c, 423, "AnnexOne suspended this account: "+x.Suspended+". Report a problem from Customer care, or contact AnnexOne.")
 		return
 	}
 	if f := featureOf(c); !x.has(f) {
-		fail(c, 402, "Your plan ("+x.Plan+") does not include "+featureLabel(f)+". Ask AnnexPrime to change your plan.")
+		if (f == "printing" || strings.HasPrefix(route, "/api/printer/")) && (x.Free || strings.EqualFold(x.Plan, "free")) {
+			fail(c, 402, "Free plan accounts cannot use AnnexPrime Printing Application (AnnexOne Printing). Please upgrade to a paid plan.")
+			return
+		}
+		fail(c, 402, "Your plan ("+x.Plan+") does not include "+featureLabel(f)+". Ask AnnexOne to change your plan.")
 		return
 	}
 	c.Next()
@@ -400,7 +412,7 @@ func (a *App) roomForMember(c *gin.Context) bool {
 		return false
 	}
 	if n >= int64(x.MaxUsers) {
-		fail(c, 402, fmt.Sprintf("Your plan (%s) has room for %d team member%s besides the owner. Ask AnnexPrime to change your plan, or turn off someone who left.", x.Plan, x.MaxUsers, map[bool]string{true: "", false: "s"}[x.MaxUsers == 1]))
+		fail(c, 402, fmt.Sprintf("Your plan (%s) has room for %d team member%s besides the owner. Ask AnnexOne to change your plan, or turn off someone who left.", x.Plan, x.MaxUsers, map[bool]string{true: "", false: "s"}[x.MaxUsers == 1]))
 		return false
 	}
 	return true
@@ -414,7 +426,7 @@ func (a *App) roomForFirm(c *gin.Context, have int) bool {
 		return false
 	}
 	if !x.Full && x.MaxFirms > 0 && have >= x.MaxFirms {
-		fail(c, 402, fmt.Sprintf("Your plan (%s) runs up to %d compan%s. Ask AnnexPrime to change your plan.", x.Plan, x.MaxFirms, map[bool]string{true: "y", false: "ies"}[x.MaxFirms == 1]))
+		fail(c, 402, fmt.Sprintf("Your plan (%s) runs up to %d compan%s. Ask AnnexOne to change your plan.", x.Plan, x.MaxFirms, map[bool]string{true: "y", false: "ies"}[x.MaxFirms == 1]))
 		return false
 	}
 	return true
@@ -423,5 +435,11 @@ func (a *App) roomForFirm(c *gin.Context, have int) bool {
 // companyHas: the account that runs company tid may use feature f now (a public link's company, a printing computer's).
 func (a *App) companyHas(ctx context.Context, tid, f string) (bool, error) {
 	x, err := a.accessFor(ctx, tid)
-	return err == nil && x.Suspended == "" && x.has(f), err
+	if err != nil {
+		return false, err
+	}
+	if f == "printing" && (x.Free || strings.EqualFold(x.Plan, "free")) {
+		return false, nil
+	}
+	return x.Suspended == "" && x.has(f), nil
 }

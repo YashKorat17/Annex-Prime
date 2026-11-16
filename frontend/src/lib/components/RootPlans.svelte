@@ -9,7 +9,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { deletePlan, rootPlans, savePlan, type PlanInput, type PlanList } from '$lib/root';
  import { money, type Plan } from '$lib/types';
- // Plans: each opens some of AnnexPrime's features, with limits on team members and companies. Accounts without a live subscription
+ // Plans: each opens some of AnnexOne's features, with limits on team members and companies. Accounts without a live subscription
  // are on the default plan; while none is marked default they keep every feature. The API checks every call against the plan.
  let {locked}:{locked:(e:unknown)=>boolean}=$props();
  let list=$state<PlanList|null>(null);let loading=$state(true);let busy=$state(false);

@@ -1,4 +1,4 @@
-// Migration script to upload Jewl_Annex / annex_go_api test data into AnnexPrime test database (annexprime_dev)
+// Migration script to upload Jewl_Annex / annex_go_api test data into AnnexOne test database (annexprime_dev)
 const fs = require('fs');
 const path = require('path');
 

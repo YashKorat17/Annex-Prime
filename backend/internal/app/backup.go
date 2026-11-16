@@ -304,7 +304,7 @@ func (a *App) downloadBackup(c *gin.Context) {
 		what = "company"
 	}
 	c.Header("Content-Type", "application/zip")
-	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "AnnexPrime-" + what + "-backup-" + b.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02-1504") + ".zip"}))
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "AnnexOne-" + what + "-backup-" + b.CreatedAt.In(time.FixedZone("IST", 19800)).Format("2006-01-02-1504") + ".zip"}))
 	_, _ = io.Copy(c.Writer, f)
 }
 
@@ -316,7 +316,7 @@ func (a *App) uploadBackup(c *gin.Context) {
 	}
 	header, err := c.FormFile("file")
 	if err != nil {
-		fail(c, 400, "Choose an AnnexPrime backup .zip file")
+		fail(c, 400, "Choose an AnnexOne backup .zip file")
 		return
 	}
 	src, err := header.Open()
@@ -347,7 +347,7 @@ func (a *App) uploadBackup(c *gin.Context) {
 	}
 	if err != nil {
 		_ = os.Remove(path)
-		fail(c, 400, "This is not an AnnexPrime backup")
+		fail(c, 400, "This is not an AnnexOne backup")
 		return
 	}
 	for k, v := range m.Counts {
@@ -447,6 +447,7 @@ func (a *App) restoreBackup(c *gin.Context) {
 	// One from before range groups has the products' own stock groups; they are copied into range groups once.
 	a.rangeGroupsFromStock(ctx)
 	a.productGroupsToRange(ctx)
+	a.rangeGroupsNested(ctx)
 	if b.Whole {
 		a.claimRoot(ctx) // the root claim came back with the meta collection
 		a.spawn("search resync", a.syncSearchIndex)

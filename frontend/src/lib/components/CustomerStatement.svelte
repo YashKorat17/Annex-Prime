@@ -34,7 +34,7 @@
     finally { busy = false; }
   }
   // Print: this browser's print dialog. Instant Print: the Instant Print window asks the page (Enter keeps what printed last), then
-  // AnnexPrime Printing prints the same PDF at once; closing the window prints nothing.
+  // AnnexOne Printing prints the same PDF at once; closing the window prints nothing.
   async function printIt(instant = false) {
     if (!result.statement || demo) return;
     const options = instant ? await askPrintOptions(company, `Statement · ${customer.name}`) : undefined;
@@ -50,7 +50,7 @@
 </script>
 
 <section class="customer-statement" aria-label={`Statement for ${customer.name}`}>
-  <div class="statement-heading"><div><h3>Customer statement</h3><p>{customer.name} · {customer.code}</p></div><div class="flex gap-2">{#if !demo}<Button variant="outline" onclick={() => printIt()} disabled={printing || !result.statement}><Printer data-icon="inline-start"/>{printing ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => printIt(true)} disabled={printing || !result.statement} title="Print at once on the computer running AnnexPrime Printing"><Zap data-icon="inline-start"/>Instant Print</Button>{/if}<Button variant="outline" onclick={download} disabled={busy || !result.statement}><Download data-icon="inline-start"/>{busy ? 'Preparing…' : 'Statement PDF'}</Button></div></div>
+  <div class="statement-heading"><div><h3>Customer statement</h3><p>{customer.name} · {customer.code}</p></div><div class="flex gap-2">{#if !demo}<Button variant="outline" onclick={() => printIt()} disabled={printing || !result.statement}><Printer data-icon="inline-start"/>{printing ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => printIt(true)} disabled={printing || !result.statement} title="Print at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant Print</Button>{/if}<Button variant="outline" onclick={download} disabled={busy || !result.statement}><Download data-icon="inline-start"/>{busy ? 'Preparing…' : 'Statement PDF'}</Button></div></div>
   <Field.FieldGroup class="statement-date-fields"><Field.Field><Field.FieldLabel for="statement-from">From</Field.FieldLabel><Input id="statement-from" type="date" bind:value={from} max={to || undefined}/><Field.FieldDescription>Leave blank for all history.</Field.FieldDescription></Field.Field><Field.Field><Field.FieldLabel for="statement-to">To</Field.FieldLabel><Input id="statement-to" type="date" bind:value={to} min={from || undefined}/></Field.Field></Field.FieldGroup>
   {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
   {#if result.statement}

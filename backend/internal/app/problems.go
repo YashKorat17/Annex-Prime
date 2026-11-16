@@ -16,14 +16,14 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Problem reports: anyone signed in tells AnnexPrime about a problem with the app, from the Report a problem button on
+// Problem reports: anyone signed in tells AnnexOne about a problem with the app, from the Report a problem button on
 // Customer care. The root account reads and answers them in its root console; the company follows the answer on
 // Customer care → Problems. A suspended account can still report one. Owners and admins see every report of their
 // company, everyone else their own.
 
 var problemTopics = []string{"bug", "data", "slow", "print", "account", "plan", "idea", "other"}
 
-// Problem is one report to AnnexPrime.
+// Problem is one report to AnnexOne.
 type Problem struct {
 	ID        string          `bson:"_id,omitempty" json:"id"`
 	TenantID  string          `bson:"tid,omitempty" json:"-"`
@@ -59,7 +59,7 @@ func mineOnly(c *gin.Context) bson.M {
 	return filter
 }
 
-// reportProblem: POST /problems {topic, text, page}, a new report to AnnexPrime.
+// reportProblem: POST /problems {topic, text, page}, a new report to AnnexOne.
 func (a *App) reportProblem(c *gin.Context) {
 	var in struct {
 		Topic   string `json:"topic"`
@@ -109,16 +109,16 @@ func (a *App) reportProblem(c *gin.Context) {
 			a.changed(root.TenantID, "root", "")
 		}
 		if a.cfg.CareEmail != "" {
-			body := fmt.Sprintf("Company: %s (%s)\r\nFrom: %s <%s>\r\nTopic: %s\r\nPage: %s\r\nDevice: %s, app %s\r\n\r\n%s\r\n\r\nAnswer it in AnnexPrime's root console.\r\n", p.Company, p.Slug, p.By, p.Email, p.Topic, p.Page, p.Device, p.Version, in.Text)
+			body := fmt.Sprintf("Company: %s (%s)\r\nFrom: %s <%s>\r\nTopic: %s\r\nPage: %s\r\nDevice: %s, app %s\r\n\r\n%s\r\n\r\nAnswer it in AnnexOne's root console.\r\n", p.Company, p.Slug, p.By, p.Email, p.Topic, p.Page, p.Device, p.Version, in.Text)
 			if e := a.mail(a.cfg.CareEmail, "Problem report "+p.Code+" from "+shortText(p.Company, 80), body); e != nil {
 				log.Printf("problem email for %s failed: %v", p.Code, e)
 			}
 		}
 	})
-	ok(c, 201, "Report "+p.Code+" sent to AnnexPrime. Its answer shows under Customer care → Problems.", p)
+	ok(c, 201, "Report "+p.Code+" sent to AnnexOne. Its answer shows under Customer care → Problems.", p)
 }
 
-// listProblems: GET /problems?limit=, the company's reports to AnnexPrime (or the person's own), newest first.
+// listProblems: GET /problems?limit=, the company's reports to AnnexOne (or the person's own), newest first.
 func (a *App) listProblems(c *gin.Context) {
 	limit, good := listLimit(c, 200)
 	if !good {
@@ -163,7 +163,7 @@ func (a *App) addProblemMessage(c *gin.Context) {
 			a.changed(root.TenantID, "root", "")
 		}
 	})
-	ok(c, 200, "Sent to AnnexPrime", p)
+	ok(c, 200, "Sent to AnnexOne", p)
 }
 
 var errProblemFull = businessError("This report is full; start a new one")
@@ -238,7 +238,7 @@ func (a *App) answerProblem(c *gin.Context) {
 		fail(c, 400, "Write an answer of up to 3,000 characters")
 		return
 	}
-	m := TicketMessage{ID: uuid.NewString(), From: "root", By: "AnnexPrime", Text: strings.TrimSpace(in.Text), At: time.Now().UTC().Truncate(time.Millisecond)}
+	m := TicketMessage{ID: uuid.NewString(), From: "root", By: "AnnexOne", Text: strings.TrimSpace(in.Text), At: time.Now().UTC().Truncate(time.Millisecond)}
 	p, err := a.pushProblem(c.Request.Context(), bson.M{"_id": c.Param("id")}, m, "working")
 	if err != nil {
 		problemError(c, err)
@@ -250,11 +250,11 @@ func (a *App) answerProblem(c *gin.Context) {
 	a.spawn("problem answer", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		a.notice(noticeCtx, p.TenantID, "AnnexPrime answered your problem report "+p.Code, "/care?tab=problems", false)
+		a.notice(noticeCtx, p.TenantID, "AnnexOne answered your problem report "+p.Code, "/care?tab=problems", false)
 		a.changed(p.TenantID, "problems", "")
 		if p.Email != "" {
-			body := "AnnexPrime answered your problem report " + p.Code + ":\r\n\r\n" + m.Text + "\r\n\r\nRead it and answer in AnnexPrime under Customer care, Problems: " + a.publicURL() + "/care?tab=problems\r\n"
-			if e := a.mail(p.Email, "AnnexPrime answered "+p.Code, body); e != nil {
+			body := "AnnexOne answered your problem report " + p.Code + ":\r\n\r\n" + m.Text + "\r\n\r\nRead it and answer in AnnexOne under Customer care, Problems: " + a.publicURL() + "/care?tab=problems\r\n"
+			if e := a.mail(p.Email, "AnnexOne answered "+p.Code, body); e != nil {
 				log.Printf("problem answer email for %s failed: %v", p.Code, e)
 			}
 		}

@@ -54,7 +54,7 @@
 
 <div class="grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
  <aside class="hidden flex-col justify-between bg-black p-10 text-white lg:flex">
-  <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexPrime</span><span class="label ml-2 text-white/60">← Home</span></a>
+  <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexOne</span><span class="label ml-2 text-white/60">← Home</span></a>
   <div class="grid max-w-md gap-8">
    <h1 class="text-4xl leading-tight font-semibold tracking-tight">Gold and silver business, weighed to the milligram.</h1>
    <ul class="grid gap-4 text-sm text-white/80">
@@ -64,15 +64,15 @@
     <li class="flex gap-3"><ShieldCheck class="size-5 shrink-0"/>Email-verified accounts, roles, daily backups and a full activity log.</li>
    </ul>
   </div>
-  <p class="text-xs text-white/50">© {new Date().getFullYear()} AnnexPrime</p>
+  <p class="text-xs text-white/50">© {new Date().getFullYear()} AnnexOne</p>
  </aside>
  <main class="flex items-center justify-center px-4 py-10 sm:px-8">
   <div class="grid w-full max-w-md gap-6">
-   <a href="/" class="flex items-center gap-2 lg:hidden hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexPrime</span><span class="label ml-2">← Home</span></a>
+   <a href="/" class="flex items-center gap-2 lg:hidden hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexOne</span><span class="label ml-2">← Home</span></a>
    {#if pinMode&&device}
     <!-- This device has M-Pins: each company added to it signs in with its own, here only. -->
     <div class="grid justify-items-center gap-2 text-center">
-     <span class="grid size-16 place-items-center rounded-full bg-black text-xl font-semibold text-white">{initials(device.name)||'AP'}</span>
+     <span class="grid size-16 place-items-center rounded-full bg-black text-xl font-semibold text-white">{initials(device.name)||'AO'}</span>
      <h2 class="mt-2 text-2xl font-semibold tracking-tight">Welcome back, {device.name?.split(/\s+/)[0]}</h2>
      <p class="label text-sm">{chosenPin?`Enter the M-Pin of ${chosenPin.name}`:'Enter your M-Pin'}</p>
     </div>
@@ -93,7 +93,7 @@
      <Button type="submit" size="lg" disabled={busy}>{busy?'Signing in…':'Sign in'}<ArrowRight data-icon="inline-end"/></Button>
     </form>
     {#if device?.set}<button type="button" class="label justify-self-start underline underline-offset-2" onclick={()=>{usePassword=false;error=''}}>Sign in with an M-Pin instead</button>{/if}
-    <p class="label text-sm">New to AnnexPrime? <a href="/register" class="font-medium text-black underline underline-offset-2">Register your business</a></p>
+    <p class="label text-sm">New to AnnexOne? <a href="/register" class="font-medium text-black underline underline-offset-2">Register your business</a></p>
    {:else if mode==='register'}
     <div><h2 class="text-2xl font-semibold tracking-tight">Register your business</h2><p class="label mt-1 text-sm">Step {step} of 3 · {['Business details','Owner account','Verify email'][step-1]}</p>
      <div class="mt-3 grid grid-cols-3 gap-1.5" aria-hidden="true">{#each [1,2,3] as s}<span class={['h-1 rounded-full',s<=step?'bg-black':'bg-muted']}></span>{/each}</div></div>

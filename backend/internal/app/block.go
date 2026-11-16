@@ -224,7 +224,7 @@ func (a *App) blockedDevice(c *gin.Context) {
 	}
 	if (dev != "" && vals[1] != nil) || (vals[0] != nil && (dev == "" || vals[2] == nil)) {
 		c.Header("Connection", "close")
-		c.AbortWithStatusJSON(403, gin.H{"error": "This device is blocked after suspicious activity. Try again later, or ask AnnexPrime to lift the block.", "blocked": true})
+		c.AbortWithStatusJSON(403, gin.H{"error": "This device is blocked after suspicious activity. Try again later, or ask AnnexOne to lift the block.", "blocked": true})
 		return
 	}
 	c.Next()

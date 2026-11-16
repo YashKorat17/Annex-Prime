@@ -1,0 +1,138 @@
+<script lang="ts">
+	// Menu button for Invoice and Payment pages: Print, Instant Print and Save PDF options with shortcut keys.
+	// If AnnexOne/AnnexPrime Printing Application is not set, Instant Print is off.
+	import { Printer, Zap, FileDown, ChevronDown } from '@lucide/svelte';
+	import { toast } from 'svelte-sonner';
+	import { Button } from '$lib/components/ui/button';
+	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+
+	let {
+		onPrint,
+		onInstant,
+		onPdf,
+		instantEnabled = false,
+		instantDisabledReason = 'Printing Application not set',
+		busy = false,
+		pdfBusy = false,
+		instantBusy = false,
+		label = 'Print',
+		variant = 'outline',
+		size = 'default',
+		class: className = ''
+	}: {
+		onPrint: () => void;
+		onInstant: () => void;
+		onPdf: () => void;
+		instantEnabled?: boolean;
+		instantDisabledReason?: string;
+		busy?: boolean;
+		pdfBusy?: boolean;
+		instantBusy?: boolean;
+		label?: string;
+		variant?: 'default' | 'outline' | 'secondary' | 'ghost';
+		size?: 'default' | 'sm' | 'lg' | 'icon';
+		class?: string;
+	} = $props();
+
+	function handlePrint() {
+		if (busy || pdfBusy) return;
+		onPrint();
+	}
+
+	function handleInstant() {
+		if (!instantEnabled) {
+			toast.error(`Instant Print is off: ${instantDisabledReason}`);
+			return;
+		}
+		if (busy || instantBusy) return;
+		onInstant();
+	}
+
+	function handlePdf() {
+		if (busy || pdfBusy) return;
+		onPdf();
+	}
+
+	function onWindowKeydown(e: KeyboardEvent) {
+		const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+
+		// Ctrl+P (without Shift) -> Print
+		if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
+			e.preventDefault();
+			e.stopPropagation();
+			handlePrint();
+			return;
+		}
+
+		// Ctrl+Shift+P or Alt+Shift+I -> Instant Print
+		if (
+			(isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'P' || e.key === 'p')) ||
+			(e.altKey && e.shiftKey && !isCtrlOrMeta && (e.code === 'KeyI' || e.key === 'I' || e.key === 'i'))
+		) {
+			e.preventDefault();
+			e.stopPropagation();
+			handleInstant();
+			return;
+		}
+
+		// Ctrl+Shift+S or Alt+Shift+S -> Save PDF
+		if (
+			(isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyS' || e.key === 'S' || e.key === 's')) ||
+			(e.altKey && e.shiftKey && !isCtrlOrMeta && (e.code === 'KeyS' || e.key === 'S' || e.key === 's'))
+		) {
+			e.preventDefault();
+			e.stopPropagation();
+			handlePdf();
+			return;
+		}
+	}
+</script>
+
+<svelte:window onkeydown={onWindowKeydown} />
+
+<DropdownMenu.Root>
+	<DropdownMenu.Trigger class="inline-flex items-center gap-1.5 {className}">
+		<Button {variant} {size} disabled={busy} type="button" class="pointer-events-none gap-1.5">
+			<Printer class="size-4" />
+			<span>{label}</span>
+			<ChevronDown class="size-3.5 opacity-70" />
+		</Button>
+	</DropdownMenu.Trigger>
+	<DropdownMenu.Content align="end" class="min-w-56 p-1.5 shadow-lg">
+		<DropdownMenu.Item onSelect={handlePrint} disabled={busy || pdfBusy} class="flex items-center justify-between gap-3 py-2">
+			<div class="flex items-center gap-2">
+				<Printer class="size-4 text-muted-foreground" />
+				<span class="font-medium">{pdfBusy ? 'Preparing…' : 'Print'}</span>
+			</div>
+			<kbd class="rounded border bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground">Ctrl+P</kbd>
+		</DropdownMenu.Item>
+
+		<DropdownMenu.Item
+			onSelect={handleInstant}
+			disabled={busy || instantBusy || !instantEnabled}
+			title={!instantEnabled ? instantDisabledReason : 'Print at once on AnnexOne Printing'}
+			class="flex items-center justify-between gap-3 py-2 {instantEnabled ? '' : 'opacity-60 cursor-not-allowed'}"
+		>
+			<div class="flex items-center gap-2">
+				<Zap class="size-4 {instantEnabled ? 'text-amber-500' : 'text-muted-foreground'}" />
+				<div class="flex items-center gap-1.5">
+					<span class="font-medium">{instantBusy ? 'Sending…' : 'Instant Print'}</span>
+					{#if !instantEnabled}
+						<span class="rounded bg-muted px-1 text-[10px] text-muted-foreground font-normal">Off</span>
+					{/if}
+				</div>
+			</div>
+			<kbd class="rounded border bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground">Ctrl+Shift+P</kbd>
+		</DropdownMenu.Item>
+
+		<DropdownMenu.Separator />
+
+		<DropdownMenu.Item onSelect={handlePdf} disabled={busy || pdfBusy} class="flex items-center justify-between gap-3 py-2">
+			<div class="flex items-center gap-2">
+				<FileDown class="size-4 text-muted-foreground" />
+				<span class="font-medium">{pdfBusy ? 'Preparing…' : 'Save PDF'}</span>
+			</div>
+			<kbd class="rounded border bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground">Ctrl+Shift+S</kbd>
+		</DropdownMenu.Item>
+	</DropdownMenu.Content>
+</DropdownMenu.Root>

@@ -1,4 +1,4 @@
-# AnnexPrime production on this PC, running hidden in the background and managed like docker compose:
+# AnnexOne production on this PC, running hidden in the background and managed like docker compose:
 #   .\scripts\Production.ps1 up            start the newest release (builds the first one when there is none)
 #   .\scripts\Production.ps1 up -Build     build a release from this folder's code, then switch production to it
 #   .\scripts\Production.ps1 status        running or not, release, health, addresses, newer code waiting (also: ps)
@@ -201,7 +201,7 @@ function Get-PortOwner([int]$Port) {
     if ($process) { return $process }
     return [pscustomobject]@{ Id = $listener.OwningProcess; ProcessName = 'an unknown program' }
 }
-# The AnnexPrime API processes: the one listening on the port, however it was started, and the one up started, which
+# The AnnexOne API processes: the one listening on the port, however it was started, and the one up started, which
 # may still be starting. A process number can be reused, so the state's counts only with the start time it recorded.
 function Find-Api([int]$Port, $state) {
     $found = [ordered]@{}
@@ -231,13 +231,13 @@ $signature = @"
 [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr handler, bool add);
 [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint ctrlEvent, uint processGroupId);
 "@
-Add-Type -Name Ctrl -Namespace AnnexPrimeStop -MemberDefinition $signature
-[void][AnnexPrimeStop.Ctrl]::FreeConsole()
-if (-not [AnnexPrimeStop.Ctrl]::AttachConsole(API_PROCESS_ID)) { exit 1 }
+Add-Type -Name Ctrl -Namespace AnnexOneStop -MemberDefinition $signature
+[void][AnnexOneStop.Ctrl]::FreeConsole()
+if (-not [AnnexOneStop.Ctrl]::AttachConsole(API_PROCESS_ID)) { exit 1 }
 $ids = New-Object 'uint32[]' 8
-if ([AnnexPrimeStop.Ctrl]::GetConsoleProcessList($ids, 8) -ne 2) { exit 2 }
-[void][AnnexPrimeStop.Ctrl]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
-if (-not [AnnexPrimeStop.Ctrl]::GenerateConsoleCtrlEvent(0, 0)) { exit 3 }
+if ([AnnexOneStop.Ctrl]::GetConsoleProcessList($ids, 8) -ne 2) { exit 2 }
+[void][AnnexOneStop.Ctrl]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+if (-not [AnnexOneStop.Ctrl]::GenerateConsoleCtrlEvent(0, 0)) { exit 3 }
 exit 0
 '@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($helperScript.Replace('API_PROCESS_ID', [string]$Id)))
@@ -259,7 +259,7 @@ function Stop-Api([object[]]$Processes) {
             if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { continue }
             throw "Could not stop process $($p.Id): it runs as administrator. Stop it in an administrator PowerShell: Stop-Process -Id $($p.Id) -Force"
         }
-        Write-Host "Stopping AnnexPrime (process $($p.Id))..."
+        Write-Host "Stopping AnnexOne (process $($p.Id))..."
         if ((Send-CtrlC $p.Id) -and $p.WaitForExit(30000)) { continue }
         if (-not $p.HasExited) {
             Write-Host 'Ending it now.' -ForegroundColor Yellow
@@ -398,14 +398,14 @@ function Start-Api([string]$Name, [string]$Db) {
         Stop-KeepAlive (Read-State)
         Write-Host "It stopped while starting (exit code $($api.ExitCode)). The end of its log:" -ForegroundColor Red
         Show-LogTail $log 25
-        throw "AnnexPrime did not start. Its whole log: $log"
+        throw "AnnexOne did not start. Its whole log: $log"
     }
     Remove-OldLogs
     if (-not $listening) {
         Write-Host 'It is still starting after 3 minutes. Check again with: .\scripts\Production.ps1 status' -ForegroundColor Yellow
         return
     }
-    Write-Host "AnnexPrime is running release $Name." -ForegroundColor Green
+    Write-Host "AnnexOne is running release $Name." -ForegroundColor Green
     Write-Row 'Health' (Test-Health $port)
     Write-Row 'Status page' "https://localhost$suffix/api/status"
     Write-Row 'This PC' "https://localhost$suffix"
@@ -414,7 +414,7 @@ function Start-Api([string]$Name, [string]$Db) {
     if (-not $redis) { Write-Host '  Sessions live in the API''s memory (USE_REDIS=no): after a restart everyone signs in again.' -ForegroundColor DarkGray }
     if (-not (Test-Firewall $port)) {
         Write-Host "  Other devices cannot reach port $port until Windows Firewall allows it. Once, in an administrator PowerShell:" -ForegroundColor Yellow
-        Write-Host "    New-NetFirewallRule -DisplayName 'AnnexPrime $port' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Private"
+        Write-Host "    New-NetFirewallRule -DisplayName 'AnnexOne $port' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Private"
     }
 }
 
@@ -440,7 +440,7 @@ function Invoke-Up([string]$Wanted, [switch]$Fresh, [string]$Db) {
     }
     $running = @(Find-Api $port $state)
     if ((Get-OwnApi $running $state) -and $state.Release -eq $Wanted -and $state.Mongo -eq $Db) {
-        Write-Host "AnnexPrime is already running release $Wanted (process $($state.Pid))." -ForegroundColor Green
+        Write-Host "AnnexOne is already running release $Wanted (process $($state.Pid))." -ForegroundColor Green
         return
     }
     if ($running.Count) {
@@ -454,7 +454,7 @@ function Invoke-Start {
     $state = Read-State
     $running = @(Find-Api (Get-Port (Read-Settings)) $state)
     if ($running.Count) {
-        Write-Host "AnnexPrime is already running (process $($running[0].Id))." -ForegroundColor Green
+        Write-Host "AnnexOne is already running (process $($running[0].Id))." -ForegroundColor Green
         return
     }
     Invoke-Up -Wanted (Get-LastRelease $state) -Db $Mongo
@@ -465,10 +465,10 @@ function Invoke-Stop {
     $running = @(Find-Api (Get-Port $settings) $state)
     if ($running.Count) {
         Stop-Api $running
-        Write-Host 'AnnexPrime stopped.' -ForegroundColor Green
+        Write-Host 'AnnexOne stopped.' -ForegroundColor Green
         if ($settings.USE_REDIS -notin 'yes', 'true') { Write-Host 'Its sessions lived in its memory, so everyone signs in again after the next start.' -ForegroundColor DarkGray }
     }
-    else { Write-Host 'AnnexPrime is not running.' }
+    else { Write-Host 'AnnexOne is not running.' }
     Stop-KeepAlive $state
     if ($state -and -not $state.Stopped) {
         Set-StateField $state 'Stopped' $true
@@ -535,7 +535,7 @@ function Show-Status {
     if ($running.Count) {
         $p = $running[0]
         if ($ours) { $p = $ours }
-        Write-Host 'AnnexPrime production is running' -ForegroundColor Green
+        Write-Host 'AnnexOne production is running' -ForegroundColor Green
         $text = "$($p.Id), $([math]::Round($p.WorkingSet64 / 1MB)) MB memory"
         if ($p.StartTime) { $text += ", since $($p.StartTime.ToString('d MMM yyyy HH:mm')) ($(Format-Age ((Get-Date) - $p.StartTime)))" }
         Write-Row 'Process' $text
@@ -567,7 +567,7 @@ function Show-Status {
         if ($ours -and $state.Log) { Write-Row 'Log' ([string]$state.Log) }
     }
     else {
-        Write-Host 'AnnexPrime production is not running' -ForegroundColor Yellow
+        Write-Host 'AnnexOne production is not running' -ForegroundColor Yellow
         $owner = Get-PortOwner $port
         if ($owner) { Write-Row 'Port' "$port is in use by $($owner.ProcessName) (process $($owner.Id))" 'Yellow' }
         if ($state -and -not $state.Stopped) {
@@ -673,7 +673,7 @@ function Show-Config {
 }
 function Show-Help {
     Write-Host @'
-AnnexPrime production on this PC, like docker compose:  .\scripts\Production.ps1 <command> [options]
+AnnexOne production on this PC, like docker compose:  .\scripts\Production.ps1 <command> [options]
 
   up         Start production in the background on the newest release; builds one first when there is none.
              Running it already: nothing to do. Running another release: switches to this one.

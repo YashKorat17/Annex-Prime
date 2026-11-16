@@ -26,7 +26,7 @@ function checkVersion(response: Response) {
  const server = response.headers.get('X-App-Version');
  if (versionTold || !server || server === appVersion || server === 'dev') return;
  versionTold = true;
- void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexPrime ${server} is on the server; this page is ${appVersion}.`, { duration: Infinity, action: { label: 'Reload', onClick: () => location.reload() } }));
+ void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { duration: Infinity, action: { label: 'Reload', onClick: () => location.reload() } }));
 }
 export async function api<T = Reply>(path: string, method = 'GET', body?: unknown, proof?: string): Promise<T> {
  const form = body instanceof FormData;
@@ -103,7 +103,7 @@ export async function shrinkImage(file: File): Promise<Blob> {
  throw new Error('This image is too detailed to upload. Try a smaller photo.');
 }
 
-// AnnexPrime Printing Desktop App
+// AnnexOne Printing Desktop App
 export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');

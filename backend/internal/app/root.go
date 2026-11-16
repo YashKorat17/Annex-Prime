@@ -348,7 +348,7 @@ func (a *App) rootOverview(c *gin.Context) {
 	if dflt != nil {
 		counts["defaultPlan"] = dflt.Name
 	}
-	ok(c, 200, "AnnexPrime", counts)
+	ok(c, 200, "AnnexOne", counts)
 }
 
 // rootAccount reads the owner a root console route names; root itself, and team members, are no account.
@@ -441,7 +441,7 @@ func (a *App) giveSubscription(c *gin.Context) {
 		return
 	}
 	a.accessChanged(ctx, owner.ID)
-	text := "AnnexPrime put your account on " + name
+	text := "AnnexOne put your account on " + name
 	if sub.Free {
 		text += ", free of charge"
 	}
@@ -479,7 +479,7 @@ func (a *App) endSubscription(c *gin.Context) {
 		return
 	}
 	a.accessChanged(ctx, owner.ID)
-	a.notice(ctx, owner.TenantID, "AnnexPrime ended your account's subscription", "/settings?tab=account", false)
+	a.notice(ctx, owner.TenantID, "AnnexOne ended your account's subscription", "/settings?tab=account", false)
 	ok(c, 200, owner.Name+"'s subscription ended", nil)
 }
 
@@ -533,7 +533,7 @@ func (a *App) suspendAccount(c *gin.Context) {
 		ok(c, 200, owner.Name+"'s account is suspended", nil)
 		return
 	}
-	a.notice(ctx, owner.TenantID, "AnnexPrime lifted the suspension of your account", "/", false)
+	a.notice(ctx, owner.TenantID, "AnnexOne lifted the suspension of your account", "/", false)
 	ok(c, 200, owner.Name+"'s account works again", nil)
 }
 

@@ -32,7 +32,7 @@ export type BulkEdit = { ids: string[]; category?: string; group?: string; hsn?:
 export interface RangeGroup { id: string; name: string; metal: Metal; parent?: string; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds: string[]; productMins?: Record<string, number> }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
- // A customer's AnnexPrime username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
+ // A customer's AnnexOne username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
  // aesTo and aesName: the company an invoice reached.
  username: string;
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
@@ -317,7 +317,7 @@ export interface Company { id: string; name: string; slug: string; currency: str
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
 // a rack counts as low at unless it has its own (0: no alert). aesSendOff and aesReceiveOff stop invoices going to
-// and coming from other companies on AnnexPrime. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
+// and coming from other companies on AnnexOne. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
 // workDays and workMinutes: the working month and day a new employee cost estimate starts with (0: 26 days, 8 hours).
 export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number }
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
@@ -338,11 +338,11 @@ export const isImitation = (s: Settings, metal: string) => metalSetting(s, metal
 export const imitationMetals = ['Brass', 'Merable'];
 // A metal the company adds is named in letters, digits, spaces and hyphens. Mirrors the API's metalNamePattern.
 export const metalName = /^[A-Za-z][A-Za-z0-9 -]{1,29}$/;
-// An invoice another company on AnnexPrime billed to this one: what its printed bill shows, the seller, and this company as the seller's customer.
+// An invoice another company on AnnexOne billed to this one: what its printed bill shows, the seller, and this company as the seller's customer.
 export type AesInvoice = ERPRecord & { from: Company; party: ERPRecord };
-// A customer whose GSTIN a company on AnnexPrime holds. Nothing goes there until the seller confirms it: state ask, yes or no.
+// A customer whose GSTIN a company on AnnexOne holds. Nothing goes there until the seller confirms it: state ask, yes or no.
 export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>; company: Company; joined: string; state: 'ask'|'yes'|'no'; invoices: number }
-// A product process another company on AnnexPrime makes for this one (its customer on AES): the step, how far it is, and its cost
+// A product process another company on AnnexOne makes for this one (its customer on AES): the step, how far it is, and its cost
 // (the customer's rate). Who makes it and what that worker is paid stay with the maker. Mirrors the API's aesJob.
 // ratePaise/pieceRatePaise are per unit ('g', 'piece', 'both'; blank: the whole step); amountPaise is what it costs so far, from the maker's works.
 export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; pieceRatePaise?: number; unit?: ''|'g'|'piece'|'both'; amountPaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
@@ -362,7 +362,7 @@ export interface WebLine { productId: string; name: string; code: string; touchB
 // An order placed on a shopping link. It waits outside the books until the team accepts it, which makes an order; orderStatus is how far that has got.
 // match: customer and annex mean they signed in, so it is certain; gstin, phone and email are what the system found, for the team to check.
 export interface WebOrder { id: string; code: string; track: string; linkName: string; metal: string; status: 'new'|'accepted'|'rejected'; buyer: WebBuyer; note: string; lines: WebLine[]; match: string; customerId: string; customerName: string; annexName: string; orderId: string; orderCode: string; orderStatus?: string; reason: string; createdAt: string }
-export const matchLabels: Record<string,string> = { customer:'Verified: signed in with their customer ID', annex:'Verified: signed in with AnnexPrime', gstin:'Same GSTIN: check before accepting', phone:'Same phone number: check before accepting', email:'Same email: check before accepting' };
+export const matchLabels: Record<string,string> = { customer:'Verified: signed in with their customer ID', annex:'Verified: signed in with AnnexOne', gstin:'Same GSTIN: check before accepting', phone:'Same phone number: check before accepting', email:'Same email: check before accepting' };
 export const verifiedMatch = (match: string) => match === 'customer' || match === 'annex';
 export interface TicketMessage { id: string; from: 'customer'|'team'; by: string; text: string; at: string }
 export interface Ticket { id: string; code: string; track: string; topic: string; status: 'open'|'working'|'resolved'; name: string; phone: string; email: string; linkName: string; messages: TicketMessage[]; createdAt: string }
@@ -376,14 +376,20 @@ let access: Access | null = null;
 // Set at sign-in, before the first page draws; a change (root gave another plan) reloads the page.
 export const setAccess = (x: Access | null) => { access = x; };
 // The plan opens feature f ('' is in every plan). Before any access is known, nothing is hidden: the API still decides.
-export const hasFeature = (f: string) => !f || !access || access.full || !!access.features?.includes(f);
+export const isFreePlan = () => !!access && (access.free || access.plan?.toLowerCase() === 'free');
+export const hasFeature = (f: string) => {
+	if (!f) return true;
+	if (!access) return true;
+	if (f === 'printing' && (access.free || access.plan?.toLowerCase() === 'free')) return false;
+	return access.full || !!access.features?.includes(f);
+};
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
 export const kindFeatures: Record<string,string> = { invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
 // The feature each page needs, by its address.
 export const pageFeatures: Record<string,string> = { '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexPrime Printing', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Printing', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
@@ -467,7 +473,7 @@ export interface Device { id: string; name: string; ip: string; signedInAt: stri
 export interface PinPlace { id: string; name: string; main: boolean; pin?: DevicePin }
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; canPin: boolean; companies: PinPlace[] }
 
-// Printing (AnnexPrime Printing, the desktop app beside the printers; backend printing.go, printer.go, printvars.go)
+// Printing (AnnexOne Printing, the desktop app beside the printers; backend printing.go, printer.go, printvars.go)
 export interface PrinterInfo {
   name: string;
   isDefault: boolean;
@@ -497,7 +503,7 @@ export interface DeviceInput {
   timestamp: string;
 }
 
-// Print always opens this browser's print dialog. Instant Print sends the document to AnnexPrime Printing on the company's printing
+// Print always opens this browser's print dialog. Instant Print sends the document to AnnexOne Printing on the company's printing
 // computer, which prints it at once: the very PDF this app builds, or for products their tag or barcode label. Each kind has its
 // computer and printer (Settings → Printing & I/O Devices); blank: the default computer and its default printer.
 export type PrintDoc = 'invoice' | 'payment' | 'statement' | 'label';
@@ -507,10 +513,10 @@ export const printDocs: PrintDoc[] = ['invoice', 'payment', 'statement', 'label'
 export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => Object.fromEntries(printDocs.map(d => [d, { deviceId: c?.printRoutes?.[d]?.deviceId ?? '', printer: c?.printRoutes?.[d]?.printer ?? '' }])) as PrintRoutes;
 // The kind a record instant-prints as: payments, statements (customers, employees), labels (products, racks), else a document.
 export const printDocOf = (kind: string): PrintDoc => kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : kind === 'products' || kind === 'racks' ? 'label' : 'invoice';
-// The two label layouts (the API's built-ins) a product prints with on AnnexPrime Printing.
+// The two label layouts (the API's built-ins) a product prints with on AnnexOne Printing.
 export const productLabels = { tag: 'preset-product-50x25', barcode: 'preset-product-barcode-50x25' } as const;
 
-// A computer running AnnexPrime Printing. userName signed it in at signedInAt; connected: it still holds its printer
+// A computer running AnnexOne Printing. userName signed it in at signedInAt; connected: it still holds its printer
 // token (signed out: false); online: its live stream is open now.
 export interface PrintingDevice {
   id: string;
@@ -672,6 +678,16 @@ export function groupAncestors(groups: RangeGroup[], g: RangeGroup) {
  for (let at = groups.find(x => x.id === g.parent); at && at !== g && !out.includes(at) && out.length < 8; at = groups.find(x => x.id === at!.parent)) out.push(at);
  return out;
 }
+// Every group inside a group, at every level (a stored loop stops the walk).
+export function groupsInside(groups: RangeGroup[], g: RangeGroup) {
+ const out: RangeGroup[] = [];
+ const walk = (id: string) => { for (const x of groups) if (x.parent === id && x !== g && !out.includes(x)) { out.push(x); walk(x.id); } };
+ walk(g.id);
+ return out;
+}
+// A group's products with those of every group inside it: a group inside another is part of it, so a product sits at one level of a
+// branch (the API's nestProducts moves a product ticked in an inner group out of every group above it).
+export const familyIds = (groups: RangeGroup[], g: RangeGroup) => [...new Set([g, ...groupsInside(groups, g)].flatMap(x => x.productIds))];
 // The range a group counts: its own, else the nearest group above with one; null: every touch. Mirrors the API's groupRange.
 export const groupRange = (groups: RangeGroup[], g: RangeGroup): RangeGroup | null => [g, ...groupAncestors(groups, g)].find(hasRange) ?? null;
 export const inGroupRange = (groups: RangeGroup[], g: RangeGroup, touchBps: number) => { const r = groupRange(groups, g); return !r || inRange(r, touchBps); };
@@ -691,8 +707,8 @@ export const minIn = (g: RangeGroup, productId: string) => g.productMins?.[produ
 export interface RangeMember { product: ERPRecord; stocks: Stock[]; held: number; min: number }
 // A group as shown: its place (path), depth (0 at the top), the range it counts (null: every touch), its products, held and min (its
 // products added up), low (its products at their minimum or less, the most urgent first), the groups inside it (kids) and how
-// many products are low in it and every group inside it (lowInside).
-export interface RangeView { group: RangeGroup; path: string; depth: number; range: RangeGroup | null; members: RangeMember[]; held: number; min: number; low: RangeMember[]; kids: RangeView[]; lowInside: number }
+// many products are low in it and every group inside it (lowInside); heldAll: held with every group inside it, which is part of it.
+export interface RangeView { group: RangeGroup; path: string; depth: number; range: RangeGroup | null; members: RangeMember[]; held: number; heldAll: number; min: number; low: RangeMember[]; kids: RangeView[]; lowInside: number }
 // A metal's range groups as a tree: the top ones (without a parent, or whose parent is gone) side by side as byRange says, each with
 // its products (A to Z, deleted ones left out), their stock lines in its range and what they hold, and the groups inside it.
 // Low stock is product by product: product A at 50.50% and 52.54% holds both lines added together in a 50–60 group, checked
@@ -705,7 +721,8 @@ export function rangeTree(c: Company, records: ERPRecord[], metal: Metal): Range
   const members = group.productIds.flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => !range || inRange(range, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
   const kids = groups.filter(x => x.parent === group.id && !seen.includes(x.id)).sort(byRange).map(x => make(x, depth + 1, [...seen, x.id]));
   const low = byGap(members.filter(isShort));
-  return { group, path: groupPath(groups, group), depth, range, members, held: members.reduce((sum, m) => sum + m.held, 0), min: members.reduce((sum, m) => sum + m.min, 0), low, kids, lowInside: low.length + kids.reduce((sum, k) => sum + k.lowInside, 0) };
+  const held = members.reduce((sum, m) => sum + m.held, 0);
+  return { group, path: groupPath(groups, group), depth, range, members, held, heldAll: held + kids.reduce((sum, k) => sum + k.heldAll, 0), min: members.reduce((sum, m) => sum + m.min, 0), low, kids, lowInside: low.length + kids.reduce((sum, k) => sum + k.lowInside, 0) };
  };
  return groups.filter(g => !g.parent || !groups.some(x => x.id === g.parent)).sort(byRange).map(g => make(g, 0, [g.id]));
 }

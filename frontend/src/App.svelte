@@ -11,7 +11,8 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
+ import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
  import { afterSave, type AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
@@ -47,7 +48,10 @@
  import AiInsights from '$lib/components/AiInsights.svelte';
  import RootConsole from '$lib/components/RootConsole.svelte';
  import ReportProblem from '$lib/components/ReportProblem.svelte';
- import HomePage from '$lib/components/HomePage.svelte';
+ import Site from '$lib/components/site/Site.svelte';
+ import SitePlans from '$lib/components/site/Plans.svelte';
+ import SiteDownloads from '$lib/components/site/Downloads.svelte';
+ import SiteLegal from '$lib/components/site/Legal.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
@@ -62,14 +66,10 @@
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
- const pages=['scanner','statistics','backups','team','activity','settings','links','care','marginer','processes','apps','reminders','ai','root'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder',ai:'AI insights',root:'Root console'};
- type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string}|{page:'process';product:string;customer:string};
- // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
- // /processes/<product id>/<customer id, self or stock>: one process (a product made for a customer) on its own page.
- let view=$derived.by<View>(()=>{const [a,b,c]=route.path.split('/').filter(Boolean);if(!a)return {page:'overview'};if(a==='aes')return {page:'aes',bill:b};if(a==='processes'&&b)return {page:'process',product:b,customer:c||'stock'};const kind=pathKind(a);
-  if(kind){if(b==='new')return {page:'form',kind,invoice:c};if(b&&c==='edit')return {page:'form',kind,id:b};if(b)return {page:'detail',kind,id:b};return {page:'list',kind}}
-  return (pages as readonly string[]).includes(a)&&!b?{page:a as (typeof pages)[number]}:{page:'missing'}});
+ // Every address and what it shows is in routes.ts: the public site, signing in, and the workspace's pages.
+ let view=$derived<View>(viewOf(route.path));
+ // An alias, an old address or a stray slash is put right in the address bar first, so each page has one address.
+ $effect(()=>{const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -83,22 +83,19 @@
  // A suspended account (root console) opens Customer care alone, to report a problem; every other page says why.
  let reporting=$state(false);
  let isAdmin=$derived(!!user&&['owner','admin'].includes(user.role));
- const homePaths=['/','/home','/plans','/pricing','/downloads','/download','/privacy','/terms'] as const;
- let isHomePath=$derived((homePaths as readonly string[]).includes(route.path));
- const authPaths:Record<string,'login'|'register'|'forgot'>={'/login':'login','/register':'register','/forgot-password':'forgot'};
- let authMode=$derived(authPaths[route.path]);
- // Signed-out people see the home page or sign-in pages; protected pages redirect to login.
- $effect(()=>{if(!ready)return;if(!user&&!authMode&&!isHomePath&&!startError)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
- let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];
+ // Signed out: the site's pages (/, /plans, /downloads, /privacy, /terms), the sign-in pages, and for a workspace page the
+ // sign-in page first (it comes back after); any other address is the site's "not found", not a sign-in.
+ let sitePage=$derived(sitePages[route.path]);
+ let authMode=$derived(authPages[route.path]);
+ $effect(()=>{if(!ready||startError)return;const here=route.path+location.search;
+  if(!user&&route.path!=='/'&&isWorkspacePath(route.path))go(`/login?next=${encodeURIComponent(here)}`,true);
+  else if(user&&authMode)go(nextPath(route.query.get('next')),true)});
+ let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
  let title=$derived(crumbs.at(-1)!.label);
- $effect(()=>{
-  const homeTitle:Record<string,string>={'/':'Precious Metals & Jewellery ERP','/home':'Precious Metals & Jewellery ERP','/plans':'Plans & Pricing','/pricing':'Plans & Pricing','/downloads':'Downloads & Printing App','/download':'Downloads & Printing App','/privacy':'Privacy Policy','/terms':'Terms of Service'};
-  if(isHomePath&&(!user||route.path!=='/'))document.title=`${homeTitle[route.path]||'Jewellery ERP'} · AnnexPrime`;
-  else document.title=`${!user&&authMode?{login:'Sign in',register:'Register',forgot:'Reset password'}[authMode]:title} · AnnexPrime`;
- });
+ $effect(()=>{document.title=`${user?title:authMode?authTitles[authMode]:sitePage?siteTitles[sitePage]:'Not found'} · AnnexOne`});
  // ?print=1 (the Print action in lists) prints the record once its page has drawn; documents print as their PDF.
  $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
  // A little after signing in, the PDF code and its fonts load in the background, so the first PDF or print does not wait for them.
@@ -144,8 +141,8 @@
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  const shortcuts:[string,[string,string][]][]=[
   ['Anywhere',[['Ctrl+K','Search'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
-  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
-  ['Payments',[['F4','Customer or vendor'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Alt+S','Record payment']]],
+  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
+  ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+R','Add or remove'],['Alt+S','Save']]],
  ];
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
@@ -154,13 +151,12 @@
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 <PrintOptionsDialog/>
-{#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexPrime…</span></div></div>
-{:else if !user&&startError&&!authMode}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexPrime could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
+{#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
+{:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
  {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>
- {:else if isHomePath}<HomePage {user} company={store.company}/>{/if}
-{:else if isHomePath&&route.path!=='/'}
- <HomePage {user} company={store.company}/>
+ {:else if sitePage}<Site page={sitePage}/>
+ {:else if !isWorkspacePath(route.path)}<Site page="missing"/>{/if}
 {:else}
 <Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false} {logout}/>
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
@@ -193,8 +189,10 @@
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
  {#key store.weightFormat}<main class={['mx-auto w-full max-w-7xl flex-1 p-3 sm:p-4 md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
-  {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexPrime suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexPrime to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
-  {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexPrime to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexPrime</Button></div></div>
+  {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexOne suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexOne to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
+  {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexOne to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexOne</Button></div></div>
+  <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
+  {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}<SitePlans access={store.access} signedIn/>{:else if view.site==='downloads'}<SiteDownloads root={!!user.root}/>{:else}<div class="mx-auto max-w-3xl"><SiteLegal page={view.site}/></div>{/if}</div>
   {:else if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
   {:else if view.page==='list'&&view.kind==='retail'}<RetailPage {store}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
@@ -204,7 +202,7 @@
     <Button variant="ghost" size="sm" class="no-print justify-self-start" href={v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)}/>{/key}{/if}
+    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={listHome.href}><ArrowLeft data-icon="inline-start"/>{listHome.label}</Button>
@@ -221,7 +219,7 @@
   {:else if view.page==='process'}{#key `${view.product}/${view.customer}`}<ProcessPage {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}
   {:else if view.page==='apps'}<AppsPage {user}/>
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}<RemindersPage {store} writable={canWrite(user.role,'expenses')}/>{:else}<p>Your role does not allow this.</p>{/if}
-  {:else if view.page==='backups'}{#if user.root}<Backups {store}/>{:else}<p>Only the root account of AnnexPrime can use backups.</p>{/if}
+  {:else if view.page==='backups'}{#if user.root}<Backups {store}/>{:else}<p>Only the root account of AnnexOne can use backups.</p>{/if}
   <!-- The root console: the API lets in the root account alone (root.go); anyone else sees this page does not exist. -->
   {:else if view.page==='root'&&user.root}<RootConsole {store}/>
   {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}
@@ -231,8 +229,8 @@
  </main>{/key}
  <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
-   <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexPrime</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/downloads" class="hover:text-black">Desktop Printing</a><a href="/home" class="hover:text-black">Home & Plans</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a><a href="/root" class="hover:text-black">Root console</a>{/if}</span>
+   <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexOne</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/plans" class="hover:text-black">Plans</a><a href="/downloads" class="hover:text-black">AnnexOne Printing</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a><a href="/root" class="hover:text-black">Root console</a>{/if}</span>
   </div>
  </footer>
 </div>

@@ -34,7 +34,7 @@ func main() {
 		if cfg.TLSCert != "" {
 			serve, scheme = func() error { return srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey) }, "https"
 		}
-		log.Printf("AnnexPrime API listening on %s://%s", scheme, cfg.Addr)
+		log.Printf("AnnexOne API listening on %s://%s", scheme, cfg.Addr)
 		if cfg.StaticDir != "" {
 			log.Printf("Serving the app from %s", cfg.StaticDir)
 		}

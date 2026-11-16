@@ -9,7 +9,7 @@
  import { demandClasses, loadInsights, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency } from '$lib/ai';
  import { canWrite, dateLabel, grams, money, percent, today } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- // AnnexPrime AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
+ // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
  let {store}:{store:WorkspaceStore}=$props();
  const tabs=[['overview','Overview',Sparkles],['demand','Demand',TrendingUp],['reorder','Reordering',ShoppingCart],['forecast','Sales forecast',CalendarClock],['customers','Customers',Users]] as const;
@@ -116,7 +116,7 @@
   const csv=rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\r\n');
   const a=Object.assign(document.createElement('a'),{href:URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv'})),download:`reorder-${store.metal.toLowerCase()}-${today()}.csv`});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
  async function copyList(){try{await navigator.clipboard.writeText(toOrder.map(r=>`${r.name}${r.code?` (${r.code})`:''}: ${grams(r.qty)}${r.purity.length?` — ${r.purity.map(p=>`${percent(p.touchBps)} ${grams(p.weightMg)}`).join(', ')}`:''}${vendorOf(r)?` from ${vendorOf(r)!.name}`:''}`).join('\n'));toast.success('Order list copied')}catch{toast.error('Could not copy')}}
- const steps=['Demand and trend: what each product sells, its class, and whether the trend is real (Mann-Kendall).','Lead time: how long your purchase orders took to arrive, by supplier.','Supplier: who you usually order it from (your past purchase orders), else who sold it to you for the best margin; one on AnnexPrime gets the order on AES.','Purity and quantity: the touches customers buy lately blended with the touches you ordered before; your usual order size when demand takes it.','Stock-out: when stock less open orders runs out at the forecast pace, and the day to order before it.','Send: the ticked lines go as purchase orders, one for each supplier.'];
+ const steps=['Demand and trend: what each product sells, its class, and whether the trend is real (Mann-Kendall).','Lead time: how long your purchase orders took to arrive, by supplier.','Supplier: who you usually order it from (your past purchase orders), else who sold it to you for the best margin; one on AnnexOne gets the order on AES.','Purity and quantity: the touches customers buy lately blended with the touches you ordered before; your usual order size when demand takes it.','Stock-out: when stock less open orders runs out at the forecast pace, and the day to order before it.','Send: the ticked lines go as purchase orders, one for each supplier.'];
 </script>
 
 {#snippet head(Icon:typeof Users,title:string,note:string)}<div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0"/><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
@@ -128,7 +128,7 @@
 
 <div class="grid gap-6">
  <div class="flex flex-wrap items-center justify-between gap-3">
-  <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>AnnexPrime AI works on your {store.metal.toLowerCase()} bills on your own server: forecasting models, demand classes, trend tests and customer models. It is a guide; check before you act.</p>
+  <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>AnnexOne AI works on your {store.metal.toLowerCase()} bills on your own server: forecasting models, demand classes, trend tests and customer models. It is a guide; check before you act.</p>
   <Button variant="outline" size="sm" disabled={loading} onclick={load}><RefreshCw data-icon="inline-start" class={loading?'animate-spin':''}/>{loading?'Working…':'Work it out again'}</Button>
  </div>
  <div class="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1" role="tablist" aria-label="AI insights">
@@ -285,7 +285,7 @@
       <td>{grams(Math.round(r.daily))} a day<div class="label">{demandClasses[r.class]}{r.trend?` · `:''}{@render trend(r.trend,r.trendP)}</div><div class="label">Sold {grams(Math.round(r.sold30))} in 30 days{r.committed?` · ${grams(r.committed)} ordered`:''}{r.waiting?` · ${grams(r.waiting)} web`:''}</div></td>
       <td>{leadWords(r.lead)}<div class="label">{leadSource(r.lead)}</div></td>
       <td>{#if (r.vendors??[]).length}{#if (r.vendors??[]).length>1}<select class="select h-8 py-0 text-sm" aria-label={`Supplier for ${r.name}`} value={v?.id} onchange={e=>chosenVendor[r.id]=e.currentTarget.value}>{#each r.vendors??[] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select>{:else}<span class="font-medium">{v?.name}</span>{/if}
-       {#if v}<div class="label">{v.margin!==null?`Margin ${money(Math.round(v.margin))}/g`:`Touch + wastage ${percent(Math.round(v.finePct))}`}{v.source==='group'?' · same group':v.source==='orders'?' · from your orders':''}</div>{#if v.orders}<div class="label">Ordered {v.orders}× · last {dateLabel(v.lastOrder)}, {grams(v.lastQty)}{v.usualQty?` · usually ${grams(v.usualQty)}`:''}</div>{/if}{#if v.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>On AnnexPrime: sent on AES</span>{/if}{/if}
+       {#if v}<div class="label">{v.margin!==null?`Margin ${money(Math.round(v.margin))}/g`:`Touch + wastage ${percent(Math.round(v.finePct))}`}{v.source==='group'?' · same group':v.source==='orders'?' · from your orders':''}</div>{#if v.orders}<div class="label">Ordered {v.orders}× · last {dateLabel(v.lastOrder)}, {grams(v.lastQty)}{v.usualQty?` · usually ${grams(v.usualQty)}`:''}</div>{/if}{#if v.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>On AnnexOne: sent on AES</span>{/if}{/if}
        {:else}<span class="label">No purchase yet</span><div><a class="label underline" href="/orders/new?type=purchase">Make a purchase order</a></div>{/if}</td>
       <td>{#each r.purity as p (p.touchBps)}<div class="text-sm tabular-nums">{percent(p.touchBps)} <span class="label">{pct(p.share)}</span></div>{:else}<span class="label">—</span>{/each}</td>
       <td>{r.stockoutIn===null?'Not soon':`In ${lasts(r.stockoutIn).toLowerCase()}`}<div class="label">{r.orderIn===null?'':r.orderIn===0?'Order today':`Order by ${dateLabel(r.orderBy)}`}</div><div class="label">Position {grams(r.position)}{r.onOrder?` (${grams(r.onOrder)} on order)`:''}</div></td>
@@ -345,8 +345,8 @@
  {/if}
 </div>
 
-<Dialog.Root bind:open={confirming}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Send {orders.length} purchase order{orders.length===1?'':'s'}?</Dialog.Title><Dialog.Description>One order for each supplier, at their last terms on each product. A supplier on AnnexPrime gets theirs on its AES page; tell the others yourself.</Dialog.Description></Dialog.Header>
- <ul class="grid gap-3">{#each orders as o (o.vendorId)}<li class="rounded-md border p-3"><div class="flex flex-wrap items-center justify-between gap-2"><span class="font-medium">{o.vendor}</span>{#if o.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>AES · {o.aesName}</span>{:else}<span class="label">Not on AnnexPrime</span>{/if}</div>
+<Dialog.Root bind:open={confirming}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Send {orders.length} purchase order{orders.length===1?'':'s'}?</Dialog.Title><Dialog.Description>One order for each supplier, at their last terms on each product. A supplier on AnnexOne gets theirs on its AES page; tell the others yourself.</Dialog.Description></Dialog.Header>
+ <ul class="grid gap-3">{#each orders as o (o.vendorId)}<li class="rounded-md border p-3"><div class="flex flex-wrap items-center justify-between gap-2"><span class="font-medium">{o.vendor}</span>{#if o.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>AES · {o.aesName}</span>{:else}<span class="label">Not on AnnexOne</span>{/if}</div>
   <ul class="label mt-1 grid gap-0.5">{#each o.lines as l,i (i)}<li class="flex justify-between gap-3"><span class="truncate">{l.name}{l.touchBps?` · ${percent(l.touchBps)}`:''}</span><span class="tabular-nums">{grams(l.weightMg)}</span></li>{/each}</ul></li>{/each}</ul>
  <Dialog.Footer><Button variant="ghost" onclick={()=>confirming=false}>Cancel</Button><Button disabled={sending||!orders.length} onclick={send}><Send data-icon="inline-start"/>{sending?'Sending…':'Send'}</Button></Dialog.Footer>
 </Dialog.Content></Dialog.Root>

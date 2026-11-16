@@ -8,7 +8,7 @@
  let sections = $derived(apps(user));
 </script>
 <div class="grid gap-6">
- <div><h2 class="text-xl font-semibold">More apps</h2><p class="label">Everything else in AnnexPrime. Ctrl K finds any of them by name too.</p></div>
+ <div><h2 class="text-xl font-semibold">More apps</h2><p class="label">Everything else in AnnexOne. Ctrl K finds any of them by name too.</p></div>
  {#each sections as s (s.title)}
   <section class="grid gap-2" aria-label={s.title}>
    <h3 class="label font-medium tracking-wide uppercase">{s.title}</h3>

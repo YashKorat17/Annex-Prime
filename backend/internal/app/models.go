@@ -53,6 +53,8 @@ type Company struct {
 	RangeMoved         bool         `bson:"r_mv,omitempty" json:"-"`
 	RangeMins          bool         `bson:"r_pm,omitempty" json:"-"`
 	ProductGroupsMoved bool         `bson:"r_pg,omitempty" json:"-"`
+	// RangeNested: a product held by a group and a group inside it was left in the inner one only (nestProducts), once.
+	RangeNested bool `bson:"r_nest,omitempty" json:"-"`
 	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
@@ -224,7 +226,7 @@ type StatementPrint struct {
 	TextSize    string `bson:"txt,omitempty" json:"textSize,omitempty"`
 }
 
-// PrintRoutes says where Instant Print sends each kind of document: AnnexPrime Printing on the company's printing
+// PrintRoutes says where Instant Print sends each kind of document: AnnexOne Printing on the company's printing
 // computer prints it at once. Print always opens the browser's print dialog. Documents go as the very PDF the web app
 // builds; product tags and barcodes print with the two built-in label layouts (printing.go).
 type PrintRoutes struct {
@@ -548,7 +550,7 @@ type Record struct {
 	City         string   `bson:"city,omitempty" json:"city,omitempty"`
 	State        string   `bson:"state,omitempty" json:"state,omitempty"` // customers: decides CGST + SGST or IGST (see interState)
 	GSTIN        string   `bson:"gstin,omitempty" json:"gstin,omitempty"`
-	Username     string   `bson:"uname,omitempty" json:"username,omitempty"` // customers: their AnnexPrime username; it or their GSTIN sends them their invoices (see aes.go)
+	Username     string   `bson:"uname,omitempty" json:"username,omitempty"` // customers: their AnnexOne username; it or their GSTIN sends them their invoices (see aes.go)
 	// Customers: the company the seller confirmed holds their GSTIN rightly, and the one it turned down.
 	AESOk               string `bson:"aes_ok,omitempty" json:"aesOk,omitempty"`
 	AESNo               string `bson:"aes_no,omitempty" json:"aesNo,omitempty"`
@@ -687,7 +689,7 @@ type Record struct {
 	Notes       string        `bson:"notes,omitempty" json:"notes,omitempty"`
 	Lines       []Line        `bson:"lines,omitempty" json:"lines,omitempty"`
 	Balance     *PartyBalance `bson:"bal,omitempty" json:"balance,omitempty"` // issued invoices and payments
-	// Invoices: the company on AnnexPrime this one reached, its name, and when it first did (see aes.go).
+	// Invoices: the company on AnnexOne this one reached, its name, and when it first did (see aes.go).
 	AESTo   string    `bson:"aes_to,omitempty" json:"aesTo,omitempty"`
 	AESName string    `bson:"-" json:"aesName,omitempty"` // read by withNames from aes_to, never stored
 	AESAt   time.Time `bson:"aes_at,omitempty" json:"-"`
@@ -925,7 +927,7 @@ type WebOrder struct {
 	Match        string    `bson:"match,omitempty" json:"match"`
 	CustomerID   string    `bson:"cus_id,omitempty" json:"customerId"`
 	CustomerName string    `bson:"-" json:"customerName"`
-	AnnexName    string    `bson:"aes_n,omitempty" json:"annexName"` // the AnnexPrime company that signed in
+	AnnexName    string    `bson:"aes_n,omitempty" json:"annexName"` // the AnnexOne company that signed in
 	OrderID      string    `bson:"ord_id,omitempty" json:"orderId"`
 	OrderCode    string    `bson:"-" json:"orderCode"`
 	Reason       string    `bson:"why,omitempty" json:"reason"` // why it was rejected

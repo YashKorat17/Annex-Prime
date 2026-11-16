@@ -219,7 +219,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 func userSessionsKey(userID string) string { return "annexprime:user-sessions:" + userID }
 
 // endSessions signs a user out everywhere but the session keep (blank: everywhere), after a password change.
-// Everywhere takes in the computers they signed in to AnnexPrime Printing (printer.go).
+// Everywhere takes in the computers they signed in to AnnexOne Printing (printer.go).
 func (a *App) endSessions(ctx context.Context, userID, keep string) error {
 	if keep == "" {
 		if err := a.endPrinters(ctx, userID); err != nil {
@@ -705,7 +705,7 @@ func (a *App) updatePrint(c *gin.Context) {
 			return e
 		}
 		after = before
-		// AnnexPrime Printing's Print settings page does not send the statements' sheet: it stays as stored.
+		// AnnexOne Printing's Print settings page does not send the statements' sheet: it stays as stored.
 		if in.Statement == nil && before.Print != nil {
 			in.Statement = before.Print.Statement
 		}

@@ -17,7 +17,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// AES, the Annex Ecosystem: an invoice billed to a customer who is also on AnnexPrime reaches that
+// AES, the Annex Ecosystem: an invoice billed to a customer who is also on AnnexOne reaches that
 // company. The customer names it by username or GSTIN. The invoice stays one document in the seller's
 // records, stamped with the company it reached, so a later payment, edit or delete shows there at once;
 // listAES shows that company only what a printed bill shows.
@@ -47,7 +47,7 @@ func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, 
 }
 
 // aesTarget is the company an invoice to this party would reach; a blank company means none, because
-// the party is not on AnnexPrime, is the seller itself, or one of the two has turned this off. sure says
+// the party is not on AnnexOne, is the seller itself, or one of the two has turned this off. sure says
 // it may go now; otherwise a GSTIN found it and the seller has not confirmed that company.
 func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company, bool, error) {
 	var from Company
@@ -87,7 +87,7 @@ func orderType(t string) string {
 	return ""
 }
 
-// shareOrder sends a purchase order to its supplier when the supplier is on AnnexPrime (as shareInvoice does
+// shareOrder sends a purchase order to its supplier when the supplier is on AnnexOne (as shareInvoice does
 // an invoice); a customer's order goes nowhere, so its stamp is cleared.
 func (a *App) shareOrder(ctx context.Context, tid string, r *Record) error {
 	if r.Type != "purchase" {
@@ -162,7 +162,7 @@ func (a *App) notice(ctx context.Context, tid, text, link string, email bool) {
 	time.AfterFunc(time.Second, func() { a.changed(tid, "notices", "") })
 	if email {
 		a.spawn("notice email", func() {
-			a.mailCompany(tid, "Annex Ecosystem update on AnnexPrime", text+".\r\n\r\nSee it in AnnexPrime under AES invoices. Turn this off in Settings, Annex Ecosystem.\r\n")
+			a.mailCompany(tid, "Annex Ecosystem update on AnnexOne", text+".\r\n\r\nSee it in AnnexOne under AES invoices. Turn this off in Settings, Annex Ecosystem.\r\n")
 		})
 	}
 }
@@ -221,7 +221,7 @@ func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to C
 	return Company{}, 0, taken, nil
 }
 
-// askCustomer tells a seller that a customer it just saved has a GSTIN a company on AnnexPrime holds,
+// askCustomer tells a seller that a customer it just saved has a GSTIN a company on AnnexOne holds,
 // so nothing goes to that company until the seller confirms it.
 func (a *App) askCustomer(party Record) {
 	if party.Kind != "customers" || party.GSTIN == "" {
@@ -241,7 +241,7 @@ func (a *App) askCustomer(party Record) {
 
 // askNotice asks a seller to confirm the company holding a customer's GSTIN.
 func (a *App) askNotice(ctx context.Context, party Record, to Company, email bool) {
-	a.notice(ctx, party.TenantID, to.Name+" on AnnexPrime holds the GSTIN of your customer "+party.Name+". Check it is them before invoices go there", "/aes?tab=matches", email)
+	a.notice(ctx, party.TenantID, to.Name+" on AnnexOne holds the GSTIN of your customer "+party.Name+". Check it is them before invoices go there", "/aes?tab=matches", email)
 }
 
 // claimInvoices gives a company what Annex users have already billed to it: invoices of customers that
@@ -417,7 +417,7 @@ func (a *App) listAES(c *gin.Context) {
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows, "processes": processes, "limit": limit})
 }
 
-// aesJob is one product process (step) another company on AnnexPrime makes for this one, which is its customer on
+// aesJob is one product process (step) another company on AnnexOne makes for this one, which is its customer on
 // AES: the step, how far it is, its rates and what it costs so far (AmountPaise: the rates × what the maker's works
 // on it did, see stepBilled) and when it finished. Unit says what the rates are per: g, piece, both (RatePaise a
 // gram, PieceRatePaise a piece) or blank, the whole step. Who does it and what that worker is paid stay with the maker.
@@ -683,7 +683,7 @@ func (a *App) findAES(c *gin.Context) {
 	company, named, err := a.aesCompany(c.Request.Context(), strings.ToLower(q), strings.ToUpper(q))
 	switch {
 	case errors.Is(err, mongo.ErrNoDocuments) || (err == nil && settingsOf(company).AESReceiveOff):
-		fail(c, 404, "No business on AnnexPrime has this username or GSTIN")
+		fail(c, 404, "No business on AnnexOne has this username or GSTIN")
 	case err != nil:
 		dbError(c, err)
 	case company.ID == tenant(c):
@@ -698,7 +698,7 @@ func (a *App) findAES(c *gin.Context) {
 	}
 }
 
-// aesMatch is a customer whose GSTIN a company on AnnexPrime holds, and what the seller said about it:
+// aesMatch is a customer whose GSTIN a company on AnnexOne holds, and what the seller said about it:
 // ask (nothing yet), yes or no.
 type aesMatch struct {
 	Customer Record  `json:"customer"`

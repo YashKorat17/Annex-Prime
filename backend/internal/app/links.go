@@ -794,7 +794,7 @@ func (a *App) linkImage(c *gin.Context) {
 	http.ServeContent(c.Writer, c.Request, "", img.CreatedAt, f)
 }
 
-// linkVisitor is who signed in on a link: with a customer's user ID (way customer) or an AnnexPrime account
+// linkVisitor is who signed in on a link: with a customer's user ID (way customer) or an AnnexOne account
 // (way annex). It lives in Redis under a hash of the cookie, as a team session does, and gives nothing in the app.
 type linkVisitor struct {
 	TenantID     string   `json:"tid"`
@@ -888,7 +888,7 @@ func (a *App) customerSignIn(c *gin.Context, link Link, login, password string) 
 	return &linkVisitor{TenantID: link.TenantID, Way: "customer", LinkID: from.ID, Stamp: from.Stamp, Name: party.Name, CustomerID: party.ID, CustomerName: party.Name, Match: "customer", Buyer: customerBuyer(party)}
 }
 
-// annexCustomer finds the business's customer an AnnexPrime company is. A username or the seller's own
+// annexCustomer finds the business's customer an AnnexOne company is. A username or the seller's own
 // confirmation is certain (annex). A GSTIN alone is not, as a company's GSTIN is typed in and unproved, so it
 // only suggests the customer to the team (gstin).
 func (a *App) annexCustomer(ctx context.Context, tid string, co Company) (Record, string, error) {
@@ -923,7 +923,7 @@ func (a *App) annexCustomer(ctx context.Context, tid string, co Company) (Record
 	return party, "gstin", err
 }
 
-// annexSignIn checks an AnnexPrime account on a shopping link. It shares the sign-in page's count of wrong
+// annexSignIn checks an AnnexOne account on a shopping link. It shares the sign-in page's count of wrong
 // passwords, so this door gives no extra guesses, and it opens nothing in the app.
 func (a *App) annexSignIn(c *gin.Context, link Link, login, password string) *linkVisitor {
 	ctx := c.Request.Context()
@@ -939,7 +939,7 @@ func (a *App) annexSignIn(c *gin.Context, link Link, login, password string) *li
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || err != nil {
 		a.countFail(ctx, fails)
-		a.visitorAudit(c, link.TenantID, "Link visitor", "link sign-in refused", "links", link.ID, "Wrong AnnexPrime sign-in on "+link.Name)
+		a.visitorAudit(c, link.TenantID, "Link visitor", "link sign-in refused", "links", link.ID, "Wrong AnnexOne sign-in on "+link.Name)
 		fail(c, 401, "Email, username or password is incorrect")
 		return nil
 	}
@@ -1238,7 +1238,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		defer cancel()
 		text := "New order " + w.Code + " from " + buyer.Name + " on your link " + link.Name
 		a.notice(noticeCtx, w.TenantID, text, "/links?tab=orders", false)
-		a.mailCompany(w.TenantID, "New web order "+w.Code+" on AnnexPrime", text+".\r\n\r\nAccept or reject it in AnnexPrime under Links, Web orders.\r\n")
+		a.mailCompany(w.TenantID, "New web order "+w.Code+" on AnnexOne", text+".\r\n\r\nAccept or reject it in AnnexOne under Links, Web orders.\r\n")
 	})
 	ok(c, 201, "Order "+w.Code+" placed", gin.H{"code": w.Code, "track": w.Track})
 }

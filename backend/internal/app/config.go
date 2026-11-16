@@ -15,6 +15,8 @@ type Config struct {
 	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
 	// UploadDir holds every upload (images and files).
 	UploadDir, BackupDir, QdrantCollection string
+	// DownloadDir holds the installers the Downloads page offers (AnnexOne Printing's .msi; scripts/Build-PrinterMsi.ps1).
+	DownloadDir string
 	// Production: the built frontend to serve, and the HTTPS certificate when the API terminates TLS itself.
 	StaticDir, TLSCert, TLSKey string
 	Origins, TrustedProxies    []string
@@ -75,7 +77,7 @@ func LoadConfig() (Config, error) {
 	}
 	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
-		UploadDir: env("UPLOAD_DIR", "../uploads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
+		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {

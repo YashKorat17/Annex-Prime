@@ -1,4 +1,4 @@
-# Runs AnnexPrime in production on this PC with MongoDB as the Windows service (127.0.0.1:27017, not a container);
+# Runs AnnexOne in production on this PC with MongoDB as the Windows service (127.0.0.1:27017, not a container);
 # Redis and Qdrant are the existing containers in WSL, used only with USE_REDIS / USE_QDRANT=yes (both off: no WSL at all).
 # The API serves the built app over HTTPS on PROD_PORT
 # (443 by default) to this PC and to phones and PCs on the Wi-Fi. Settings come from the project's .env.

@@ -135,8 +135,8 @@ func (a *App) mailCode(c *gin.Context, purpose, email string) {
 		fail(c, 503, "Verification service unavailable; try again")
 		return
 	}
-	what := map[string]string{"register": "create your AnnexPrime company", "reset": "reset your AnnexPrime password", "main": "make a device your main AnnexPrime device, the one that signs out your others", "delete": "delete your AnnexPrime account"}[purpose]
-	subject, text := "Your AnnexPrime code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
+	what := map[string]string{"register": "create your AnnexOne company", "reset": "reset your AnnexOne password", "main": "make a device your main AnnexOne device, the one that signs out your others", "delete": "delete your AnnexOne account"}[purpose]
+	subject, text := "Your AnnexOne code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
 	// Every code answers at once and is mailed in the background, so the page never waits for the mail server
 	// (which would also show a reset's address has an account). A failed email frees the minute's wait, so asking
 	// again works at once; the person sees only that no code came.
@@ -224,7 +224,7 @@ func (a *App) sendMail(to, subject, body string) error {
 		return err
 	}
 	// to is a validated address and subject is ours, so no header can be injected.
-	msg := "From: AnnexPrime <" + cfg.SMTPFrom + ">\r\nTo: " + to + "\r\nSubject: " + subject + "\r\nDate: " + time.Now().Format(time.RFC1123Z) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body
+	msg := "From: AnnexOne <" + cfg.SMTPFrom + ">\r\nTo: " + to + "\r\nSubject: " + subject + "\r\nDate: " + time.Now().Format(time.RFC1123Z) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body
 	if _, err = w.Write([]byte(msg)); err != nil {
 		return err
 	}

@@ -1,5 +1,5 @@
 <script lang="ts">
- // Settings → Printing & I/O Devices → Instant Print: the computer running AnnexPrime Printing, and its printer, that Instant Print
+ // Settings → Printing & I/O Devices → Instant Print: the computer running AnnexOne Printing, and its printer, that Instant Print
  // sends each kind of document to. Print itself always opens this browser's print dialog. Documents go as the very PDF the app
  // builds; products print their 50 × 25 mm tag or barcode.
  import { untrack } from 'svelte';
@@ -7,7 +7,7 @@
  import { Check, LoaderCircle } from '@lucide/svelte';
  import { getPrintingDevices } from '$lib/api';
  import { autosave } from '$lib/autosave';
- import { printRoutesOf, type PrintDoc, type PrintRoutes, type PrintingDevice } from '$lib/types';
+ import { hasFeature, printRoutesOf, type PrintDoc, type PrintRoutes, type PrintingDevice } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  let { store, canEdit }: { store: WorkspaceStore; canEdit: boolean } = $props();
@@ -27,6 +27,11 @@
  let error = $state('');
 
  async function load() {
+  if (!hasFeature('printing')) {
+   loading = false;
+   devices = [];
+   return;
+  }
   loading = true;
   try { devices = (await getPrintingDevices()).data ?? []; } catch (e) { error = (e as Error).message; } finally { loading = false; }
  }
@@ -53,9 +58,9 @@
 <section class={card}>
  <div class="grid gap-0.5">
   <h3 class="font-semibold">Instant Print</h3>
-  <p class="label">Print opens this browser’s print dialog. Instant Print sends the same PDF to AnnexPrime Printing, which prints it at once on the computer and printer chosen here; products print their tag or barcode.</p>
+  <p class="label">Print opens this browser’s print dialog. Instant Print sends the same PDF to AnnexOne Printing, which prints it at once on the computer and printer chosen here; products print their tag or barcode.</p>
  </div>
- {#if !loading && !signedIn.length}<p class="text-destructive text-sm">No computer is signed in to AnnexPrime Printing yet; until one is, Instant Print cannot print.</p>{/if}
+ {#if !loading && !signedIn.length}<p class="text-destructive text-sm">No computer is signed in to AnnexOne Printing yet; until one is, Instant Print cannot print.</p>{/if}
  <fieldset class="grid gap-3" disabled={!canEdit} onchange={queue}>
   {#each docs as [doc, name, note] (doc)}
    {@const dev = deviceFor(doc)}

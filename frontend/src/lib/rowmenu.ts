@@ -1,5 +1,5 @@
 // The right-click menu (long-press on a phone) of a row in a list (TableMenu.svelte). A record's row has everything its buttons
-// do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexPrime Printing prints the same PDF at once; a product
+// do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexOne Printing prints the same PDF at once; a product
 // its tag or barcode, a rack its label), its PDF, and Delete.
 import type { Users } from '@lucide/svelte';
 import { Barcode, ClipboardList, Eye, FileDown, Pencil, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
@@ -30,7 +30,7 @@ export async function printRow(r: ERPRecord, c: RecordMenu) {
   } catch (e) { fail(e); }
 }
 
-/** Instant Print on AnnexPrime Printing: a product's tag or barcode, else the record's PDF (a rack: its label). A customer's or
+/** Instant Print on AnnexOne Printing: a product's tag or barcode, else the record's PDF (a rack: its label). A customer's or
  * employee's statement asks its page in the Instant Print window first; closing it prints nothing. */
 export async function instantRow(r: ERPRecord, c: RecordMenu, label?: 'tag' | 'barcode') {
   try {

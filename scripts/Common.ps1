@@ -45,7 +45,7 @@ $EnvDefaults = [ordered]@{
     USE_REDIS = 'no'; USE_QDRANT = 'no'; REDIS_ADDR = '127.0.0.1:6379'; QDRANT_URL = 'http://127.0.0.1:6333'; QDRANT_API_KEY = ''
     QDRANT_COLLECTION = 'annexprime_records'; COOKIE_SECURE = 'false'
     SMTP_HOST = ''; SMTP_PORT = '587'; SMTP_USER = ''; SMTP_PASSWORD = ''; SMTP_FROM = ''; CARE_EMAIL = ''; ROOT_EMAIL = 'yashkorat17@gmail.com'
-    UPLOAD_DIR = '../uploads'; BACKUP_DIR = 'data/backups'
+    UPLOAD_DIR = '../uploads'; BACKUP_DIR = 'data/backups'; DOWNLOAD_DIR = '../downloads'; PRINTER_APP_DIR = 'F:\Project\AnnexPrime Printing'
     STATIC_DIR = ''; TLS_CERT = ''; TLS_KEY = ''; TRUSTED_PROXIES = ''
     WSL_DISTRO = 'Ubuntu'; FRONTEND_PORT = '5173'; PROD_PORT = '443'; HOST_IP = ''
     MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
@@ -168,7 +168,7 @@ function Start-WindowsMongo {
     if ($state -eq 'NoReplicationEnabled') {
         $config = [regex]::Match((Get-CimInstance Win32_Service -Filter "Name='MongoDB'").PathName, '--config\s+"?([^"]+?)"?(\s|$)').Groups[1].Value
         Write-Host ''
-        Write-Host 'The Windows MongoDB is not a replica set yet, and AnnexPrime needs one for transactions.' -ForegroundColor Yellow
+        Write-Host 'The Windows MongoDB is not a replica set yet, and AnnexOne needs one for transactions.' -ForegroundColor Yellow
         Write-Host "This adds 'replication: replSetName: rs0' to $config (a copy is kept as .bak),"
         Write-Host 'restarts the MongoDB service and initiates the replica set. Other databases on it are not changed.'
         if (-not $config) { throw 'Could not find the MongoDB service configuration file.' }
@@ -195,7 +195,7 @@ function Start-WindowsMongo {
     Write-Host 'Windows MongoDB is running as replica set rs0 on 127.0.0.1:27017'
     # The first time, the app's data is still in the Docker container; offer to copy it across.
     $exists = (& $mongosh --quiet $uri --eval "print(db.getMongo().getDBNames().includes('annexprime'))" | Select-Object -Last 1)
-    if ($exists -eq 'false' -and (YesNo 'Windows MongoDB has no AnnexPrime data yet. Copy it from the Docker MongoDB container?' $true)) {
+    if ($exists -eq 'false' -and (YesNo 'Windows MongoDB has no AnnexOne data yet. Copy it from the Docker MongoDB container?' $true)) {
         Start-Container 'annexprime-mongo-1'
         Wait-Healthy 'annexprime-mongo-1'
         $copy = "const from = connect('mongodb://127.0.0.1:27018/annexprime?directConnection=true'); const to = db.getSiblingDB('annexprime');" +
@@ -243,7 +243,7 @@ function Get-Certificate([string]$hostIp) {
 
 # A running API serves frontend\dist straight from disk, so a build while it runs hands its pages a frontend newer
 # than its own code (lists then fail to load: every refresh and company switch ends on the sign-in page), and the
-# new API cannot take the port anyway and exits. So an AnnexPrime already on the port stops first, after asking;
+# new API cannot take the port anyway and exits. So an AnnexOne already on the port stops first, after asking;
 # anything else there is an error.
 function Stop-RunningApi([int]$Port, [bool]$MemorySessions) {
     $listener = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -256,8 +256,8 @@ function Stop-RunningApi([int]$Port, [bool]$MemorySessions) {
     }
     $since = 'earlier'
     if ($old.StartTime) { $since = 'since ' + $old.StartTime.ToString('d MMM yyyy HH:mm') }
-    if ((Ask "AnnexPrime is already running on port $Port ($since, process $($old.Id)). It has to stop before a build or a new start." @('Stop it, then continue', 'Leave it running and stop here') 0) -ne 0) {
-        throw 'AnnexPrime is still running; nothing was built or started.'
+    if ((Ask "AnnexOne is already running on port $Port ($since, process $($old.Id)). It has to stop before a build or a new start." @('Stop it, then continue', 'Leave it running and stop here') 0) -ne 0) {
+        throw 'AnnexOne is still running; nothing was built or started.'
     }
     try { Stop-Process -Id $old.Id -Force -ErrorAction Stop }
     catch { throw "Could not stop process $($old.Id): it was started as administrator. Close its window, or in an administrator PowerShell run: Stop-Process -Id $($old.Id) -Force" }
@@ -344,7 +344,7 @@ function Start-Production([string]$Mongo, [switch]$NoBuild) {
         Write-Host "  Phones and PCs on the Wi-Fi:      https://$hostIp$suffix"
         Write-Host 'Each browser warns about the self-signed certificate the first time: choose Advanced, then continue.'
         Write-Host 'If other devices cannot connect, allow annexprime.exe through Windows Firewall on Private networks, or run once as administrator:'
-        Write-Host "  New-NetFirewallRule -DisplayName 'AnnexPrime $port' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Private"
+        Write-Host "  New-NetFirewallRule -DisplayName 'AnnexOne $port' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Private"
         Write-Host 'Press Ctrl+C to stop.'
         Wait-Process -Id $api.Id
     }

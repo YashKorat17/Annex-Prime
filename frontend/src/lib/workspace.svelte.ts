@@ -1,6 +1,6 @@
-import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
+import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, getPrintingDevices, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob, type Access, type Problem } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -23,10 +23,11 @@ export class WorkspaceStore {
  // A saved choice of a metal that was since removed falls back to the company's.
  private setCompany(c: Company) { this.company = c; const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); }
  devices = $state<Devices | null>(null);
+ printingDevices = $state<PrintingDevice[]>([]);
  backups = $state<Backup[]>([]);
  aes = $state<AesInvoice[]>([]);
  aesMatches = $state<AesMatch[]>([]);
- // Processes other companies on AnnexPrime make for this one (it is their customer on AES): pending, in process or done, and their cost.
+ // Processes other companies on AnnexOne make for this one (it is their customer on AES): pending, in process or done, and their cost.
  aesJobs = $state<AesJob[]>([]);
  notices = $state<Notice[]>([]);
  links = $state<Link[]>([]);
@@ -39,7 +40,7 @@ export class WorkspaceStore {
  root = $state(false);
  // What the account's plan opens and whether root suspended it (root console); hasFeature reads the same.
  access = $state<Access | null>(null);
- // The company's problem reports to AnnexPrime (Customer care → Problems), or the person's own.
+ // The company's problem reports to AnnexOne (Customer care → Problems), or the person's own.
  problems = $state<Problem[]>([]);
  company = $state<Company>(noCompany());
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
@@ -111,7 +112,7 @@ export class WorkspaceStore {
  private reload(area: string) {
   if (area === 'signed-out') return sessionEnded();
   // Root gave the account another plan, ended it or suspended it: the page starts again with what it opens now.
-  if (area === 'access') { void import('svelte-sonner').then(({ toast }) => toast.info('Your AnnexPrime plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
+  if (area === 'access') { void import('svelte-sonner').then(({ toast }) => toast.info('Your AnnexOne plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
   this.changes[area] = (this.changes[area] ?? 0) + 1;
   const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
   const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
@@ -124,6 +125,7 @@ export class WorkspaceStore {
   if (is('devices')) opened('devices', () => this.loadDevices());
   if (is('reminders')) opened('reminders', () => this.loadReminders());
   if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
+  if (is('printing')) quiet(this.loadPrintingDevices());
  }
  // One reload at a time: every save reloads the workspace, so saves in a row share the next reload instead of each fetching every record.
  private loading: Promise<void> | null = null;
@@ -147,10 +149,16 @@ export class WorkspaceStore {
     const { company, firms, ...data } = await loadWorkspace(this.user.role);
     if (!this.user) return;
     this.data = data; this.firms = firms; this.setCompany(company); this.loadError = '';
+    if (hasFeature('printing')) quiet(this.loadPrintingDevices());
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
- signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ async loadPrintingDevices() {
+  if (!hasFeature('printing')) { this.printingDevices = []; return; }
+  try { const reply = await getPrintingDevices(); this.printingDevices = reply.data ?? []; }
+  catch { this.printingDevices = []; }
+ }
+ signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -252,7 +260,7 @@ export class WorkspaceStore {
  async uploadBackup(file: File) { const form = new FormData(); form.append('file', file); const reply = await api('/backups', 'POST', form); await this.loadBackups(); return reply; }
  async restoreBackup(b: Backup) { const reply = await api(`/backups/${b.id}/restore`, 'POST', { confirm: 'RESTORE' }); await Promise.all([this.refresh(), this.loadBackups()]); return reply; }
  async deleteBackup(b: Backup) { const reply = await api(`/backups/${b.id}`, 'DELETE'); await this.loadBackups(); return reply; }
- // Annex Ecosystem: invoices other companies on AnnexPrime billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
+ // Annex Ecosystem: invoices other companies on AnnexOne billed to this one, companies holding a customer's GSTIN, and a business to add as a customer.
  async loadAes() { this.opened.add('aes'); const [bills, matches] = await Promise.all([api<Reply<AesInvoice[]> & { processes?: AesJob[] }>('/aes?limit=500'), canWrite(this.user?.role ?? '', 'invoices') ? api<Reply<AesMatch[]>>('/aes/matches?limit=500') : Promise.resolve({ data: [] as AesMatch[] })]); this.aes = bills.data.map(r => ({ ...normalize(r), from: r.from, party: normalize(r.party) })); this.aesJobs = bills.processes ?? []; this.aesMatches = matches.data; }
  async findAes(q: string) { const reply = await api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); return { ...reply, data: normalize({ ...reply.data, kind: 'customers' }) }; }
  // Yes sends the customer's saved invoices to that company; no takes back any that went.
@@ -287,7 +295,7 @@ export class WorkspaceStore {
  undoReminder(r: Reminder) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', { undo: true })); }
  // Email now: to the reminder's own addresses, else Settings → Notifications, whether or not it emails by itself.
  emailReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}/email`, 'POST')); }
- // Problem reports to AnnexPrime (problems.go): the Report a problem button on Customer care, and their answers.
+ // Problem reports to AnnexOne (problems.go): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
  async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }
  async addToProblem(id: string, text: string) { const reply = await api<Reply<Problem>>(`/problems/${id}`, 'POST', { text }); await this.loadProblems(); return reply; }

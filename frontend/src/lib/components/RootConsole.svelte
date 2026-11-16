@@ -31,7 +31,7 @@
 
 <div class="grid gap-4">
  <div class="flex flex-wrap items-center justify-between gap-3">
-  <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><Crown class="size-5"/></span><div><h2 class="text-xl font-semibold">Root console</h2><p class="label">Every user of AnnexPrime, plans and subscriptions, problem reports and blocked devices.</p></div></div>
+  <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><Crown class="size-5"/></span><div><h2 class="text-xl font-semibold">Root console</h2><p class="label">Every user of AnnexOne, plans and subscriptions, problem reports and blocked devices.</p></div></div>
   {#if open}<div class="flex items-center gap-2"><span class="label inline-flex items-center gap-1.5"><LockKeyholeOpen class="size-4"/>Open{untilLabel?` · locks by ${untilLabel} if unused`:''}</span><Button variant="outline" size="sm" onclick={lock}><LockKeyhole data-icon="inline-start"/>Lock</Button></div>{/if}
  </div>
  {#if checking}<p class="label py-10 text-center">Checking…</p>

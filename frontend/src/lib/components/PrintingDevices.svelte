@@ -1,5 +1,5 @@
 <script lang="ts">
- // Settings → Printing & I/O Devices: the computers signed in to AnnexPrime Printing (the desktop app beside the printers),
+ // Settings → Printing & I/O Devices: the computers signed in to AnnexOne Printing (the desktop app beside the printers),
  // who signed each in and their printers. The list reloads on the company's live "printing" updates (a computer connecting, a job).
  import { untrack, onMount, onDestroy } from 'svelte';
  import { Laptop, Printer, RefreshCw, Star, Trash2, Zap, Copy, Radio } from '@lucide/svelte';
@@ -9,7 +9,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Table from '$lib/components/ui/table';
  import { getPrintingDevices, setDefaultPrintingDevice, deletePrintingDevice, submitPrintJob, controlDevicePort, listenDeviceInput, sendDeviceInput } from '$lib/api';
- import type { PrintingDevice, DeviceInput, DevicePortConfig } from '$lib/types';
+ import { hasFeature, type PrintingDevice, type DeviceInput, type DevicePortConfig } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  let { store, canEdit }: { store: WorkspaceStore; canEdit: boolean } = $props();
@@ -46,6 +46,7 @@
  })());
 
  onMount(() => {
+  if (!hasFeature('printing')) return;
   stopStream = listenDeviceInput((data) => {
    latestInput = data;
   }, (c) => streamConnected = c);
@@ -95,6 +96,11 @@
  }
 
  async function load() {
+  if (!hasFeature('printing')) {
+   loading = false;
+   devices = [];
+   return;
+  }
   loading = true;
   try {
    devices = (await getPrintingDevices()).data ?? [];
@@ -108,8 +114,8 @@
   catch (e) { toast.error((e as Error).message); } finally { busy = ''; }
  }
  const makeDefault = (d: PrintingDevice, printer?: string) => run('def-' + d.id + (printer ?? ''), () => setDefaultPrintingDevice(d.id, printer));
- const remove = (d: PrintingDevice) => { if (confirm(`Remove ${d.name}? AnnexPrime Printing there is signed out and has to sign in again.`)) void run('del-' + d.id, () => deletePrintingDevice(d.id)); };
- const test = (d: PrintingDevice) => run('test-' + d.id, () => submitPrintJob({ deviceId: d.id, type: 'receipt', title: 'Test print', autoPrint: true, data: { header: { title: 'AnnexPrime Printing', subtitle: 'Test print' }, meta: [{ label: 'Computer', value: d.name }, { label: 'Printer', value: d.defaultPrinter || 'Default' }], footer: ['If you can read this, printing from the web works.'] } }));
+ const remove = (d: PrintingDevice) => { if (confirm(`Remove ${d.name}? AnnexOne Printing there is signed out and has to sign in again.`)) void run('del-' + d.id, () => deletePrintingDevice(d.id)); };
+ const test = (d: PrintingDevice) => run('test-' + d.id, () => submitPrintJob({ deviceId: d.id, type: 'receipt', title: 'Test print', autoPrint: true, data: { header: { title: 'AnnexOne Printing', subtitle: 'Test print' }, meta: [{ label: 'Computer', value: d.name }, { label: 'Printer', value: d.defaultPrinter || 'Default' }], footer: ['If you can read this, printing from the web works.'] } }));
  const copyServer = async () => { try { await navigator.clipboard.writeText(server); toast.success('Server address copied'); } catch { toast.error('Copy it from the address bar'); } };
 
  const when = (at?: string) => !at || at.startsWith('0001') ? 'never' : new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(at));
@@ -119,7 +125,7 @@
 <section class={card}>
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div class="grid gap-0.5">
-   <h3 class="font-semibold">AnnexPrime Printing</h3>
+   <h3 class="font-semibold">AnnexOne Printing</h3>
    <p class="label">The desktop app beside your printers prints what Instant Print sends from here at once, with no print dialog: the PDFs this app builds, and product tags and barcodes. Install it, enter this server's address and sign in once as the owner, an admin or a manager.</p>
   </div>
   <Button variant="outline" size="sm" onclick={load} disabled={loading}><RefreshCw data-icon="inline-start" class={loading ? 'animate-spin' : ''} />Refresh</Button>
@@ -133,7 +139,7 @@
   <div class="grid justify-items-center gap-1 rounded-md border border-dashed p-6 text-center">
    <Laptop class="size-6 text-muted-foreground" />
    <p class="font-medium">No computer is signed in yet</p>
-   <p class="label max-w-md">Open AnnexPrime Printing on the computer with the printers and sign in; it shows here with who signed it in.</p>
+   <p class="label max-w-md">Open AnnexOne Printing on the computer with the printers and sign in; it shows here with who signed it in.</p>
   </div>
  {:else}
   <div class="grid gap-3">

@@ -12,7 +12,7 @@
  import { route, go } from '$lib/router.svelte';
  import { dateLabel, docFine, fineLabel, gstRows, grams, invoiceTypes, kindPath, lineStyle, money, paymentParts, processStatuses, taxLabel, type AesInvoice, type AesJob, type AesMatch, type ERPRecord } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- // The Annex Ecosystem: invoices other businesses on AnnexPrime billed to this one, one of them when id is set, those this one sent,
+ // The Annex Ecosystem: invoices other businesses on AnnexOne billed to this one, one of them when id is set, those this one sent,
  // and businesses holding a customer's GSTIN, which get nothing until the seller confirms them. Processes: the product processes other
  // businesses make for this one, as their customer, which are finished and what each costs. The open tab is in the address, as in Settings.
  let {store,id,writable}:{store:WorkspaceStore;id?:string;writable:boolean}=$props();
@@ -50,7 +50,7 @@
  let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
  // Right-click a bill (long-press on a phone). One received is drawn as its seller printed it; Instant Print sends that PDF to
- // AnnexPrime Printing. One sent is your own record, with its own menu.
+ // AnnexOne Printing. One sent is your own record, with its own menu.
  async function receivedPDF(r:AesInvoice,how:'print'|'instant'|'pdf'){try{const pdf=await import('$lib/pdf');if(how==='pdf')await pdf.exportRecordPDF(r,r.from,[r.party],store.metal);else if(how==='print')await pdf.printRecordPDF(r,r.from,[r.party],store.metal);else{const {instantPrint}=await import('$lib/printroute');toast.success(await instantPrint(store.company,r,()=>pdf.buildRecordPDF(r,r.from,[r.party],store.metal)))}}catch(e){toast.error((e as Error).message)}}
  const receivedMenu=(r:AesInvoice)=>[{label:'View',icon:Eye,href:`/aes/${r.id}`},{label:'Print',icon:Printer,run:()=>receivedPDF(r,'print'),separator:true},{label:'Instant Print',icon:Zap,run:()=>receivedPDF(r,'instant')},{label:'Download PDF',icon:FileDown,run:()=>receivedPDF(r,'pdf')},writable&&{label:r.aesAdded?'Not in my books yet':'Added to my books',icon:r.aesAdded?X:Check,separator:true,disabled:marking===r.id,run:()=>mark(r,!r.aesAdded)}];
  const sentMenu=(r:ERPRecord)=>recordMenu(r,{company:store.company,records:store.records,metal:store.metal,writable});
@@ -89,7 +89,7 @@
  </div>
 {:else}
  <div class="grid gap-3">
-  <p class="label">Invoices businesses on AnnexPrime made for you, those you sent, and the processes they make for you. Add a customer with Find, by username or GSTIN, and their invoices go to them; turn sending or receiving off in <a href="/settings?tab=aes" class="underline underline-offset-2">Settings</a>.</p>
+  <p class="label">Invoices businesses on AnnexOne made for you, those you sent, and the processes they make for you. Add a customer with Find, by username or GSTIN, and their invoices go to them; turn sending or receiving off in <a href="/settings?tab=aes" class="underline underline-offset-2">Settings</a>.</p>
   <div class="relative max-w-md"><Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search AES invoices" placeholder="Search business, GSTIN or invoice…" bind:value={query}/></div>
   {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
   <Tabs.Root value={tab} onValueChange={v=>go(`/aes?tab=${v}`,true)} class="grid gap-3">
@@ -99,12 +99,12 @@
    <Tabs.Content value="received"><TableMenu rows={received} menu={receivedMenu} class="overflow-x-auto rounded-lg border px-2">{#if received.length}<table class="data-table w-full"><thead><tr><th>From</th><th>Invoice or payment</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th><th>In your books</th></tr></thead><tbody>
     {#each received as r,i (r.id)}<tr data-menu={i}><td><div class="font-medium">{r.from.name}</div><div class="label">{r.from.gstin||place(r)}</div></td><td><a class="font-medium hover:underline" href={`/aes/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,false)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(r.kind==='payments'?r.fineMg+r.cutFineMg:docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{r.kind==='payments'?'—':money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td>
      <td>{#if writable}<label class="flex items-center gap-2 whitespace-nowrap"><input type="checkbox" checked={!!r.aesAdded} disabled={marking===r.id} onchange={e=>mark(r,e.currentTarget.checked)}/>{r.aesAdded?'Added':'Not yet'}</label>{:else}{r.aesAdded?'Added':'Not yet'}{/if}</td></tr>{/each}
-   </tbody></table>{:else}{@render empty('No business on AnnexPrime has sent you an invoice yet.')}{/if}</TableMenu></Tabs.Content>
+   </tbody></table>{:else}{@render empty('No business on AnnexOne has sent you an invoice yet.')}{/if}</TableMenu></Tabs.Content>
    <Tabs.Content value="sent"><TableMenu rows={sent} menu={sentMenu} class="overflow-x-auto rounded-lg border px-2">{#if sent.length}<table class="data-table w-full"><thead><tr><th>Sent to</th><th>Invoice or payment</th><th>Date</th><th class="num">Amount</th><th>Status</th><th>In their books</th></tr></thead><tbody>
     {#each sent as r,i (r.id)}<tr data-menu={i}><td><div class="font-medium">{r.aesName}</div><div class="label">{r.customerName}</div></td><td><a class="font-medium hover:underline" href={`/${kindPath(r.kind)}/${r.id}`}>{r.code}</a><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{kindLabel(r,true)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{money(r.amountPaise)}</td><td><Status value={r.status}/></td><td>{r.aesAdded?'Added':'Not yet'}</td></tr>{/each}
-   </tbody></table>{:else}{@render empty('Invoices you save for customers on AnnexPrime show here.')}{/if}</TableMenu></Tabs.Content>
+   </tbody></table>{:else}{@render empty('Invoices you save for customers on AnnexOne show here.')}{/if}</TableMenu></Tabs.Content>
    <Tabs.Content value="processes" class="grid gap-3">
-    <p class="label">Processes businesses on AnnexPrime make on products for you: each step, whether it is pending, in process or finished, and what it costs you. They show here once that business has you as its customer by your username, or by your GSTIN after it confirmed you. Finished costs come on that business's invoice.</p>
+    <p class="label">Processes businesses on AnnexOne make on products for you: each step, whether it is pending, in process or finished, and what it costs you. They show here once that business has you as its customer by your username, or by your GSTIN after it confirmed you. Finished costs come on that business's invoice.</p>
     {#if jobs.length}<p class="text-sm"><span class="font-medium">{money(finishedPaise)}</span> <span class="label">for finished processes</span></p>{/if}
     {#each jobs as j (j.key)}<section class="grid gap-2 rounded-lg border p-3">
      <div class="flex flex-wrap items-start justify-between gap-2"><div class="min-w-0"><div class="font-medium">{j.product.name} <span class="label font-normal">{j.product.code}</span></div><div class="label flex items-center gap-1.5">{#if j.product.metal}<span class={['metal-dot',j.product.metal.toLowerCase()]}></span>{j.product.metal} · {/if}by {j.from.name}{j.from.phone?` · ${j.from.phone}`:''}</div></div>
@@ -112,14 +112,14 @@
      <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Process</th><th>Status</th><th>Finished</th><th class="num">Cost</th></tr></thead><tbody>
       {#each j.steps as s (s.id)}<tr><td><div class="font-medium">{s.name}</div><div class="label">{s.code}</div></td><td><span class={s.status==='done'?'font-medium':s.status==='in-process'?'':'text-muted-foreground'}>{processStatuses[s.status]}</span></td><td class="whitespace-nowrap">{s.completedAt?dateLabel(s.completedAt):'—'}</td><td class="num">{money(s.amountPaise??s.ratePaise??0)}{#if s.unit&&(s.ratePaise||s.pieceRatePaise)}<span class="label block">{[s.unit!=='piece'?`${money(s.ratePaise??0)} / g`:'',s.unit!=='g'?`${money(s.pieceRatePaise??0)} / pc`:''].filter(Boolean).join(' + ')}</span>{/if}</td></tr>{/each}
      </tbody></table></div>
-    </section>{:else}<div class="rounded-lg border px-2">{@render empty('No business on AnnexPrime makes processes for you yet.')}</div>{/each}
+    </section>{:else}<div class="rounded-lg border px-2">{@render empty('No business on AnnexOne makes processes for you yet.')}</div>{/each}
    </Tabs.Content>
    <Tabs.Content value="matches" class="grid gap-3">
-    <p class="label">These businesses on AnnexPrime hold the GSTIN of one of your customers. A GSTIN is typed in when a business registers and is not proved, so anyone could use another business's. Check the name, email and phone, and nothing goes to them until you say it is them.</p>
-    <div class="overflow-x-auto rounded-lg border px-2">{#if gstinRows.length}<table class="data-table w-full"><thead><tr><th>Your customer</th><th>Business on AnnexPrime</th><th class="num">Invoices</th><th>Answer</th>{#if writable}<th class="text-right">Is it them?</th>{/if}</tr></thead><tbody>
+    <p class="label">These businesses on AnnexOne hold the GSTIN of one of your customers. A GSTIN is typed in when a business registers and is not proved, so anyone could use another business's. Check the name, email and phone, and nothing goes to them until you say it is them.</p>
+    <div class="overflow-x-auto rounded-lg border px-2">{#if gstinRows.length}<table class="data-table w-full"><thead><tr><th>Your customer</th><th>Business on AnnexOne</th><th class="num">Invoices</th><th>Answer</th>{#if writable}<th class="text-right">Is it them?</th>{/if}</tr></thead><tbody>
      {#each gstinRows as m (`${m.customer.id}/${m.company.id}`)}<tr><td><a class="font-medium hover:underline" href={`/customers/${m.customer.id}`}>{m.customer.name}</a><div class="label">{m.customer.gstin}</div></td><td><div class="font-medium">{m.company.name}</div><div class="label">{[m.company.city,m.company.state].filter(Boolean).join(', ')}</div><div class="label">{[m.company.email,m.company.phone].filter(Boolean).join(' · ')}</div><div class="label">Joined {dateLabel(m.joined)}</div></td><td class="num">{m.invoices}</td><td class={m.state==='ask'?'font-medium':''}>{answers[m.state]}</td>
       {#if writable}<td><div class="flex justify-end gap-2">{#if m.state!=='yes'}<Button size="sm" disabled={!!deciding} onclick={()=>decide(m,true)}>Yes, send</Button>{/if}{#if m.state!=='no'}<Button size="sm" variant="outline" disabled={!!deciding} onclick={()=>decide(m,false)}>Not them</Button>{/if}</div></td>{/if}</tr>{/each}
-    </tbody></table>{:else}{@render empty('No business on AnnexPrime holds the GSTIN of a customer you have not added with Find.')}{/if}</div>
+    </tbody></table>{:else}{@render empty('No business on AnnexOne holds the GSTIN of a customer you have not added with Find.')}{/if}</div>
    </Tabs.Content>
   </Tabs.Root>
  </div>

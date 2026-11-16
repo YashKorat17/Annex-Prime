@@ -59,6 +59,6 @@
     <a href={`/help?link=${token}`} class="inline-flex items-center gap-2 font-medium hover:underline"><LifeBuoy class="size-3.5"/>Customer care</a>
    </div>
   </div>
-  <div class="border-t"><div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-4 text-xs text-muted-foreground"><span>© {new Date().getFullYear()} {page.seller.name}{page.seller.gstin?` · GSTIN ${page.seller.gstin}`:''}</span><span>Powered by AnnexPrime</span></div></div>
+  <div class="border-t"><div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-4 text-xs text-muted-foreground"><span>© {new Date().getFullYear()} {page.seller.name}{page.seller.gstin?` · GSTIN ${page.seller.gstin}`:''}</span><span>Powered by AnnexOne</span></div></div>
  </footer>
 </div>

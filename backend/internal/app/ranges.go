@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -78,7 +79,7 @@ func rangeHeld(groups []RangeGroup, g RangeGroup, p Record) int64 {
 }
 
 // productGroupNames gives each product the place of the first group it is in (by place, A to Z): the group a shop link,
-// a label and AnnexPrime AI show for it, as the products' own groups did.
+// a label and AnnexOne AI show for it, as the products' own groups did.
 func productGroupNames(company Company) map[string]string {
 	out := map[string]string{}
 	for _, g := range company.RangeGroups {
@@ -101,6 +102,134 @@ func groupProductIDs(company Company, metal Metal, place string) []string {
 		}
 	}
 	return slices.Compact(slices.Sorted(slices.Values(ids)))
+}
+
+// groupsAbove are the indexes of the groups g sits in, nearest first (a loop stored before stops the climb).
+func groupsAbove(groups []RangeGroup, g RangeGroup) []int {
+	out, self := []int{}, g.ID
+	for range maxRangeDepth * 2 {
+		i := slices.IndexFunc(groups, func(x RangeGroup) bool { return g.Parent != "" && x.ID == g.Parent })
+		if i < 0 || slices.Contains(out, i) || groups[i].ID == self {
+			break
+		}
+		out = append(out, i)
+		g = groups[i]
+	}
+	return out
+}
+
+// groupsInside are the indexes of every group inside the group id, at every level.
+func groupsInside(groups []RangeGroup, id string) []int {
+	out := []int{}
+	var walk func(id string, level int)
+	walk = func(id string, level int) {
+		for i, x := range groups {
+			if x.Parent == id && id != "" && x.ID != "" && !slices.Contains(out, i) && level < maxRangeDepth*2 {
+				out = append(out, i)
+				walk(x.ID, level+1)
+			}
+		}
+	}
+	walk(id, 0)
+	return out
+}
+
+// movedOut is how many products left one group above, by its place.
+type movedOut struct {
+	path string
+	n    int
+}
+
+// nestProducts keeps each product at one level of a branch of groups. A group inside another is part of it (Rope 40–50
+// inside Chain 40–50 counts towards Chain), so a product the group at index at holds leaves every group above it, with
+// its own minimum there; and a product a group inside it already holds is taken off it again, left where it was put
+// (kept). Groups beside it are not touched: two groups in one parent may share a product at other touches.
+func nestProducts(groups []RangeGroup, at int) (left []movedOut, kept int) {
+	g := &groups[at]
+	below := map[string]bool{}
+	for _, i := range groupsInside(groups, g.ID) {
+		for _, id := range groups[i].ProductIDs {
+			below[id] = true
+		}
+	}
+	if len(below) > 0 {
+		own := g.ProductIDs[:0:0]
+		for _, id := range g.ProductIDs {
+			if below[id] {
+				kept++
+				delete(g.ProductMins, id)
+			} else {
+				own = append(own, id)
+			}
+		}
+		g.ProductIDs = own
+	}
+	for _, i := range groupsAbove(groups, *g) {
+		up := &groups[i]
+		rest, n := up.ProductIDs[:0:0], 0
+		for _, id := range up.ProductIDs {
+			if slices.Contains(g.ProductIDs, id) {
+				n++
+				delete(up.ProductMins, id)
+			} else {
+				rest = append(rest, id)
+			}
+		}
+		if n > 0 {
+			up.ProductIDs = rest
+			left = append(left, movedOut{groupPathOf(groups, *up), n})
+		}
+	}
+	return left, kept
+}
+
+// rangeGroupsNested puts the rule nestProducts keeps on groups saved before it, once per company, at start-up and after
+// a restore: a product in a group and in a group inside it stays in the inner one only. Nothing else changes.
+func (a *App) rangeGroupsNested(ctx context.Context) {
+	companies := a.db.Collection("companies")
+	cur, err := companies.Find(ctx, bson.M{"r_nest": bson.M{"$ne": true}})
+	if err != nil {
+		log.Printf("nested groups: reading companies failed: %v", err)
+		return
+	}
+	var list []Company
+	if err = cur.All(ctx, &list); err != nil {
+		log.Printf("nested groups: reading companies failed: %v", err)
+		return
+	}
+	for _, company := range list {
+		groups, moved := slices.Clone(company.RangeGroups), 0
+		for i := range groups {
+			groups[i].ProductIDs = slices.Clone(groups[i].ProductIDs)
+			groups[i].ProductMins = maps.Clone(groups[i].ProductMins)
+		}
+		// Deepest first, so a product in three levels ends in the innermost.
+		order := make([]int, len(groups))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortStableFunc(order, func(x, y int) int {
+			return cmp.Compare(len(groupsAbove(groups, groups[y])), len(groupsAbove(groups, groups[x])))
+		})
+		for _, i := range order {
+			if len(groups[i].ProductIDs) == 0 || groups[i].Parent == "" {
+				continue
+			}
+			left, _ := nestProducts(groups, i)
+			for _, x := range left {
+				moved += x.n
+			}
+		}
+		set := bson.M{"r_nest": true}
+		if moved > 0 {
+			set["r_grp"] = groups
+		}
+		if _, e := companies.UpdateOne(ctx, bson.M{"_id": company.ID, "r_nest": bson.M{"$ne": true}}, bson.M{"$set": set}); e != nil {
+			log.Printf("nested groups: saving those of %s failed: %v", company.ID, e)
+		} else if moved > 0 {
+			log.Printf("nested groups: %s had %d product places in a group and a group inside it; each stays in the inner one", company.ID, moved)
+		}
+	}
 }
 
 // saveRangeGroup adds or changes one range group (PATCH /company {rangeGroup}), or deletes one ({dropRangeGroup: id}).
@@ -162,6 +291,9 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 		}
 		after = before
 		groups := slices.Clone(before.RangeGroups)
+		for i := range groups {
+			groups[i].ProductMins = maps.Clone(groups[i].ProductMins) // the audit keeps before as it was
+		}
 		if g == nil {
 			i := slices.IndexFunc(groups, func(x RangeGroup) bool { return x.ID == in.DropRangeGroup })
 			if i < 0 {
@@ -247,37 +379,17 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 				g.ID = uuid.NewString()
 				groups = append(groups, *g)
 			}
-			message = fmt.Sprintf("%s saved: %s, %d product%s", groupPathOf(groups, *g), rangeLabelOf(groups, *g), len(g.ProductIDs), map[bool]string{true: "", false: "s"}[len(g.ProductIDs) == 1])
-			// When creating or saving a group inside a parent group: if they share the same touch range,
-			// automatically remove the child group's products from the parent group.
-			if g.Parent != "" && len(g.ProductIDs) > 0 {
-				parentIdx := slices.IndexFunc(groups, func(x RangeGroup) bool { return x.ID == g.Parent })
-				if parentIdx >= 0 {
-					pLo, pHi, pOk := groupRange(groups, groups[parentIdx])
-					cLo, cHi, cOk := groupRange(groups, *g)
-					if pLo == cLo && pHi == cHi && pOk == cOk {
-						childSet := make(map[string]struct{}, len(g.ProductIDs))
-						for _, pid := range g.ProductIDs {
-							childSet[pid] = struct{}{}
-						}
-						newParentIDs := make([]string, 0, len(groups[parentIdx].ProductIDs))
-						removedFromParent := 0
-						for _, pid := range groups[parentIdx].ProductIDs {
-							if _, inChild := childSet[pid]; !inChild {
-								newParentIDs = append(newParentIDs, pid)
-							} else {
-								removedFromParent++
-								if groups[parentIdx].ProductMins != nil {
-									delete(groups[parentIdx].ProductMins, pid)
-								}
-							}
-						}
-						groups[parentIdx].ProductIDs = newParentIDs
-						if removedFromParent > 0 {
-							message += fmt.Sprintf("; %d product%s removed from parent %s", removedFromParent, map[bool]string{true: "", false: "s"}[removedFromParent == 1], groups[parentIdx].Name)
-						}
-					}
-				}
+			// A group inside another is part of it: a product ticked here leaves every group above it, and one a group
+			// inside this one already holds stays there.
+			at := slices.IndexFunc(groups, func(x RangeGroup) bool { return x.ID == g.ID })
+			left, kept := nestProducts(groups, at)
+			*g = groups[at]
+			message = fmt.Sprintf("%s saved: %s, %d product%s", groupPathOf(groups, *g), rangeLabelOf(groups, *g), len(g.ProductIDs), plural(len(g.ProductIDs)))
+			for _, x := range left {
+				message += fmt.Sprintf("; %d product%s moved out of %s", x.n, plural(x.n), x.path)
+			}
+			if kept > 0 {
+				message += fmt.Sprintf("; %d already in a group inside it stay%s there", kept, map[bool]string{true: "s", false: ""}[kept == 1])
 			}
 		}
 		after.RangeGroups = groups

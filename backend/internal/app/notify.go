@@ -78,7 +78,7 @@ type lowNotice struct{ name, title, noun, intro, after string }
 
 var (
 	lowStockNotice = lowNotice{"low-stock", "Low stock", "product", "These products are at or under their minimum stock:", "You get one email each time a product goes low."}
-	lowRackNotice  = lowNotice{"low-racks", "Low rack alert", "rack", "These racks are at or under their low weight:", "Open AnnexPrime and press the bell at the top to fill each rack or remove it. You get one email each time a rack goes low."}
+	lowRackNotice  = lowNotice{"low-racks", "Low rack alert", "rack", "These racks are at or under their low weight:", "Open AnnexOne and press the bell at the top to fill each rack or remove it. You get one email each time a rack goes low."}
 	lowRangeNotice = lowNotice{"low-ranges", "Range group low", "product", "These products hold their minimum stock or less in a range group, their touches in its range added together:", "Products, Range groups shows each group's products and touches. You get one email each time a product goes low in a group."}
 )
 
@@ -197,7 +197,7 @@ func (a *App) mailLow(ctx context.Context, company Company, set Settings, n lowN
 		to = []string{company.Email}
 	}
 	subject := fmt.Sprintf("%s: %d %s%s at %s", n.title, len(fresh), n.noun, map[bool]string{true: "", false: "s"}[len(fresh) == 1], strings.Join(strings.Fields(company.Name), " "))
-	body := n.intro + "\r\n\r\n" + strings.Join(lines, "\r\n") + "\r\n\r\n" + n.after + " Change who gets these in AnnexPrime: Settings, Notifications.\r\n"
+	body := n.intro + "\r\n\r\n" + strings.Join(lines, "\r\n") + "\r\n\r\n" + n.after + " Change who gets these in AnnexOne: Settings, Notifications.\r\n"
 	for _, addr := range to {
 		if err = a.mail(addr, subject, body); err != nil {
 			log.Printf("%s email to %s failed: %v", n.name, addr, err)

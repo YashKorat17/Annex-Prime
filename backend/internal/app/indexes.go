@@ -99,7 +99,7 @@ func indexModels() map[string][]mongo.IndexModel {
 		// Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
 		// reminders that email (mail) due within the next days.
 		"reminders": {{Keys: key("due", 1, "_id", 1)}, {Keys: one("due"), Options: options.Index().SetPartialFilterExpression(bson.M{"mail": true})}},
-		// AnnexPrime Printing (printer.go): a printer token opens its computer by the token's hash; signing in again on
+		// AnnexOne Printing (printer.go): a printer token opens its computer by the token's hash; signing in again on
 		// a computer finds it by the app's install ID; a password reset finds a person's computers by uid. Settings lists
 		// a company's computers by name; a job goes to the default one, else the one seen last.
 		"printing_devices": {once("tok_h"), {Keys: key("cid", 1), Options: unique().SetPartialFilterExpression(bson.M{"cid": bson.M{"$gt": ""}})}, {Keys: one("uid")},

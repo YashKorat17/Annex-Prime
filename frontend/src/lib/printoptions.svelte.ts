@@ -1,6 +1,6 @@
 // The Instant Print window of a statement (PrintOptionsDialog.svelte, opened once in App.svelte). It opens on the statements' sheet
 // from Settings → Printing → Statements (A4 portrait unless changed there), never the bills', and asks page size, orientation,
-// margins, copies on one page and number of copies before the statement goes to AnnexPrime Printing. A change here is for this
+// margins, copies on one page and number of copies before the statement goes to AnnexOne Printing. A change here is for this
 // print only; the number of copies is kept on this browser. Print has focus, so Enter prints at once.
 import { untrack } from 'svelte';
 import { statementPrintOf, statementTextOf, type Company, type PrintOptions } from './types';

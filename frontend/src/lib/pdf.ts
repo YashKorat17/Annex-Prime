@@ -26,7 +26,7 @@ const date = (value: string) => value ? dateFormat.format(new Date(`${value.slic
 const weight = weightNumber;
 const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.abs(mg))}` : '-';
 const pct = (bps: number) => `${pctFormat.format(bps / 100)}%`;
-const fileName = (name: string) => `AnnexPrime-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
+const fileName = (name: string) => `AnnexOne-${name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/-+/g, '-').slice(0, 100)}.pdf`;
 const businessToday = () => todayFormat.format(new Date());
 const plural = (n: number, word: string) => `${countFormat.format(n)} ${word}${n === 1 ? '' : 's'}`;
 // Dr: the party owes us; Cr: we owe them.
@@ -149,7 +149,7 @@ async function render(company: Company, title: string, reference: string, status
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
   const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
   const doc = withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), face);
-  doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexPrime' });
+  doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexOne' });
   // Each copy's frame; type and spacing shrink with it, and rows tighten on frames narrower than A4.
   const fw = W / per;
   const s = Math.min(1, Math.max(0.78, fw / 210));
@@ -402,7 +402,7 @@ export async function printRecordPDF(record: ERPRecord, company: Company, record
   await printDocument(() => buildRecordPDF(record, company, records, metal));
 }
 
-/** Instant Print: the same PDF (a rack: its label, at the rack label size) printed at once on AnnexPrime Printing; the answer says where.
+/** Instant Print: the same PDF (a rack: its label, at the rack label size) printed at once on AnnexOne Printing; the answer says where.
  * options: a customer's or employee's statement as the Instant Print window chose it. */
 export async function instantPrintRecord(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', rackLabel?: LabelSize, options?: PrintOptions): Promise<string> {
   if (options && record.kind === 'customers') return instantCustomerStatement(record, company, records, {}, metal, options);
@@ -411,7 +411,7 @@ export async function instantPrintRecord(record: ERPRecord, company: Company, re
 }
 
 /** Instant Print of a statement as the Instant Print window chose it (none: the statements' sheet in Settings → Printing, once):
- * the PDF is drawn on that sheet, twice side by side when two a page, and AnnexPrime Printing prints it that many times. */
+ * the PDF is drawn on that sheet, twice side by side when two a page, and AnnexOne Printing prints it that many times. */
 function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company) => Promise<Printable>) {
   const sheet = options ? withPrintOptions(company, options) : company;
   return instantPrint(sheet, party, () => build(sheet), title, options?.copies ?? 1);
@@ -422,7 +422,7 @@ export async function printCustomerStatement(customer: ERPRecord, company: Compa
   await printDocument(() => buildCustomerStatementPDF(customer, company, records, range, metal));
 }
 
-/** A customer's statement for a period, printed at once on AnnexPrime Printing. */
+/** A customer's statement for a period, printed at once on AnnexOne Printing. */
 export async function instantCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
   return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, sheet => buildCustomerStatementPDF(customer, sheet, records, range, metal));
 }
@@ -449,7 +449,7 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
   const pad = label.m;
   const orientation = label.w > label.h ? 'landscape' : 'portrait';
   const doc = withFonts(new jsPDF({ unit: 'mm', format: size, orientation, compress: true, putOnlyUsedFonts: true }), fonts || await loadFonts());
-  doc.setProperties({ title: safeText(racks.length === 1 ? `Rack ${racks[0].name}` : 'Rack labels'), creator: 'AnnexPrime' });
+  doc.setProperties({ title: safeText(racks.length === 1 ? `Rack ${racks[0].name}` : 'Rack labels'), creator: 'AnnexOne' });
   // Products by id, so each rack's lines find their metal at once.
   const products = new Map(records.filter(p => p.kind === 'products').map(p => [p.id, p]));
   for (const [i, r] of racks.entries()) {
@@ -620,7 +620,7 @@ export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: 
   return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
 
-/** A settled statement printed at once on AnnexPrime Printing, as the Instant Print window chose it. */
+/** A settled statement printed at once on AnnexOne Printing, as the Instant Print window chose it. */
 export async function instantSettlement(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
   return instantStatement(company, party, s.code, options, sheet => buildSettlementPDF(s, party, docs, sheet, metal));
 }
@@ -651,12 +651,12 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
 // A priority badge's colour: High red, Medium amber, Low slate.
 const priorityTone: Record<Priority, [number, number, number]> = { high: [200, 30, 45], medium: [217, 119, 6], low: [100, 116, 139] };
 
-/** The reorder plan the low stock priorities come from (AnnexPrime AI, every product); null when it cannot be worked out, so the
+/** The reorder plan the low stock priorities come from (AnnexOne AI, every product); null when it cannot be worked out, so the
  * statement falls back on how much of each minimum is missing. */
 export const lowStockPlan = (metal: Metal) => loadReorder(metal, { lead: 7, cover: 30, service: 95 }, true).catch(() => null);
 
 /** One metal's low stock, group by group as the groups nest (a group's place heads its rows: "Chain / Rope 50-60"), then the products
- * at or under their own minimum. Each row has its priority badge from AnnexPrime AI's demand (plan; none: by the gap), the touches it
+ * at or under their own minimum. Each row has its priority badge from AnnexOne AI's demand (plan; none: by the gap), the touches it
  * counts, its minimum, what it holds, what is short, and what is already ordered: open purchase orders, tagged ORDERED until filled.
  * plan undefined: worked out here; null: not used. */
 export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null, demo = false, fonts?: PDFFonts) {
@@ -719,8 +719,8 @@ export async function buildLowStockPDF(company: Company, records: ERPRecord[], m
     if (tree.own.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', byNeed(tree.own, need).map(productRow));
     if (!tree.all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
     table({ startY: y + gap(8), body: [[usePlan
-      ? `Priority comes from AnnexPrime AI's demand forecast: what each product sells a day at the touches its row counts, so the days its stock lasts, against the time an order takes (${Math.round(usePlan.lead.days)} days unless a supplier's own is known). High: runs out before an order would arrive; Medium: within that and ${usePlan.cover} days more; Low: later, or no demand lately. A product never sold is judged by how much of its minimum is missing (half or more High, a fifth or more Medium). ORDERED: on an open purchase order, until it is filled or cancelled.`
-      : 'Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that (AnnexPrime AI could not be reached). ORDERED: on an open purchase order, until it is filled or cancelled.']],
+      ? `Priority comes from AnnexOne AI's demand forecast: what each product sells a day at the touches its row counts, so the days its stock lasts, against the time an order takes (${Math.round(usePlan.lead.days)} days unless a supplier's own is known). High: runs out before an order would arrive; Medium: within that and ${usePlan.cover} days more; Low: later, or no demand lately. A product never sold is judged by how much of its minimum is missing (half or more High, a fifth or more Medium). ORDERED: on an open purchase order, until it is filled or cancelled.`
+      : 'Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that (AnnexOne AI could not be reached). ORDERED: on an open purchase order, until it is filled or cancelled.']],
       styles: { fontSize: f(7.8), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
   return { document, filename: fileName(`Low-stock-${metal}-${today}`) };

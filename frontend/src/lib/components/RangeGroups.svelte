@@ -38,6 +38,8 @@
    {#if v.low.length}<span class="bg-destructive rounded-full px-2 py-0.5 text-xs font-semibold text-white tabular-nums">{v.low.length} low</span>{/if}
    {#if v.lowInside>v.low.length}<span class="rounded-full border border-destructive px-2 py-0.5 text-xs font-semibold text-destructive tabular-nums">{v.lowInside-v.low.length} low inside</span>{/if}
    {#if v.members.length}<span class="text-right tabular-nums"><span class="block font-semibold">{grams(v.held)}</span><span class="label block">{v.min?`Minimums ${grams(v.min)} together`:'No alert'}</span></span>{/if}
+   <!-- The groups inside are part of it: products moved down into them still count here, through them. -->
+   {#if v.kids.length&&v.heldAll!==v.held}<span class="text-right tabular-nums" title="Its own products and those of every group inside it"><span class="block font-semibold">{grams(v.heldAll)}</span><span class="label block">With groups inside</span></span>{/if}
    {#if writable}<Button class="no-print" variant="ghost" size="sm" title="Make a group inside this one" onclick={()=>openForm(null,v.group.id)}><FolderPlus data-icon="inline-start"/>Group inside</Button><Button class="no-print" variant="outline" size="sm" onclick={()=>openForm(v.group)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
   </div>
  </div>

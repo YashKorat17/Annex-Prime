@@ -38,7 +38,7 @@ func (a *App) passwordIs(c *gin.Context, password string) bool {
 // deleting it would leave backups with no one.
 func rootStays(c *gin.Context) bool {
 	if actor(c).Root {
-		fail(c, 409, "The root account of AnnexPrime cannot be deleted")
+		fail(c, 409, "The root account of AnnexOne cannot be deleted")
 		return true
 	}
 	return false
@@ -124,8 +124,8 @@ func (a *App) deleteAccount(c *gin.Context) {
 	a.changed(tenant(c), "devices", "")
 	when := dayLabel(at)
 	a.spawn("delete email", func() {
-		body := "You asked to delete " + strings.TrimPrefix(what, "their ") + " on AnnexPrime.\r\n\r\nIt is locked now and will be deleted for good on " + when + ". To keep it, sign in before then and tick Keep my account.\r\n\r\nIf you did not ask for this, sign in with Keep my account and change your password.\r\n"
-		if e := a.mail(u.Email, "Your AnnexPrime account will be deleted on "+when, body); e != nil {
+		body := "You asked to delete " + strings.TrimPrefix(what, "their ") + " on AnnexOne.\r\n\r\nIt is locked now and will be deleted for good on " + when + ". To keep it, sign in before then and tick Keep my account.\r\n\r\nIf you did not ask for this, sign in with Keep my account and change your password.\r\n"
+		if e := a.mail(u.Email, "Your AnnexOne account will be deleted on "+when, body); e != nil {
 			log.Printf("account deletion email to %s failed: %v", u.Email, e)
 		}
 	})
@@ -327,7 +327,7 @@ func (a *App) requireRoot(c *gin.Context) bool {
 		return false
 	}
 	if !a.isRoot(actor(c)) {
-		fail(c, 403, "Only the root account of AnnexPrime can use backups")
+		fail(c, 403, "Only the root account of AnnexOne can use backups")
 		return false
 	}
 	return true

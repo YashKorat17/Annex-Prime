@@ -9,7 +9,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
- import { accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
+ import { hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
@@ -35,7 +35,7 @@
  // Each section saves by itself (autosave). Something not valid shows under the section (and as a toast) and saves once it is fixed.
  const failed=(message:string)=>{toast.error(message,{id:'settings-autosave'});return message};
  const setSize=(use:LabelUse,size:LabelSize)=>{labelSizes[use]=size;setLabelSize(use,size)};
- const testLabel=(use:LabelUse)=>use==='rack'?printRackSheets([{...blankRecord('racks'),name:'A-01',code:'RAC-TEST'}],[],labelSizes.rack):printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSizes[use].w} × ${labelSizes[use].h} mm`,'AnnexPrime']}],labelSizes[use]);
+ const testLabel=(use:LabelUse)=>use==='rack'?printRackSheets([{...blankRecord('racks'),name:'A-01',code:'RAC-TEST'}],[],labelSizes.rack):printLabels([{qr:'TEST-LABEL',title:'Test label',lines:[`${labelSizes[use].w} × ${labelSizes[use].h} mm`,'AnnexOne']}],labelSizes[use]);
  // Your own sign-in name; the API refuses one someone else holds.
  let username=$state((()=>store.user?.username||'')());let nameBusy=$state(false);let nameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();nameBusy=true;nameError='';try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){nameError=(err as Error).message}finally{nameBusy=false}}
@@ -82,7 +82,7 @@
  // The working month and day a new employee cost estimate starts with; blank: 26 days and 8 hours.
  let workDays=$state<number|undefined>(saved.workDays||undefined);let workHours=$state<number|undefined>(saved.workMinutes?saved.workMinutes/60:undefined);
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
- // Annex Ecosystem: invoices go to and come from other companies on AnnexPrime unless turned off.
+ // Annex Ecosystem: invoices go to and come from other companies on AnnexOne unless turned off.
  let aesSend=$state(!saved.aesSendOff);let aesReceive=$state(!saved.aesReceiveOff);
  // Low rack alert: the default weight; blank is no alert.
  let rackLow=$state<number|undefined>(saved.rackLowMg?saved.rackLowMg/1000:undefined);
@@ -298,12 +298,12 @@
  </Tabs.Content>
 
  <Tabs.Content value="aes" class="grid min-w-0 gap-4">
-  {@render top('Annex Ecosystem','Invoices between businesses on AnnexPrime.')}
+  {@render top('Annex Ecosystem','Invoices between businesses on AnnexOne.')}
   <section class={card}>
-   {@render head('Sending and receiving invoices','An invoice you save for a customer who is on AnnexPrime reaches them under AES invoices with a notification and an email to the addresses under Notifications. A customer with a username, or added with Find, gets theirs at once. A customer who only has a GSTIN gets theirs after you confirm the business under AES invoices, because a GSTIN is not proved. Invoices others made for you show there too, also those made before you joined, the same way.')}
+   {@render head('Sending and receiving invoices','An invoice you save for a customer who is on AnnexOne reaches them under AES invoices with a notification and an email to the addresses under Notifications. A customer with a username, or added with Find, gets theirs at once. A customer who only has a GSTIN gets theirs after you confirm the business under AES invoices, because a GSTIN is not proved. Invoices others made for you show there too, also those made before you joined, the same way.')}
    <fieldset class="grid gap-4" disabled={!canEdit} onchange={queueSettings}>
-    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesSend}/>Send my invoices to customers on AnnexPrime</label>
-    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesReceive}/>Receive invoices from businesses on AnnexPrime</label>
+    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesSend}/>Send my invoices to customers on AnnexOne</label>
+    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesReceive}/>Receive invoices from businesses on AnnexOne</label>
     <span class="label">Turning one off stops new invoices, and those you edit while it is off are taken back; the rest stay. With receiving off, other businesses cannot find you by username or GSTIN.</span>
    </fieldset>
   </section>
@@ -337,7 +337,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
-  {@render top('Printing','Invoices, payments and other documents (estimates, orders, vouchers) and their PDFs follow these settings, for everyone in the business. Statements have their own sheet under Statements: portrait unless changed there. Changes save by themselves. Preview shows a sample invoice. AnnexPrime Printing shows and changes the same settings, except the statements’ sheet.')}
+  {@render top('Printing','Invoices, payments and other documents (estimates, orders, vouchers) and their PDFs follow these settings, for everyone in the business. Statements have their own sheet under Statements: portrait unless changed there. Changes save by themselves. Preview shows a sample invoice. AnnexOne Printing shows and changes the same settings, except the statements’ sheet.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
    <section class={card}>
     {@render head('Invoices and payments: paper and layout','The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Estimates, orders and vouchers follow it too; statements do not.')}
@@ -398,11 +398,13 @@
   <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={preview} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
  </Tabs.Content>
 
+ {#if hasFeature('printing')}
  <Tabs.Content value="io" class="grid min-w-0 gap-4">
-  {@render top('Printing & I/O Devices','The computers running AnnexPrime Printing beside your printers, where Instant Print sends each kind of document, and the weighing scales and scanners on those computers’ COM ports.')}
+  {@render top('Printing & I/O Devices','The computers running AnnexOne Printing beside your printers, where Instant Print sends each kind of document, and the weighing scales and scanners on those computers’ COM ports.')}
   <PrintRoutesCard {store} {canEdit} />
   <PrintingDevices {store} {canEdit} />
  </Tabs.Content>
+ {/if}
 
  <Tabs.Content value="labels" class="grid min-w-0 gap-4">
   {@render top('Label printing','Labels print one per page at these sizes, saved for this computer and its label printer.')}
@@ -419,13 +421,13 @@
     <dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
     <Button variant="outline" class="justify-self-start" onclick={logout}><LogOut data-icon="inline-start"/>Log out</Button>
    </section>
-   <!-- The account's plan, given by AnnexPrime (root console); every company of the account and its whole team share it. -->
+   <!-- The account's plan, given by AnnexOne (root console); every company of the account and its whole team share it. -->
    {#if store.access}{@const x=store.access}<section class={card}>
     {@render head('Your plan',x.source==='root'?'The root account has every feature.':'Every company of your account and its whole team share it.')}
     <dl class="facts"><div><dt>Plan</dt><dd>{x.plan}</dd></div><div><dt>Runs</dt><dd>{x.endsAt?accessLabel(x).split(' · ').at(-1):'With no end'}</dd></div><div><dt>Charge</dt><dd>{x.free?'Free of charge':x.source==='subscription'?'Paid':x.source==='default'?'Default plan':'—'}</dd></div><div><dt>Limits</dt><dd>{x.full?'None':`${x.maxUsers?`${x.maxUsers} team members`:'Any team'} · ${x.maxCompanies?`${x.maxCompanies} compan${x.maxCompanies===1?'y':'ies'}`:'up to 5 companies'}`}</dd></div></dl>
-    <p class="label">{x.full?'Every feature of AnnexPrime.':`It opens ${(x.features??[]).map(f=>featureLabels[f]??f).join(', ')||'the basics'}. Customers, products, metal stock, settings and devices are in every plan.`}</p>
-    {#if x.ended}<p>Your subscription ended on {dayOf(new Date(new Date(x.ended).getTime()-1000).toISOString())}; you are on {x.source==='default'?'the default plan':'every feature until AnnexPrime sets a default plan'}.</p>{/if}
-    <p class="label">To change your plan, <a class="underline underline-offset-2" href="/care?tab=problems">report a problem</a> about your plan to AnnexPrime.</p>
+    <p class="label">{x.full?'Every feature of AnnexOne.':`It opens ${(x.features??[]).map(f=>featureLabels[f]??f).join(', ')||'the basics'}. Customers, products, metal stock, settings and devices are in every plan.`}</p>
+    {#if x.ended}<p>Your subscription ended on {dayOf(new Date(new Date(x.ended).getTime()-1000).toISOString())}; you are on {x.source==='default'?'the default plan':'every feature until AnnexOne sets a default plan'}.</p>{/if}
+    <p class="label">To change your plan, <a class="underline underline-offset-2" href="/care?tab=problems">report a problem</a> about your plan to AnnexOne.</p>
    </section>{/if}
    {#if !store.user.username}<section class={card}>
     {@render head('Username','Sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.')}
@@ -448,7 +450,7 @@
    <section class={cn(card,'border-destructive/40')}>
     <div class="grid gap-0.5"><h3 class="text-destructive font-semibold">Delete account</h3>
      <p class="label">{store.user.role==='owner'?(store.firms.length>1?`Your account runs ${store.firms.length} companies (${store.firms.map(f=>f.name).join(', ')}): deleting it deletes every one of them with every record, file, backup and team account.`:`Your account is ${store.company.name}: deleting it deletes the business with every record, file, backup and team account.`):'Only your own account is deleted; the business and its data stay.'} It takes your password and a code sent to {store.user.email}. The account is then locked for 15 days and every device is signed out; to keep it, sign in before then and tick Keep my account. After 15 days it is deleted for good.</p></div>
-    {#if store.user.root}<p class="font-medium">This is the root account of AnnexPrime, the only one this server will ever have, so it cannot be deleted.</p>
+    {#if store.user.root}<p class="font-medium">This is the root account of AnnexOne, the only one this server will ever have, so it cannot be deleted.</p>
     {:else if !del.open}<Button type="button" variant="outline" class="text-destructive justify-self-start" onclick={()=>del.open=true}><Trash2 data-icon="inline-start"/>Delete my account…</Button>
     {:else}<form class="grid max-w-xl gap-2" onsubmit={deleteStep}>
      <label class="grid gap-1.5"><span class="label">Step 1: your password</span><Input bind:value={del.password} type="password" required maxlength={72} autocomplete="current-password" disabled={del.sent}/></label>

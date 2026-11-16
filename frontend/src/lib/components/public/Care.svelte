@@ -39,7 +39,7 @@
   unknown:{good:false,head:'We do not know this link',body:'It was not made here, or it has been deleted. Do not type a password on it.'},
  };
  const tips=[
-  ['Never share your password or a code','No business and no one from AnnexPrime will ask for your password, a sign-in code or a bank PIN by call or message.'],
+  ['Never share your password or a code','No business and no one from AnnexOne will ask for your password, a sign-in code or a bank PIN by call or message.'],
   ['Check the address first',`Before typing a password, check the address bar shows ${location.host}. If in doubt, paste the link under Check a link.`],
   ['Your ID is yours alone','A customer ID and password show your invoices and balance. Do not share them, and ask the business for a new password if someone else may know it.'],
   ['Confirm before you pay','An order here takes no payment. Pay only after the business confirms the amount, by a method you have used with them before.'],
@@ -48,7 +48,7 @@
  ];
 </script>
 
-<svelte:head><title>{ticket?`Report ${ticket.code}`:seller?`Customer care · ${seller}`:'Customer care'} · AnnexPrime</title></svelte:head>
+<svelte:head><title>{ticket?`Report ${ticket.code}`:seller?`Customer care · ${seller}`:'Customer care'} · AnnexOne</title></svelte:head>
 {#if closed}<Closed message={closed}/>
 {:else}
 <div class="min-h-dvh bg-muted/40 p-4 md:p-8">
@@ -79,7 +79,7 @@
       <label class="field"><span class="label">Email</span><Input bind:value={form.email} type="email" maxlength={254} autocomplete="email"/></label>
      </div>
      <label class="field"><span class="label">What happened?</span><Textarea bind:value={form.text} rows={5} required minlength={10} maxlength={2000}/></label>
-     <p class="label">Do not type passwords or card numbers here.{form.topic==='fraud'||form.topic==='privacy'?' Reports like this also reach the AnnexPrime team, not only the business.':''}</p>
+     <p class="label">Do not type passwords or card numbers here.{form.topic==='fraud'||form.topic==='privacy'?' Reports like this also reach the AnnexOne team, not only the business.':''}</p>
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" disabled={busy}><Send data-icon="inline-start"/>{busy?'Sending…':'Send report'}</Button>
     </form></Tabs.Content>

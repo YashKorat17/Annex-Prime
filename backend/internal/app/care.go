@@ -107,7 +107,7 @@ func (a *App) openTicket(c *gin.Context) {
 		defer cancel()
 		text := "New customer care report " + t.Code + " from " + t.Name
 		a.notice(noticeCtx, t.TenantID, text, "/care", false)
-		a.mailCompany(t.TenantID, "New customer care report "+t.Code, text+":\r\n\r\n"+in.Text+"\r\n\r\nAnswer it in AnnexPrime under Customer care.\r\n")
+		a.mailCompany(t.TenantID, "New customer care report "+t.Code, text+":\r\n\r\n"+in.Text+"\r\n\r\nAnswer it in AnnexOne under Customer care.\r\n")
 		if a.cfg.CareEmail != "" && slices.Contains(safetyTopics, t.Topic) {
 			body := fmt.Sprintf("Business: %s (%s)\r\nTopic: %s\r\nFrom: %s, %s %s\r\n\r\n%s\r\n", company.Name, company.Slug, t.Topic, t.Name, t.Phone, t.Email, in.Text)
 			if e := a.mail(a.cfg.CareEmail, "Customer safety report "+t.Code, body); e != nil {

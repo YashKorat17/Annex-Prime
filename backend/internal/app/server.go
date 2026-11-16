@@ -140,6 +140,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.moveBankToDetails(ctx)
 	a.rangeGroupsFromStock(ctx)
 	a.productGroupsToRange(ctx)
+	a.rangeGroupsNested(ctx)
 	a.pinsV2(ctx)
 	a.retireMultiWorks(ctx)
 	a.loadBlocks(ctx)
@@ -183,7 +184,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/printer/events" || route == "/api/printing/input/stream" || route == "/api/printing/jobs" || route == "/api/printer/jobs/:id/file"
+	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/printer/events" || route == "/api/printing/input/stream" || route == "/api/printing/jobs" || route == "/api/printer/jobs/:id/file" || route == "/api/public/downloads/:file"
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}

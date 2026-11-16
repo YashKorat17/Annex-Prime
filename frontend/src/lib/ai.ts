@@ -1,6 +1,6 @@
 import { api, type Reply } from './api';
 import type { Metal } from './types';
-// AnnexPrime AI is worked out on the server (backend ai.go and aimath.go) from the company's bills of one metal: an ensemble
+// AnnexOne AI is worked out on the server (backend ai.go and aimath.go) from the company's bills of one metal: an ensemble
 // sales forecast, demand by product with its class, trend test and chance of a sale, customers by the BG/NBD and Gamma-Gamma
 // models, and the reorder plan. This page only shows it; it loads when the page opens and when a reorder option is changed.
 // Amounts are paise, weights and fine milligrams, dates YYYY-MM-DD.

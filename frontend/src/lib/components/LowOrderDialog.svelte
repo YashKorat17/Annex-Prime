@@ -12,7 +12,7 @@
  import { grams, percent, rangeLabel, type ERPRecord, type Metal } from '$lib/types';
  // An order from the Low stock tab: the ticked rows as the lines of one purchase order to the party chosen, a vendor or any customer.
  // Each line has the name the party knows the product by (blank: its own), the required weight, a comment for them and, for gold,
- // silver and every metal with touch, the touch range asked for: the row's range group's, else the touch AnnexPrime AI suggests
+ // silver and every metal with touch, the touch range asked for: the row's range group's, else the touch AnnexOne AI suggests
  // ("to" blank: that touch exactly). All of it is printed on the order and its slip. The party starts as the one AI picks for most
  // lines (who they are usually ordered from). Each line remembers the rows it was ordered for, so only those show Ordered.
  // done: the order made, so the tab can offer its slip.
@@ -32,7 +32,7 @@
  let vendorId=$state(start.vendor);
  let dueDate=$state('');let notes=$state('Low stock order');let busy=$state(false);let error=$state('');
  let parties=$derived(records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:[c.businessName,c.phones[0],c.city].filter(Boolean).join(' · '),text:`${c.name} ${c.businessName} ${c.phones.join(' ')} ${c.city} ${c.code}`,exact:[c.code]})));
- // Who AnnexPrime AI suggests, for how many of these lines: the party it is usually ordered from, else the best margin.
+ // Who AnnexOne AI suggests, for how many of these lines: the party it is usually ordered from, else the best margin.
  let suggested=$derived.by(()=>{const by=new Map<string,{name:string;n:number;orders:number}>();for(const r of rows){const v=items.get(r.product.id)?.vendor;if(!v)continue;const x=by.get(v.id)??{name:v.name,n:0,orders:0};x.n++;x.orders=Math.max(x.orders,v.orders);by.set(v.id,x)}return [...by].sort((a,b)=>b[1].n-a[1].n)});
  const filled=(n:Num)=>n!=null&&String(n)!=='';
  async function submit(e:SubmitEvent){
@@ -50,7 +50,7 @@
   catch(err){error=(err as Error).message}finally{busy=false}
  }
 </script>
-<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>Order {lines.length} low stock line{lines.length===1?'':'s'}</Dialog.Title><Dialog.Description>One purchase order to a vendor or a customer. Each line has the name your vendor knows it by, the required weight, a comment for them{imitation?'':' and the touch range, from its range group'}; all of it is printed on the order slip. Lines start as AnnexPrime AI suggests; change any of them.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>Order {lines.length} low stock line{lines.length===1?'':'s'}</Dialog.Title><Dialog.Description>One purchase order to a vendor or a customer. Each line has the name your vendor knows it by, the required weight, a comment for them{imitation?'':' and the touch range, from its range group'}; all of it is printed on the order slip. Lines start as AnnexOne AI suggests; change any of them.</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={submit}>
   <div class="grid gap-3 sm:grid-cols-[2fr_1fr]">
    <div class="field"><span class="label">Order to (vendor or customer)</span><Combobox options={parties} bind:value={vendorId} label="Order to" placeholder="Search name, phone or city…"/>
@@ -70,7 +70,7 @@
   </li>{/each}</ul>
   <label class="field"><span class="label">Notes on the order</span><Textarea rows={2} maxlength={2000} bind:value={notes}/></label>
   {#if error}<p class="text-destructive">{error}</p>{/if}
-  <p class="label">Each line repeats the vendor's last terms on that product (wastage, labour rate). A vendor on AnnexPrime gets the order on its AES page; print the order slip for the others.</p>
+  <p class="label">Each line repeats the vendor's last terms on that product (wastage, labour rate). A vendor on AnnexOne gets the order on its AES page; print the order slip for the others.</p>
   <Dialog.Footer><Button type="button" variant="ghost" onclick={()=>open=false}>Cancel</Button><Button type="submit" disabled={busy}><Send data-icon="inline-start"/>{busy?'Ordering…':`Make the order${lines.length?` (${lines.reduce((t,l)=>t+(Number(l.weight)||0),0).toLocaleString('en-IN',{maximumFractionDigits:3})} g)`:''}`}</Button></Dialog.Footer>
  </form>
 </Dialog.Content></Dialog.Root>

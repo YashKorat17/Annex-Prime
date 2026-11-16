@@ -1,0 +1,77 @@
+<script lang="ts">
+ import { onMount } from 'svelte';
+ import { Copy, Download } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
+ import { Button } from '$lib/components/ui/button';
+ import { megabytes, siteDownloads, type SiteDownload } from '$lib/sitedata';
+ // AnnexOne Printing for Windows: the installers this server holds (GET /api/public/downloads, DOWNLOAD_DIR), the newest
+ // first, each with its size and SHA-256 to check the file, and how to set it up. root: the server's root account, told
+ // how to put a new installer here.
+ let { root = false }: { root?: boolean } = $props();
+ let list = $state<SiteDownload[] | null>(null);
+ let error = $state('');
+ function load() { error = ''; siteDownloads().then(d => list = d).catch(e => error = (e as Error).message); }
+ onMount(load);
+ let latest = $derived(list?.[0]);
+ let earlier = $derived(list?.slice(1) ?? []);
+ const day = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+ const server = location.host;
+ async function copy(text: string, what: string) { try { await navigator.clipboard.writeText(text); toast.success(`${what} copied`); } catch { toast.error('Copying is blocked in this browser; select the text instead'); } }
+ const steps: [string, string][] = [
+  ['Install it', 'Run the .msi on the Windows PC your printers and weighing scale are plugged into. Closing its window leaves it running in the tray, so jobs keep printing.'],
+  ['Connect it', `Open AnnexOne Printing and type this server’s address, ${server}. Sign in once as the owner, an admin or a manager; the PC stays signed in until it is removed.`],
+  ['Choose the printers', 'In AnnexOne, open Settings → Printing & I/O Devices and pick this PC and a printer for invoices, payments, statements and labels.'],
+  ['Print', 'Instant Print on a bill, statement or product now prints there at once, without a print dialog. The queue in the app shows each job.'],
+ ];
+</script>
+
+<div class="grid gap-14">
+ <div class="grid max-w-2xl gap-3">
+  <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">AnnexOne Printing</h1>
+  <p class="text-muted-foreground">A Windows app for the PC beside your printers. It prints the bills, statements and tags AnnexOne sends it, straight to the right printer, and reads a weighing scale on a COM port into your forms.</p>
+ </div>
+
+ <section aria-labelledby="installer" class="grid gap-6 rounded-2xl bg-black p-6 text-white sm:p-10 lg:grid-cols-[1.3fr_1fr] lg:items-center">
+  <div class="grid gap-3">
+   <h2 id="installer" class="text-2xl font-semibold tracking-tight">{latest ? `${latest.app} ${latest.version}` : 'AnnexOne Printing for Windows'}</h2>
+   <p class="text-white/70">For Windows 10 and 11, 64-bit. The installer adds Microsoft Edge WebView2 if the PC does not have it yet.</p>
+   {#if latest}<dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm text-white/80">
+    <dt class="text-white/50">File</dt><dd class="break-all">{latest.file}</dd>
+    <dt class="text-white/50">Size</dt><dd class="tabular-nums">{megabytes(latest.size)}</dd>
+    <dt class="text-white/50">Published</dt><dd>{day(latest.updatedAt)}</dd>
+    <dt class="text-white/50">SHA-256</dt><dd class="flex min-w-0 items-start gap-2"><code class="min-w-0 break-all text-xs leading-relaxed text-white/80">{latest.sha256}</code><button type="button" class="shrink-0 rounded p-1 text-white/60 hover:bg-white/10 hover:text-white" aria-label="Copy SHA-256" onclick={()=>copy(latest.sha256,'SHA-256')}><Copy class="size-3.5"/></button></dd>
+   </dl>{/if}
+  </div>
+  <div class="grid justify-items-start gap-3 lg:justify-items-end">
+   {#if error}<p class="text-white/80">The downloads could not be loaded: {error}</p><Button variant="secondary" onclick={load}>Try again</Button>
+   {:else if !list}<div class="h-12 w-56 animate-pulse rounded-md bg-white/10" aria-label="Loading downloads"></div>
+   {:else if latest}<Button href={latest.url} download={latest.file} size="lg" class="h-12 bg-[#e6c56c] px-6 text-base text-black hover:bg-[#d9b55a]"><Download data-icon="inline-start"/>Download the .{latest.kind}</Button><span class="text-sm text-white/60">{megabytes(latest.size)}, Windows 64-bit</span>
+   {:else}<p class="max-w-xs text-white/80">The installer is not on this server yet.{root ? ' Run scripts\\Build-PrinterMsi.ps1 to build it and put it here.' : ' Ask whoever runs your AnnexOne server.'}</p>{/if}
+  </div>
+ </section>
+
+ <section aria-labelledby="setup" class="grid gap-6">
+  <h2 id="setup" class="text-xl font-semibold">Set it up</h2>
+  <ol class="grid gap-x-10 gap-y-8 md:grid-cols-2">
+   {#each steps as [title, text], i (title)}<li class="grid grid-cols-[2rem_1fr] gap-3"><span class="grid size-8 place-items-center rounded-full border text-sm font-semibold tabular-nums" aria-hidden="true">{i + 1}</span><div class="grid gap-1"><h3 class="font-semibold">{title}</h3><p class="text-muted-foreground">{text}</p></div></li>{/each}
+  </ol>
+ </section>
+
+ <section aria-labelledby="check" class="grid gap-3 border-t pt-10">
+  <h2 id="check" class="text-xl font-semibold">Check the file</h2>
+  <p class="max-w-2xl text-muted-foreground">Before running it, you can make sure the file is the one this server offers: in PowerShell, in the folder you saved it to, run the line below and compare the hash with the SHA-256 above.</p>
+  <div class="flex max-w-2xl items-center gap-2 rounded-lg border bg-muted px-3 py-2"><code class="min-w-0 flex-1 overflow-x-auto text-sm whitespace-nowrap">Get-FileHash ".\{latest?.file ?? 'AnnexOne-Printing.msi'}" -Algorithm SHA256</code><button type="button" class="shrink-0 rounded p-1 hover:bg-white" aria-label="Copy the command" onclick={()=>copy(`Get-FileHash ".\\${latest?.file ?? 'AnnexOne-Printing.msi'}" -Algorithm SHA256`,'Command')}><Copy class="size-4"/></button></div>
+ </section>
+
+ {#if earlier.length}<section aria-labelledby="earlier" class="grid gap-3 border-t pt-10">
+  <h2 id="earlier" class="text-xl font-semibold">Earlier versions</h2>
+  <div class="overflow-x-auto rounded-xl border"><table class="w-full min-w-[32rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-4 py-2.5 font-medium">Version</th><th class="px-4 py-2.5 font-medium">Published</th><th class="px-4 py-2.5 text-right font-medium">Size</th><th class="px-4 py-2.5"><span class="sr-only">Download</span></th></tr></thead><tbody>
+   {#each earlier as d (d.file)}<tr class="border-t"><td class="px-4 py-2.5">{d.app} {d.version}</td><td class="px-4 py-2.5">{day(d.updatedAt)}</td><td class="px-4 py-2.5 text-right tabular-nums">{megabytes(d.size)}</td><td class="px-4 py-2.5 text-right"><a href={d.url} download={d.file} class="font-medium underline underline-offset-4">Download</a></td></tr>{/each}
+  </tbody></table></div>
+ </section>{/if}
+
+ <section aria-labelledby="phones" class="grid gap-3 border-t pt-10">
+  <h2 id="phones" class="text-xl font-semibold">On a phone or tablet</h2>
+  <p class="max-w-2xl text-muted-foreground">There is nothing to download. Open this site in Chrome or Safari and add it to the home screen: it opens full screen like an app, signs in with your M-Pin, and scans rack and product QR codes with the camera.</p>
+ </section>
+</div>

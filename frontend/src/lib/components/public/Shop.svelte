@@ -14,7 +14,7 @@
  // A shopping link, as the business's own small website, under base (/s/<token>, or '' on its own web address): the products with
  // search and filters, /p/<id> one product, /cart the order and its form, /orders the orders placed from this browser, /about and
  // /contact. token is what the API knows it by, its token or its slug. Only what the owner allowed shows of a product. A known customer
- // signs in with the ID they were given, an AnnexPrime business with its own account, and anyone else fills in their details; the team
+ // signs in with the ID they were given, an AnnexOne business with its own account, and anyone else fills in their details; the team
  // decides who a new buyer is.
  let {token,base}:{token:string;base:string}=$props();
  type CartLine={productId:string;name:string;touchBps:number;weightMg:number;pieces:number;note:string};
@@ -230,9 +230,9 @@
       {#if visitor}
        <div class="flex items-start justify-between gap-3 rounded-md bg-muted px-3 py-2"><p class="flex items-start gap-2">{#if visitor.way==='customer'||visitor.match==='annex'}<BadgeCheck class="mt-0.5 size-4 shrink-0"/>{/if}<span>{matchWords(visitor)}</span></p><Button variant="ghost" size="sm" disabled={busy} onclick={signOut}>Sign out</Button></div>
       {:else}
-       <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="How to order">{#each [['new','New customer'],['customer','I have a customer ID'],['annex','I use AnnexPrime']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="way" {value} bind:group={way}/>{label}</label>{/each}</div>
+       <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="How to order">{#each [['new','New customer'],['customer','I have a customer ID'],['annex','I use AnnexOne']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="way" {value} bind:group={way}/>{label}</label>{/each}</div>
        {#if way!=='new'}<form class="grid gap-3" onsubmit={signIn}>
-        <p class="label">{way==='customer'?`Use the user ID and password ${page.seller.name} gave you.`:'Your AnnexPrime account signs you in here only. It opens nothing else, and the business never sees your password.'}</p>
+        <p class="label">{way==='customer'?`Use the user ID and password ${page.seller.name} gave you.`:'Your AnnexOne account signs you in here only. It opens nothing else, and the business never sees your password.'}</p>
         <label class="field"><span class="label">{way==='customer'?'User ID':'Email or username'}</span><Input bind:value={login} required maxlength={254} autocapitalize="none" autocomplete="username"/></label>
         <label class="field"><span class="label">Password</span><Input bind:value={password} type="password" required maxlength={72} autocomplete="current-password"/></label>
         {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}

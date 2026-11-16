@@ -11,7 +11,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { canRead, hasFeature, dateLabel, grams, isImitation, settingsOf, stockChip, touchAsked, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
  // Products → Low stock: every product at its minimum or less, group by group as the range groups nest, then those under their own
- // minimum. Each row's priority comes from AnnexPrime AI's demand forecast (what it sells a day at the touches the row counts, against
+ // minimum. Each row's priority comes from AnnexOne AI's demand forecast (what it sells a day at the touches the row counts, against
  // the time an order takes); a product never sold goes by how much of its minimum is missing. A row on an open purchase order is
  // tagged Ordered until the order is filled (made into a purchase invoice or completed) or cancelled: an order made here only in the
  // group it was ordered from, so a product low in two groups and ordered for one stays Not ordered in the other. Tick rows to order them from a
@@ -77,7 +77,7 @@
 <TableMenu rows={shown.map(r=>r.product)} {menu} class="grid gap-4">
  <div class="no-print grid gap-3">
   <div class="flex flex-wrap items-center justify-between gap-2">
-   <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>{#if !aiAllowed}Priority is how much of each minimum is missing.{:else if planning}Working out priorities from AnnexPrime AI's demand forecast…{:else if plan}Priority from AnnexPrime AI's demand forecast: High runs out before an order would arrive, Medium within that and {plan.cover} days more, Low later or not selling. Never sold: by how much is missing.{:else}AnnexPrime AI could not be reached ({planError}), so priority is how much of each minimum is missing.{/if}</p>
+   <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>{#if !aiAllowed}Priority is how much of each minimum is missing.{:else if planning}Working out priorities from AnnexOne AI's demand forecast…{:else if plan}Priority from AnnexOne AI's demand forecast: High runs out before an order would arrive, Medium within that and {plan.cover} days more, Low later or not selling. Never sold: by how much is missing.{:else}AnnexOne AI could not be reached ({planError}), so priority is how much of each minimum is missing.{/if}</p>
    <div class="flex flex-wrap gap-2">
     {#if aiAllowed}<Button variant="ghost" size="sm" disabled={planning} onclick={loadPlan}><RefreshCw data-icon="inline-start" class={planning?'animate-spin':''}/>Refresh AI</Button>{/if}
     <Button variant="outline" size="sm" disabled={!tree.all.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>Low stock PDF</Button>

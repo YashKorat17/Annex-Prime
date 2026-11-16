@@ -6,13 +6,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// The API, one module at a time. The paths are the ones the web app, AnnexPrime Printing and Caddy call (nothing
+// The API, one module at a time. The paths are the ones the web app, AnnexOne Printing and Caddy call (nothing
 // else is kept); each module puts its guards (guard.go) on its group, so a route inherits them:
 //
 //	/api/status                 open: the status page (status.go), HTML, or JSON when asked
 //	/api/auth/*                 sign-in, codes, M-Pins: rateLimit, riskCheck
-//	/api/printer/*              AnnexPrime Printing: printerAuth, entitled, rateLimit, ownBody, ownData
-//	/api/public/*               links, shops, customer care: rateLimit, publicLink
+//	/api/printer/*              AnnexOne Printing: printerAuth, entitled, rateLimit, ownBody, ownData
+//	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
 //	/api/*                      the signed-in app: authenticate, rateLimit, entitled, ownBody, watchStock, announce,
 //	                            and per module permit, ownData, selfOnly
@@ -74,7 +74,7 @@ func (a *App) authRoutes(r *gin.Engine) {
 	pub.DELETE("/mpin", a.forgetPin)
 }
 
-// printerRoutes: AnnexPrime Printing (printer.go) signs in once here and gets a printer token, which opens
+// printerRoutes: AnnexOne Printing (printer.go) signs in once here and gets a printer token, which opens
 // /api/printer/* and no other API; browser sessions open nothing here. A job or layout by ID must be the computer's
 // own company's (a job: this computer's own).
 func (a *App) printerRoutes(r *gin.Engine) {
@@ -98,7 +98,8 @@ func (a *App) printerRoutes(r *gin.Engine) {
 	p.POST("/ports", a.printerUpdatePorts)
 }
 
-// publicRoutes: pages people outside the company open, links and customer care. Nothing here reads a team session.
+// publicRoutes: pages people outside the company open: links, customer care and the public site. Nothing here reads a
+// team session.
 // Each page limits by address before it loads anything, so one visitor cannot use up a company's budget. The general
 // limit is wide: every product photo is a request, and a mobile network shares one address among many people.
 func (a *App) publicRoutes(r *gin.Engine) {
@@ -112,6 +113,10 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
 	open.GET("/orders/:track", a.trackWebOrder)
 	open.GET("/shop-host", a.shopHost)
+	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
+	open.GET("/plans", a.sitePlans)
+	open.GET("/downloads", a.siteDownloads)
+	open.GET("/downloads/:file", a.siteDownload)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
 	open.POST("/care/check", a.rateLimit("care-check", 30, time.Minute), a.checkLink)
 	open.GET("/care/:track", a.showTicket)
@@ -181,7 +186,7 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 	settlements.DELETE("/:id", a.ownData(ownSettle), a.undoSettlement)
 }
 
-// printingRoutes: printing (printing.go) from the web app: the company's computers running AnnexPrime Printing, the
+// printingRoutes: printing (printing.go) from the web app: the company's computers running AnnexOne Printing, the
 // print jobs sent to them and the COM ports of those computers. The app itself never uses these; it has /api/printer/*
 // with its own token.
 func (a *App) printingRoutes(api *gin.RouterGroup) {
@@ -196,13 +201,13 @@ func (a *App) printingRoutes(api *gin.RouterGroup) {
 	p.POST("/jobs", a.rateLimit("print-jobs", 120, time.Minute), a.submitPrintJob)
 }
 
-// toolRoutes: scanning, search, AnnexPrime AI and images. An image's own query names the company (images.go), so
+// toolRoutes: scanning, search, AnnexOne AI and images. An image's own query names the company (images.go), so
 // photos, of which a page loads many, cost one read each.
 func (a *App) toolRoutes(api *gin.RouterGroup) {
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
 	api.GET("/search", a.searchRecords)
-	// AnnexPrime AI (ai.go): worked out here from the company's bills; reorders become purchase orders.
+	// AnnexOne AI (ai.go): worked out here from the company's bills; reorders become purchase orders.
 	ai := api.Group("/ai", a.rateLimit("ai", 30, time.Minute))
 	ai.GET("", a.aiInsights)
 	ai.GET("/reorder", a.aiReorder)
@@ -273,7 +278,7 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	api.PATCH("/care/:id", a.ownData(ownTicket), byPart(a.setTicketStatus, part{key: "text", handle: a.replyTicket}))
 }
 
-// problemRoutes: reports to AnnexPrime from the Report a problem button on Customer care (problems.go). Anyone signed
+// problemRoutes: reports to AnnexOne from the Report a problem button on Customer care (problems.go). Anyone signed
 // in reports one, a suspended account too; owners and admins read their company's, everyone else their own.
 func (a *App) problemRoutes(api *gin.RouterGroup) {
 	problems := api.Group("/problems")

@@ -587,7 +587,7 @@ func (a *App) reminderParty(ctx context.Context, r Reminder) string {
 	return ""
 }
 
-const reminderMailFooter = "\r\n\r\nMark it paid in AnnexPrime: More apps, Annex Reminder. Change who gets these emails, or turn them off, in the reminder's Email setting.\r\n"
+const reminderMailFooter = "\r\n\r\nMark it paid in AnnexOne: More apps, Annex Reminder. Change who gets these emails, or turn them off, in the reminder's Email setting.\r\n"
 
 // emailReminder: POST /reminders/:id/email emails the reminder now, to the same addresses as its own emails,
 // whether or not it emails by itself. Once a minute per reminder at most.

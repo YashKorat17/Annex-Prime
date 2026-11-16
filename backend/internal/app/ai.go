@@ -18,12 +18,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// AnnexPrime AI, worked out on the server from the company's own bills of one metal (the models are in aimath.go):
+// AnnexOne AI, worked out on the server from the company's own bills of one metal (the models are in aimath.go):
 //   - GET  /ai?metal=           sales forecast (amount, net weight and fine), product demand and customers;
 //   - GET  /ai/reorder?metal=   the reorder plan, step by step: demand and trend, lead time from past purchase
 //     orders, the supplier with the best margin, the purity mix to buy, when stock runs out and when to order;
 //   - POST /ai/reorder          sends the chosen lines as purchase orders, one per supplier; a supplier on
-//     AnnexPrime gets theirs on its AES page (shareOrder).
+//     AnnexOne gets theirs on its AES page (shareOrder).
 // Amounts are paise, weights and fine milligrams, dates YYYY-MM-DD (India's day).
 
 var istZone = time.FixedZone("IST", 19800)
@@ -102,7 +102,7 @@ type aiBook struct {
 	orders    []Record
 	invoiceOn map[string]int // invoice ID → its day, for purchase orders' lead times
 	webOrders []WebOrder
-	aesBills  []Record          // invoices other companies on AnnexPrime sent this one (TenantID: the seller)
+	aesBills  []Record          // invoices other companies on AnnexOne sent this one (TenantID: the seller)
 	fineRate  int64             // the latest fine rate a gram, from retail bills or fine cuts; 0 when unknown
 	groupOf   map[string]string // product ID → the first range group it is in (Products → Range groups)
 }
@@ -1125,7 +1125,7 @@ func (t terms) price(fineRate int64) float64 { return t.FinePct/10000*float64(fi
 type vendorPick struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
-	OnAES      bool      `json:"onAes"`   // the supplier is on AnnexPrime: the order reaches it on AES
+	OnAES      bool      `json:"onAes"`   // the supplier is on AnnexOne: the order reaches it on AES
 	AESName    string    `json:"aesName"` // its business name there
 	Source     string    `json:"source"`  // product (bought this product), group (only others of its group) or orders (only ordered it so far)
 	Bought     int64     `json:"bought"`  // net mg bought from them, last two years
@@ -1633,7 +1633,7 @@ type reorderSent struct {
 }
 
 // aiSendReorder makes the purchase orders. Each line repeats the supplier's last terms on that product
-// (wastage, labour rate), else the product's purchase wastage; a supplier on AnnexPrime gets its order on AES.
+// (wastage, labour rate), else the product's purchase wastage; a supplier on AnnexOne gets its order on AES.
 func (a *App) aiSendReorder(c *gin.Context) {
 	if !requireWrite(c, "orders") {
 		return
@@ -1710,7 +1710,7 @@ func (a *App) aiSendReorder(c *gin.Context) {
 				}
 			}
 		}
-		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, DueDate: o.DueDate, Notes: cmp.Or(strings.TrimSpace(o.Notes), "Reorder planned by AnnexPrime AI")}
+		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, DueDate: o.DueDate, Notes: cmp.Or(strings.TrimSpace(o.Notes), "Reorder planned by AnnexOne AI")}
 		r.Code = kinds["orders"] + "-" + strings.ToUpper(r.ID[:8])
 		for _, l := range o.Lines {
 			p := products[l.ProductID]
@@ -1775,7 +1775,7 @@ func (a *App) aiSendReorder(c *gin.Context) {
 	}
 	message := fmt.Sprintf("%d purchase order%s made", len(sent), map[bool]string{true: "", false: "s"}[len(sent) == 1])
 	if viaAES > 0 {
-		message += fmt.Sprintf("; %d sent on AES to suppliers on AnnexPrime", viaAES)
+		message += fmt.Sprintf("; %d sent on AES to suppliers on AnnexOne", viaAES)
 	}
 	ok(c, 201, message, sent)
 }

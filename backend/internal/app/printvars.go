@@ -11,7 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Layout types (GET /api/printer/layout-types, for AnnexPrime Printing's Labels page) are the kinds of
+// Layout types (GET /api/printer/layout-types, for AnnexOne Printing's Labels page) are the kinds of
 // printout a printing layout is made for. Only product labels print with a layout now: the two built-in ones, a tag
 // and a barcode (printing.go). Every other printout is the PDF the web app builds, sent as it is. A job sent with a
 // product (POST /api/printing/jobs {layoutId, record: {kind: "products", id}}) gets its variables filled from it here

@@ -14,7 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Work due dates: how many days a work should take to come back, learned from the company's own works, as AnnexPrime
+// Work due dates: how many days a work should take to come back, learned from the company's own works, as AnnexOne
 // AI learns sales (ai.go). A work is unfinished (Open, workOpen) from the day it is given out (its date) until what it
 // is paid on is filled in; finishing it stamps its return date (DoneDate, finishWork).
 //

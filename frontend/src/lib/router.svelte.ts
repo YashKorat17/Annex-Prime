@@ -1,20 +1,35 @@
-// Path routing with the History API: /customers, /customers/new, /customers/<id>, /customers/<id>/edit.
-export const route = $state({ path: location.pathname, query: new URLSearchParams(location.search) });
-function sync() { route.path = location.pathname; route.query = new URLSearchParams(location.search); }
-export function go(to: string, replace = false) {
- if (to !== location.pathname + location.search) history[replace ? 'replaceState' : 'pushState'](null, '', to);
- sync();
- if (!replace) scrollTo(0, 0);
+// Path routing with the History API: /customers, /customers/new, /customers/<id>, /customers/<id>/edit. What each path shows
+// is in routes.ts; this moves between them. hash: a place on the page (/#features), scrolled to once the page has drawn.
+export const route = $state({ path: location.pathname, query: new URLSearchParams(location.search), hash: location.hash });
+function sync() { route.path = location.pathname; route.query = new URLSearchParams(location.search); route.hash = location.hash; }
+// Scrolls to the element the hash names, after the page under it has drawn (a frame, then one more for slow pages).
+function toHash(hash: string, smooth: boolean) {
+ const find = () => hash.length > 1 ? document.getElementById(decodeURIComponent(hash.slice(1))) : null;
+ const scroll = (el: HTMLElement) => el.scrollIntoView({ behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto', block: 'start' });
+ requestAnimationFrame(() => { const el = find(); if (el) scroll(el); else setTimeout(() => { const later = find(); if (later) scroll(later); }, 120); });
 }
-addEventListener('popstate', sync);
-// Same-origin links change the page without reloading; new tabs, downloads and /api links behave normally.
+export function go(to: string, replace = false) {
+ const url = new URL(to, location.href);
+ const samePage = url.pathname === location.pathname && url.search === location.search;
+ if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', url.pathname + url.search + url.hash);
+ sync();
+ if (url.hash) toHash(url.hash, samePage);
+ else if (!replace) scrollTo(0, 0);
+}
+addEventListener('popstate', () => { sync(); if (location.hash) toHash(location.hash, false); });
+// Customers' pages are another app (main.ts): a link there loads it whole.
+const otherApp = /^\/(s|c|t|help)(\/|$)/;
+// Same-origin links change the page without reloading; new tabs, downloads, /api links and customers' pages behave normally.
 document.addEventListener('click', e => {
  const a = (e.target as Element).closest?.('a');
  if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target || a.hasAttribute('download')) return;
  const url = new URL(a.href, location.href);
- if (url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+ if (url.origin !== location.origin || url.pathname.startsWith('/api/') || otherApp.test(url.pathname)) return;
  e.preventDefault();
- go(url.pathname + url.search);
+ go(url.pathname + url.search + url.hash);
 });
-// Links saved before path routing used the hash: #invoices/new.
-if (location.hash.length > 1 && location.pathname === '/') go('/' + location.hash.slice(1).replace(/^commodities/, 'metal-stock'), true);
+// Links saved before path routing used the hash: #invoices/new. Only those (a module or page after the #) move; /#features is a
+// place on the home page.
+const oldHash = /^#(customers|products|racks|invoices|retail|estimates|payments|orders|expenses|commodities|metal-stock|employees|works|wages|settings|team|activity|backups|statistics|scanner|aes|links|care|processes|reminders|ai|apps|marginer)(\/|$)/;
+if (location.pathname === '/' && oldHash.test(location.hash)) go('/' + location.hash.slice(1).replace(/^commodities/, 'metal-stock'), true);
+else if (location.hash) toHash(location.hash, false);

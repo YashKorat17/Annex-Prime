@@ -21,7 +21,7 @@
  function pick(id:string){shut();if(id!==company.id){close();choose(id)}}
 </script>
 {#snippet card()}
- <span class="grid size-8 shrink-0 place-items-center rounded bg-black text-xs font-semibold text-white">{initials(company.name)||'AP'}</span>
+ <span class="grid size-8 shrink-0 place-items-center rounded bg-black text-xs font-semibold text-white">{initials(company.name)||'AO'}</span>
  <span class={cn('min-w-0 flex-1',collapsed&&'lg:hidden')}><span class="block truncate font-medium">{company.name}</span><span class="label block truncate">{company.businessType||'Business'} · {company.slug}</span></span>
 {/snippet}
 <svelte:window onkeydown={e=>{if(open&&e.key==='Escape')close()}}/>
@@ -30,7 +30,7 @@
 <aside class={cn('no-print fixed inset-y-0 left-0 z-40 flex flex-col border-r bg-white transition-[transform,width] duration-200 lg:translate-x-0',collapsed?'lg:w-16':'lg:w-64','w-72 max-w-[85vw] pt-(--safe-top) pb-(--safe-bottom) pl-[env(safe-area-inset-left)] lg:pt-0 lg:pb-0 lg:pl-0',open?'translate-x-0 shadow-xl lg:shadow-none':'-translate-x-full')} aria-label="Sidebar">
  <div class="flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
   <img src="/brand.svg" alt="" class="size-7 shrink-0"/>
-  <span class={cn('text-base font-semibold tracking-tight',collapsed&&'lg:hidden')}>AnnexPrime</span><span class={cn('label tabular-nums',collapsed&&'lg:hidden')} title="Version">v{appVersion}</span>
+  <span class={cn('text-base font-semibold tracking-tight',collapsed&&'lg:hidden')}>AnnexOne</span><span class={cn('label tabular-nums',collapsed&&'lg:hidden')} title="Version">v{appVersion}</span>
   <button class="ml-auto grid size-9 place-items-center rounded-md hover:bg-muted active:bg-muted lg:hidden" aria-label="Close menu" onclick={close}><X class="size-5"/></button>
  </div>
  {#if user.role==='owner'&&firms.length}

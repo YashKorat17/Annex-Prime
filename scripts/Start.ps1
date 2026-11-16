@@ -1,4 +1,4 @@
-# Starts AnnexPrime for development from one PowerShell terminal. It asks what to start;
+# Starts AnnexOne for development from one PowerShell terminal. It asks what to start;
 # Enter takes the default. Ctrl+C stops everything it started.
 #   .\scripts\Start.ps1            ask each question
 #   .\scripts\Start.ps1 -Defaults  take every default: databases, Windows MongoDB, frontend on this
@@ -81,7 +81,7 @@ try {
             Write-Host "  Phones and tablets on the Wi-Fi: https://${HostIp}:$Port"
             Write-Host 'Each browser warns about the certificate the first time: choose Advanced, then continue to the site.'
             Write-Host "If phones cannot connect, allow Node.js through Windows Firewall on Private networks, or run once as administrator:"
-            Write-Host "  New-NetFirewallRule -DisplayName 'AnnexPrime $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private"
+            Write-Host "  New-NetFirewallRule -DisplayName 'AnnexOne $Port' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private"
         } else { Write-Host "  Open http://localhost:$Port" }
     }
     if ($processes) { Write-Host 'Press Ctrl+C to stop everything.'; Wait-Process -Id ($processes | ForEach-Object Id) }

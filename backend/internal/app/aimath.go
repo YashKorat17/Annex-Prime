@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// The mathematics behind AnnexPrime AI (ai.go). Every model is a published, explainable one, worked out on the
+// The mathematics behind AnnexOne AI (ai.go). Every model is a published, explainable one, worked out on the
 // server from the company's own bills; nothing is sent anywhere.
 //   - Sales forecasting: an ensemble of four models, each weighed by how well it foretold the last four weeks
 //     held back: damped Holt-Winters (weekly season), the Theta method (Assimakopoulos and Nikolopoulos),

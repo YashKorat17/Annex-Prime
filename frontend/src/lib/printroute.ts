@@ -1,10 +1,23 @@
-// Print opens this browser's print dialog with the PDF the app builds, always. Instant Print sends that very PDF to AnnexPrime
+// Print opens this browser's print dialog with the PDF the app builds, always. Instant Print sends that very PDF to AnnexOne
 // Printing on the company's printing computer, which prints it at once, on the computer and printer Settings → Printing & I/O
 // Devices names for the kind of document; products print their tag or barcode label there instead (the API's two layouts).
 import type { jsPDF } from 'jspdf';
-import { printDocOf, printRoutesOf, productLabels, type Company, type ERPRecord } from './types.ts';
+import { hasFeature, printDocOf, printRoutesOf, productLabels, type Company, type ERPRecord, type PrintingDevice } from './types.ts';
 
 export interface Printable { document: jsPDF; filename: string }
+
+/** Returns true if AnnexOne Printing application is configured/ready:
+ * plan must include 'printing', and either a device route is set or a printing device is connected. */
+export function isPrintingAppSet(company: Company | null | undefined, devices?: PrintingDevice[] | null): boolean {
+  if (!hasFeature('printing')) return false;
+  if (devices && devices.length > 0 && devices.some(d => d.connected || d.online || d.isDefault)) return true;
+  if (company?.printRoutes) {
+    const routes = company.printRoutes;
+    if (routes.invoice?.deviceId || routes.payment?.deviceId || routes.statement?.deviceId || routes.label?.deviceId) return true;
+  }
+  if (devices && devices.length > 0) return true;
+  return false;
+}
 
 /** Prints a PDF through a hidden frame, so Print and PDF follow the same print settings. Browsers that cannot show PDFs (most
  * phones) download it instead; one that blocks printing the frame opens it in a tab. */
@@ -41,7 +54,7 @@ export function pageOf(doc: jsPDF) {
   return { width: Math.min(w, h), height: Math.max(w, h), orientation: w > h ? 'landscape' : 'portrait', margins };
 }
 
-/** Instant Print: AnnexPrime Printing prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
+/** Instant Print: AnnexOne Printing prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
  * 99); the answer says where it went. */
 export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies = 1): Promise<string> {
   const [{ submitPrintJob }, { document }] = await Promise.all([import('./api.ts'), build()]);

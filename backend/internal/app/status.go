@@ -16,7 +16,7 @@ import (
 
 // The status page: GET /api/status, open to anyone, says whether the API's services answer and how busy the computer it
 // runs on is. A browser gets an HTML page that refreshes itself every 10 seconds; a request that asks for JSON (Accept:
-// application/json, or ?format=json) gets the same report as JSON, which AnnexPrime Printing (finding the server) and
+// application/json, or ?format=json) gets the same report as JSON, which AnnexOne Printing (finding the server) and
 // scripts/Production.ps1 read. It answers 200 while MongoDB and Redis do and 503 when either does not; Qdrant only
 // speeds search up (MongoDB answers without it), so it never turns the status down.
 //
@@ -121,7 +121,7 @@ func (a *App) makeStatus(ctx context.Context) statusReport {
 	if a.cfg.Production {
 		mode = "production"
 	}
-	r := statusReport{App: "AnnexPrime", Version: a.cfg.Version, Mode: mode, Time: now, Started: a.started, Uptime: span(now.Sub(a.started))}
+	r := statusReport{App: "AnnexOne", Version: a.cfg.Version, Mode: mode, Time: now, Started: a.started, Uptime: span(now.Sub(a.started))}
 	// The services answer while the CPU is measured.
 	services := make([]serviceStatus, 3)
 	var wg sync.WaitGroup
@@ -336,7 +336,7 @@ var statusPage = template.Must(template.New("status").Funcs(template.FuncMap{
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="10">
 <meta name="robots" content="noindex">
-<title>{{if eq .Status "ok"}}Running{{else}}Down{{end}} · AnnexPrime status</title>
+<title>{{if eq .Status "ok"}}Running{{else}}Down{{end}} · AnnexOne status</title>
 <style>
 :root{color-scheme:light;--ink:#111;--muted:#666;--line:#e5e5e5;--good:#15803d;--warn:#b45309;--bad:#b91c1c;--off:#737373}
 *{box-sizing:border-box}body{margin:0;background:#fafafa;color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -353,7 +353,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:12px}h1{font-size:20px
 dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0}dt{color:var(--muted)}dd{margin:0;font-variant-numeric:tabular-nums}
 footer{color:var(--muted);font-size:12px}
 </style></head><body><main>
-<header><h1>AnnexPrime status</h1><span class="pill {{if eq .Status "ok"}}up{{else}}down{{end}}"><span class="dot"></span>{{.Message}}</span></header>
+<header><h1>AnnexOne status</h1><span class="pill {{if eq .Status "ok"}}up{{else}}down{{end}}"><span class="dot"></span>{{.Message}}</span></header>
 <section><h2>Services</h2>
 {{range .Services}}<div class="svc {{.State}}"><span class="dot"></span><b>{{.Name}}</b><span class="muted">{{if eq .State "up"}}Running · {{printf "%.1f" .Millis}} ms{{else if eq .State "down"}}Not answering{{else}}Off{{end}}</span><span class="detail">{{.Detail}}</span></div>
 {{end}}</section>

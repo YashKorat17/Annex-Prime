@@ -13,7 +13,7 @@
  import { canWrite, careTopics, dateLabel, hasFeature, problemTopics, safetyTopic, whenLabel, type Problem, type SafetyReport, type Ticket } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // The team's side of customer care: reports from customers, answered here and read on their private page, and a safety report of what is open to the outside.
- // Problems: the company's own reports to AnnexPrime (Report a problem), answered from AnnexPrime's root console. Everyone signed in
+ // Problems: the company's own reports to AnnexOne (Report a problem), answered from AnnexOne's root console. Everyone signed in
  // reports one; the customers' side needs a role that answers customers and Customer care in the account's plan.
  let {store}:{store:WorkspaceStore}=$props();
  let team=$derived(canWrite(store.user?.role??'','customers')&&hasFeature('care')&&!store.access?.suspended);
@@ -40,7 +40,7 @@
 
 {#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
 <div class="grid gap-3">
- <div class="flex flex-wrap items-center justify-between gap-2">{#if team}<p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p>{:else}<p class="label">Something not working in AnnexPrime? Report it here; AnnexPrime answers under Problems.</p>{/if}
+ <div class="flex flex-wrap items-center justify-between gap-2">{#if team}<p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p>{:else}<p class="label">Something not working in AnnexOne? Report it here; AnnexOne answers under Problems.</p>{/if}
   <div class="flex flex-wrap gap-2">{#if team}<Button variant="outline" size="sm" onclick={()=>copy(helpPage)}><Copy data-icon="inline-start"/>Copy page address</Button>{/if}<Button size="sm" onclick={()=>reporting=true}><MessageSquareWarning data-icon="inline-start"/>Report a problem</Button></div></div>
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
  <Tabs.Root value={tab} onValueChange={v=>go(`/care?tab=${v}`,true)} class="grid gap-3">
@@ -66,8 +66,8 @@
    {:else}<p class="label py-8 text-center">{loading?'Loading…':'The safety report is unavailable.'}</p>{/if}
   </Tabs.Content>
   <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.problems.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>
-   {#each store.problems as p,i (p.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{problemId=p.id;more=''}}>{p.code}</button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td>{problemTopics[p.topic]||p.topic}{#if p.messages?.some(m=>m.from==='root')}<div class="label">AnnexPrime answered</div>{/if}</td><td>{p.by}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No problems reported. Use Report a problem when something in AnnexPrime does not work.'}</p>{/if}</TableMenu></Tabs.Content>
+   {#each store.problems as p,i (p.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{problemId=p.id;more=''}}>{p.code}</button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td>{problemTopics[p.topic]||p.topic}{#if p.messages?.some(m=>m.from==='root')}<div class="label">AnnexOne answered</div>{/if}</td><td>{p.by}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
+  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No problems reported. Use Report a problem when something in AnnexOne does not work.'}</p>{/if}</TableMenu></Tabs.Content>
  </Tabs.Root>
 </div>
 
@@ -75,7 +75,7 @@
 <Dialog.Root open={!!problem} onOpenChange={o=>{if(!o)problemId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if problem}{@const p=problem}
  <Dialog.Header><Dialog.Title>{p.code}</Dialog.Title><Dialog.Description>{problemTopics[p.topic]||p.topic} · {p.by} · <Status value={p.status}/></Dialog.Description></Dialog.Header>
  <ul class="grid gap-2">{#each p.messages??[] as m (m.id)}<li class={['grid max-w-[85%] gap-0.5 rounded-lg px-3 py-2',m.from==='root'?'justify-self-start bg-muted':'justify-self-end bg-black text-white']}><p class="whitespace-pre-wrap break-words">{m.text}</p><span class={['text-xs',m.from==='root'?'text-muted-foreground':'text-white/70']}>{m.by} · {whenLabel(m.at)}</span></li>{/each}</ul>
- <form class="grid gap-2" onsubmit={sendMore}><label class="field"><span class="label">{p.status==='resolved'?'Still happening? Writing opens it again':'Anything to add for AnnexPrime'}</span><Textarea bind:value={more} rows={3} required minlength={2} maxlength={3000}/></label>
+ <form class="grid gap-2" onsubmit={sendMore}><label class="field"><span class="label">{p.status==='resolved'?'Still happening? Writing opens it again':'Anything to add for AnnexOne'}</span><Textarea bind:value={more} rows={3} required minlength={2} maxlength={3000}/></label>
   <div class="flex justify-end"><Button type="submit" disabled={busy||more.trim().length<2}><Send data-icon="inline-start"/>{busy?'Sending…':'Send'}</Button></div></form>
 {/if}</Dialog.Content></Dialog.Root>
 

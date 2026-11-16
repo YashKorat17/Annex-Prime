@@ -1,5 +1,6 @@
 <script lang="ts">
- import { tick, untrack } from 'svelte';
+ import { tick, untrack, onMount, onDestroy } from 'svelte';
+ import { toast } from 'svelte-sonner';
  import { Tabs } from 'bits-ui';
  import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -12,17 +13,20 @@
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
- import { searchRecords } from '$lib/api';
+ import PrintMenuButton from './PrintMenuButton.svelte';
+ import { listenDeviceInput, searchRecords } from '$lib/api';
+ import { isPrintingAppSet } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
- let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
  const start=(()=>({...blankRecord(kind),...$state.snapshot(initial)}) as ERPRecord)();
- // A customer's details, filled in when a business on AnnexPrime is found by its username or GSTIN.
+ // A customer's details, filled in when a business on AnnexOne is found by its username or GSTIN.
  let party=$state({name:start.name,phones:start.phones.join(', '),email:start.email,address:start.address,city:start.city,state:start.state,gstin:start.gstin,username:start.username});
  // Saving a business found here confirms it, so a GSTIN match goes without a further check.
  let aesOk=$state(start.aesOk??'');let aesQuery=$state('');let aesNote=$state('');let aesError=$state('');let aesBusy=$state(false);
@@ -123,6 +127,32 @@
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
  // Invoices (not retail bills, which go on to take their payment) and payments can print as soon as they are saved.
  let printable=$derived((kind==='invoices'&&!isRetail)||kind==='payments');
+ let instantReady=$derived(isPrintingAppSet(company, store?.printingDevices));
+ let pendingAfterSave=$state<AfterSave|undefined>(undefined);
+ function triggerSaveWith(after:AfterSave){pendingAfterSave=after;formEl?.requestSubmit()}
+ let scaleInput=$state<DeviceInput|null>(null);
+ let scaleWeight=$state<number|null>(null);
+ let scaleConnected=$state(false);
+ let stopDeviceStream:(()=>void)|null=null;
+ onMount(()=>{
+  if(isDocument&&hasFeature('printing')){
+   stopDeviceStream=listenDeviceInput(data=>{
+    scaleInput=data;
+    if(typeof data.numericValue==='number'&&!isNaN(data.numericValue))scaleWeight=data.numericValue;
+    else if(data.trimmedValue){const num=parseFloat(data.trimmedValue);if(!isNaN(num))scaleWeight=num}
+   },connected=>scaleConnected=connected);
+  }
+ });
+ onDestroy(()=>{if(stopDeviceStream)stopDeviceStream()});
+ function applyScaleWeight(){
+  if(scaleWeight===null||scaleWeight===undefined||isNaN(scaleWeight)){toast.error('No weight received from scale port');return}
+  lineWeight=scaleWeight;
+  toast.success(`Weight ${scaleWeight} g loaded from scale`,{duration:1500});
+  setTimeout(()=>{
+   if(!imit){const el=formEl?.querySelector<HTMLInputElement>('input[list="line-touches"]');el?.focus();el?.select()}
+   else{const el=formEl?.querySelector<HTMLInputElement>('input[list="line-rates"]');el?.focus();el?.select()}
+  },50);
+ }
  // What the line entry asks for: retail, With Tax (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag entry.
  // A tax bill saved with full lines keeps the full entry.
  let entry=$derived<'retail'|'tax'|'full'>(isRetail?'retail':kind==='invoices'&&!noTax&&lines.every(l=>l.rateType==='qty')?'tax':'full');
@@ -374,7 +404,9 @@
   if(e.key==='F2'&&hit(isDocument,()=>focusField('input[aria-label="Product"]')))return;
   if(e.key==='F4'&&hit(isDocument||kind==='payments',()=>focusField('input[aria-label="Customer"],input[aria-label="Supplier"],input[aria-label="Vendor"]')))return;
   if(e.key==='F8'&&hit(isDocument,()=>pairing=!pairing))return;
+  if(e.key==='F9'&&hit(isDocument,applyScaleWeight))return;
   if(!e.altKey||e.ctrlKey||e.metaKey)return;
+  if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(isDocument,applyScaleWeight))return;
   if(e.code==='KeyS'&&hit(true,()=>formEl?.requestSubmit()))return;
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
@@ -423,7 +455,8 @@
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
   // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
-  const after=((e.submitter as HTMLButtonElement|null)?.value||undefined) as AfterSave|undefined;
+  const after=(pendingAfterSave||((e.submitter as HTMLButtonElement|null)?.value||undefined)) as AfterSave|undefined;
+  pendingAfterSave=undefined;
   const f=new FormData(e.currentTarget as HTMLFormElement);const s=(k:string)=>String(f.get(k)??'').trim();
   // Inputs show rupees, percent and grams; records keep paise, hundredths of a percent and milligrams.
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
@@ -526,21 +559,29 @@
  <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
-  <span class="label hidden xl:inline">{isDocument?'F2 product · F4 party · F8 phone · Enter or Alt A adds the line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
+  <span class="label hidden xl:inline">{isDocument?'F2 product · F4 party · F9 scale weight · F8 phone · Enter or Alt A adds the line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
   <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
-  {#if printable}<Button type="submit" variant="outline" value="print" disabled={busy||uploading} title="Save, then print it in this browser"><Printer data-icon="inline-start"/>Save & Print</Button>
-   <Button type="submit" variant="outline" value="instant" disabled={busy||uploading} title="Save, then print it at once on AnnexPrime Printing"><Zap data-icon="inline-start"/>Save & Instant Print</Button>
-   <Button type="submit" variant="outline" value="pdf" disabled={busy||uploading} title="Save, then download its PDF"><FileDown data-icon="inline-start"/>Save & PDF</Button>{/if}
+  {#if printable}
+   <PrintMenuButton
+    onPrint={()=>triggerSaveWith('print')}
+    onInstant={()=>triggerSaveWith('instant')}
+    onPdf={()=>triggerSaveWith('pdf')}
+    instantEnabled={instantReady}
+    instantDisabledReason="Printing Application not set"
+    busy={busy||uploading}
+    label="Print"
+   />
+  {/if}
   {#if formError}<p class="text-destructive w-full" role="alert">{formError}</p>{/if}
   {#if limitNote}<p class="border-destructive text-destructive w-full rounded-md border px-3 py-2 font-medium" role="alert">{limitNote}</p>{/if}
  </div>
  {#if kind==='customers'}
   <div class="grid gap-4 md:grid-cols-2">
-   <section class="form-card md:col-span-2">{@render head(Network,'Annex Ecosystem','A customer who is on AnnexPrime gets their invoices in the app. Find them by username or GSTIN and their details fill in.')}
+   <section class="form-card md:col-span-2">{@render head(Network,'Annex Ecosystem','A customer who is on AnnexOne gets their invoices in the app. Find them by username or GSTIN and their details fill in.')}
     <div class="flex gap-2"><Input aria-label="Username or GSTIN" maxlength={30} autocapitalize="none" autocomplete="off" placeholder="Username or GSTIN" bind:value={aesQuery} onkeydown={e=>{if(e.key==='Enter'){e.preventDefault();void findAes()}}}/><Button type="button" variant="outline" disabled={aesBusy||!aesQuery.trim()} onclick={findAes}><Search data-icon="inline-start"/>{aesBusy?'Finding…':'Find'}</Button></div>
     {#if aesNote}<p class="rounded-md bg-muted px-3 py-2">{aesNote}</p>{/if}
     {#if aesError}<p class="text-destructive" role="alert">{aesError}</p>{/if}
-    <label class="field max-w-sm"><span class="label">AnnexPrime username</span><Input name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" value={party.username}/></label>
+    <label class="field max-w-sm"><span class="label">AnnexOne username</span><Input name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" value={party.username}/></label>
    </section>
    <section class="form-card md:col-span-2">{@render head(UserRound,'Customer details','Each word of a name starts with a capital letter.')}
     <div class="grid-form">
@@ -687,7 +728,7 @@
    <div class="grid min-w-0 gap-4">
     <section class="form-card">{@render head(ReceiptText,kind==='invoices'||kind==='retail'?'Bill':kind==='orders'?'Order':'Estimate')}
      {#if kind==='orders'}
-      <!-- A purchase order goes to a supplier; one on AnnexPrime gets it on its AES page. Invoicing it makes a purchase invoice. -->
+      <!-- A purchase order goes to a supplier; one on AnnexOne gets it on its AES page. Invoicing it makes a purchase invoice. -->
       <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Order type">{#each [['sales','Customer order'],['purchase','Purchase order']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={invType}/>{label}</label>{/each}</div></div>
      {/if}
      {#if kind==='invoices'}
@@ -720,7 +761,7 @@
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
        {@render productField()}
        <label class="field"><span class="label">HSN code</span><Input maxlength={8} inputmode="numeric" pattern={patterns.hsn} title="4–8 digits" bind:value={lineHsn}/></label>
-       <label class="field"><span class="label">Qty (g)</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
+       <label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
        <label class="field"><span class="label">Rate (₹ / g)</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineGst}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
@@ -734,7 +775,7 @@
      {:else if entry==='retail'}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
        {@render productField()}
-       <label class="field"><span class="label">Qty (g)</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
+       <label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
        <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wstg (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>
        {@render worked('Rate fine (₹ / g)',draft?money(retailRate(draft)):'—')}
@@ -747,7 +788,7 @@
      {:else}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
        {@render productField()}
-       <label class="field"><span class="label">Weight (g)</span><Input type="number" min={imit?0:0.001} step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
+       <label class="field"><span class="label flex items-center justify-between"><span>Weight (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:0.001} step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
        {#if imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={linePieces}/></label>
        {:else}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>{/if}

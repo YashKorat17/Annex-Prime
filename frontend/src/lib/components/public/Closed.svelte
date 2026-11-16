@@ -5,7 +5,7 @@
  let {message}:{message:string}=$props();
 </script>
 
-<svelte:head><title>Page unavailable · AnnexPrime</title></svelte:head>
+<svelte:head><title>Page unavailable · AnnexOne</title></svelte:head>
 <div class="grid min-h-dvh place-items-center p-6">
  <div class="grid max-w-sm justify-items-center gap-3 text-center">
   <img src="/brand.svg" alt="" class="size-9"/>

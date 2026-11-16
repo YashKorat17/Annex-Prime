@@ -9,7 +9,7 @@
  import TableMenu from './TableMenu.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { bytes, kinds, type Backup } from '$lib/types';
- // Only the root account of AnnexPrime (one per server, for good) reaches this page. A backup holds the whole database, every
+ // Only the root account of AnnexOne (one per server, for good) reaches this page. A backup holds the whole database, every
  // company's; the page does three things: back it up now, refresh the list, and upload a downloaded backup. Each backup in the
  // list downloads, restores or deletes. Company backups made before still show, and restore their one company.
  let {store}:{store:WorkspaceStore}=$props();
@@ -29,11 +29,11 @@
  const download=(b:Backup)=>Object.assign(document.createElement('a'),{href:`/api/backups/${b.id}`,download:''}).click();
  const menu=(b:Backup)=>[b.status==='ready'&&{label:'Download',icon:Download,run:()=>download(b)},b.status==='ready'&&{label:'Restore',icon:RotateCcw,run:()=>{restoring=b;confirm=''}},b.status!=='running'&&{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>deleting=b}];
  async function refresh(){busy=true;try{await store.loadBackups()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
- async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];input.value='';if(!file)return;if(!file.name.toLowerCase().endsWith('.zip')){toast.error('Choose an AnnexPrime backup .zip file.');return}await run(()=>store.uploadBackup(file))}
+ async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];input.value='';if(!file)return;if(!file.name.toLowerCase().endsWith('.zip')){toast.error('Choose an AnnexOne backup .zip file.');return}await run(()=>store.uploadBackup(file))}
 </script>
 <div class="grid gap-4">
  <section class="grid gap-4 rounded-lg border p-5 sm:grid-cols-[1fr_auto] sm:items-center">
-  <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Backups of the whole database</h2><p class="label mt-1 max-w-2xl text-sm">Each backup is one .zip of the whole AnnexPrime database: every company's records, accounts, links, orders, care reports, reminders and activity log, with their product images and files. Password hashes and M-Pins are never in it. A backup is made automatically every day and the newest seven are kept. Download backups to keep a copy away from this computer.</p></div></div>
+  <div class="flex gap-3"><DatabaseBackup class="size-6 shrink-0"/><div><h2 class="font-semibold">Backups of the whole database</h2><p class="label mt-1 max-w-2xl text-sm">Each backup is one .zip of the whole AnnexOne database: every company's records, accounts, links, orders, care reports, reminders and activity log, with their product images and files. Password hashes and M-Pins are never in it. A backup is made automatically every day and the newest seven are kept. Download backups to keep a copy away from this computer.</p></div></div>
   <div class="flex flex-wrap gap-2">
    <Button disabled={busy||running} onclick={()=>run(()=>store.backupNow())}><DatabaseBackup data-icon="inline-start"/>{running?'Backing up…':'Back up whole database'}</Button>
    <Button variant="outline" disabled={busy} onclick={refresh}><RefreshCw data-icon="inline-start"/>Refresh</Button>

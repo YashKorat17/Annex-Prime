@@ -7,7 +7,7 @@
  import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { hasFeature, type Notice } from '$lib/types';
- // The header's notifications: invoices from other companies on AnnexPrime, companies a seller must confirm, orders from links, customer reports and
+ // The header's notifications: invoices from other companies on AnnexOne, companies a seller must confirm, orders from links, customer reports and
  // works past their due dates (workdue.go). New ones also show a message.
  let {store}:{store:WorkspaceStore}=$props();
  let open=$state(false);
@@ -23,7 +23,7 @@
  async function follow(n:Notice){open=false;go(n.link);if(!n.read)await store.readNotices(n.id).catch(e=>toast.error((e as Error).message))}
 </script>
 <Button variant="outline" size="icon" class="relative" aria-label={unread?`${unread} unread notifications`:'Notifications'} title="Notifications" onclick={()=>open=true}><Inbox/>{#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}</Button>
-<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Notifications</Dialog.Title><Dialog.Description>Invoices from other businesses on AnnexPrime, orders from your links, customer reports and works not back by their due dates.</Dialog.Description></Dialog.Header>
+<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Notifications</Dialog.Title><Dialog.Description>Invoices from other businesses on AnnexOne, orders from your links, customer reports and works not back by their due dates.</Dialog.Description></Dialog.Header>
  <ul class="grid gap-1">{#each store.notices as n (n.id)}<li><button class={['flex w-full items-start justify-between gap-3 rounded-md px-2 py-2 text-left hover:bg-muted',!n.read&&'font-medium']} onclick={()=>follow(n)}><span class="min-w-0 break-words">{n.text}</span><span class="label shrink-0 font-normal">{when(n.at)}</span></button></li>{:else}<li class="label">Nothing yet.</li>{/each}</ul>
  {#if unread}<div class="flex justify-end"><Button variant="outline" size="sm" onclick={()=>store.readNotices().catch(e=>toast.error((e as Error).message))}>Mark all read</Button></div>{/if}
 </Dialog.Content></Dialog.Root>
