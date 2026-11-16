@@ -35,7 +35,10 @@ services:
       # The root account of this server (backups of the whole database); the scripts write it into .env.
       ROOT_EMAIL: ${ROOT_EMAIL:-yashkorat17@gmail.com}
       CARE_EMAIL: ${CARE_EMAIL:-}
+      # The server key M-Pins are hashed under; blank makes one in the app_data volume instead.
+      MPIN_KEY: ${MPIN_KEY:-}
     volumes: [app_data:/data]
+    security_opt: [no-new-privileges:true]
     depends_on:
       mongo: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -43,6 +46,7 @@ services:
   mongo:
     image: mongo:8.0
     restart: unless-stopped
+    security_opt: [no-new-privileges:true]
     environment:
       MONGO_INITDB_ROOT_USERNAME: annexprime
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
@@ -64,6 +68,7 @@ services:
     restart: unless-stopped
     command: [redis-server, --appendonly, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     mem_limit: 512m
+    security_opt: [no-new-privileges:true]
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     healthcheck:
@@ -79,6 +84,7 @@ services:
     image: qdrant/qdrant:v1.19.1
     restart: unless-stopped
     mem_limit: 1g
+    security_opt: [no-new-privileges:true]
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
       QDRANT__TELEMETRY_DISABLED: "true"
@@ -87,7 +93,9 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
-    ports: ["80:80", "443:443"]
+    # 443/udp carries HTTP/3.
+    ports: ["80:80", "443:443", "443:443/udp"]
+    security_opt: [no-new-privileges:true]
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
