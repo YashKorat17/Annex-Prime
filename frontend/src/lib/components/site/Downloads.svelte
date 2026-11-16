@@ -15,6 +15,7 @@
  let uploadFile = $state<File | null>(null);
  let uploadVersion = $state('');
  let uploading = $state(false);
+ let uploadProgress = $state(0);
 
  function load() { error = ''; siteDownloads().then(d => list = d).catch(e => error = (e as Error).message); }
  onMount(load);
@@ -37,8 +38,9 @@
   e.preventDefault();
   if (!uploadFile) { toast.error('Choose an installer file (.msi or .exe)'); return; }
   uploading = true;
+  uploadProgress = 0;
   try {
-   const res = await uploadDownload(uploadFile, uploadVersion);
+   const res = await uploadDownload(uploadFile, uploadVersion, p => uploadProgress = p);
    toast.success(`AnnexOne Printing ${res.version} uploaded successfully`);
    showUpload = false;
    uploadFile = null;
@@ -48,6 +50,7 @@
    toast.error((err as Error).message);
   } finally {
    uploading = false;
+   uploadProgress = 0;
   }
  }
 
@@ -134,7 +137,7 @@
      </label>
      <div class="mt-2 flex justify-end gap-2">
       <Button type="button" variant="outline" onclick={() => showUpload = false} disabled={uploading}>Cancel</Button>
-      <Button type="submit" disabled={uploading || !uploadFile}>{uploading ? 'Uploading…' : 'Upload and publish'}</Button>
+      <Button type="submit" disabled={uploading || !uploadFile}>{uploading ? `Uploading ${uploadProgress > 0 ? `${uploadProgress}%` : '…'}` : 'Upload and publish'}</Button>
      </div>
     </form>
    </div>

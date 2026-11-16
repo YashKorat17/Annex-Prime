@@ -85,6 +85,9 @@ func groupPath(s string) string {
 	return strings.Join(levels, " / ")
 }
 
+// phoneRequired is the answer when a customer is saved without a phone number.
+const phoneRequired = "Enter at least one phone number for the customer"
+
 // validPhone accepts Indian and international numbers with spaces, dashes or brackets: 7–15 digits.
 func validPhone(p string) bool {
 	digits := 0

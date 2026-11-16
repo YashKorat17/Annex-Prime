@@ -66,7 +66,7 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
   request.setRequestHeader('X-CSRF-Token', csrf);
   request.setRequestHeader('X-Tab', tabId);
   if (firm) request.setRequestHeader('X-Firm', firm);
-  request.upload.onprogress = e => progress(Math.round(e.loaded * 100 / e.total));
+  request.upload.onprogress = e => { if (e.lengthComputable && e.total > 0) progress(Math.round(e.loaded * 100 / e.total)); };
   request.onerror = () => failed(new Error('The connection dropped during the upload; try again.'));
   request.onload = () => {
    if (request.status >= 200 && request.status < 300) return done(request.response);

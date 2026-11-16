@@ -14,6 +14,7 @@
  let uploadFile = $state<File | null>(null);
  let uploadVersion = $state('');
  let uploading = $state(false);
+ let uploadProgress = $state(0);
  let showForm = $state(false);
 
  async function load() {
@@ -56,8 +57,9 @@
    return;
   }
   uploading = true;
+  uploadProgress = 0;
   try {
-   const res = await uploadDownload(uploadFile, uploadVersion);
+   const res = await uploadDownload(uploadFile, uploadVersion, p => uploadProgress = p);
    toast.success(`AnnexOne Printing ${res.version} uploaded successfully`);
    showForm = false;
    uploadFile = null;
@@ -67,6 +69,7 @@
    if (!locked?.(err)) toast.error((err as Error).message);
   } finally {
    uploading = false;
+   uploadProgress = 0;
   }
  }
 
@@ -110,7 +113,7 @@
    </label>
    <div class="flex justify-end gap-2 pt-2">
     <Button type="button" variant="outline" size="sm" onclick={() => showForm = false} disabled={uploading}>Cancel</Button>
-    <Button type="submit" size="sm" disabled={uploading || !uploadFile}>{uploading ? 'Uploading…' : 'Upload and publish'}</Button>
+    <Button type="submit" size="sm" disabled={uploading || !uploadFile}>{uploading ? `Uploading ${uploadProgress > 0 ? `${uploadProgress}%` : '…'}` : 'Upload and publish'}</Button>
    </div>
   </form>
  {/if}

@@ -473,7 +473,7 @@
   if(kind==='employees'){r.templateIds=[...employeeTpl];r.employeeType=empType;r.affInvoiceBps=0;r.affWorks=[];
    if(empType==='affiliate'){if((affInvoice??0)<0||(affInvoice??0)>100||affWork.some(x=>(x.value??0)<0||(x.mode==='pct'&&(x.value??0)>100))){formError='Commissions are 0–100%, or an amount of zero or more.';return}
     r.affInvoiceBps=Math.round((affInvoice||0)*100);r.affWorks=affWork.filter(x=>x.value).map(x=>({templateId:x.templateId,mode:x.mode,value:Math.round((x.value||0)*100)}))}}
-  if(kind==='customers'){r.aesOk=aesOk;if(!editing)r.metals=[recordMetal]}
+  if(kind==='customers'){r.aesOk=aesOk;if(!editing)r.metals=[recordMetal];if(!r.phones.length){formError='Enter at least one phone number for the customer.';return}}
   if(kind==='products'){r.images=[...images];if(imit?stockLines.length>1||stockLines.some(x=>x.weightMg<0||(x.pieces??0)<0||(!editing&&x.weightMg+(x.pieces??0)<1)):stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError=imit?'Enter the stock as a weight and pieces of zero or more.':'Each stock line needs its own touch (0.01–100%) and a weight.';return}
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
 }
@@ -487,7 +487,7 @@
   for(const key of ['name','businessName','category','city','state'] as const)r[key]=titleWords(r[key]);
   // A retail bill's new customer is saved last, so a bill that cannot save leaves no customer behind.
   const phones=shopper.phones.split(',').map(x=>x.trim()).filter(Boolean);
-  if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name. Each phone number needs 7–15 digits; separate numbers with commas.`;return}
+  if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||!phones.length||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name and at least one phone number. Each phone number needs 7–15 digits; separate numbers with commas.`;return}
   // A retail bill (its own table) keeps its buyer on the bill: no customer record is made or needed.
   if(kind==='retail'){r.customerId='';r.name=titleWords(shopper.name);r.businessName=titleWords(shopper.businessName);r.phones=phones;r.city=titleWords(shopper.city)}
   if(r.phones.some(p=>!validPhone(p))){formError='Each phone number needs 7–15 digits, using only digits, spaces, +, - and brackets. Separate numbers with commas.';return}
@@ -587,7 +587,7 @@
     <div class="grid-form">
      <label class="field"><span class="label">Customer name</span><Input name="name" required minlength={2} maxlength={160} value={party.name} oninput={title} autocomplete="off" placeholder="Ramesh Patel"/></label>
      <label class="field"><span class="label">Business name</span><Input name="businessName" maxlength={160} value={start.businessName} oninput={title} placeholder="Patel Jewellers"/></label>
-     <label class="field"><span class="label">Phone numbers (separate with commas)</span><Input name="phones" type="tel" maxlength={300} value={party.phones} placeholder="+91 98765 43210, +91 22 2345 6789"/></label>
+     <label class="field"><span class="label">Phone numbers (at least one; separate with commas)</span><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" required maxlength={300} value={party.phones} placeholder="+91 98765 43210, +91 22 2345 6789"/></label>
      <label class="field"><span class="label">Email</span><Input name="email" type="email" maxlength={254} value={party.email}/></label>
     </div>
    </section>
@@ -743,7 +743,7 @@
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
        <label class="field"><span class="label">{kind==='retail'?'Buyer name':'Name'}</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/></label>
        <label class="field"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName}/></label>
-       <label class="field"><span class="label">Phone numbers</span><Input type="tel" maxlength={300} readonly={!!customer} placeholder="Separate with commas" bind:value={shopper.phones}/></label>
+       <label class="field"><span class="label">Phone numbers (at least one)</span><Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="Separate with commas" bind:value={shopper.phones}/></label>
        <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city}/></label>
       </div>
       {#if customer}<button type="button" class="label justify-self-start underline" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</button>{/if}

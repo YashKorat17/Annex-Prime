@@ -186,8 +186,8 @@
    <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
     <span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-black"></span>Sales</span>
     <span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] border border-dashed border-muted-foreground bg-[repeating-linear-gradient(135deg,var(--input)_0_2px,transparent_2px_6px)]"></span>Forecast</span>
-    <details class="ml-auto"><summary class="label cursor-pointer hover:text-black">Show as a table</summary>
-     <table class="data-table mt-2 w-full"><thead><tr><th>Month</th><th class="num">Sales</th><th class="num">Forecast</th></tr></thead><tbody>{#each monthly as m (m.month)}<tr><td>{monthName(m.month,true)}</td><td class="num">{m.actual!==undefined?show(m.actual):'—'}</td><td class="num">{m.forecast!==undefined?show(m.forecast):'—'}</td></tr>{/each}</tbody></table>
+    <details class="ml-auto max-w-full open:basis-full"><summary class="label cursor-pointer hover:text-black">Show as a table</summary>
+     <div class="overflow-x-auto"><table class="data-table mt-2 w-full"><thead><tr><th>Month</th><th class="num">Sales</th><th class="num">Forecast</th></tr></thead><tbody>{#each monthly as m (m.month)}<tr><td>{monthName(m.month,true)}</td><td class="num">{m.actual!==undefined?show(m.actual):'—'}</td><td class="num">{m.forecast!==undefined?show(m.forecast):'—'}</td></tr>{/each}</tbody></table></div>
     </details>
    </div>
   </div>

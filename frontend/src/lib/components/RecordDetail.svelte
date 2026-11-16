@@ -173,7 +173,7 @@
   <div class="grid gap-3 sm:grid-cols-[auto_1fr] sm:items-center"><CreditScore score={credit}/><p class="label">Credit score: the average days from a sales bill to its last rupee and gram paid, oldest bills paid first, in {metal.toLowerCase()}. Unpaid bills count by their age. Green is 30 days or less, black up to 60, red more.</p></div>
   {#if overLimit}<p class="rounded-md border border-black px-3 py-2">This customer is over their {balance>0?'credit':'debit'} limit.</p>{/if}
   <dl class="facts">
-   <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{r.phones.join(', ')||'—'}</dd></div>
+   <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive font-medium">Missing: edit to add one</span>{/if}</dd></div>
    <div><dt>Email</dt><dd>{r.email||'—'}</dd></div><div><dt>GSTIN</dt><dd>{r.gstin||'—'}</dd></div>
    {#if r.username}<div><dt>AnnexOne username</dt><dd>{r.username}</dd></div>{/if}
    <div class="sm:col-span-2"><dt>Address</dt><dd>{[r.address,r.city,r.state].filter(Boolean).join(', ')||'—'}</dd></div>

@@ -187,6 +187,11 @@ func validateRecord(r Record) error {
 			return businessError("Each phone number needs 7–15 digits; use only digits, spaces, +, - and brackets")
 		}
 	}
+	// Every customer has a number to reach them by (2026-11-16, for safety). Older customers without one
+	// keep it until they are next edited; that edit asks for it.
+	if r.Kind == "customers" && len(r.Phones) == 0 {
+		return businessError(phoneRequired)
+	}
 	if !validGSTIN(r.GSTIN) {
 		return businessError("GSTIN must be 15 characters, like 24ABCDE1234F1Z5")
 	}

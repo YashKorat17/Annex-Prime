@@ -53,8 +53,9 @@ func recoverPanic() gin.HandlerFunc {
 // Body limits: uploads and backups move large bodies, a print job may carry the PDF the app shows; everything else
 // stays small and quick.
 const (
-	smallBody = 1 << 20
-	printBody = 16 << 20 // a 10 MB PDF in base64 and its job
+	smallBody          = 1 << 20
+	printBody          = 16 << 20 // a 10 MB PDF in base64 and its job
+	maxInstallerUpload = 1 << 30  // 1 GB for desktop installer uploads (.msi, .exe)
 )
 
 // streams are the routes that stay open while their page or app does (each reconnects if one drops).
@@ -87,6 +88,11 @@ func (a *App) requestGuard(c *gin.Context) {
 		if strings.HasPrefix(p, "/api/images") {
 			limit = maxImageBytes + 1<<20
 		}
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(p, "/api/downloads") || strings.HasPrefix(p, "/api/root/downloads") || strings.HasPrefix(p, "/api/public/downloads"):
+		limit, timeout = maxInstallerUpload, 10*time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))

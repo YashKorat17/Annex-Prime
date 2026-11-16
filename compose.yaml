@@ -1,7 +1,7 @@
 name: annexprime
 services:
   mongo:
-    image: mongo:8.0
+    image: mongo:9.0
     command: [mongod, --replSet, rs0, --bind_ip_all]
     ports: ["127.0.0.1:27018:27017"]
     volumes: ["mongo_data:/data/db"]
@@ -12,7 +12,7 @@ services:
       retries: 20
     restart: unless-stopped
   redis:
-    image: redis:8-alpine
+    image: redis:8.10-alpine
     # Capped like production (compose.production.yaml): past 256 MB the least used expiring keys go first.
     command: [redis-server, --appendonly, "yes", --bind, 0.0.0.0, --protected-mode, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Run scripts/Start.ps1 first}"]
     environment:

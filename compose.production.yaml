@@ -43,8 +43,12 @@ services:
       mongo: { condition: service_healthy }
       redis: { condition: service_healthy }
     networks: [internal]
+  # MongoDB 9.0 opens data written by 8.0 or 8.3 (2026-11-16: was mongo:8.0). The data keeps featureCompatibilityVersion
+  # 8.0 until, after a few days without trouble: docker compose exec mongo mongosh -u annexprime -p --eval
+  # 'db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})'. Until then going back to mongo:8.0 works.
+  # Qdrant moves one minor version at a time: v1.19 → v1.20 is one step.
   mongo:
-    image: mongo:8.0
+    image: mongo:9.0
     restart: unless-stopped
     security_opt: [no-new-privileges:true]
     environment:
@@ -64,7 +68,7 @@ services:
   # maxmemory caps it all the same: past 256 MB Redis drops the least used of those expiring keys (an idle
   # session signs out) instead of growing until the server runs out of memory. mem_limit caps the container.
   redis:
-    image: redis:8-alpine
+    image: redis:8.10-alpine
     restart: unless-stopped
     command: [redis-server, --appendonly, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     mem_limit: 512m
@@ -81,7 +85,7 @@ services:
   # The app keeps Qdrant's search index on disk (memory-mapped), so it needs little memory; mem_limit makes sure.
   # Qdrant would otherwise send usage reports to its makers; this server keeps to itself.
   qdrant:
-    image: qdrant/qdrant:v1.19.1
+    image: qdrant/qdrant:v1.20.2
     restart: unless-stopped
     mem_limit: 1g
     security_opt: [no-new-privileges:true]
@@ -91,7 +95,7 @@ services:
     volumes: [qdrant_data:/qdrant/storage]
     networks: [internal]
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11-alpine
     restart: unless-stopped
     # 443/udp carries HTTP/3.
     ports: ["80:80", "443:443", "443:443/udp"]

@@ -104,6 +104,18 @@
 	body {
 		@apply bg-background text-foreground min-w-[320px] text-sm;
 	}
+	/* Phones (2026-11-16): a grid given columns only from sm: or md: up (or none) has one auto column below that, and an
+	   auto column grows to its widest line: a truncated name, a nowrap button row, a code. That made pages wider than
+	   the phone (More apps, Retail, Downloads). One column that may shrink keeps every page inside the screen; truncate
+	   then cuts the line. :where() and the base layer leave every grid-cols-* utility in charge where one applies, and
+	   grids laid out by column flow keep their own columns. */
+	:where(.grid:not([class^='grid-cols-'], [class*=' grid-cols-'], [class*='grid-flow-col'], [class*='auto-cols'])) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	/* The workspace's own column never grows past the screen because of one wide child. */
+	:where(main, main > *) {
+		min-width: 0;
+	}
 	button:not(:disabled),
 	select {
 		@apply cursor-pointer;
@@ -143,13 +155,13 @@
 		@apply border-input h-9 w-full rounded-md border bg-white px-2.5 text-base shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:h-10 md:text-sm;
 	}
 	.grid-form {
-		@apply grid gap-4 sm:grid-cols-2;
+		@apply grid grid-cols-1 gap-4 sm:grid-cols-2;
 	}
 	.label {
 		@apply text-muted-foreground text-xs;
 	}
 	.facts {
-		@apply grid gap-x-6 gap-y-3 sm:grid-cols-2;
+		@apply grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2;
 	}
 	.facts > div {
 		@apply flex flex-col gap-0.5 border-b pb-2;
@@ -177,7 +189,7 @@
 	}
 	/* Forms: a titled card per group of fields, and a save bar that stays in view. */
 	.form-card {
-		@apply grid min-w-0 content-start gap-4 rounded-lg border bg-white p-4 md:p-5;
+		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-lg border bg-white p-4 md:p-5;
 	}
 	.form-card-head {
 		@apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1;
@@ -189,7 +201,7 @@
 		@apply text-muted-foreground w-full text-xs;
 	}
 	.field {
-		@apply grid content-start gap-1.5;
+		@apply grid min-w-0 grid-cols-1 content-start gap-1.5;
 	}
 	/* Pill radio buttons: an input inside a label; the checked one is black. */
 	.choice {
@@ -253,7 +265,7 @@
 	}
 	/* Records on a phone: a card per row in place of the wide table. */
 	.record-card {
-		@apply relative grid gap-2 rounded-lg border bg-white p-3 active:bg-muted/60;
+		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-lg border bg-white p-3 active:bg-muted/60;
 	}
 	/* A row that scrolls sideways (tabs, chips) without showing a scrollbar. */
 	.no-scrollbar {
@@ -328,6 +340,22 @@
 	border-radius: calc(var(--radius) * 0.8);
 	background: var(--primary);
 	color: var(--primary-foreground);
+}
+/* Phones: svelte-sonner gives the toast list the screen's whole width from its left margin, so toasts ran past the right
+   edge. Between the two margins instead, below the notch. */
+@media (max-width: 600px) {
+	[data-sonner-toaster][data-sonner-theme][data-x-position] {
+		left: max(var(--mobile-offset-left, 16px), env(safe-area-inset-left, 0px));
+		right: max(var(--mobile-offset-right, 16px), env(safe-area-inset-right, 0px));
+		width: auto;
+		transform: none;
+	}
+	[data-sonner-toaster][data-sonner-theme][data-y-position='top'] {
+		top: max(var(--mobile-offset-top, 16px), env(safe-area-inset-top, 0px));
+	}
+	[data-sonner-toaster][data-sonner-theme] [data-sonner-toast] {
+		width: 100%;
+	}
 }
 
 /* Printing a page prints only its content: no sidebar, header, footer or buttons. */

@@ -204,8 +204,17 @@ func (a *App) uploadDownload(c *gin.Context) {
 		fail(c, 403, "Only the root account can upload the printing application")
 		return
 	}
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
 	header, err := c.FormFile("file")
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "too large") {
+			fail(c, 413, "The installer file is too large (maximum 1 GB)")
+			return
+		}
 		fail(c, 400, "Choose an AnnexOne Printing installer file (.msi or .exe)")
 		return
 	}
@@ -218,7 +227,9 @@ func (a *App) uploadDownload(c *gin.Context) {
 	version := strings.TrimSpace(c.Request.FormValue("version"))
 	version = strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
 	if version != "" {
-		if !versionIn.MatchString(version) {
+		if m := versionIn.FindString(version); m != "" {
+			version = m
+		} else {
 			fail(c, 400, "Enter a valid 3-part version number, such as 1.4.0")
 			return
 		}

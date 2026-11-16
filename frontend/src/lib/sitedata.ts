@@ -1,4 +1,4 @@
-import { api, type Reply } from './api';
+import { api, sendFile, type Reply } from './api';
 import type { Feature } from './types';
 // What the public site shows from the API (site.go): the plans root left on in the root console, and the installers on this
 // server. Both are open to anyone.
@@ -14,10 +14,14 @@ export const sitePlans = async () => (await api<Reply<SitePlans>>('/public/plans
 export interface SiteDownload { file: string; app: string; version: string; kind: 'msi' | 'exe'; size: number; sha256: string; updatedAt: string; url: string }
 export const siteDownloads = async () => (await api<Reply<SiteDownload[]>>('/public/downloads')).data;
 
-export async function uploadDownload(file: File, version?: string): Promise<SiteDownload> {
+export async function uploadDownload(file: File, version?: string, progress?: (percent: number) => void): Promise<SiteDownload> {
  const form = new FormData();
  form.append('file', file);
  if (version?.trim()) form.append('version', version.trim());
+ if (progress) {
+  const reply = await sendFile<Reply<SiteDownload>>('/downloads', form, progress);
+  return reply.data;
+ }
  return (await api<Reply<SiteDownload>>('/downloads', 'POST', form)).data;
 }
 
