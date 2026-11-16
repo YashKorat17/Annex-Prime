@@ -63,7 +63,7 @@
    {@render more('orders',orders.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
-   <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Range groups and products at or below their minimum, the most urgent first.</p></div><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button></div>
+   <div class="flex items-start justify-between gap-2 border-b px-4 py-3"><div><h2 class="font-semibold">Low stock</h2><p class="label">Products at or below their minimum in a group or on their own, the most urgent first.</p></div><span class="flex shrink-0 gap-1"><Button variant="ghost" size="sm" disabled={!low.length} onclick={lowPDF}><FileDown data-icon="inline-start"/>PDF</Button><Button variant="ghost" size="sm" href="/products?tab=low" title="Low stock with AI priorities and ordering">All<ArrowRight data-icon="inline-end"/></Button></span></div>
    <ul>{#each cap('low',low) as r (r.key)}<li><a href={r.href} class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0 hover:bg-muted"><span class="min-w-0"><span class="block truncate font-medium">{r.name}</span><span class="label">{r.label}</span></span><span class="flex shrink-0 flex-col items-end gap-1"><PriorityBadge held={r.held} min={r.min}/><span class="num text-xs">{grams(r.held)} of {grams(r.min)}</span></span></a></li>{:else}<li class="label px-4 py-3">All stock is above its minimum.</li>{/each}</ul>
    {@render more('low',low.length)}
   </section>

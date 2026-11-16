@@ -5,7 +5,7 @@
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import Combobox from './Combobox.svelte';
- import { imageSrc, linkFields, type Link, type LinkInput, type Metal } from '$lib/types';
+ import { groupPath, imageSrc, linkFields, type Link, type LinkInput, type Metal } from '$lib/types';
  import { lower, patterns, title } from '$lib/validate';
  import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -23,8 +23,9 @@
  let customerId=$state(start?.customerId||'');let login=$state(start?.login||'');let autoLogin='';let password=$state('');let reveal=$state(false);
  let busy=$state(false);let uploading=$state(false);let error=$state('');
  let products=$derived(store.records.filter(r=>r.kind==='products'&&r.metal===metal));
- let groups=$derived([...new Set(products.map(p=>p.group).filter(Boolean))].sort());
- let listed=$derived.by(()=>{const q=find.trim().toLowerCase();return products.filter(p=>!q||`${p.name} ${p.code} ${p.group} ${p.category}`.toLowerCase().includes(q)).slice(0,200)});
+ // The metal's range groups by place (Chain, Chain / Rope 50–60): a link to one shows its products and those of the groups inside it.
+ let groups=$derived.by(()=>{const all=(store.company.rangeGroups??[]);return [...new Set(all.filter(g=>g.metal===metal).map(g=>groupPath(all,g)))].sort()});
+ let listed=$derived.by(()=>{const q=find.trim().toLowerCase();return products.filter(p=>!q||`${p.name} ${p.code} ${p.category}`.toLowerCase().includes(q)).slice(0,200)});
  let customers=$derived(store.records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:c.phones[0]||c.code,text:[c.name,c.businessName,c.code,...c.phones].join(' ')})));
  // A first user ID that is easy to read out: the customer's phone number, or else their code. It follows a change of customer
  // until someone types their own, so picking the wrong customer first cannot leave another person's number as the ID.
@@ -37,7 +38,7 @@
  async function addBanner(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;uploading=true;error='';try{bannerImage=await store.addImage(file,'banners')}catch(err){error=(err as Error).message}finally{uploading=false;input.value=''}}
  async function save(e:SubmitEvent){e.preventDefault();error='';
   if(ending==='custom'&&!endsAt){error='Choose the date and time the link ends.';return}
-  if(type==='shop'&&reach==='group'&&!group){error='Choose a product group.';return}
+  if(type==='shop'&&reach==='group'&&!group){error='Choose a range group.';return}
   if(type==='shop'&&reach==='picked'&&!picked.length){error='Tick at least one product.';return}
   if(type==='customer'&&!customerId){error='Choose the customer.';return}
   const input:LinkInput={type,name,expiresAt:expiresAt(),bannerImage,bannerTitle,bannerText,about,showAddress,slug:type==='shop'?slug.trim():'',metal:type==='shop'?metal:'',group:reach==='group'?group:'',productIds:reach==='picked'?picked:[],show,customerId,login,password};
@@ -59,8 +60,8 @@
  {:else}
   <div class="grid gap-3 rounded-md border p-3">
    {#if !store.settings.oneMetal&&!start}<div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Metal">{#each store.settings.metals.map(x=>x.name) as m (m)}<label class="choice"><input type="radio" class="sr-only" name="metal" value={m} bind:group={metal}/>{m}</label>{/each}</div>{/if}
-   <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Products on this link">{#each [['all',`All ${metal.toLowerCase()} products`],['group','A product group'],['picked','Products I choose']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="reach" {value} bind:group={reach}/>{label}</label>{/each}</div>
-   {#if reach==='group'}<label class="field"><span class="label">Product group</span><select class="select" bind:value={group}><option value="">Choose…</option>{#each groups as g (g)}<option>{g}</option>{/each}</select></label>
+   <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Products on this link">{#each [['all',`All ${metal.toLowerCase()} products`],['group','A range group'],['picked','Products I choose']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="reach" {value} bind:group={reach}/>{label}</label>{/each}</div>
+   {#if reach==='group'}<label class="field"><span class="label">Range group (and the groups inside it)</span><select class="select" bind:value={group}><option value="">Choose…</option>{#if group&&!groups.includes(group)}<option value={group}>{group} (no such group now)</option>{/if}{#each groups as g (g)}<option>{g}</option>{/each}</select></label>
    {:else if reach==='picked'}<div class="grid gap-2"><Input aria-label="Search products" placeholder="Search products…" bind:value={find}/><ul class="grid max-h-56 gap-0.5 overflow-y-auto rounded-md border p-1">{#each listed as p (p.id)}<li><label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-muted"><input type="checkbox" checked={picked.includes(p.id)} onchange={e=>togglePicked(p.id,e.currentTarget.checked)}/><span class="min-w-0 truncate">{p.name}</span><span class="label ml-auto shrink-0">{p.code}</span></label></li>{:else}<li class="label px-2 py-2">No products match.</li>{/each}</ul><span class="label">{picked.length} chosen</span></div>{/if}
    <div class="field"><span class="label">What customers can see of each product. The name always shows; purchase rates and racks never do.</span>
     <div class="grid grid-cols-2 gap-1 sm:grid-cols-3">{#each linkFields as [key,label] (key)}<label class="flex cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-muted"><input type="checkbox" checked={show.includes(key)} onchange={e=>toggleShow(key,e.currentTarget.checked)}/>{label}</label>{/each}</div>

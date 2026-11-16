@@ -16,7 +16,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byRangeGroup, rangesOf, rangesAt, inRange, rangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
+ import { blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
@@ -43,7 +43,7 @@
  // Rack lines; inputs show percent and grams.
  // The range groups this product is in (Products → Range groups): stock at a touch counts in those whose range holds it.
  let ownRanges=$derived(editing&&kind==='products'?rangesOf(company,start.id,recordMetal):[]);
- const rangesFor=(touch:number|undefined)=>touch?ownRanges.filter(g=>inRange(g,Math.round(touch*100))):[];
+ const rangesFor=(touch:number|undefined)=>touch?ownRanges.filter(g=>inGroupRange(company.rangeGroups??[],g,Math.round(touch*100))):[];
  let rackRows=$state<{productId:string;touch?:number;weight?:number;pieces?:number}[]>(start.rackItems.length?start.rackItems.map(x=>({productId:x.productId,touch:x.touchBps/100,weight:x.weightMg/1000,pieces:x.pieces||undefined})):[{productId:''}]);
  // A rack counts weight, pieces or both; a box is sold whole by scanning it on a bill and goes once sold.
  let rackQty=$state<RackQty>(rackQtyOf(start,imit));let isBox=$state(!!start.box);
@@ -78,6 +78,8 @@
  // Cash this payment already set against an invoice is free again while it is edited.
  const due=(inv:ERPRecord)=>inv.amountPaise-inv.paidPaise+(start.id&&start.kind==='payments'&&inv.id===start.invoiceId?start.amountPaise:0);
  // Line entry. Inputs show grams, percent and rupees; lines keep milligrams, hundredths of a percent and paise.
+ // An order's line may carry the name the party knows the product by and a comment for them (printed on the order and its slip).
+ let lineLabel=$state('');let lineNote=$state('');
  let lineProduct=$state('');let lineDescription=$state('');let lineWeight=$state<number|undefined>();let bagRows=$state<{count?:number;bag?:number}[]>([{}]);
  // editIndex: the line being changed in the line entry, or −1 while adding a new one.
  let editIndex=$state(-1);
@@ -401,13 +403,14 @@
   if(isRetail&&input.fineRatePaise!<1){formError='Enter the current fine rate per gram.';return}
   if(!hasProd)return;
   const line=priceLine(product??{id:'',name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},input);if(imit?line.netWeightMg<0||(!line.netWeightMg&&line.pieces<1):line.netWeightMg<1){formError='Net weight must be more than zero; check the bags.';return}
+  if(kind==='orders'){line.label=lineLabel.trim()||undefined;line.note=lineNote.trim()||undefined}
   if(editIndex>=0)lines[editIndex]=line;else lines.push(line);
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1}
+ function clearLine(){lineLabel='';lineNote='';lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineLabel=l.label??'';lineNote=l.note??'';lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');lineWeight=l.weightMg/1000;bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:b.bagWeightMg/1000})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?l.ratePaise/100:undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // A new piece or product row on work, with its name ready to type in.
  async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({productId:'',name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>(hasPieces(workType)?'input[aria-label="Piece name"]':'input[aria-label^="Work product"]');names?.[names.length-1]?.focus()}
@@ -568,13 +571,11 @@
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label">Product name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="Silver Payal Chain"/></label>
      <label class="field"><span class="label">Category</span><Input name="category" maxlength={80} list="categories" value={start.category} oninput={title}/></label>
-     <label class="field"><span class="label">Product group</span><Input name="group" maxlength={80} list="product-groups" value={start.group} oninput={title} placeholder="e.g. Chain"/></label>
      <label class="field"><span class="label">QR code (blank = product code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
      <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" value={start.hsn} placeholder="7113"/></label>
      <label class="field"><span class="label">Tax slab (%)</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required value={start.taxBps/100}/></label>
     </div>
     <datalist id="categories">{#each categories as c}<option value={c}></option>{/each}</datalist>
-    <datalist id="product-groups">{#each groupNames as g}<option value={g}></option>{/each}</datalist>
    </section>
    <section class="form-card">{@render head(Percent,imit?'Rates':'Rates and wastage','Rates are rupees per gram.')}
     <div class="grid-form">
@@ -594,11 +595,11 @@
      {#if stockMoves.length}<label class="field"><span class="label">Reason for the stock change</span><Input required minlength={3} maxlength={500} placeholder="e.g. Counted on the scale" bind:value={stockReason}/></label>{/if}{/if}
     <label class="field"><span class="label">Minimum stock (g, 0 = no alert)</span><Input name="minStockMg" type="number" min="0" step="0.001" value={start.minStockMg/1000}/></label>
    </section>
-   {#if !imit&&editing}<section class="form-card md:col-span-2">{@render head(Layers,'Range groups','Where this product’s stock counts, by touch. Make and change groups under Products → Range groups.')}
-    {#each ownRanges as g (g.id)}{@const inside=stockRows.filter(s=>s.touch&&inRange(g,Math.round(s.touch*100)))}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
-     <span class="min-w-0"><span class="block font-medium">{g.name}</span><span class="label tabular-nums">Touch {rangeLabel(g)}{g.minStockMg?` · group minimum ${grams(g.minStockMg)}`:''}</span></span>
-     <span class="text-right tabular-nums"><span class="block">{grams(Math.round(inside.reduce((s,x)=>s+(x.weight||0),0)*1000))} of this product</span><span class="label">{inside.map(s=>`${s.touch}%`).join(', ')||'No touch in this range'}</span></span>
-    </div>{:else}<p class="label">Not in a range group. Tick it in a group under Products → Range groups, such as Chain 50–60.</p>{/each}
+   {#if editing}<section class="form-card md:col-span-2">{@render head(Layers,'Range groups','The groups this product is in and the stock each counts. Make and change groups under Products → Range groups.')}
+    {#each ownRanges as g (g.id)}{@const inside=stockRows.filter(s=>(s.touch||imit)&&inGroupRange(company.rangeGroups??[],g,Math.round((s.touch||0)*100)))}<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
+     <span class="min-w-0"><span class="block font-medium">{groupPath(company.rangeGroups??[],g)}</span><span class="label tabular-nums">{imit?'Whole stock':groupRangeLabel(company.rangeGroups??[],g)}{g.minStockMg?` · group minimum ${grams(g.minStockMg)}`:''}</span></span>
+     <span class="text-right tabular-nums"><span class="block">{grams(Math.round(inside.reduce((s,x)=>s+(x.weight||0),0)*1000))} of this product</span>{#if !imit}<span class="label">{inside.map(s=>`${s.touch}%`).join(', ')||'No touch it counts'}</span>{/if}</span>
+    </div>{:else}<p class="label">Not in a group. Tick it in a group under Products → Range groups, such as Chain or Chain 50–60.</p>{/each}
    </section>{/if}
    <section class="form-card">{@render head(Images,'Images','Up to 8.')}
     <div class="flex flex-wrap gap-2">
@@ -650,7 +651,7 @@
      {/if}</Tabs.Content>
      <Tabs.Content value="group" class="grid gap-2">{#if rackView==='group'}
      {#each rackByGroup as g (g.productId+(g.group?.id??''))}{@const p=products.find(x=>x.id===g.productId)}<div class="grid gap-1.5 rounded-md border p-3">
-      <div class="flex flex-wrap items-baseline justify-between gap-2"><span><strong>{p?.name}</strong> · {g.group?.name||'No group'}</span><span class="label tabular-nums">{g.group?`${percent(g.group.minTouchBps)} – ${percent(g.group.maxTouchBps)} · `:''}{grams(Math.round(g.lines.reduce((s,x)=>s+(x.weight||0),0)*1000))}</span></div>
+      <div class="flex flex-wrap items-baseline justify-between gap-2"><span><strong>{p?.name}</strong> · {g.group?groupPath(company.rangeGroups??[],g.group):'No group'}</span><span class="label tabular-nums">{g.group?`${groupRangeLabel(company.rangeGroups??[],g.group)} · `:''}{grams(Math.round(g.lines.reduce((s,x)=>s+(x.weight||0),0)*1000))}</span></div>
       <div class="flex flex-wrap gap-2">{#each g.lines as s}<label class="flex items-center gap-1.5"><span class="label tabular-nums">{s.touch}%</span><Input class="w-28" aria-label={`${p?.name} at ${s.touch}% (g)`} type="number" min="0.001" step="0.001" bind:value={s.weight}/></label>{/each}</div>
      </div>{:else}<p class="label">Add a product under Single; it shows here under its range groups.</p>{/each}
      {/if}</Tabs.Content>
@@ -768,6 +769,7 @@
        </div>
       </details>
      {/if}
+     {#if kind==='orders'}<div class="grid gap-2 sm:grid-cols-2"><label class="field"><span class="label">Name for the party (optional)</span><Input maxlength={120} placeholder={product?.name||lineDescription||'Its own name'} bind:value={lineLabel}/></label><label class="field"><span class="label">Comment for the party (optional)</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch" bind:value={lineNote}/></label></div>{/if}
      {#if stockNote}<p class="text-destructive" role="alert">{stockNote}</p>{/if}
      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2"><span class="label tabular-nums">{#if !draft}{entry==='tax'?'Amount = qty × rate':entry==='retail'?'Rate fine = fine rate × (touch + wstg) · Amount = qty × rate fine + qty × labour':imit?'Net = weight − total bag weight · stock moves by net weight and pieces':'Net = weight − total bag weight · Fine = net × (touch + wastage)'}{:else if entry==='tax'}{grams(draft.netWeightMg)} × {money(draft.ratePaise)} = {money(draft.amountPaise)}{draft.taxBps?` · GST ${percent(draft.taxBps)}`:''}{:else if entry==='retail'}{grams(draft.netWeightMg)} × {money(retailRate(draft))} + labour {money(retailLabour(draft))} = {money(draft.amountPaise)}{:else}Weight {grams(draft.weightMg)}{draft.bagCount?` − ${bagsLabel(draft)}`:''} · Net {grams(draft.netWeightMg)}{imit?` · ${draft.pieces} pcs`:` · Fine ${grams(draft.fineMg)}`} · Amount {money(draft.amountPaise)}{/if}{#if draft?.stockTouchBps} · billed at {percent(draft.touchBps)}, stock at {percent(draft.stockTouchBps)}{/if}</span><div class="flex gap-2">{#if editIndex>=0}<Button type="button" size="sm" variant="ghost" onclick={clearLine}>Cancel</Button><Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Pencil data-icon="inline-start"/>Update line {editIndex+1}</Button>{:else}<Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Plus data-icon="inline-start"/>Add line</Button>{/if}</div></div>
     </section>

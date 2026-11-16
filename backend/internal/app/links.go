@@ -103,13 +103,14 @@ func (l Link) state(now time.Time) string {
 	return "active"
 }
 
-// shopFilter finds a shopping link's products: those it names, else its group and the groups inside it, else all of its metal.
-func shopFilter(l Link) bson.M {
+// shopFilter finds a shopping link's products: those it names, else those of its group (a range group's place, such as
+// "Chain") and the groups inside it, else all of its metal.
+func shopFilter(l Link, company Company) bson.M {
 	filter := bson.M{"tid": l.TenantID, "c": l.Metal, "is_delete": bson.M{"$ne": true}}
 	if len(l.ProductIDs) > 0 {
 		filter["_id"] = bson.M{"$in": l.ProductIDs}
 	} else if l.Group != "" {
-		filter["$or"] = bson.A{bson.M{"grp": l.Group}, bson.M{"grp": bson.M{"$regex": "^" + regexp.QuoteMeta(l.Group) + " / "}}}
+		filter["_id"] = bson.M{"$in": groupProductIDs(company, l.Metal, l.Group)}
 	}
 	return filter
 }
@@ -552,7 +553,7 @@ func (a *App) shopLock(ctx context.Context, tid string) (func(), error) {
 }
 
 // shownProduct copies only the fields this link shows, so a hidden field is not sent at all.
-func shownProduct(p Record, show []string) shopProduct {
+func shownProduct(p Record, show []string, group string) shopProduct {
 	has := func(field string) bool { return slices.Contains(show, field) }
 	out := shopProduct{ID: p.ID, Name: p.Name}
 	var total int64
@@ -566,7 +567,7 @@ func shownProduct(p Record, show []string) shopProduct {
 		out.Category = p.Category
 	}
 	if has("group") {
-		out.Group = p.Group
+		out.Group = group // the first range group it is in
 	}
 	if has("purity") {
 		out.Purity = p.Purity
@@ -725,7 +726,7 @@ func (a *App) linkPage(c *gin.Context) {
 	page := gin.H{"type": link.Type, "name": link.Name, "bannerImage": link.BannerImage, "bannerTitle": link.BannerTitle, "bannerText": link.BannerText, "about": link.About, "seller": seller, "expiresAt": link.ExpiresAt}
 	visit := a.linkVisit(c, link)
 	if link.Type == "shop" {
-		rows, err := a.findRecords(ctx, "products", shopFilter(link), options.Find().SetSort(bson.D{{Key: "grp", Value: 1}, {Key: "name", Value: 1}}).SetLimit(maxLinkProducts))
+		rows, err := a.findRecords(ctx, "products", shopFilter(link, company), options.Find().SetSort(bson.D{{Key: "name", Value: 1}}).SetLimit(maxLinkProducts))
 		if err != nil {
 			dbError(c, err)
 			return
@@ -739,10 +740,10 @@ func (a *App) linkPage(c *gin.Context) {
 			dbError(c, err)
 			return
 		}
-		products := make([]shopProduct, len(rows))
+		products, places := make([]shopProduct, len(rows)), productGroupNames(company)
 		for i, p := range rows {
 			p.Stocks = freeStock(p, held)
-			products[i] = shownProduct(p, link.Show)
+			products[i] = shownProduct(p, link.Show, places[p.ID])
 		}
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
 			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
@@ -763,7 +764,7 @@ func (a *App) linkImage(c *gin.Context) {
 	link, id := c.MustGet("link").(Link), c.Param("id")
 	allowed := id == link.BannerImage
 	if !allowed && link.Type == "shop" && slices.Contains(link.Show, "photos") {
-		allowed = a.col("products").FindOne(ctx, merge(shopFilter(link), bson.M{"imgs": id}), options.FindOne().SetProjection(bson.M{"_id": 1})).Err() == nil
+		allowed = a.col("products").FindOne(ctx, merge(shopFilter(link, c.MustGet("company").(Company)), bson.M{"imgs": id}), options.FindOne().SetProjection(bson.M{"_id": 1})).Err() == nil
 	}
 	if !allowed {
 		fail(c, 404, "Image not found")
@@ -1151,7 +1152,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		return
 	}
 	defer unlock()
-	rows, err := a.findRecords(ctx, "products", merge(shopFilter(link), bson.M{"_id": bson.M{"$in": ids}}))
+	rows, err := a.findRecords(ctx, "products", merge(shopFilter(link, c.MustGet("company").(Company)), bson.M{"_id": bson.M{"$in": ids}}))
 	var held map[string][]Stock
 	if err == nil {
 		held, err = a.heldStock(ctx, link.TenantID, ids)

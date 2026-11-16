@@ -1,9 +1,11 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, byGap, lowRanges, statementSheet, priorityOf, priorityLabels, shortShare, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
+import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
+import { loadReorder, type ReorderItem, type ReorderPlan } from './ai.ts';
 
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
@@ -155,7 +157,7 @@ async function render(company: Company, title: string, reference: string, status
   // Margins and text size from the print settings; the accent colours the title, the rule under the header and the table heads.
   const m = fw * (({ narrow: 0.05, wide: 0.1 } as Record<string, number>)[settings.margin ?? ''] ?? 0.075);
   const width = fw - 2 * m;
-  const size = ({ small: 0.92, large: 1.1 } as Record<string, number>)[settings.textSize ?? ''] ?? 1;
+  const size = textScale(settings.textSize);
   const f = (pt: number) => pt * s * size;
   const accent = printAccents[settings.accent ?? '']?.rgb ?? printAccents[''].rgb;
   const tint: Color = settings.accent ? accent.map(v => Math.round(v + (255 - v) * 0.9)) as [number, number, number] : 242;
@@ -299,7 +301,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Name', 40, l => safeText(l.description)], ['HSN', 22, l => safeText(l.hsn || '-')], ['Qty (g)', 26, l => weight(l.netWeightMg)],
         ['Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
-        ['Description', 36, l => safeText(`${l.description}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}`)],
+        ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
         ['Weight (g)', 18, l => weight(l.weightMg)],
         ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${weight(l.bagWeightMg)}` : '-'] as Column] : []),
         ['Net (g)', 18, l => weight(l.netWeightMg || l.weightMg)],
@@ -649,66 +651,124 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
 // A priority badge's colour: High red, Medium amber, Low slate.
 const priorityTone: Record<Priority, [number, number, number]> = { high: [200, 30, 45], medium: [217, 119, 6], low: [100, 116, 139] };
 
-/** One metal's low stock, group by group: for each touch range (the lowest first, 40-50 before 50-60) its range groups with a
- * product at its minimum or less, the group with the most urgent product first; under each group its low products, the biggest
- * gap first, each with a priority badge, its touches in the range, its minimum there and what it holds there (those touches
- * added together). Products at or under their own overall minimum (every touch) follow, the biggest gap first. */
-export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, demo = false, fonts?: PDFFonts) {
-  const groups = lowRanges(company, records, metal);
-  // One section per touch range, lowest first; within it the groups in lowRanges' order (most urgent first).
-  const ranges: { label: string; min: number; max: number; rows: typeof groups }[] = [];
-  for (const v of groups) {
-    const at = ranges.find(r => r.min === v.group.minTouchBps && r.max === v.group.maxTouchBps);
-    if (at) at.rows.push(v); else ranges.push({ label: `${pct(v.group.minTouchBps)} - ${pct(v.group.maxTouchBps)}`, min: v.group.minTouchBps, max: v.group.maxTouchBps, rows: [v] });
-  }
-  ranges.sort((a, b) => a.min - b.min || a.max - b.max);
-  const products = byGap(lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)));
-  const all = [...groups.flatMap(v => v.low), ...products];
-  const count = (p: Priority) => all.filter(r => priorityOf(r.held, r.min) === p).length;
+/** The reorder plan the low stock priorities come from (AnnexPrime AI, every product); null when it cannot be worked out, so the
+ * statement falls back on how much of each minimum is missing. */
+export const lowStockPlan = (metal: Metal) => loadReorder(metal, { lead: 7, cover: 30, service: 95 }, true).catch(() => null);
+
+/** One metal's low stock, group by group as the groups nest (a group's place heads its rows: "Chain / Rope 50-60"), then the products
+ * at or under their own minimum. Each row has its priority badge from AnnexPrime AI's demand (plan; none: by the gap), the touches it
+ * counts, its minimum, what it holds, what is short, and what is already ordered: open purchase orders, tagged ORDERED until filled.
+ * plan undefined: worked out here; null: not used. */
+export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null, demo = false, fonts?: PDFFonts) {
+  const usePlan = plan === undefined ? await lowStockPlan(metal) : plan;
+  const items = new Map<string, ReorderItem>((usePlan?.items ?? []).map(i => [i.id, i]));
+  const tree = lowTree(company, records, metal);
+  const need = (r: LowRow) => lowNeed(r, usePlan, items);
+  const count = (p: Priority) => tree.all.filter(r => need(r).priority === p).length;
+  const groupsLow = new Set(tree.all.filter(r => r.view).map(r => r.view!.group.id)).size;
   const today = businessToday();
-  const document = await render(reportSheet(company), 'LOW STOCK STATEMENT', `${metal} range groups and products`, `As on ${date(today)}`, demo, fonts, [''], ({ doc, table, top, f, gap, w }) => {
-    let y = table({ startY: top, head: [['Range groups low', 'Products low', 'High priority', 'Medium priority', 'Low priority']],
-      body: [[String(groups.length), String(all.length), String(count('high')), String(count('medium')), String(count('low'))]],
-      styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: Object.fromEntries([0, 1, 2, 3, 4].map(i => [i, { cellWidth: w(35.2) }])), pageBreak: 'avoid' });
-    // A section: its heading, then its rows, the first cell of a product row a coloured badge drawn over the cell. A row with
-    // a group is that group's heading across the table, its products under it.
-    type Row = { group: string } | { held: number; min: number; name: string; detail: string };
+  const document = await render(reportSheet(company), 'LOW STOCK STATEMENT', `${metal} groups and products`, `As on ${date(today)}`, demo, fonts, [''], ({ doc, table, top, f, gap, w }) => {
+    let y = table({ startY: top, head: [['Groups low', 'Products low', 'Already ordered', 'High priority', 'Medium priority', 'Low priority']],
+      body: [[String(groupsLow), String(tree.all.length), String(tree.all.filter(r => r.ordered.length).length), String(count('high')), String(count('medium')), String(count('low'))]],
+      styles: { fontSize: f(10.5), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: Object.fromEntries([0, 1, 2, 3, 4, 5].map(i => [i, { cellWidth: w(176 / 6) }])), pageBreak: 'avoid' });
+    // A section: its heading, then its rows, the first cell of a product row a coloured badge drawn over the cell, and an ORDERED tag
+    // drawn the same way in the last column. A row with a group is that group's heading across the table, its products under it.
+    type Row = { group: string } | { row: LowRow; name: string; detail: string };
     const section = (heading: string, rows: Row[]) => {
-      const levels = rows.map(r => 'held' in r ? priorityOf(r.held, r.min) : undefined);
-      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 6, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', 'Product', 'Touches in range (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)']],
-        body: rows.map((r, i) => 'group' in r ? [{ content: safeText(r.group), colSpan: 6, styles: { fontStyle: 'bold', fillColor: 245, textColor: 30 } }] : [priorityLabels[levels[i]!].toUpperCase(), safeText(r.name), safeText(r.detail), weight(r.min), weight(r.held), `${weight(r.min - r.held)}\n${Math.round(shortShare(r.held, r.min) * 100)}% short`]),
-        columnStyles: { 0: { cellWidth: w(21) }, 1: { cellWidth: w(37) }, 2: { cellWidth: w(58) }, 3: { cellWidth: w(20), halign: 'right' }, 4: { cellWidth: w(20), halign: 'right' }, 5: { cellWidth: w(20), halign: 'right' } },
-        styles: { fontSize: f(8.2), textColor: 40, cellPadding: gap(2.8) },
-        didParseCell: data => { if (data.section === 'head' && data.row.index === 1 && data.column.index > 2) data.cell.styles.halign = 'right'; if (data.section === 'body' && data.column.index === 0 && levels[data.row.index]) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fontSize = f(7); } },
-        willDrawCell: data => { if (data.section === 'body' && data.column.index === 0 && levels[data.row.index]) data.cell.text = []; },
+      const levels = rows.map(r => 'row' in r ? need(r.row).priority : undefined);
+      const ordered = rows.map(r => 'row' in r && r.row.ordered.length > 0);
+      const badge = (text: string, tone: [number, number, number], x: number, top: number) => {
+        doc.setFont('Inter', 'bold'); doc.setFontSize(f(7));
+        const pad = f(7) * 0.3528 * 0.7, h = f(7) * 0.3528 * 1.9, bw = doc.getTextWidth(text) + pad * 2;
+        doc.setFillColor(...tone); doc.roundedRect(x, top, bw, h, h / 2, h / 2, 'F');
+        doc.setTextColor(255); doc.text(text, x + pad, top + h / 2, { baseline: 'middle' });
+        doc.setFont('Inter', 'normal'); doc.setTextColor(40);
+        return h;
+      };
+      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 7, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', 'Product', 'Touches it counts (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)', 'Ordered']],
+        body: rows.map((r, i) => {
+          if ('group' in r) return [{ content: safeText(r.group), colSpan: 7, styles: { fontStyle: 'bold', fillColor: 245, textColor: 30 } }];
+          const n = need(r.row), x = r.row;
+          return [`${priorityLabels[levels[i]!].toUpperCase()}\n\n${safeText(needWords(n, mg => `${weight(mg)} g`))}`, safeText(r.name), safeText(r.detail), weight(x.min), weight(x.held), `${weight(x.min - x.held)}\n${Math.round(shortShare(x.held, x.min) * 100)}% short`,
+            x.ordered.length ? `ORDERED\n\n${safeText(x.ordered.map(o => `${o.code} ${weight(o.weightMg)} g${o.touchBps ? ` at ${pct(o.touchBps)}` : ''} - ${o.party}${o.dueDate ? `, due ${date(o.dueDate)}` : ''}`).join('\n'))}` : '-'];
+        }),
+        columnStyles: { 0: { cellWidth: w(25) }, 1: { cellWidth: w(31) }, 2: { cellWidth: w(36) }, 3: { cellWidth: w(18), halign: 'right' }, 4: { cellWidth: w(18), halign: 'right' }, 5: { cellWidth: w(18), halign: 'right' }, 6: { cellWidth: w(30) } },
+        styles: { fontSize: f(7.8), textColor: 40, cellPadding: gap(2.6) },
+        didParseCell: data => {
+          if (data.section === 'head' && data.row.index === 1 && data.column.index > 2 && data.column.index < 6) data.cell.styles.halign = 'right';
+          if (data.section === 'body' && ((data.column.index === 0 && levels[data.row.index]) || (data.column.index === 6 && ordered[data.row.index]))) data.cell.styles.fontSize = f(6.6);
+        },
+        // The badge takes the place of the first line of the cell (PRIORITY or ORDERED); the line under it stays.
+        willDrawCell: data => { if (data.section === 'body' && ((data.column.index === 0 && levels[data.row.index]) || (data.column.index === 6 && ordered[data.row.index]))) data.cell.text = data.cell.text.slice(1); },
         didDrawCell: data => {
-          const level = levels[data.row.index];
-          if (data.section !== 'body' || data.column.index !== 0 || !level) return;
-          const text = priorityLabels[level].toUpperCase();
-          doc.setFont('Inter', 'bold'); doc.setFontSize(f(7));
-          const pad = f(7) * 0.3528 * 0.7, h = f(7) * 0.3528 * 1.9, bw = doc.getTextWidth(text) + pad * 2;
+          if (data.section !== 'body') return;
           const x = data.cell.x + data.cell.padding('left'), top = data.cell.y + data.cell.padding('top');
-          doc.setFillColor(...priorityTone[level]); doc.roundedRect(x, top, bw, h, h / 2, h / 2, 'F');
-          doc.setTextColor(255); doc.text(text, x + pad, top + h / 2, { baseline: 'middle' });
-          doc.setFont('Inter', 'normal'); doc.setTextColor(40);
+          const level = levels[data.row.index];
+          if (data.column.index === 0 && level) badge(priorityLabels[level].toUpperCase(), priorityTone[level], x, top);
+          if (data.column.index === 6 && ordered[data.row.index]) badge('ORDERED', [29, 78, 216], x, top);
         } });
     };
     // A product's stock lines: "50.50% 2.000, 52.54% 1.500".
-    const lines = (stocks: { touchBps: number; weightMg: number }[], none: string) => stocks.map(x => `${pct(x.touchBps)} ${weight(x.weightMg)}`).join(', ') || none;
-    for (const r of ranges) section(`RANGE GROUPS AT TOUCH ${r.label}`, r.rows.flatMap(v => [
-      { group: `${v.group.name} - ${v.low.length} of ${plural(v.members.length, 'product')} low` },
-      ...v.low.map(m => ({ held: m.held, min: m.min, name: `${m.product.name}\n${[m.product.code, m.product.group].filter(Boolean).join(' - ')}`, detail: lines(m.stocks, 'No stock in this range') }))]));
-    if (products.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', products.map(r => ({ held: r.held, min: r.min, name: `${r.product.name}\n${[r.product.code, r.product.group].filter(Boolean).join(' - ')}`, detail: lines(r.product.stocks, 'No stock') })));
-    if (!all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
-    table({ startY: y + gap(8), body: [['Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that. In a range group each product is checked on its own: its stock at the touches in the range, added together, against its minimum in that group; stock bought or added later counts too.']],
-      styles: { fontSize: f(8.2), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
+    const lines = (stocks: { touchBps: number; weightMg: number }[], none: string) => stocks.map(x => x.touchBps ? `${pct(x.touchBps)} ${weight(x.weightMg)}` : weight(x.weightMg)).join(', ') || none;
+    const productRow = (r: LowRow) => ({ row: r, name: `${r.product.name}${r.product.code ? `\n${r.product.code}` : ''}`, detail: lines(r.stocks, r.view ? 'No stock it counts' : 'No stock') });
+    // Each top group a section; inside it, each group with low products a heading row (its place, what it counts) and its rows.
+    const rowsOf = (g: LowGroup): Row[] => [
+      ...(g.rows.length ? [{ group: `${g.view.path} - ${viewRange(g.view)} - ${g.rows.length} of ${plural(g.view.members.length, 'product')} low` }, ...byNeed(g.rows, need).map(productRow)] : []),
+      ...g.kids.flatMap(rowsOf)];
+    for (const g of tree.groups) section(`${g.view.path.toUpperCase()} - ${plural(g.count, 'product')} low`, rowsOf(g));
+    if (tree.own.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', byNeed(tree.own, need).map(productRow));
+    if (!tree.all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
+    table({ startY: y + gap(8), body: [[usePlan
+      ? `Priority comes from AnnexPrime AI's demand forecast: what each product sells a day at the touches its row counts, so the days its stock lasts, against the time an order takes (${Math.round(usePlan.lead.days)} days unless a supplier's own is known). High: runs out before an order would arrive; Medium: within that and ${usePlan.cover} days more; Low: later, or no demand lately. A product never sold is judged by how much of its minimum is missing (half or more High, a fifth or more Medium). ORDERED: on an open purchase order, until it is filled or cancelled.`
+      : 'Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that (AnnexPrime AI could not be reached). ORDERED: on an open purchase order, until it is filled or cancelled.']],
+      styles: { fontSize: f(7.8), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
   return { document, filename: fileName(`Low-stock-${metal}-${today}`) };
 }
 
-export async function exportLowStockPDF(company: Company, records: ERPRecord[], metal: Metal) {
-  const result = await buildLowStockPDF(company, records, metal);
+export async function exportLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, plan?: ReorderPlan | null) {
+  const result = await buildLowStockPDF(company, records, metal, plan);
   result.document.save(result.filename);
+}
+
+/** An order slip for the party it goes to: what to make or send, without prices. Each line shows the name the party knows the product by
+ * (the product's own under it when renamed), its code, touch, weight, pieces and the comment for them; then the total, the notes and
+ * the signature. It prints on the invoices' sheet, one a page. */
+export async function buildOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
+  const settings = printOf(company), show = new Set(settings.show);
+  const party = records.find(r => r.kind === 'customers' && r.id === order.customerId);
+  const products = new Map(records.filter(r => r.kind === 'products').map(p => [p.id, p]));
+  const imitation = isImitation(settingsOf(company), order.metal);
+  const document = await render({ ...company, print: { ...settings, perPage: 1 } }, 'ORDER SLIP', order.code, order.dueDate ? `Wanted by ${date(order.dueDate)}` : `Ordered ${date(order.date)}`, demo, fonts, [''], ({ table, top, f, gap, w, sign }) => {
+    let y = table({ startY: top, head: [[order.type === 'purchase' ? 'ORDER TO' : 'ORDER FOR', 'ORDER']],
+      body: [[partyLines(party, order.customerName, show), [`Order: ${order.code}`, `Date: ${date(order.date)}`, order.dueDate ? `Wanted by: ${date(order.dueDate)}` : '', `Metal: ${order.metal}`].filter(Boolean).join('\n')]],
+      columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
+    const head = ['#', 'Product', ...(imitation ? [] : ['Touch']), 'Weight (g)', 'Pieces', 'Comment'];
+    const body = order.lines.map((l, i) => {
+      const own = products.get(l.productId);
+      const name = l.label || l.description || own?.name || 'Item';
+      return [String(i + 1), safeText(`${name}${l.label && l.description && l.label !== l.description ? `\n(${l.description})` : ''}${own?.code ? `\n${own.code}` : ''}`), ...(imitation ? [] : [l.touchBps ? pct(l.touchBps) : '-']), weight(l.weightMg), l.pieces ? countFormat.format(l.pieces) : '-', safeText(l.note || '-')];
+    });
+    const total = order.lines.reduce((t, l) => t + l.weightMg, 0), pieces = order.lines.reduce((t, l) => t + (l.pieces || 0), 0);
+    const widths = imitation ? [10, 60, 24, 18, 64] : [10, 52, 18, 24, 16, 56];
+    y = table({ startY: y + gap(9), head: [head], body: [...body, ['', 'Total', ...(imitation ? [] : ['']), weight(total), pieces ? countFormat.format(pieces) : '-', '']],
+      styles: { fontSize: f(9), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
+      columnStyles: Object.fromEntries(widths.map((width, i) => [i, { cellWidth: w(width), halign: head[i] === 'Weight (g)' || head[i] === 'Pieces' ? 'right' : 'left' }])),
+      didParseCell: ({ section, column, row, cell }) => { if (section === 'head' && ['Weight (g)', 'Pieces'].includes(head[column.index])) cell.styles.halign = 'right'; if (section === 'body' && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
+    if (order.notes) y = table({ startY: y + gap(8), head: [['NOTES']], body: [[safeText(order.notes)]], tableWidth: w(176) });
+    sign(y);
+  });
+  return { document, filename: fileName(`Order-slip-${order.code}`) };
+}
+
+export async function exportOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[]) {
+  const result = await buildOrderSlipPDF(order, company, records);
+  result.document.save(result.filename);
+}
+
+/** Print: the order slip in this browser's print dialog. */
+export async function printOrderSlip(order: ERPRecord, company: Company, records: ERPRecord[]) {
+  await printDocument(() => buildOrderSlipPDF(order, company, records));
 }
 
 // The cost estimate's colours, the same as on screen: cost red, cash price blue, debit price violet, profit green, GST amber.

@@ -446,6 +446,7 @@ func (a *App) restoreBackup(c *gin.Context) {
 	a.moveBankToDetails(ctx)
 	// One from before range groups has the products' own stock groups; they are copied into range groups once.
 	a.rangeGroupsFromStock(ctx)
+	a.productGroupsToRange(ctx)
 	if b.Whole {
 		a.claimRoot(ctx) // the root claim came back with the meta collection
 		a.spawn("search resync", a.syncSearchIndex)

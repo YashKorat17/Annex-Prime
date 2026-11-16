@@ -9,7 +9,9 @@ export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settin
 export interface Bag { count: number; bagWeightMg: number }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
-export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; discountPaise?: number }
+export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; discountPaise?: number;
+ // Orders only: the name the party reads for the product (blank: its own) and a comment for them, on the order and its slip.
+ label?: string; note?: string }
 export interface Comment { id: string; text: string; by: string; at: string }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
@@ -23,7 +25,9 @@ export type BulkEdit = { ids: string[]; category?: string; group?: string; hsn?:
 // in its range, so stock bought or added at a touch lands in the groups of that product whose range holds it. Low at its
 // minimum or less (0: no alert). Kept on the company (Company.rangeGroups); they replaced the products' own stock groups.
 // minStockMg: the minimum for each product in the group; productMins: a product's own, in place of it. Mirrors the API's RangeGroup.
-export interface RangeGroup { id: string; name: string; metal: Metal; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds: string[]; productMins?: Record<string, number> }
+// maxTouchBps 0: no range of its own, so its parent's, else every touch (a plain group such as Chain; the only kind a metal without
+// touch has). parent: the group it sits in (none: the top), so groups nest, Chain / Rope 50–60.
+export interface RangeGroup { id: string; name: string; metal: Metal; parent?: string; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds: string[]; productMins?: Record<string, number> }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexPrime username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
@@ -348,7 +352,7 @@ export interface Notice { id: string; text: string; link: string; read: boolean;
 export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
 export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; show: string[]; password: string };
 // What a shopping link can show of a product, as the API's linkFields. Purchase rates, racks and minimums are not on the list and cannot be shown.
-export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['category','Category'],['group','Product group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
+export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['category','Category'],['group','Range group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
 export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
 export const linkPath = (l: Pick<Link,'type'|'token'>) => `/${l.type === 'shop' ? 's' : 'c'}/${l.token}`;
 export interface WebBuyer { name: string; business: string; phone: string; email: string; address: string; city: string; state: string; gstin: string }
@@ -387,9 +391,14 @@ export interface SignInSafety { events: RiskEvent[]; wrongNow: number; medium: n
 // is a line at the foot of every page. Mirrors the API's PrintSettings. The bank account and UPI ID are business details (Company).
 export interface BankDetails { name: string; holder: string; account: string; ifsc: string; branch: string }
 export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientation?: ''|'landscape'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
- accent?: PrintAccent; textSize?: ''|'small'|'large'; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; statement?: StatementPrint }
+ accent?: PrintAccent; textSize?: TextSize; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; statement?: StatementPrint }
 // Statements' own sheet (Settings → Printing → Statements), apart from the bills' and payments' above; none is A4 portrait.
-export interface StatementPrint { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2 }
+// textSize: blank prints at the invoices' size; 'normal' is normal whatever they use.
+export interface StatementPrint { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2; textSize?: TextSize|'normal' }
+// How big printouts' text is: blank is normal. Each size scales every font of the PDF. Mirrors the API's textSizes.
+export type TextSize = ''|'xsmall'|'small'|'large'|'xlarge'|'xxlarge';
+export const textSizes: [size: TextSize, label: string, scale: number][] = [['xsmall','Extra small',0.84],['small','Small',0.92],['','Normal',1],['large','Large',1.1],['xlarge','Extra large',1.22],['xxlarge','Huge',1.36]];
+export const textScale = (t?: string) => textSizes.find(x => x[0] === (t === 'normal' ? '' : t ?? ''))?.[2] ?? 1;
 // Whether a document's sheet lies landscape: chosen so, or two copies side by side.
 export const landscapeOf = (p: PrintSettings) => p.perPage === 2 || p.orientation === 'landscape';
 export type PrintAccent = ''|'blue'|'green'|'maroon'|'gold'|'purple';
@@ -411,12 +420,14 @@ export const printOf = (c: Company): PrintSettings => { const d = defaultPrint()
 // side on one sheet (two: always landscape) and how many copies print. withPrintOptions: the company with that sheet in its print
 // settings, which the statement's PDF is drawn with; the rest (details, colour, signature) stays the company's.
 export interface PrintOptions extends StatementPrint { copies: number }
-export const withPrintOptions = (c: Company, o: PrintOptions): Company => ({ ...c, print: { ...printOf(c), statement: { pageSize: o.pageSize, orientation: o.perPage === 2 ? 'landscape' : o.orientation, margin: o.margin, perPage: o.perPage } } });
+export const withPrintOptions = (c: Company, o: PrintOptions): Company => ({ ...c, print: { ...printOf(c), statement: { pageSize: o.pageSize, orientation: o.perPage === 2 ? 'landscape' : o.orientation, margin: o.margin, perPage: o.perPage, textSize: o.textSize || 'normal' } } });
 // The statements' sheet: their own settings, else A4 portrait, normal margins, one a page; two a page always lie landscape.
 export const statementPrintOf = (c: Company): StatementPrint => { const s = c.print?.statement; const perPage = s?.perPage === 2 ? 2 : 1;
- return { pageSize: s?.pageSize && pageSizes.includes(s.pageSize) ? s.pageSize : 'A4', orientation: perPage === 2 || s?.orientation === 'landscape' ? 'landscape' : '', margin: s?.margin ?? '', perPage }; };
+ return { pageSize: s?.pageSize && pageSizes.includes(s.pageSize) ? s.pageSize : 'A4', orientation: perPage === 2 || s?.orientation === 'landscape' ? 'landscape' : '', margin: s?.margin ?? '', perPage, textSize: s?.textSize ?? '' }; };
+// The text size statements print at: their own, else the invoices'.
+export const statementTextOf = (c: Company): TextSize => { const t = statementPrintOf(c).textSize; return t === 'normal' ? '' : t || (printOf(c).textSize ?? ''); };
 // The company as a statement is drawn: the bills' print settings (details, colour, logo, signature) on the statements' sheet.
-export const statementSheet = (c: Company): Company => ({ ...c, print: { ...printOf(c), ...statementPrintOf(c) } });
+export const statementSheet = (c: Company): Company => ({ ...c, print: { ...printOf(c), ...statementPrintOf(c), textSize: statementTextOf(c) } });
 // Files and folders removed
 // A browser signed in to your account (a session); only the main device signs out the others.
 // pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
@@ -579,9 +590,9 @@ export const stockChip = (s: Stock) => s.touchBps ? `${percent(s.touchBps)} · $
 export function byRangeGroup<T extends { productId: string }>(lines: T[], touchBps: (line: T) => number, company: Company, metal: Metal) {
  const out: { productId: string; group: RangeGroup | null; lines: T[] }[] = [];
  for (const productId of new Set(lines.map(x => x.productId))) {
-  const own = lines.filter(x => x.productId === productId), groups = rangesOf(company, productId, metal);
-  for (const group of groups) { const held = own.filter(x => inRange(group, touchBps(x))); if (held.length) out.push({ productId, group, lines: held }); }
-  const loose = own.filter(x => !groups.some(g => inRange(g, touchBps(x))));
+  const own = lines.filter(x => x.productId === productId), groups = rangesOf(company, productId, metal), all = company.rangeGroups ?? [];
+  for (const group of groups) { const held = own.filter(x => inGroupRange(all, group, touchBps(x))); if (held.length) out.push({ productId, group, lines: held }); }
+  const loose = own.filter(x => !groups.some(g => inGroupRange(all, g, touchBps(x))));
   if (loose.length) out.push({ productId, group: null, lines: loose });
  }
  return out;
@@ -618,29 +629,59 @@ export const isLow = (p: ERPRecord) => p.kind === 'products' && p.minStockMg > 0
 // One row per product at or below its overall minimum.
 export const lowStock = (products: ERPRecord[]) => products.filter(isLow).map(p => ({ key: p.id, product: p, label: p.code, held: stockTotal(p), min: p.minStockMg }));
 // Range groups (see RangeGroup).
-export const inRange = (r: { minTouchBps: number; maxTouchBps: number }, touchBps: number) => touchBps >= r.minTouchBps && touchBps <= r.maxTouchBps;
-export const rangeLabel = (r: { minTouchBps: number; maxTouchBps: number }) => `${percent(r.minTouchBps)} – ${percent(r.maxTouchBps)}`;
-const byRange = (a: RangeGroup, b: RangeGroup) => a.minTouchBps - b.minTouchBps || a.maxTouchBps - b.maxTouchBps || a.name.localeCompare(b.name);
+export interface TouchRange { minTouchBps: number; maxTouchBps: number }
+export const inRange = (r: TouchRange, touchBps: number) => touchBps >= r.minTouchBps && touchBps <= r.maxTouchBps;
+export const rangeLabel = (r: TouchRange) => `${percent(r.minTouchBps)} – ${percent(r.maxTouchBps)}`;
+// A group with a touch range of its own; one without takes its parent's, else every touch.
+export const hasRange = (g: TouchRange) => g.maxTouchBps > 0;
+// The groups above a group, nearest first (a stored loop stops the climb).
+export function groupAncestors(groups: RangeGroup[], g: RangeGroup) {
+ const out: RangeGroup[] = [];
+ for (let at = groups.find(x => x.id === g.parent); at && at !== g && !out.includes(at) && out.length < 8; at = groups.find(x => x.id === at!.parent)) out.push(at);
+ return out;
+}
+// The range a group counts: its own, else the nearest group above with one; null: every touch. Mirrors the API's groupRange.
+export const groupRange = (groups: RangeGroup[], g: RangeGroup): RangeGroup | null => [g, ...groupAncestors(groups, g)].find(hasRange) ?? null;
+export const inGroupRange = (groups: RangeGroup[], g: RangeGroup, touchBps: number) => { const r = groupRange(groups, g); return !r || inRange(r, touchBps); };
+// A group's place among groups, "Chain / Rope 50–60".
+export const groupPath = (groups: RangeGroup[], g: RangeGroup) => [...groupAncestors(groups, g)].reverse().map(x => x.name).concat(g.name).join(' / ');
+// What a group counts: "50% – 60%", "50% – 60% (as Chain)" when taken from a group above it, or "Every touch".
+export const groupRangeLabel = (groups: RangeGroup[], g: RangeGroup) => { const r = groupRange(groups, g); return !r ? 'Every touch' : r === g ? rangeLabel(r) : `${rangeLabel(r)} (as ${r.name})`; };
+// Groups side by side: those without a range first (A to Z), then by range, the lowest first (40–50 before 50–60), a narrower one
+// first when two start alike, then A to Z.
+const byRange = (a: RangeGroup, b: RangeGroup) => Number(hasRange(a)) - Number(hasRange(b)) || a.minTouchBps - b.minTouchBps || a.maxTouchBps - b.maxTouchBps || a.name.localeCompare(b.name);
 // The range groups a product is in; stock bought or added at a touch goes to those whose range holds it (rangesAt).
 export const rangesOf = (c: Company, productId: string, metal: Metal) => (c.rangeGroups ?? []).filter(g => g.metal === metal && g.productIds.includes(productId)).sort(byRange);
-export const rangesAt = (c: Company, productId: string, metal: Metal, touchBps: number) => rangesOf(c, productId, metal).filter(g => inRange(g, touchBps));
+export const rangesAt = (c: Company, productId: string, metal: Metal, touchBps: number) => rangesOf(c, productId, metal).filter(g => inGroupRange(c.rangeGroups ?? [], g, touchBps));
 // A product's minimum in a group: its own, else the group's for each product (0: no alert).
 export const minIn = (g: RangeGroup, productId: string) => g.productMins?.[productId] ?? g.minStockMg;
 // A product in a range group: its stock lines in the range, held (them added together) and its minimum there.
 export interface RangeMember { product: ERPRecord; stocks: Stock[]; held: number; min: number }
-// held and min: the group's products added up; low: its products at their minimum or less, the most urgent first.
-export interface RangeView { group: RangeGroup; members: RangeMember[]; held: number; min: number; low: RangeMember[] }
-// A metal's range groups, the lowest range first (40–50 before 50–60), a narrower one first when two start alike, then
-// A to Z; each with its products (A to Z, deleted ones left out), their stock lines in the range and what they hold.
-// Low stock is product by product: product A at 50.50% and 52.54% holds both lines added together in a 50–60 group,
-// checked against its minimum there, while its 42.50% line counts in a 40–50 group.
-export function rangeViews(c: Company, records: ERPRecord[], metal: Metal): RangeView[] {
+// A group as shown: its place (path), depth (0 at the top), the range it counts (null: every touch), its products, held and min (its
+// products added up), low (its products at their minimum or less, the most urgent first), the groups inside it (kids) and how
+// many products are low in it and every group inside it (lowInside).
+export interface RangeView { group: RangeGroup; path: string; depth: number; range: RangeGroup | null; members: RangeMember[]; held: number; min: number; low: RangeMember[]; kids: RangeView[]; lowInside: number }
+// A metal's range groups as a tree: the top ones (without a parent, or whose parent is gone) side by side as byRange says, each with
+// its products (A to Z, deleted ones left out), their stock lines in its range and what they hold, and the groups inside it.
+// Low stock is product by product: product A at 50.50% and 52.54% holds both lines added together in a 50–60 group, checked
+// against its minimum there, while its 42.50% line counts in a 40–50 group; in a group without any range every touch counts.
+export function rangeTree(c: Company, records: ERPRecord[], metal: Metal): RangeView[] {
+ const groups = (c.rangeGroups ?? []).filter(g => g.metal === metal);
  const products = new Map(records.filter(r => r.kind === 'products').map(p => [p.id, p]));
- return (c.rangeGroups ?? []).filter(g => g.metal === metal).sort(byRange).map(group => {
-  const members = group.productIds.flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => inRange(group, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
-  return { group, members, held: members.reduce((sum, m) => sum + m.held, 0), min: members.reduce((sum, m) => sum + m.min, 0), low: byGap(members.filter(isShort)) };
- });
+ const make = (group: RangeGroup, depth: number, seen: string[]): RangeView => {
+  const range = groupRange(groups, group);
+  const members = group.productIds.flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => !range || inRange(range, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
+  const kids = groups.filter(x => x.parent === group.id && !seen.includes(x.id)).sort(byRange).map(x => make(x, depth + 1, [...seen, x.id]));
+  const low = byGap(members.filter(isShort));
+  return { group, path: groupPath(groups, group), depth, range, members, held: members.reduce((sum, m) => sum + m.held, 0), min: members.reduce((sum, m) => sum + m.min, 0), low, kids, lowInside: low.length + kids.reduce((sum, k) => sum + k.lowInside, 0) };
+ };
+ return groups.filter(g => !g.parent || !groups.some(x => x.id === g.parent)).sort(byRange).map(g => make(g, 0, [g.id]));
 }
+// The tree in reading order: each group, then the groups inside it.
+export const flatViews = (tree: RangeView[]): RangeView[] => tree.flatMap(v => [v, ...flatViews(v.kids)]);
+export const rangeViews = (c: Company, records: ERPRecord[], metal: Metal) => flatViews(rangeTree(c, records, metal));
+// What a view counts, in words: "touch 50% – 60%" or "every touch".
+export const viewRange = (v: RangeView) => v.range ? `touch ${rangeLabel(v.range)}` : 'every touch';
 // How urgent a low row is: the share of its minimum that is missing. Half or more is High, a fifth or more Medium, less Low.
 export type Priority = 'high' | 'medium' | 'low';
 export const priorityLabels: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
@@ -655,8 +696,8 @@ export const byGap = <T extends { held: number; min: number }>(rows: T[]) => [..
 export const lowRanges = (c: Company, records: ERPRecord[], metal: Metal) => rangeViews(c, records, metal).filter(v => v.low.length).sort((a, b) => gapOrder(a.low[0], b.low[0]));
 // Everything low in a metal for a list: products low in a range group and products at their own minimum or less, the most urgent first.
 export const lowList = (c: Company, records: ERPRecord[], metal: Metal) => byGap([
- ...rangeViews(c, records, metal).flatMap(v => v.low.map(m => ({ key: `${v.group.id}:${m.product.id}`, name: m.product.name, label: `${v.group.name} · touch ${rangeLabel(v.group)}`, href: '/products?tab=range', held: m.held, min: m.min }))),
- ...lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => ({ key: r.key, name: r.product.name, label: r.label, href: `/products/${r.product.id}`, held: r.held, min: r.min }))]);
+ ...rangeViews(c, records, metal).flatMap(v => v.low.map(m => ({ key: `${v.group.id}:${m.product.id}`, name: m.product.name, label: `${v.path} · ${viewRange(v)}`, href: '/products?tab=low', held: m.held, min: m.min }))),
+ ...lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => ({ key: r.key, name: r.product.name, label: r.label, href: '/products?tab=low', held: r.held, min: r.min }))]);
 // The weight a rack counts as low at: its own (minStockMg), or the default in Settings; 0 means no alert.
 export const rackLimit = (r: ERPRecord, s: Settings) => r.minStockMg || s.rackLowMg;
 // A box (sold whole) and a rack counting pieces alone have no low weight. Mirrors the API's lowRack.

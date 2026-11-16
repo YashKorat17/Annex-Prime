@@ -180,7 +180,7 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 				latest = s
 			}
 		}
-		out["name"], out["code"], out["group"], out["category"], out["metal"], out["purity"], out["hsn"] = r.Name, r.Code, r.Group, r.Category, string(r.Metal), r.Purity, r.HSN
+		out["name"], out["code"], out["group"], out["category"], out["metal"], out["purity"], out["hsn"] = r.Name, r.Code, productGroupNames(company)[r.ID], r.Category, string(r.Metal), r.Purity, r.HSN
 		out["touch"], out["wastage"], out["saleRate"], out["stockWeight"], out["pieces"] = touchText(latest.TouchBps), touchText(r.SaleWastageBps), moneyOpt(r.SaleRatePaise), gramsText(weight), countOpt(pieces)
 		out["grossWeight"], out["lessWeight"], out["netWeight"], out["size"], out["mark"], out["price"] = "", "", "", "", "", ""
 	}

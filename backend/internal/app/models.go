@@ -47,10 +47,12 @@ type Company struct {
 	ProcessTypes []ProcessType `bson:"prc_t,omitempty" json:"processTypes"`
 	// RangeGroups are the company's touch range groups (Products → Range groups; ranges.go), which replaced the
 	// products' own stock groups on 2026-11-16. RangeMoved: those stock groups were copied into range groups once;
-	// RangeMins: with each product's own minimum in its group.
-	RangeGroups []RangeGroup `bson:"r_grp,omitempty" json:"rangeGroups"`
-	RangeMoved  bool         `bson:"r_mv,omitempty" json:"-"`
-	RangeMins   bool         `bson:"r_pm,omitempty" json:"-"`
+	// RangeMins: with each product's own minimum in its group. ProductGroupsMoved: the products' own groups (grp, the
+	// Group wise tab, removed 2026-11-16) were copied once into range groups without a range, nested as their paths.
+	RangeGroups        []RangeGroup `bson:"r_grp,omitempty" json:"rangeGroups"`
+	RangeMoved         bool         `bson:"r_mv,omitempty" json:"-"`
+	RangeMins          bool         `bson:"r_pm,omitempty" json:"-"`
+	ProductGroupsMoved bool         `bson:"r_pg,omitempty" json:"-"`
 	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
@@ -63,10 +65,14 @@ type Company struct {
 // stock bought or added at a touch counts in every group of that product whose range holds it, with nothing stored.
 // Low stock is product by product: a product's stock lines in the range, added together, at its minimum or less
 // (0: no alert). Its minimum is its own in ProductMins, else MinStockMg, the group's minimum for each product.
+// A group may have no range (MaxTouchBps 0): it takes its parent's range, else every touch, which is how a plain
+// group such as Chain works, and the only kind a metal without touch has. Parent is the group it sits in ("": top),
+// so groups nest: Chain / Rope 50–60.
 type RangeGroup struct {
 	ID          string           `bson:"id,omitempty" json:"id"`
 	Name        string           `bson:"name,omitempty" json:"name"`
 	Metal       Metal            `bson:"c,omitempty" json:"metal"`
+	Parent      string           `bson:"par,omitempty" json:"parent,omitempty"`
 	MinTouchBps int64            `bson:"min_t,omitempty" json:"minTouchBps"`
 	MaxTouchBps int64            `bson:"max_t,omitempty" json:"maxTouchBps"`
 	MinStockMg  int64            `bson:"min_wt,omitempty" json:"minStockMg"`
@@ -194,7 +200,7 @@ type PrintSettings struct {
 	SignLabel   string   `bson:"sign_l,omitempty" json:"signLabel"`
 	LogoImage   string   `bson:"logo,omitempty" json:"logoImage"` // an uploaded image's ID, printed beside the business name; none for no logo
 	// How printouts look: the colour of the title, rules and table heads (printAccents; blank: black), the text size
-	// (small, normal or large) and the page margins (narrow, normal or wide).
+	// (textSizes: xsmall, small, blank for normal, large, xlarge, xxlarge) and the page margins (narrow, normal or wide).
 	Accent   string `bson:"accent,omitempty" json:"accent"`
 	TextSize string `bson:"txt,omitempty" json:"textSize"`
 	Margin   string `bson:"mrg,omitempty" json:"margin"`
@@ -208,12 +214,14 @@ type PrintSettings struct {
 }
 
 // StatementPrint is how statements lie on the page: size, orientation ("landscape" or blank for portrait), margins
-// (narrow, wide or blank) and 1 or 2 copies a sheet (two are always landscape).
+// (narrow, wide or blank), 1 or 2 copies a sheet (two are always landscape) and the text size: one of textSizes or
+// "normal", blank being the size invoices print at.
 type StatementPrint struct {
 	PageSize    string `bson:"size,omitempty" json:"pageSize"`
 	Orientation string `bson:"orient,omitempty" json:"orientation"`
 	Margin      string `bson:"mrg,omitempty" json:"margin"`
 	PerPage     int    `bson:"per_pg,omitempty" json:"perPage"`
+	TextSize    string `bson:"txt,omitempty" json:"textSize,omitempty"`
 }
 
 // PrintRoutes says where Instant Print sends each kind of document: AnnexPrime Printing on the company's printing
@@ -431,6 +439,10 @@ type Line struct {
 	StockTouchBps int64 `bson:"s_touch,omitempty" json:"stockTouchBps,omitempty"`
 	FineRatePaise int64 `bson:"f_rate,omitempty" json:"fineRatePaise,omitempty"` // retail lines: the current fine rate per gram
 	DiscountPaise int64 `bson:"disc,omitempty" json:"discountPaise,omitempty"`   // this line's share of the bill's discount; tax falls on what is left
+	// Orders only: the name the party reads for the product (blank: the product's own) and a comment for them, such as
+	// "plain finish, 18 inch", both printed on the order and its slip.
+	Label string `bson:"lbl,omitempty" json:"label,omitempty"`
+	Note  string `bson:"note,omitempty" json:"note,omitempty"`
 }
 
 // stockTouch is the touch a line moves stock at.

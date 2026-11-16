@@ -453,6 +453,17 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 			line.RackID = ""
 			p = Record{Metal: r.Metal}
 		}
+		// An order's line may carry the name the party knows the product by and a comment for them; other documents none.
+		line.Label, line.Note = strings.Join(strings.Fields(line.Label), " "), strings.TrimSpace(line.Note)
+		if r.Kind != "orders" || strings.EqualFold(line.Label, p.Name) {
+			line.Label = ""
+		}
+		if r.Kind != "orders" {
+			line.Note = ""
+		}
+		if len(line.Label) > 120 || len(line.Note) > 300 || strings.Count(line.Note, "\n") > 5 {
+			return businessError("A line's name for the party is up to 120 characters, and its comment up to 300 on up to 6 lines")
+		}
 		if (r.Type == "retail") != (line.RateType == "retail") {
 			return businessError("A retail invoice takes retail lines, and only a retail invoice does")
 		}
@@ -721,7 +732,8 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Lines = nil
 	}
 	r.SoldIn = "" // set only when a sale empties a box
-	if kind != "products" && kind != "racks" {
+	// Racks keep their rack group. Products' own groups became range groups (2026-11-16): a new product has none.
+	if kind != "racks" {
 		r.Group = ""
 	}
 	if kind != "commodities" {
@@ -1084,7 +1096,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
-			r.Group = groupPath(in.Group) // stock groups stay as stored: range groups replaced them
+			// Stock groups and the product's own group stay as stored: range groups replaced them both.
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}
@@ -1330,6 +1342,9 @@ func (a *App) bulkUpdate(c *gin.Context) {
 	}
 	if kind == "racks" { // a rack takes only its group
 		in = bulkEdit{IDs: in.IDs, Group: in.Group}
+	} else if in.Group != nil { // products are grouped in range groups now (Products → Range groups)
+		fail(c, 400, "Products are grouped under Products → Range groups")
+		return
 	}
 	in.IDs = slices.Compact(slices.Sorted(slices.Values(in.IDs)))
 	// ponytail: 1,000 keeps one transaction inside the request timeout; batch the calls if a company lists more.

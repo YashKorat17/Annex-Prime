@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -101,8 +102,9 @@ type aiBook struct {
 	orders    []Record
 	invoiceOn map[string]int // invoice ID → its day, for purchase orders' lead times
 	webOrders []WebOrder
-	aesBills  []Record // invoices other companies on AnnexPrime sent this one (TenantID: the seller)
-	fineRate  int64    // the latest fine rate a gram, from retail bills or fine cuts; 0 when unknown
+	aesBills  []Record          // invoices other companies on AnnexPrime sent this one (TenantID: the seller)
+	fineRate  int64             // the latest fine rate a gram, from retail bills or fine cuts; 0 when unknown
+	groupOf   map[string]string // product ID → the first range group it is in (Products → Range groups)
 }
 
 func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation bool) (*aiBook, error) {
@@ -158,6 +160,11 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 	if b.products, err = a.findRecords(ctx, "products", live(bson.M{"c": m})); err != nil {
 		return nil, err
 	}
+	var company Company
+	if err = a.readCompany(ctx, tid, &company); err != nil {
+		return nil, err
+	}
+	b.groupOf = productGroupNames(company)
 	for _, p := range b.products {
 		b.byProduct[p.ID] = p
 	}
@@ -520,7 +527,7 @@ func (b *aiBook) demand(season float64) []productDemand {
 	}
 	out := make([]productDemand, 0, len(b.products))
 	for _, p := range b.products {
-		d := productDemand{ID: p.ID, Name: p.Name, Code: p.Code, Group: p.Group, Stock: stockOf(p), Committed: committed[p.ID], OnOrder: onOrder[p.ID], Waiting: waiting[p.ID], Returned: returned[p.ID], LastSold: last[p.ID], Sales: lines[p.ID], TrendP: 1}
+		d := productDemand{ID: p.ID, Name: p.Name, Code: p.Code, Group: b.groupOf[p.ID], Stock: stockOf(p), Committed: committed[p.ID], OnOrder: onOrder[p.ID], Waiting: waiting[p.ID], Returned: returned[p.ID], LastSold: last[p.ID], Sales: lines[p.ID], TrendP: 1}
 		y := sold[p.ID]
 		if y == nil {
 			out = append(out, d)
@@ -821,7 +828,7 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 			}
 			basket := map[string]bool{}
 			for _, l := range r.Lines {
-				if g := b.byProduct[l.ProductID].Group; g != "" {
+				if g := b.groupOf[l.ProductID]; g != "" {
 					a.groups[g] += float64(lineNet(l))
 					basket[g] = true
 				}
@@ -1120,7 +1127,7 @@ type vendorPick struct {
 	Name       string    `json:"name"`
 	OnAES      bool      `json:"onAes"`   // the supplier is on AnnexPrime: the order reaches it on AES
 	AESName    string    `json:"aesName"` // its business name there
-	Source     string    `json:"source"`  // product (bought this product) or group (only others of its group)
+	Source     string    `json:"source"`  // product (bought this product), group (only others of its group) or orders (only ordered it so far)
 	Bought     int64     `json:"bought"`  // net mg bought from them, last two years
 	Buys       int       `json:"buys"`
 	LastDate   string    `json:"lastDate"`
@@ -1132,7 +1139,15 @@ type vendorPick struct {
 	WastageBps int64     `json:"wastageBps"` // their last line's terms, which the purchase order repeats
 	RatePaise  int64     `json:"ratePaise"`
 	RateType   string    `json:"rateType"`
-	score      float64
+	// Past purchase orders of this product to them (two years, not cancelled): how much, how many, the last and the
+	// usual size of one order (weighted to the latest). Who is usually ordered from comes first.
+	Ordered   int64  `json:"ordered"`
+	Orders    int    `json:"orders"`
+	LastOrder string `json:"lastOrder"`
+	LastQty   int64  `json:"lastQty"`
+	UsualQty  int64  `json:"usualQty"`
+	score     float64
+	habit     float64
 }
 
 type purityShare struct {
@@ -1158,14 +1173,18 @@ type reorderItem struct {
 	Vendor     *vendorPick   `json:"vendor"`
 	Vendors    []vendorPick  `json:"vendors"`
 	Purity     []purityShare `json:"purity"`
+	SalesMix   []purityShare `json:"salesMix"` // the touches customers buy, every one, by share (demand alone)
+	UsualQty   int64         `json:"usualQty"` // the usual size of a past order of it, 0: never ordered
+	QtyBasis   string        `json:"qtyBasis"` // demand, or usual: the usual order size, which demand takes
 	Sale       *terms        `json:"-"`
 }
 
 var serviceZ = map[int]float64{90: 1.2816, 95: 1.6449, 99: 2.3263}
 
-// GET /ai/reorder?metal=&service=95&cover=30&lead=7 : the reorder plan. lead is the default lead time when no
+// GET /ai/reorder?metal=&service=95&cover=30&lead=7&all=1 : the reorder plan. lead is the default lead time when no
 // purchase order has arrived yet; service the chance of not running out (90, 95 or 99); cover the days an order
-// should last after it arrives.
+// should last after it arrives; all lists every product, those without demand too (urgency idle), as the low stock
+// tab needs for its priorities and orders.
 func (a *App) aiReorder(c *gin.Context) {
 	if !requireRead(c, "invoices") || !requireRead(c, "products") {
 		return
@@ -1184,6 +1203,7 @@ func (a *App) aiReorder(c *gin.Context) {
 	cover = min(max(cover, 7), 180)
 	defLead, _ := strconv.Atoi(c.DefaultQuery("lead", "7"))
 	defLead = min(max(defLead, 1), 120)
+	every := c.Query("all") == "1"
 	ctx := c.Request.Context()
 	b, err := a.aiLoad(ctx, tenant(c), metal, imitation)
 	if err != nil {
@@ -1225,7 +1245,7 @@ func (a *App) aiReorder(c *gin.Context) {
 			for _, into := range []struct {
 				m   map[string]map[string]*terms
 				key string
-			}{{bought, p.ID}, {boughtGroup, p.Group}} {
+			}{{bought, p.ID}, {boughtGroup, b.groupOf[p.ID]}} {
 				if into.key == "" {
 					continue
 				}
@@ -1262,6 +1282,96 @@ func (a *App) aiReorder(c *gin.Context) {
 			mix[l.ProductID][l.stockTouch()] += math.Pow(0.5, float64(b.today-d)/60) * float64(lineNet(l))
 		}
 	}
+	// Step 3b: past purchase orders (two years, not cancelled), weighted to the latest (half-life 120 days): who each
+	// product was ordered from, at which touches, and how much an order; their lines' terms stand in for a party
+	// never invoiced yet.
+	type lot struct {
+		qty, w float64
+	}
+	type habit struct {
+		weight    float64
+		net       int64
+		orders    int
+		last      string
+		lastQty   int64
+		lots      []lot
+		lineTerms terms
+	}
+	ordered, orderMix, lots := map[string]map[string]*habit{}, map[string]map[int64]float64{}, map[string][]lot{}
+	for _, o := range b.orders {
+		d, ok := dayNumber(o.Date)
+		if o.Type != "purchase" || o.Status == "cancelled" || o.CustomerID == "" || !ok || b.today-d > 730 {
+			continue
+		}
+		decay := math.Pow(0.5, float64(b.today-d)/120)
+		per := map[string]int64{}
+		for _, l := range o.Lines {
+			if _, known := b.byProduct[l.ProductID]; !known || lineNet(l) <= 0 {
+				continue
+			}
+			per[l.ProductID] += lineNet(l)
+			if orderMix[l.ProductID] == nil {
+				orderMix[l.ProductID] = map[int64]float64{}
+			}
+			orderMix[l.ProductID][l.stockTouch()] += decay * float64(lineNet(l))
+			if ordered[l.ProductID] == nil {
+				ordered[l.ProductID] = map[string]*habit{}
+			}
+			h := ordered[l.ProductID][o.CustomerID]
+			if h == nil {
+				h = &habit{}
+				ordered[l.ProductID][o.CustomerID] = h
+			}
+			h.lineTerms.add(l, b.today-d, 120)
+			if o.Date >= h.lineTerms.Last {
+				h.lineTerms.Last, h.lineTerms.last = o.Date, l
+			}
+		}
+		for id, qty := range per {
+			h := ordered[id][o.CustomerID]
+			h.weight += decay * float64(qty)
+			h.net += qty
+			h.orders++
+			h.lots = append(h.lots, lot{float64(qty), decay})
+			lots[id] = append(lots[id], lot{float64(qty), decay})
+			if o.Date >= h.last {
+				h.last, h.lastQty = o.Date, qty
+			}
+		}
+	}
+	// usual is the weighted median size of an order.
+	usual := func(list []lot) int64 {
+		if len(list) == 0 {
+			return 0
+		}
+		sorted := slices.Clone(list)
+		slices.SortFunc(sorted, func(x, y lot) int { return cmpFloat(x.qty, y.qty) })
+		total := 0.0
+		for _, l := range sorted {
+			total += l.w
+		}
+		run := 0.0
+		for _, l := range sorted {
+			if run += l.w; run >= total/2 {
+				return int64(l.qty)
+			}
+		}
+		return int64(sorted[len(sorted)-1].qty)
+	}
+	// shares turns weights by touch into shares that add up to 1.
+	shares := func(m map[int64]float64) map[int64]float64 {
+		total := 0.0
+		for _, v := range m {
+			total += v
+		}
+		out := map[int64]float64{}
+		for t, v := range m {
+			if total > 0 {
+				out[t] = v / total
+			}
+		}
+		return out
+	}
 	aes := map[string]Company{}
 	aesFor := func(id string) (Company, bool) {
 		if to, seen := aes[id]; seen {
@@ -1280,7 +1390,8 @@ func (a *App) aiReorder(c *gin.Context) {
 
 	items := make([]reorderItem, 0)
 	for _, d := range demand {
-		if d.PerDay <= 0 && d.Committed == 0 && !d.trendOn {
+		idle := d.PerDay <= 0 && d.Committed == 0 && !d.trendOn
+		if idle && !every {
 			continue
 		}
 		it := reorderItem{productDemand: d, Position: d.Stock - d.Committed + d.OnOrder, Sale: sale[d.ID]}
@@ -1288,13 +1399,31 @@ func (a *App) aiReorder(c *gin.Context) {
 		// the lowest touch + wastage, then labour. Ties go to the shorter lead time.
 		candidates, source := bought[d.ID], "product"
 		if len(candidates) == 0 {
-			if g := b.byProduct[d.ID].Group; g != "" {
+			if g := b.groupOf[d.ID]; g != "" {
 				candidates, source = boughtGroup[g], "group"
 			}
 		}
+		// Whoever this product was ordered from before is a candidate too, at the terms of those orders until invoiced.
+		candidates = maps.Clone(candidates)
+		if candidates == nil {
+			candidates = map[string]*terms{}
+		}
+		from := map[string]string{}
+		for id, h := range ordered[d.ID] {
+			if _, has := candidates[id]; !has {
+				t := h.lineTerms
+				candidates[id], from[id] = &t, "orders"
+			}
+		}
 		for id, t := range candidates {
-			v := vendorPick{ID: id, Name: cmp.Or(b.customers[id].Name, "Supplier"), Source: source, Bought: t.Net, Buys: t.Lines, LastDate: t.Last, FinePct: roundTo(t.FinePct, 1), Labour: roundTo(t.Labour, 2), Lead: leadOf(id),
+			v := vendorPick{ID: id, Name: cmp.Or(b.customers[id].Name, "Supplier"), Source: cmp.Or(from[id], source), Bought: t.Net, Buys: t.Lines, LastDate: t.Last, FinePct: roundTo(t.FinePct, 1), Labour: roundTo(t.Labour, 2), Lead: leadOf(id),
 				WastageBps: t.last.WastageBps, RatePaise: t.last.RatePaise, RateType: cmp.Or(t.last.RateType, "weight")}
+			if from[id] == "orders" {
+				v.Bought, v.Buys, v.LastDate = 0, 0, ""
+			}
+			if h := ordered[d.ID][id]; h != nil {
+				v.Ordered, v.Orders, v.LastOrder, v.LastQty, v.UsualQty, v.habit = h.net, h.orders, h.last, h.lastQty, usual(h.lots), h.weight
+			}
 			if it.Sale != nil {
 				v.FineMargin = roundTo(it.Sale.FinePct-t.FinePct, 1)
 				if b.fineRate > 0 {
@@ -1308,8 +1437,9 @@ func (a *App) aiReorder(c *gin.Context) {
 			}
 			it.Vendors = append(it.Vendors, v)
 		}
+		// The party it is usually ordered from comes first (most ordered, weighted to the latest), then the best margin.
 		slices.SortFunc(it.Vendors, func(x, y vendorPick) int {
-			return cmp.Or(cmpFloat(y.score, x.score), cmpFloat(x.Lead.Days, y.Lead.Days), cmp.Compare(x.Name, y.Name))
+			return cmp.Or(cmpFloat(y.habit, x.habit), cmpFloat(y.score, x.score), cmpFloat(x.Lead.Days, y.Lead.Days), cmp.Compare(x.Name, y.Name))
 		})
 		it.Vendors = it.Vendors[:min(3, len(it.Vendors))]
 		for i := range it.Vendors {
@@ -1351,7 +1481,7 @@ func (a *App) aiReorder(c *gin.Context) {
 			}
 		}
 		gram := func(mg float64) int64 { return int64(math.Ceil(math.Max(0, mg)/1000)) * 1000 }
-		if it.OrderIn != nil {
+		if it.OrderIn != nil && !idle {
 			it.OrderBy = dayString(b.today + *it.OrderIn)
 			it.PlanQty = gram(it.UpTo - it.Point)
 			if *it.OrderIn == 0 {
@@ -1359,7 +1489,23 @@ func (a *App) aiReorder(c *gin.Context) {
 				it.PlanQty = it.Qty
 			}
 		}
+		// The quantity: what demand needs; when the usual order (from the chosen party, else from anyone) is bigger
+		// and demand takes it within half as much again of the lead time and cover, the usual order.
+		it.QtyBasis = "demand"
+		if it.Vendor != nil && it.Vendor.Orders >= 2 {
+			it.UsualQty = it.Vendor.UsualQty
+		} else {
+			it.UsualQty = usual(lots[d.ID])
+		}
+		if need := cmp.Or(it.Qty, it.PlanQty); need > 0 && it.UsualQty > need && float64(it.UsualQty) <= 1.5*it.Daily*(L+float64(cover)) {
+			if it.Qty > 0 {
+				it.Qty = gram(float64(it.UsualQty))
+			}
+			it.PlanQty, it.QtyBasis = gram(float64(it.UsualQty)), "usual"
+		}
 		switch {
+		case idle:
+			it.Urgency = "idle"
 		case it.Qty > 0 && (it.StockoutIn == nil || *it.StockoutIn <= L || pos <= it.Safety):
 			it.Urgency = "now"
 		case it.Qty > 0:
@@ -1374,20 +1520,33 @@ func (a *App) aiReorder(c *gin.Context) {
 		if it.Urgency == "now" && it.StockoutIn != nil && *it.StockoutIn > L && pos > it.Safety {
 			it.Urgency = "soon"
 		}
-		// Step 4: the purity mix to buy: the touches that make up 90% of recent sales, the order split by them.
-		it.Purity = []purityShare{}
-		if shares := mix[d.ID]; len(shares) > 0 && !b.imitation {
-			total := 0.0
-			for _, v := range shares {
-				total += v
-			}
+		// Step 4: the purity mix to buy: the touches that make up 90% of recent sales, blended with the touches it was
+		// ordered at before (sales 60%, orders 40%), the order split by them.
+		it.Purity, it.SalesMix = []purityShare{}, []purityShare{}
+		sold, past := shares(mix[d.ID]), shares(orderMix[d.ID])
+		for t, v := range sold {
+			it.SalesMix = append(it.SalesMix, purityShare{TouchBps: t, Share: roundTo(v, 3)})
+		}
+		slices.SortFunc(it.SalesMix, func(x, y purityShare) int { return cmpFloat(y.Share, x.Share) })
+		soldPart, pastPart := 1.0, 1.0
+		if len(sold) > 0 && len(past) > 0 {
+			soldPart, pastPart = 0.6, 0.4
+		}
+		blend := map[int64]float64{}
+		for t, v := range sold {
+			blend[t] += v * soldPart
+		}
+		for t, v := range past {
+			blend[t] += v * pastPart
+		}
+		if len(blend) > 0 && !b.imitation {
 			type tv struct {
 				t int64
 				v float64
 			}
-			list := make([]tv, 0, len(shares))
-			for t, v := range shares {
-				list = append(list, tv{t, v / total})
+			list := make([]tv, 0, len(blend))
+			for t, v := range blend {
+				list = append(list, tv{t, v})
 			}
 			slices.SortFunc(list, func(x, y tv) int { return cmpFloat(y.v, x.v) })
 			kept, sum := []tv{}, 0.0
@@ -1441,15 +1600,22 @@ func latestTouch(p Record) int64 {
 	return touch
 }
 
-// reorderSend is POST /ai/reorder: purchase orders to make, one for each supplier.
+// reorderSend is POST /ai/reorder: purchase orders to make, one for each party (a supplier, or any customer). The
+// AI page and the low stock tab send it. Each order may carry a due date and notes, and each line the name the party
+// knows the product by (label) and a comment for them (note), printed on the order and its slip.
 type reorderSend struct {
 	Metal  Metal `json:"metal"`
 	Orders []struct {
 		VendorID string `json:"vendorId"`
+		DueDate  string `json:"dueDate"`
+		Notes    string `json:"notes"`
 		Lines    []struct {
 			ProductID string `json:"productId"`
 			TouchBps  int64  `json:"touchBps"`
 			WeightMg  int64  `json:"weightMg"`
+			Pieces    int64  `json:"pieces"`
+			Label     string `json:"label"`
+			Note      string `json:"note"`
 		} `json:"lines"`
 	} `json:"orders"`
 }
@@ -1495,8 +1661,12 @@ func (a *App) aiSendReorder(c *gin.Context) {
 			fail(c, 400, "Each purchase order needs a supplier and between 1 and 100 lines")
 			return
 		}
+		if _, e := time.Parse("2006-01-02", o.DueDate); o.DueDate != "" && e != nil {
+			fail(c, 400, "Enter the due date as a date")
+			return
+		}
 		for _, l := range o.Lines {
-			if l.WeightMg <= 0 || l.WeightMg > maxWeight {
+			if l.WeightMg < 0 || l.WeightMg > maxWeight || l.Pieces < 0 || l.Pieces > 1000000 || l.WeightMg+l.Pieces == 0 {
 				fail(c, 400, "Each line needs a weight")
 				return
 			}
@@ -1537,14 +1707,14 @@ func (a *App) aiSendReorder(c *gin.Context) {
 				}
 			}
 		}
-		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, Notes: "Reorder planned by AnnexPrime AI"}
+		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, DueDate: o.DueDate, Notes: cmp.Or(strings.TrimSpace(o.Notes), "Reorder planned by AnnexPrime AI")}
 		r.Code = kinds["orders"] + "-" + strings.ToUpper(r.ID[:8])
 		for _, l := range o.Lines {
 			p := products[l.ProductID]
-			line := Line{ProductID: l.ProductID, TouchBps: l.TouchBps, WeightMg: l.WeightMg, RateType: "weight", WastageBps: p.PurchaseWastageBps}
+			line := Line{ProductID: l.ProductID, TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces, RateType: "weight", WastageBps: p.PurchaseWastageBps, Label: l.Label, Note: l.Note}
 			if last, seen := lastLine[l.ProductID]; seen && last.RateType != "qty" && last.RateType != "retail" {
 				line.WastageBps, line.RatePaise, line.RateType = last.WastageBps, last.RatePaise, cmp.Or(last.RateType, "weight")
-				if line.RateType == "piece" {
+				if line.RateType == "piece" && line.Pieces == 0 {
 					// A piece rate needs pieces: as many as the last line held a gram, at least one.
 					line.Pieces = max(1, int64(math.Round(float64(last.Pieces)*float64(l.WeightMg)/math.Max(1, float64(lineNet(last))))))
 				}

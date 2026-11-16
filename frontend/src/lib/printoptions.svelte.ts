@@ -3,14 +3,14 @@
 // margins, copies on one page and number of copies before the statement goes to AnnexPrime Printing. A change here is for this
 // print only; the number of copies is kept on this browser. Print has focus, so Enter prints at once.
 import { untrack } from 'svelte';
-import { statementPrintOf, type Company, type PrintOptions } from './types';
+import { statementPrintOf, statementTextOf, type Company, type PrintOptions } from './types';
 
 const key = 'annexprime-statement-print';
 const clampCopies = (n: unknown) => Math.min(99, Math.max(1, Math.trunc(Number(n)) || 1));
 
-/** The statements' sheet from Settings, with the number of copies printed last on this browser (first time: one). */
+/** The statements' sheet and text size from Settings, with the number of copies printed last on this browser (first time: one). */
 export function savedPrintOptions(company: Company): PrintOptions {
-  const sheet = untrack(() => statementPrintOf(company));
+  const sheet = untrack(() => ({ ...statementPrintOf(company), textSize: statementTextOf(company) || 'normal' as const }));
   let copies = 1;
   try { copies = clampCopies(JSON.parse(localStorage.getItem(key) || 'null')?.copies); } catch { /* no storage */ }
   return { ...sheet, copies };

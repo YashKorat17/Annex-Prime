@@ -2,7 +2,7 @@
 // do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexPrime Printing prints the same PDF at once; a product
 // its tag or barcode, a rack its label), its PDF, and Delete.
 import type { Users } from '@lucide/svelte';
-import { Barcode, Eye, FileDown, Pencil, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
+import { Barcode, ClipboardList, Eye, FileDown, Pencil, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
 import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
 import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
@@ -50,6 +50,11 @@ export async function pdfRow(r: ERPRecord, c: RecordMenu) {
   } catch (e) { fail(e); }
 }
 
+/** An order's slip: printed in this browser's print dialog, or downloaded. */
+export async function slipRow(r: ERPRecord, c: RecordMenu, download: boolean) {
+  try { const pdf = await import('./pdf'); await (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, c.records); } catch (e) { fail(e); }
+}
+
 /** What Save & Print, Save & Instant Print and Save & PDF on an invoice or payment form do once it is saved. */
 export type AfterSave = 'print' | 'instant' | 'pdf';
 export const afterSave = (r: ERPRecord, c: RecordMenu, after: AfterSave) => after === 'print' ? printRow(r, c) : after === 'instant' ? instantRow(r, c) : pdfRow(r, c);
@@ -67,6 +72,9 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
       ? [{ label: 'Print label', icon: Tag, run: () => printLabels([productLabel(r)]).catch(fail) }, { label: 'Instant print tag', icon: Zap, run: () => instantRow(r, c, 'tag') }, { label: 'Instant print barcode', icon: Barcode, run: () => instantRow(r, c, 'barcode') }]
       : [{ label: 'Instant Print', icon: Zap, run: () => instantRow(r, c) }]),
     pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
+    // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.
+    r.kind === 'orders' && { label: 'Print order slip', icon: ClipboardList, run: () => slipRow(r, c, false) },
+    r.kind === 'orders' && { label: 'Order slip PDF', icon: FileDown, run: () => slipRow(r, c, true) },
     c.remove && { label: 'Delete', icon: Trash2, danger: true, separator: true, run: () => c.remove!(r), disabled: locked(deleteLock(r), 'delete') },
   ];
 }

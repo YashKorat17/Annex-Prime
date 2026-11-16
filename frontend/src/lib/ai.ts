@@ -59,24 +59,34 @@ export interface Insights {
 
 // Reordering, step by step: demand and trend, lead time, the supplier with the best margin, the purity mix, when stock runs out.
 export interface LeadStats { days: number; sigma: number; p90: number; n: number; source: 'supplier' | 'company' | 'default' }
+// source: product (bought it from them), group (others of its group) or orders (only ordered it from them so far). ordered, orders,
+// lastOrder, lastQty and usualQty: past purchase orders of it to them; who it is usually ordered from comes first.
 export interface VendorPick {
- id: string; name: string; onAes: boolean; aesName: string; source: 'product' | 'group'; bought: number; buys: number; lastDate: string;
+ id: string; name: string; onAes: boolean; aesName: string; source: 'product' | 'group' | 'orders'; bought: number; buys: number; lastDate: string;
  finePct: number; labour: number; margin: number | null; fineMargin: number; lead: LeadStats; wastageBps: number; ratePaise: number; rateType: string;
+ ordered: number; orders: number; lastOrder: string; lastQty: number; usualQty: number;
 }
 export interface PurityShare { touchBps: number; share: number; weightMg: number }
-export type Urgency = 'now' | 'soon' | 'planned' | 'ok' | 'over';
+// idle: no demand at all (listed only when every product is asked for, as the low stock tab does).
+export type Urgency = 'now' | 'soon' | 'planned' | 'ok' | 'over' | 'idle';
+// purity: the touches to buy (sales blended with past orders); salesMix: the touches customers buy, by share, every one.
+// usualQty: the usual size of a past order of it; qtyBasis usual: the order is that size, which demand takes.
 export interface ReorderItem extends Demand {
  position: number; lead: LeadStats; daily: number; safety: number; point: number; upTo: number; qty: number; planQty: number; orderIn: number | null;
  orderBy: string; stockoutIn: number | null; urgency: Urgency; vendor: VendorPick | null; vendors: VendorPick[] | null; purity: PurityShare[];
+ salesMix: PurityShare[] | null; usualQty: number; qtyBasis: 'demand' | 'usual';
 }
 export interface ReorderPlan { metal: Metal; imitation: boolean; today: string; service: number; cover: number; lead: LeadStats; defaultLead: number; fineRatePaise: number; items: ReorderItem[] }
 export interface ReorderOptions { lead: number; cover: number; service: number }
 export interface ReorderSent { id: string; code: string; vendor: string; onAes: boolean; aesName: string; lines: number }
-export interface PurchaseOrder { vendorId: string; lines: { productId: string; touchBps: number; weightMg: number }[] }
+// A purchase order to make: to a supplier or any customer, with an optional due date and notes; each line may carry the name the
+// party knows the product by (label) and a comment for them (note).
+export interface PurchaseOrder { vendorId: string; dueDate?: string; notes?: string; lines: { productId: string; touchBps: number; weightMg: number; pieces?: number; label?: string; note?: string }[] }
 
 export const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 export const loadInsights = async (metal: Metal) => (await api<Reply<Insights>>(`/ai?metal=${encodeURIComponent(metal)}`)).data;
-export const loadReorder = async (metal: Metal, o: ReorderOptions) => (await api<Reply<ReorderPlan>>(`/ai/reorder?metal=${encodeURIComponent(metal)}&lead=${o.lead}&cover=${o.cover}&service=${o.service}`)).data;
+// every: list every product, those without demand too (the low stock tab).
+export const loadReorder = async (metal: Metal, o: ReorderOptions, every = false) => (await api<Reply<ReorderPlan>>(`/ai/reorder?metal=${encodeURIComponent(metal)}&lead=${o.lead}&cover=${o.cover}&service=${o.service}${every ? '&all=1' : ''}`)).data;
 export const sendReorder = (metal: Metal, orders: PurchaseOrder[]) => api<Reply<ReorderSent[]>>('/ai/reorder', 'POST', { metal, orders });
 
 // Unfinished works (backend workdue.go): each one's expected days from its date, learned per template from the company's finished works with a

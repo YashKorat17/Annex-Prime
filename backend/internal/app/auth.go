@@ -631,6 +631,8 @@ var (
 	printParts = []string{"businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan", "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags", "balance", "notes", "comments", "signature", "amountWords", "upiQr"}
 	// The colours a printout's title, rules and table heads can take.
 	printAccents = []string{"black", "blue", "green", "maroon", "gold", "purple"}
+	// The text sizes a printout can take besides normal (blank), smallest first.
+	textSizes = []string{"xsmall", "small", "large", "xlarge", "xxlarge"}
 )
 
 // updatePrint saves the company's print settings, shared by everyone who prints its documents.
@@ -675,8 +677,9 @@ func (a *App) updatePrint(c *gin.Context) {
 		if s.PerPage == 2 {
 			s.Orientation = "landscape"
 		}
-		if (s.PageSize != "" && !slices.Contains(pageSizes, s.PageSize)) || (s.Orientation != "" && s.Orientation != "landscape") || (s.Margin != "" && s.Margin != "narrow" && s.Margin != "wide") || s.PerPage < 0 || s.PerPage > 2 {
-			fail(c, 400, "Choose the statements' page size, portrait or landscape, margins and 1 or 2 copies a sheet")
+		if (s.PageSize != "" && !slices.Contains(pageSizes, s.PageSize)) || (s.Orientation != "" && s.Orientation != "landscape") || (s.Margin != "" && s.Margin != "narrow" && s.Margin != "wide") || s.PerPage < 0 || s.PerPage > 2 ||
+			(s.TextSize != "" && s.TextSize != "normal" && !slices.Contains(textSizes, s.TextSize)) {
+			fail(c, 400, "Choose the statements' page size, portrait or landscape, margins, 1 or 2 copies a sheet and a text size")
 			return
 		}
 	}
@@ -732,8 +735,8 @@ func cleanPrintLook(p *PrintSettings) string {
 	switch {
 	case p.Accent != "" && !slices.Contains(printAccents, p.Accent):
 		return "Choose a print colour from the list"
-	case p.TextSize != "" && p.TextSize != "small" && p.TextSize != "large":
-		return "Choose a small, normal or large text size"
+	case p.TextSize != "" && !slices.Contains(textSizes, p.TextSize):
+		return "Choose a text size from extra small to huge"
 	case p.Margin != "" && p.Margin != "narrow" && p.Margin != "wide":
 		return "Choose narrow, normal or wide margins"
 	case len(p.Terms) > 1500 || strings.Count(p.Terms, "\n") > 15:

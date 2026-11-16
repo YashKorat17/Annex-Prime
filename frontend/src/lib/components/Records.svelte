@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, FileDown, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
@@ -16,12 +16,13 @@
  import GroupForm from './GroupForm.svelte';
  import GroupList from './GroupList.svelte';
  import RangeGroups from './RangeGroups.svelte';
+ import LowStock from './LowStock.svelte';
  import Settlements from './Settlements.svelte';
  import CreditScore from './CreditScore.svelte';
  import WorkTemplates from './WorkTemplates.svelte';
  import WorksBoard from './WorksBoard.svelte';
  import PaySlips from './PaySlips.svelte';
- import { money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, lowRanges, imageSrc, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
+ import { money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
@@ -57,7 +58,7 @@
  const titleOf=(r:ERPRecord)=>['customers','products','racks','commodities','employees'].includes(kind)?r.name:r.code;
  const sub=(r:ERPRecord)=>kind==='customers'?r.businessName||r.code:['products','racks','commodities','employees'].includes(kind)?r.code:kind==='works'?`${r.name} · ${workLabel(r,company)}`:kind==='wages'?r.method:kind==='orders'?`${r.type==='purchase'?'Purchase order · ':''}${r.name||`${r.lines.length} line${r.lines.length===1?'':'s'}`}${r.aesTo?' · sent on AES':''}`:kind==='payments'?`${r.direction==='paid'?'Paid':'Received'} · ${paymentParts(r).map(p=>p.label).join(' + ')}`:kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} · ${taxLabel(r)}${r.dueDate?` · due ${dateLabel(r.dueDate)}`:''}`:kind==='expenses'?r.category:r.dueDate?`Valid until ${dateLabel(r.dueDate)}`:'';
  // A phone's card: who or what, and when (the table's middle columns, in one line).
- const cardLine=(r:ERPRecord)=>kind==='customers'||kind==='employees'?[r.phones[0],r.city||r.address].filter(Boolean).join(' · '):kind==='products'?[r.group,r.category].filter(Boolean).join(' · '):kind==='racks'?[r.group,`${r.rackItems.length} product${r.rackItems.length===1?'':'s'}`].filter(Boolean).join(' · '):kind==='commodities'?`${r.metal} ${r.purity} · ${dateLabel(r.date)}`:`${kind==='expenses'?r.name:r.customerName||'—'} · ${kind==='orders'?(r.dueDate?`due ${dateLabel(r.dueDate)}`:'no due date'):dateLabel(r.date)}${kind==='works'?` · ${workDetail(r)}`:''}`;
+ const cardLine=(r:ERPRecord)=>kind==='customers'||kind==='employees'?[r.phones[0],r.city||r.address].filter(Boolean).join(' · '):kind==='products'?r.category:kind==='racks'?[r.group,`${r.rackItems.length} product${r.rackItems.length===1?'':'s'}`].filter(Boolean).join(' · '):kind==='commodities'?`${r.metal} ${r.purity} · ${dateLabel(r.date)}`:`${kind==='expenses'?r.name:r.customerName||'—'} · ${kind==='orders'?(r.dueDate?`due ${dateLabel(r.dueDate)}`:'no due date'):dateLabel(r.date)}${kind==='works'?` · ${workDetail(r)}`:''}`;
  // The card's figure on the right, and the small line under it.
  const figure=(r:ERPRecord)=>kind==='customers'||kind==='employees'?owed(balance(r),money):kind==='products'?qtyLabel(stockTotal(r),piecesOf(r.stocks)):kind==='racks'?qtyLabel(r.weightMg,piecesOf(r.rackItems)):kind==='commodities'?(r.direction==='check'?grams(r.weightMg):`${r.direction==='out'?'−':'+'}${grams(r.weightMg)}`):kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):money(r.amountPaise);
  const figureNote=(r:ERPRecord)=>kind==='customers'&&!imit?`${owed(fineOf(r,metal),grams)} fine`:kind==='products'?`${money(r.saleRatePaise)} / g`:kind==='racks'&&lowRack(r)?`Low at ${grams(rackLimit(r,settings))}`:lined&&!imit?`${grams(docFine(r))} fine`:kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'?`${money(r.paidPaise)} paid`:'';
@@ -79,12 +80,11 @@
  const tick=(ids:string[],on:boolean)=>chosen=on?[...new Set([...chosen,...ids])]:chosen.filter(id=>!ids.includes(id));
  let editOpen=$state(false);
  async function saveBulk(edit:BulkEdit){const reply=await bulkEdit(edit,kind);chosen=[];return reply}
- // Products and racks list one by one (Single) or under their own groups (Group wise): product groups and rack groups.
- // ?tab=range opens Range groups (a product page links there).
- let listView=$state(route.query.get('tab')==='range'?'range':'single');let grouped=$derived(kind==='products'||kind==='racks');
- // Range groups (products of a metal with touch): named touch ranges with their chosen products and a minimum.
- let ranged=$derived(kind==='products'&&!imit);
- let lowRange=$derived(ranged?lowRanges(company,records,metal).length:0);
+ // Racks list one by one (Single) or under their rack groups (Group wise). Products list one by one, in their range groups (groups of
+ // products with a touch range or none, nesting; they replaced the products' own groups) or by low stock, group by group, with AI
+ // priorities and ordering. ?tab=range opens Range groups (a product page links there), ?tab=low Low stock.
+ let listView=$state(['range','low'].includes(route.query.get('tab')??'')?route.query.get('tab')!:'single');let grouped=$derived(kind==='products'||kind==='racks');
+ let ranged=$derived(kind==='products');
  // Customers and employees have a tab of what Settlement closed.
  let settles=$derived(kind==='customers'||kind==='employees');
  // Work templates: the company's names for types of work (Works and Employees lists).
@@ -96,7 +96,6 @@
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
  // Right-click a row (long-press on a phone) for all it can do: View, Edit, Print, Instant Print, its PDF, Delete (rowmenu.ts).
  const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x});
- async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
 </script>
 {#snippet card(r:ERPRecord,i:number)}
  <article class="record-card" data-menu={i}>
@@ -125,7 +124,7 @@
  </article>
 {/snippet}
 {#if grouped||settles}<Tabs.Root bind:value={listView}><Tabs.List class="no-print mb-3 flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`List ${label}`}>
- {#each grouped?[['single','Single'],['group','Group wise'],...(ranged?[['range','Range groups']]:[])]:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{tab}</Tabs.Trigger>{/each}
+ {#each ranged?[['single','Single'],['range','Range groups'],['low','Low stock']]:grouped?[['single','Single'],['group','Group wise']]:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>{/if}
 {#if listView==='settled'}<Settlements {store} type={kind==='employees'?'employees':'customers'} writable={settleable}/>
 {:else}
@@ -134,7 +133,7 @@
  <!-- Phones: the filter and the buttons make one row that scrolls sideways; wider screens wrap them beside the search. -->
  <div class="no-scrollbar -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 sm:contents">
  {#if kind!=='commodities'}<select class="select w-auto shrink-0" aria-label="Filter" bind:value={filter} onchange={()=>page=1}><option value="all">All {label}</option>{#each filters as f}<option value={f}>{statusLabels[f]||({tax:'With tax',notax:'Without tax'} as Record<string,string>)[f]||f}</option>{/each}</select>{/if}
- {#if grouped&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>{kindLabels[kind].one} group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
+ {#if kind==='racks'&&writable}<Button variant="outline" onclick={()=>openGroup('',chosenRows.map(x=>x.id))}><Layers data-icon="inline-start"/>Rack group{chosenRows.length?` (${chosenRows.length})`:''}</Button>{/if}
  {#if kind==='invoices'&&!imit}<Button variant="outline" href="/retail"><Store data-icon="inline-start"/>Retail invoices</Button>{/if}
  {#if kind==='works'||kind==='employees'}<Button variant="outline" onclick={()=>templatesOpen=true}><Hammer data-icon="inline-start"/>Work templates</Button>{/if}
  {#if kind==='works'||kind==='wages'||kind==='employees'}<Button variant="outline" onclick={()=>slipsOpen=true}><ReceiptText data-icon="inline-start"/>Pay slips</Button>{/if}
@@ -146,7 +145,6 @@
  {:else}
   {#if kind==='commodities'}{#if writable}<Button variant="outline" href="/metal-stock/new?check"><ClipboardCheck data-icon="inline-start"/>Stock check</Button>{/if}<Button variant="outline" onclick={()=>statementOpen=true}><BookOpen data-icon="inline-start"/>Statement</Button>{/if}
   {#if kind==='products'&&writable}<Button variant="outline" disabled={!picked.length} onclick={()=>editOpen=true}><Pencil data-icon="inline-start"/>Bulk edit ({picked.length})</Button>{/if}
-  {#if kind==='products'}<Button variant="outline" disabled={!all.some(isLow)&&!lowRange} onclick={lowPDF}><FileDown data-icon="inline-start"/>Low stock PDF</Button>{/if}
   <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
   <Button variant="outline" onclick={()=>print()}><Printer data-icon="inline-start"/>Print list</Button>
  {/if}
@@ -157,7 +155,8 @@
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->
 {:else if kind==='works'}<WorksBoard rows={filtered} {records} {company} {writable} remove={r=>deleting=r} {chosen} {tick} removeChosen={()=>bulkOpen=true} menu={rowMenu}/>
 {:else if listView==='range'&&ranged}<div class="mt-4"><RangeGroups {store} {company} {records} {metal} {writable} query={query.trim()} menu={rowMenu}/></div>
-{:else if listView==='group'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} menu={rowMenu} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
+{:else if listView==='low'&&ranged}<div class="mt-4"><LowStock {store} {company} {records} {metal} writable={writable&&canWrite(store.user?.role??'','orders')} query={query.trim()} menu={rowMenu}/></div>
+{:else if listView==='group'&&kind==='racks'}<div class="mt-4"><GroupList {kind} rows={filtered} {writable} {ticks} {chosen} {tick} searching={!!query.trim()} {racksOf} {lowRack} edit={editGroup} menu={rowMenu} addInside={parent=>openGroup('',chosenRows.filter(x=>inGroup(x.group,parent)).map(x=>x.id),parent)}/></div>
 {:else}
 <!-- Phones: a card per record; tablets and wider screens: the table. Printing always prints the table. -->
 {#if rows.length}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
@@ -167,7 +166,7 @@
   {#if ticks}<th class="no-print"><input type="checkbox" aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onchange={e=>tick(rows.map(x=>x.id),e.currentTarget.checked)}/></th>{/if}
   {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th><th class="num">Balance</th>{#if !imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th title="Average days to pay a bill: green 30 or less, black up to 60, red more">Pays in</th>
   {:else if kind==='employees'}<th>Employee</th><th>Phone</th><th>Address</th><th class="num">Balance</th>
-  {:else if kind==='products'}<th>Product</th><th>Group</th><th>Category · HSN</th><th>{imit?'Stock':'Stock by touch'}</th><th>Racks</th><th class="num">Total</th><th class="num">Sale rate / g</th>
+  {:else if kind==='products'}<th>Product</th><th>Category · HSN</th><th>{imit?'Stock':'Stock by touch'}</th><th>Racks</th><th class="num">Total</th><th class="num">Sale rate / g</th>
   {:else if kind==='racks'}<th>Rack</th><th>Group</th><th>QR code</th><th>Products</th><th class="num">Weight</th>
   {:else}<th>Reference</th><th>{kind==='expenses'?'Description':kind==='wages'?'Employee':'Customer'}</th><th>{kind==='orders'?'Due':'Date'}</th>{#if lined&&!imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th class="num">Amount</th>{#if posted}<th class="num">Balance before</th><th class="num">Balance after</th>{/if}{/if}
   <th>Status</th><th class="no-print text-right">Actions</th>
@@ -177,7 +176,7 @@
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0])} alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>{#if !imit}<td class="num">{owed(fineOf(r,metal),grams)}</td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>
-  {:else if kind==='products'}<td>{r.group||'—'}</td><td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
+  {:else if kind==='products'}<td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
    <td class="num">{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</td><td class="num">{money(r.saleRatePaise)}</td>
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{/if}<td class="num">{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
