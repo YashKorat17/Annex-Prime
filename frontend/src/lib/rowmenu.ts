@@ -41,13 +41,18 @@ export async function instantRow(r: ERPRecord, c: RecordMenu, label?: 'tag' | 'b
   } catch (e) { fail(e); }
 }
 
-async function pdfRow(r: ERPRecord, c: RecordMenu) {
+/** PDF: a document's PDF downloaded, a rack its label. */
+export async function pdfRow(r: ERPRecord, c: RecordMenu) {
   try {
     const pdf = await import('./pdf');
     if (r.kind === 'racks') await pdf.exportRackSheetsPDF([r], c.records, getLabelSize('rack'));
     else await pdf.exportRecordPDF(r, c.company, c.records, c.metal);
   } catch (e) { fail(e); }
 }
+
+/** What Save & Print, Save & Instant Print and Save & PDF on an invoice or payment form do once it is saved. */
+export type AfterSave = 'print' | 'instant' | 'pdf';
+export const afterSave = (r: ERPRecord, c: RecordMenu, after: AfterSave) => after === 'print' ? printRow(r, c) : after === 'instant' ? instantRow(r, c) : pdfRow(r, c);
 
 /** A record's menu; extra choices (Take payment, say) come after Edit. */
 export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): MenuList {

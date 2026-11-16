@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, byGap, rangeViews, isShort, priorityOf, priorityLabels, shortShare, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, byGap, lowRanges, statementSheet, priorityOf, priorityLabels, shortShare, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, lowStock, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 
@@ -408,11 +408,11 @@ export async function instantPrintRecord(record: ERPRecord, company: Company, re
   return instantPrint(company, record, record.kind === 'racks' ? () => buildRackSheetsPDF([record], records, undefined, rackLabel) : () => buildRecordPDF(record, company, records, metal));
 }
 
-/** Instant Print of a statement as the Instant Print window chose it (none: the company's print settings, once): the PDF is drawn on
- * that sheet, twice side by side when two a page, and AnnexPrime Printing prints it that many times. */
-function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company, perSheet: 1 | 2) => Promise<Printable>) {
+/** Instant Print of a statement as the Instant Print window chose it (none: the statements' sheet in Settings → Printing, once):
+ * the PDF is drawn on that sheet, twice side by side when two a page, and AnnexPrime Printing prints it that many times. */
+function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company) => Promise<Printable>) {
   const sheet = options ? withPrintOptions(company, options) : company;
-  return instantPrint(sheet, party, () => build(sheet, options?.perPage ?? 1), title, options?.copies ?? 1);
+  return instantPrint(sheet, party, () => build(sheet), title, options?.copies ?? 1);
 }
 
 /** A customer's statement for a period, in this browser's print dialog. */
@@ -422,7 +422,7 @@ export async function printCustomerStatement(customer: ERPRecord, company: Compa
 
 /** A customer's statement for a period, printed at once on AnnexPrime Printing. */
 export async function instantCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
-  return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, (sheet, perSheet) => buildCustomerStatementPDF(customer, sheet, records, range, metal, false, undefined, undefined, perSheet));
+  return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, sheet => buildCustomerStatementPDF(customer, sheet, records, range, metal));
 }
 
 // A small rack label: the QR code and the name side by side (one above the other on a tall label),
@@ -496,19 +496,23 @@ export async function exportRackSheetsPDF(racks: ERPRecord[], records: ERPRecord
   result.document.save(result.filename);
 }
 
-/** A statement prints once a sheet; two a sheet (asked in the Instant Print window) puts it twice side by side. */
-const statementCopies = (perSheet: 1 | 2) => perSheet === 2 ? ['', ''] : [''];
+/** Statements and reports lie on the statements' sheet (Settings → Printing → Statements: A4 portrait unless changed there, or
+ * as the Instant Print window chose), never the bills'. A statement prints once a sheet; two a sheet puts it twice side by side. */
+const statementCopies = (company: Company) => printOf(company).perPage === 2 ? ['', ''] : [''];
+// A report (low stock, cost estimates) on the statements' sheet, once a sheet.
+const reportSheet = (company: Company): Company => { const sheet = statementSheet(company); return { ...sheet, print: { ...printOf(sheet), perPage: 1 } }; };
 
 /** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
-export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement, perSheet: 1 | 2 = 1) {
+export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
+  company = statementSheet(company);
   const statement = buildCustomerStatement(customer.id, records, range, metal);
   const { invoices, payments } = statementParts(statement);
   // An imitation metal has no fine, so its statement leaves the fine rows and columns out.
   const fineShown = !isImitation(settingsOf(company), metal);
   const show = new Set(printOf(company).show);
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
-  const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(perSheet), ({ table, top, f, gap, w, sign }) => {
+  const document = await render(company, settled ? 'SETTLED STATEMENT' : 'CUSTOMER STATEMENT', settled?.code || customer.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(company), ({ table, top, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [['CUSTOMER', 'STATEMENT PERIOD']], body: [[partyLines(customer, customer.name, show), `${period}\nCurrency: INR\nIssued invoices and completed payments`]], columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
     y = table({ startY: y + gap(8), head: [['Opening balance', 'Invoices (net)', 'Payments (net)', 'Closing balance']],
       body: [[owedText(statement.openingPaise, amount), amount(invoices.debitPaise - invoices.creditPaise), amount(payments.creditPaise - payments.debitPaise), owedText(statement.closingPaise, amount)],
@@ -548,12 +552,13 @@ export async function exportCustomerStatementPDF(customer: ERPRecord, company: C
  * date order with the running balance. A work's line names its template and work and gives its figures in one line (weights, pieces
  * × rate) without its products, which can run to many lines and are on the work's own page. `settled`: the period that settlement
  * closed (see buildSettlementPDF). */
-export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement, perSheet: 1 | 2 = 1) {
+export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement) {
+  company = statementSheet(company);
   const s = buildEmployeeStatement(employee, records, company, range);
   const show = new Set(printOf(company).show);
   const owed = (v: number) => owedText(v, amount);
   const period = settled ? `Up to the settlement of ${date(settled.date)}` : `${range.from ? date(range.from) : 'Since the last settlement'} to ${range.to ? date(range.to) : 'the latest entry'}`;
-  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'EMPLOYEE STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(perSheet), ({ table, top, f, gap, w, sign }) => {
+  const document = await render(company, settled ? 'SETTLED WORK STATEMENT' : 'EMPLOYEE STATEMENT', settled?.code || employee.code, settled ? `Settled ${date(settled.date)}` : 'ACCOUNT ACTIVITY', demo, fonts, statementCopies(company), ({ table, top, f, gap, w, sign }) => {
     const title = (content: string, colSpan: number): CellInput => ({ content, colSpan, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } });
     // The total row of a table stands out.
     const total = (row: number, data: CellHookData) => { if (data.section === 'body' && data.row.index === row) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fillColor = 245; } };
@@ -604,18 +609,18 @@ export async function printEmployeeStatementPDF(employee: ERPRecord, company: Co
 }
 
 export async function instantEmployeeStatement(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, options?: PrintOptions): Promise<string> {
-  return instantStatement(company, employee, `Statement ${employee.code || employee.name}`, options, (sheet, perSheet) => buildEmployeeStatementPDF(employee, sheet, records, range, false, undefined, undefined, perSheet));
+  return instantStatement(company, employee, `Statement ${employee.code || employee.name}`, options, sheet => buildEmployeeStatementPDF(employee, sheet, records, range));
 }
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
-export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, perSheet: 1 | 2 = 1) {
+export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   const opened = { ...party, openingPaise: s.openingPaise, openingFineGoldMg: s.openingFineGoldMg, openingFineSilverMg: s.openingFineSilverMg, openingFine: s.openingFine, openingAmounts: s.openingAmounts };
-  return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s, perSheet) :buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s, perSheet);
+  return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
 
 /** A settled statement printed at once on AnnexPrime Printing, as the Instant Print window chose it. */
 export async function instantSettlement(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
-  return instantStatement(company, party, s.code, options, (sheet, perSheet) => buildSettlementPDF(s, party, docs, sheet, metal, false, undefined, perSheet));
+  return instantStatement(company, party, s.code, options, sheet => buildSettlementPDF(s, party, docs, sheet, metal));
 }
 
 export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold') {
@@ -625,9 +630,10 @@ export async function exportSettlementPDF(s: Settlement, party: ERPRecord, docs:
 
 /** The metal stock ledger of one metal: opening balance, every entry added or removed, running and closing balance. */
 export async function buildMetalStatementPDF(company: Company, records: ERPRecord[], metal: Metal, range: StatementRange = {}, demo = false, fonts?: PDFFonts) {
+  company = statementSheet(company);
   const s = buildMetalStatement(records, metal, range);
   const period = `${range.from ? date(range.from) : 'Beginning of records'} to ${range.to ? date(range.to) : 'Latest recorded activity'}`;
-  const document = await render(company, 'METAL STOCK STATEMENT', `Fine ${metal.toLowerCase()}`, period, demo, fonts, [''], ({ table, top, f, gap, w }) => {
+  const document = await render(company, 'METAL STOCK STATEMENT', `Fine ${metal.toLowerCase()}`, period, demo, fonts, statementCopies(company), ({ table, top, f, gap, w }) => {
     let y = table({ startY: top, head: [['Opening (g)', 'Added (g)', 'Removed (g)', 'Closing (g)']], body: [[weight(s.openingMg), weight(s.inMg), weight(s.outMg), weight(s.closingMg)]],
       styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } }, pageBreak: 'avoid' });
     const rows = s.entries.map(e => [date(e.date), `${safeText(e.name)}\n${safeText(e.reference)} - ${safeText(e.source)}`, e.inMg ? weight(e.inMg) : '-', e.outMg ? weight(e.outMg) : '-', weight(e.balanceMg)]);
@@ -643,39 +649,42 @@ export async function buildMetalStatementPDF(company: Company, records: ERPRecor
 // A priority badge's colour: High red, Medium amber, Low slate.
 const priorityTone: Record<Priority, [number, number, number]> = { high: [200, 30, 45], medium: [217, 119, 6], low: [100, 116, 139] };
 
-/** One metal's low stock. Range groups at their minimum or less come first, touch range by touch range, the lowest range
- * first (40-50 before 50-60); within a range the biggest gap first, each with a priority badge and its products' touches
- * in the range. Products at or under their own overall minimum (every touch) follow, the biggest gap first. */
+/** One metal's low stock, group by group: for each touch range (the lowest first, 40-50 before 50-60) its range groups with a
+ * product at its minimum or less, the group with the most urgent product first; under each group its low products, the biggest
+ * gap first, each with a priority badge, its touches in the range, its minimum there and what it holds there (those touches
+ * added together). Products at or under their own overall minimum (every touch) follow, the biggest gap first. */
 export async function buildLowStockPDF(company: Company, records: ERPRecord[], metal: Metal, demo = false, fonts?: PDFFonts) {
-  const groups = rangeViews(company, records, metal).filter(isShort);
-  // One section per touch range, in the order rangeViews gives (lowest range first).
-  const ranges: { label: string; rows: typeof groups }[] = [];
+  const groups = lowRanges(company, records, metal);
+  // One section per touch range, lowest first; within it the groups in lowRanges' order (most urgent first).
+  const ranges: { label: string; min: number; max: number; rows: typeof groups }[] = [];
   for (const v of groups) {
-    const label = `${pct(v.group.minTouchBps)} - ${pct(v.group.maxTouchBps)}`;
-    const at = ranges.find(r => r.label === label);
-    if (at) at.rows.push(v); else ranges.push({ label, rows: [v] });
+    const at = ranges.find(r => r.min === v.group.minTouchBps && r.max === v.group.maxTouchBps);
+    if (at) at.rows.push(v); else ranges.push({ label: `${pct(v.group.minTouchBps)} - ${pct(v.group.maxTouchBps)}`, min: v.group.minTouchBps, max: v.group.maxTouchBps, rows: [v] });
   }
-  for (const r of ranges) r.rows = byGap(r.rows);
+  ranges.sort((a, b) => a.min - b.min || a.max - b.max);
   const products = byGap(lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)));
-  const all = [...groups, ...products];
+  const all = [...groups.flatMap(v => v.low), ...products];
   const count = (p: Priority) => all.filter(r => priorityOf(r.held, r.min) === p).length;
   const today = businessToday();
-  const document = await render(company, 'LOW STOCK STATEMENT', `${metal} range groups and products`, `As on ${date(today)}`, demo, fonts, [''], ({ doc, table, top, f, gap, w }) => {
+  const document = await render(reportSheet(company), 'LOW STOCK STATEMENT', `${metal} range groups and products`, `As on ${date(today)}`, demo, fonts, [''], ({ doc, table, top, f, gap, w }) => {
     let y = table({ startY: top, head: [['Range groups low', 'Products low', 'High priority', 'Medium priority', 'Low priority']],
-      body: [[String(groups.length), String(products.length), String(count('high')), String(count('medium')), String(count('low'))]],
+      body: [[String(groups.length), String(all.length), String(count('high')), String(count('medium')), String(count('low'))]],
       styles: { fontSize: f(11), fontStyle: 'bold', textColor: 30, cellPadding: gap(4), fillColor: 249 }, columnStyles: Object.fromEntries([0, 1, 2, 3, 4].map(i => [i, { cellWidth: w(35.2) }])), pageBreak: 'avoid' });
-    // A section: its heading, then a row each, most urgent first, the first cell a coloured badge drawn over the cell.
-    const section = (heading: string, second: string, rows: { held: number; min: number; name: string; detail: string }[]) => {
-      const levels = rows.map(r => priorityOf(r.held, r.min));
-      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 6, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', second, 'Touches in range (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)']],
-        body: rows.map((r, i) => [priorityLabels[levels[i]].toUpperCase(), safeText(r.name), safeText(r.detail), weight(r.min), weight(r.held), `${weight(r.min - r.held)}\n${Math.round(shortShare(r.held, r.min) * 100)}% short`]),
+    // A section: its heading, then its rows, the first cell of a product row a coloured badge drawn over the cell. A row with
+    // a group is that group's heading across the table, its products under it.
+    type Row = { group: string } | { held: number; min: number; name: string; detail: string };
+    const section = (heading: string, rows: Row[]) => {
+      const levels = rows.map(r => 'held' in r ? priorityOf(r.held, r.min) : undefined);
+      y = table({ startY: y + gap(10), head: [[{ content: heading, colSpan: 6, styles: { fontSize: f(9.5), fillColor: 255, lineWidth: 0 } }], ['Priority', 'Product', 'Touches in range (g)', 'Minimum (g)', 'In stock (g)', 'Short (g)']],
+        body: rows.map((r, i) => 'group' in r ? [{ content: safeText(r.group), colSpan: 6, styles: { fontStyle: 'bold', fillColor: 245, textColor: 30 } }] : [priorityLabels[levels[i]!].toUpperCase(), safeText(r.name), safeText(r.detail), weight(r.min), weight(r.held), `${weight(r.min - r.held)}\n${Math.round(shortShare(r.held, r.min) * 100)}% short`]),
         columnStyles: { 0: { cellWidth: w(21) }, 1: { cellWidth: w(37) }, 2: { cellWidth: w(58) }, 3: { cellWidth: w(20), halign: 'right' }, 4: { cellWidth: w(20), halign: 'right' }, 5: { cellWidth: w(20), halign: 'right' } },
         styles: { fontSize: f(8.2), textColor: 40, cellPadding: gap(2.8) },
-        didParseCell: data => { if (data.section === 'head' && data.row.index === 1 && data.column.index > 2) data.cell.styles.halign = 'right'; if (data.section === 'body' && data.column.index === 0) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fontSize = f(7); } },
-        willDrawCell: data => { if (data.section === 'body' && data.column.index === 0) data.cell.text = []; },
+        didParseCell: data => { if (data.section === 'head' && data.row.index === 1 && data.column.index > 2) data.cell.styles.halign = 'right'; if (data.section === 'body' && data.column.index === 0 && levels[data.row.index]) { data.cell.styles.fontStyle = 'bold'; data.cell.styles.fontSize = f(7); } },
+        willDrawCell: data => { if (data.section === 'body' && data.column.index === 0 && levels[data.row.index]) data.cell.text = []; },
         didDrawCell: data => {
-          if (data.section !== 'body' || data.column.index !== 0) return;
-          const level = levels[data.row.index], text = priorityLabels[level].toUpperCase();
+          const level = levels[data.row.index];
+          if (data.section !== 'body' || data.column.index !== 0 || !level) return;
+          const text = priorityLabels[level].toUpperCase();
           doc.setFont('Inter', 'bold'); doc.setFontSize(f(7));
           const pad = f(7) * 0.3528 * 0.7, h = f(7) * 0.3528 * 1.9, bw = doc.getTextWidth(text) + pad * 2;
           const x = data.cell.x + data.cell.padding('left'), top = data.cell.y + data.cell.padding('top');
@@ -684,12 +693,14 @@ export async function buildLowStockPDF(company: Company, records: ERPRecord[], m
           doc.setFont('Inter', 'normal'); doc.setTextColor(40);
         } });
     };
-    // A group's products and their touches in its range: "Chain A: 51% 2.000, 55% 1.500", at most 30 products listed.
-    const touches = (v: (typeof groups)[number]) => [...v.members.slice(0, 30).map(m => `${m.product.name}: ${m.stocks.length ? m.stocks.map(s => `${pct(s.touchBps)} ${weight(s.weightMg)}`).join(', ') : 'none'}`), ...(v.members.length > 30 ? [`and ${v.members.length - 30} more products`] : [])].join('\n') || 'No products';
-    for (const r of ranges) section(`RANGE GROUPS AT TOUCH ${r.label}`, 'Range group', r.rows.map(v => ({ held: v.held, min: v.min, name: `${v.group.name}\n${plural(v.members.length, 'product')}`, detail: touches(v) })));
-    if (products.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', 'Product', products.map(r => ({ held: r.held, min: r.min, name: `${r.product.name}\n${[r.product.code, r.product.group].filter(Boolean).join(' - ')}`, detail: r.product.stocks.map(s => `${pct(s.touchBps)} ${weight(s.weightMg)}`).join(', ') || 'No stock' })));
+    // A product's stock lines: "50.50% 2.000, 52.54% 1.500".
+    const lines = (stocks: { touchBps: number; weightMg: number }[], none: string) => stocks.map(x => `${pct(x.touchBps)} ${weight(x.weightMg)}`).join(', ') || none;
+    for (const r of ranges) section(`RANGE GROUPS AT TOUCH ${r.label}`, r.rows.flatMap(v => [
+      { group: `${v.group.name} - ${v.low.length} of ${plural(v.members.length, 'product')} low` },
+      ...v.low.map(m => ({ held: m.held, min: m.min, name: `${m.product.name}\n${[m.product.code, m.product.group].filter(Boolean).join(' - ')}`, detail: lines(m.stocks, 'No stock in this range') }))]));
+    if (products.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', products.map(r => ({ held: r.held, min: r.min, name: `${r.product.name}\n${[r.product.code, r.product.group].filter(Boolean).join(' - ')}`, detail: lines(r.product.stocks, 'No stock') })));
     if (!all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
-    table({ startY: y + gap(8), body: [['Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that. A range group holds its products\' stock at the touches in its range, also stock bought or added later.']],
+    table({ startY: y + gap(8), body: [['Priority is how much of the minimum is missing: High at half or more, Medium at a fifth or more, Low below that. In a range group each product is checked on its own: its stock at the touches in the range, added together, against its minimum in that group; stock bought or added later counts too.']],
       styles: { fontSize: f(8.2), textColor: 80, cellPadding: gap(3), lineWidth: 0 }, pageBreak: 'avoid' });
   });
   return { document, filename: fileName(`Low-stock-${metal}-${today}`) };
@@ -709,6 +720,7 @@ type CellStyles = NonNullable<UserOptions['styles']>;
  * then the cash and debit price worked out step by step. What is on screen prints, saved or not. */
 export async function buildMarginerPDF(product: ERPRecord, versions: Marginer[], company: Company, fonts?: PDFFonts) {
   if (!versions.length) throw new Error('There is no cost estimate to export yet.');
+  company = reportSheet(company);
   const today = businessToday(), all = versions.length > 1;
   const reference = [product.name, product.code].filter(Boolean).join(' - ');
   const document = await render(company, all ? 'COST ESTIMATES' : 'COST ESTIMATE', reference, `As on ${date(today)}`, false, fonts, [''], ({ table, top, f, gap, w }) => {

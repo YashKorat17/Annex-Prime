@@ -1,7 +1,7 @@
 <script lang="ts">
  import { tick, untrack } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow } from '@lucide/svelte';
+ import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
@@ -18,7 +18,8 @@
  import type { Scan } from '$lib/scan';
  import { blankRecord, byRangeGroup, rangesOf, rangesAt, inRange, rangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
- let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[])=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
+ import type { AfterSave } from '$lib/rowmenu';
+ let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>}=$props();
  // The form is created fresh each time its page opens (or the metal changes), so it starts from a copy of the record.
  const start=(()=>({...blankRecord(kind),...$state.snapshot(initial)}) as ERPRecord)();
  // A customer's details, filled in when a business on AnnexPrime is found by its username or GSTIN.
@@ -117,6 +118,8 @@
  let invoice=$derived(payable.find(x=>x.id===invoiceId));
  let product=$derived(metalProducts.find(x=>x.id===lineProduct));
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
+ // Invoices (not retail bills, which go on to take their payment) and payments can print as soon as they are saved.
+ let printable=$derived((kind==='invoices'&&!isRetail)||kind==='payments');
  // What the line entry asks for: retail, With Tax (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag entry.
  // A tax bill saved with full lines keeps the full entry.
  let entry=$derived<'retail'|'tax'|'full'>(isRetail?'retail':kind==='invoices'&&!noTax&&lines.every(l=>l.rateType==='qty')?'tax':'full');
@@ -413,6 +416,8 @@
  async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;uploading=true;formError='';try{for(const file of [...input.files||[]].slice(0,8-images.length))images.push(await addImage(file))}catch(err){formError=(err as Error).message}finally{uploading=false;input.value=''}}
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
+  // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
+  const after=((e.submitter as HTMLButtonElement|null)?.value||undefined) as AfterSave|undefined;
   const f=new FormData(e.currentTarget as HTMLFormElement);const s=(k:string)=>String(f.get(k)??'').trim();
   // Inputs show rupees, percent and grams; records keep paise, hundredths of a percent and milligrams.
   const scaled=(k:string,by:number)=>Math.round(Number(f.get(k)||0)*by);
@@ -486,7 +491,7 @@
     customerId=known?.id??(await addCustomer({...blankRecord('customers'),name,businessName:titleWords(shopper.businessName),phones,city:titleWords(shopper.city),metals:[recordMetal]})).id;
     r.customerId=customerId;
    }
-   await submit(r);
+   await submit(r,after);
   }catch(err){formError=(err as Error).message}
  }
 </script>
@@ -517,6 +522,9 @@
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?'F2 product · F4 party · F8 phone · Enter or Alt A adds the line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
   <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  {#if printable}<Button type="submit" variant="outline" value="print" disabled={busy||uploading} title="Save, then print it in this browser"><Printer data-icon="inline-start"/>Save & Print</Button>
+   <Button type="submit" variant="outline" value="instant" disabled={busy||uploading} title="Save, then print it at once on AnnexPrime Printing"><Zap data-icon="inline-start"/>Save & Instant Print</Button>
+   <Button type="submit" variant="outline" value="pdf" disabled={busy||uploading} title="Save, then download its PDF"><FileDown data-icon="inline-start"/>Save & PDF</Button>{/if}
   {#if formError}<p class="text-destructive w-full" role="alert">{formError}</p>{/if}
   {#if limitNote}<p class="border-destructive text-destructive w-full rounded-md border px-3 py-2 font-medium" role="alert">{limitNote}</p>{/if}
  </div>

@@ -28,20 +28,20 @@
  <div class="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2.5">
   <h3 class="min-w-0"><button type="button" class="flex min-w-0 items-center gap-2 text-left" aria-expanded={open} disabled={!!query} onclick={()=>toggle(v.group.id)}><ChevronRight class={`no-print size-4 shrink-0 transition-transform${open?' rotate-90':''}`}/><span class="min-w-0"><span class="block font-semibold">{v.group.name}</span><span class="label block tabular-nums">Touch {rangeLabel(v.group)} · {v.members.length} product{v.members.length===1?'':'s'}</span></span></button></h3>
   <div class="flex flex-wrap items-center gap-2">
-   {#if isShort(v)}<PriorityBadge held={v.held} min={v.min}/>{/if}
-   <span class="text-right tabular-nums"><span class="block font-semibold">{grams(v.held)}</span><span class="label block">{v.min?`Minimum ${grams(v.min)}${isShort(v)?` · short ${grams(v.min-v.held)}`:''}`:'No alert'}</span></span>
+   {#if v.low.length}<span class="bg-destructive rounded-full px-2 py-0.5 text-xs font-semibold text-white tabular-nums">{v.low.length} low</span>{/if}
+   <span class="text-right tabular-nums"><span class="block font-semibold">{grams(v.held)}</span><span class="label block">{v.min?`Minimums ${grams(v.min)} together`:'No alert'}</span></span>
    {#if writable}<Button class="no-print" variant="outline" size="sm" onclick={()=>openForm(v.group)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
   </div>
  </div>
- {#if open}<div class="overflow-x-auto border-t px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Touches in range</th><th class="num">In range</th></tr></thead><tbody>
+ {#if open}<div class="overflow-x-auto border-t px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Touches in range</th><th class="num">In stock</th><th class="num">Minimum</th><th>Low stock</th></tr></thead><tbody>
   {#each v.members as m (m.product.id)}<tr data-menu={at.get(m.product.id)}><td><a class="font-medium hover:underline" href={`/products/${m.product.id}`}>{m.product.name}</a><div class="label">{[m.product.code,m.product.group].filter(Boolean).join(' · ')}</div></td>
-   <td class="min-w-48">{#each m.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">No stock in this range</span>{/each}</td><td class="num">{grams(m.held)}</td></tr>
-  {:else}<tr><td colspan="3" class="label">Its products were deleted. Edit the group to choose others.</td></tr>{/each}
+   <td class="min-w-48">{#each m.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">No stock in this range</span>{/each}</td><td class="num">{grams(m.held)}</td><td class="num">{m.min?grams(m.min):'No alert'}</td><td>{#if isShort(m)}<span class="flex flex-wrap items-center gap-1.5"><PriorityBadge held={m.held} min={m.min}/><span class="label tabular-nums">short {grams(m.min-m.held)}</span></span>{:else}<span class="label">{m.min?'In stock':'—'}</span>{/if}</td></tr>
+  {:else}<tr><td colspan="5" class="label">Its products were deleted. Edit the group to choose others.</td></tr>{/each}
  </tbody></table></div>{/if}
 </section>{/snippet}
 <TableMenu {rows} {menu} class="grid gap-4">
  <div class="no-print flex flex-wrap items-center justify-between gap-2">
-  <p class="label max-w-2xl">A range group is a name, a touch range and a minimum, such as Chain 50–60, with the products you choose. Many groups can share a range under other names. Stock bought or added at a touch counts in the groups of that product whose range holds it; at the minimum or less you are told, here, at the top of the app and by email.</p>
+  <p class="label max-w-2xl">A range group is a name and a touch range, such as Chain 50–60, with the products you choose, each with a minimum. Many groups can share a range under other names. Stock bought or added at a touch counts in the groups of that product whose range holds it. Low stock is product by product: a product's touches in the range, added together, against its minimum; at the minimum or less you are told, here, at the top of the app and by email.</p>
   <div class="flex gap-2">{#if all.length}<Button variant="outline" size="sm" disabled={!!query} onclick={()=>shut=[]}><ChevronsUpDown data-icon="inline-start"/>Expand all</Button><Button variant="outline" size="sm" disabled={!!query} onclick={()=>shut=all.map(v=>v.group.id)}><ChevronsDownUp data-icon="inline-start"/>Collapse all</Button>{/if}
    {#if writable}<Button size="sm" onclick={()=>openForm(null)}><Plus data-icon="inline-start"/>New range group</Button>{/if}</div>
  </div>

@@ -79,7 +79,7 @@ type lowNotice struct{ name, title, noun, intro, after string }
 var (
 	lowStockNotice = lowNotice{"low-stock", "Low stock", "product", "These products are at or under their minimum stock:", "You get one email each time a product goes low."}
 	lowRackNotice  = lowNotice{"low-racks", "Low rack alert", "rack", "These racks are at or under their low weight:", "Open AnnexPrime and press the bell at the top to fill each rack or remove it. You get one email each time a rack goes low."}
-	lowRangeNotice = lowNotice{"low-ranges", "Range group low", "range group", "These range groups hold their minimum stock or less, at the touches in their range:", "Products, Range groups shows each one's products and touches. You get one email each time a range group goes low."}
+	lowRangeNotice = lowNotice{"low-ranges", "Range group low", "product", "These products hold their minimum stock or less in a range group, their touches in its range added together:", "Products, Range groups shows each group's products and touches. You get one email each time a product goes low in a group."}
 )
 
 // notifyLow emails the company about products and racks that have just gone low, in one email for each.

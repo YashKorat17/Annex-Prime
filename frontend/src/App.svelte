@@ -13,6 +13,7 @@
  import { route, go } from '$lib/router.svelte';
  import { canRead, canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
+ import { afterSave, type AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
  import { outside, closeOnTabOut } from '$lib/outside';
  import Sidebar from '$lib/components/Sidebar.svelte';
@@ -118,10 +119,12 @@
  function toggleSidebar(){collapsed=!collapsed;try{localStorage.setItem('annexprime-sidebar',collapsed?'collapsed':'open')}catch{/* no storage */}}
  // Runs an API call, shows its message, and returns whether it worked.
  async function run(call:()=>Promise<Reply|unknown>,fallback='Saved'){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback);return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
- async function save(r:ERPRecord|ERPRecord[]){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
+ // after: Save & Print, Save & Instant Print or Save & PDF on an invoice or payment, done once it is saved.
+ async function save(r:ERPRecord|ERPRecord[],after?:AfterSave){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply});
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
-  go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`)}
+  go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
+  const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}

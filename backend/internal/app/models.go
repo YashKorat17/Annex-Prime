@@ -46,9 +46,11 @@ type Company struct {
 	// ProcessTypes are the company's catalogue of making steps (Wax, Diamond Sitting…) put on products (see process.go).
 	ProcessTypes []ProcessType `bson:"prc_t,omitempty" json:"processTypes"`
 	// RangeGroups are the company's touch range groups (Products → Range groups; ranges.go), which replaced the
-	// products' own stock groups on 2026-11-16. RangeMoved: those stock groups were copied into range groups once.
+	// products' own stock groups on 2026-11-16. RangeMoved: those stock groups were copied into range groups once;
+	// RangeMins: with each product's own minimum in its group.
 	RangeGroups []RangeGroup `bson:"r_grp,omitempty" json:"rangeGroups"`
 	RangeMoved  bool         `bson:"r_mv,omitempty" json:"-"`
+	RangeMins   bool         `bson:"r_pm,omitempty" json:"-"`
 	// The owner asked to delete the account: the business is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
@@ -59,15 +61,25 @@ type Company struct {
 // RangeGroup is a named touch range of one metal, such as "Chain 50–60", holding the products chosen for it. Many
 // groups may share a range under other names. Its stock is its products' stock lines with a touch in the range, so
 // stock bought or added at a touch counts in every group of that product whose range holds it, with nothing stored.
-// At MinStockMg or less it is low (0: no alert).
+// Low stock is product by product: a product's stock lines in the range, added together, at its minimum or less
+// (0: no alert). Its minimum is its own in ProductMins, else MinStockMg, the group's minimum for each product.
 type RangeGroup struct {
-	ID          string   `bson:"id,omitempty" json:"id"`
-	Name        string   `bson:"name,omitempty" json:"name"`
-	Metal       Metal    `bson:"c,omitempty" json:"metal"`
-	MinTouchBps int64    `bson:"min_t,omitempty" json:"minTouchBps"`
-	MaxTouchBps int64    `bson:"max_t,omitempty" json:"maxTouchBps"`
-	MinStockMg  int64    `bson:"min_wt,omitempty" json:"minStockMg"`
-	ProductIDs  []string `bson:"pro_ids,omitempty" json:"productIds"`
+	ID          string           `bson:"id,omitempty" json:"id"`
+	Name        string           `bson:"name,omitempty" json:"name"`
+	Metal       Metal            `bson:"c,omitempty" json:"metal"`
+	MinTouchBps int64            `bson:"min_t,omitempty" json:"minTouchBps"`
+	MaxTouchBps int64            `bson:"max_t,omitempty" json:"maxTouchBps"`
+	MinStockMg  int64            `bson:"min_wt,omitempty" json:"minStockMg"`
+	ProductIDs  []string         `bson:"pro_ids,omitempty" json:"productIds"`
+	ProductMins map[string]int64 `bson:"p_min,omitempty" json:"productMins,omitempty"`
+}
+
+// minOf is a product's minimum in the group: its own, else the group's for each product.
+func (g RangeGroup) minOf(productID string) int64 {
+	if m, ok := g.ProductMins[productID]; ok {
+		return m
+	}
+	return g.MinStockMg
 }
 
 // WorkTemplate is a name the company gives a type of work, such as "Polish" on net weight × rate. Days: how many
@@ -190,6 +202,18 @@ type PrintSettings struct {
 	// business details: Company.Bank, Company.UPI). Footer: a line at the foot of every page, such as a thank-you.
 	Terms  string `bson:"terms,omitempty" json:"terms"`
 	Footer string `bson:"foot,omitempty" json:"footer"`
+	// Statement: the sheet of customer, employee and metal statements, apart from the bills' sheet above. None (or
+	// blank fields) is A4 portrait, normal margins, one a page. A save without it keeps the one stored.
+	Statement *StatementPrint `bson:"stmt,omitempty" json:"statement,omitempty"`
+}
+
+// StatementPrint is how statements lie on the page: size, orientation ("landscape" or blank for portrait), margins
+// (narrow, wide or blank) and 1 or 2 copies a sheet (two are always landscape).
+type StatementPrint struct {
+	PageSize    string `bson:"size,omitempty" json:"pageSize"`
+	Orientation string `bson:"orient,omitempty" json:"orientation"`
+	Margin      string `bson:"mrg,omitempty" json:"margin"`
+	PerPage     int    `bson:"per_pg,omitempty" json:"perPage"`
 }
 
 // PrintRoutes says where Instant Print sends each kind of document: AnnexPrime Printing on the company's printing

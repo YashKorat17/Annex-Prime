@@ -23,14 +23,12 @@ const (
 	maxRangeProducts = 2000
 )
 
-// rangeHeld is a range group's stock: its products' stock lines with a touch in its range.
-func rangeHeld(g RangeGroup, products map[string]Record) int64 {
+// rangeHeld is what one product holds in a range group: its stock lines with a touch in the range, added together.
+func rangeHeld(g RangeGroup, p Record) int64 {
 	var held int64
-	for _, id := range g.ProductIDs {
-		for _, s := range products[id].Stocks {
-			if s.TouchBps >= g.MinTouchBps && s.TouchBps <= g.MaxTouchBps {
-				held += s.WeightMg
-			}
+	for _, s := range p.Stocks {
+		if s.TouchBps >= g.MinTouchBps && s.TouchBps <= g.MaxTouchBps {
+			held += s.WeightMg
 		}
 	}
 	return held
@@ -68,6 +66,15 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 		case len(g.ProductIDs) == 0 || len(g.ProductIDs) > maxRangeProducts:
 			fail(c, 400, fmt.Sprintf("Choose 1 to %d products for %s", maxRangeProducts, g.Name))
 			return
+		}
+		// A product's own minimum is kept only while it is in the group.
+		for id, mg := range g.ProductMins {
+			if !slices.Contains(g.ProductIDs, id) {
+				delete(g.ProductMins, id)
+			} else if mg < 0 || mg > maxWeight {
+				fail(c, 400, "Enter a valid minimum stock for each product (0 is no alert)")
+				return
+			}
 		}
 	} else if in.DropRangeGroup == "" {
 		fail(c, 400, "Say which range group to save or delete")
@@ -133,12 +140,15 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 	ok(c, 200, message, after)
 }
 
-// lowRanges lists the range groups at or under their minimum, with what they hold.
+// lowRanges lists each product at or under its minimum in a range group (its touches in the range added together),
+// one line a group and product, so each is announced once each time it goes low.
 func (a *App) lowRanges(ctx context.Context, company Company, weight func(int64) string) ([]lowItem, error) {
 	ids := []string{}
 	for _, g := range company.RangeGroups {
-		if g.MinStockMg > 0 {
-			ids = append(ids, g.ProductIDs...)
+		for _, id := range g.ProductIDs {
+			if g.minOf(id) > 0 {
+				ids = append(ids, id)
+			}
 		}
 	}
 	if len(ids) == 0 {
@@ -154,20 +164,27 @@ func (a *App) lowRanges(ctx context.Context, company Company, weight func(int64)
 	}
 	low := []lowItem{}
 	for _, g := range company.RangeGroups {
-		if held := rangeHeld(g, products); g.MinStockMg > 0 && held <= g.MinStockMg {
-			low = append(low, lowItem{g.ID, fmt.Sprintf("- %s (%s, touch %s–%s): %s, minimum %s, short %s", g.Name, g.Metal, touchLabel(g.MinTouchBps), touchLabel(g.MaxTouchBps), weight(held), weight(g.MinStockMg), weight(g.MinStockMg-held))})
+		for _, id := range g.ProductIDs {
+			p, found := products[id]
+			if min := g.minOf(id); found && min > 0 {
+				if held := rangeHeld(g, p); held <= min {
+					low = append(low, lowItem{g.ID + ":" + id, fmt.Sprintf("- %s in %s (%s, touch %s–%s): %s, minimum %s, short %s", p.Name, g.Name, g.Metal, touchLabel(g.MinTouchBps), touchLabel(g.MaxTouchBps), weight(held), weight(min), weight(min-held))})
+				}
+			}
 		}
 	}
 	return low, nil
 }
 
 // rangeGroupsFromStock copies the products' own stock groups into range groups, once per company, at start-up and
-// after a restore of an older backup. Products with the same metal, name and touch range make one group, whose
-// minimum is the sum of theirs, so it is low when they hold, together, what was each one's minimum or less. A name
-// used with two ranges gets its range added. Products keep their stock groups as stored: nothing is deleted.
+// after a restore of an older backup. Products with the same metal, name and touch range make one group, each product
+// keeping its own minimum from its stock group. A name used with two ranges gets its range added. Products keep their
+// stock groups as stored: nothing is deleted. Groups copied before products had their own minimums in a group (r_mv
+// without r_pm) get them back the same way; one whose minimum is still the sum of theirs, as that copy made it, then has
+// none of its own, so a product added later starts without an alert.
 func (a *App) rangeGroupsFromStock(ctx context.Context) {
 	companies := a.db.Collection("companies")
-	cur, err := companies.Find(ctx, bson.M{"r_mv": bson.M{"$ne": true}})
+	cur, err := companies.Find(ctx, bson.M{"r_pm": bson.M{"$ne": true}})
 	if err != nil {
 		log.Printf("range groups: reading companies failed: %v", err)
 		return
@@ -176,6 +193,9 @@ func (a *App) rangeGroupsFromStock(ctx context.Context) {
 	if err = cur.All(ctx, &list); err != nil {
 		log.Printf("range groups: reading companies failed: %v", err)
 		return
+	}
+	ranged := func(g RangeGroup) string {
+		return fmt.Sprintf("%s %s–%s", g.Name, touchLabel(g.MinTouchBps), touchLabel(g.MaxTouchBps))
 	}
 	for _, company := range list {
 		products, e := a.findRecords(ctx, "products", bson.M{"tid": company.ID, "st_grp.0": bson.M{"$exists": true}, "is_delete": bson.M{"$ne": true}})
@@ -190,36 +210,60 @@ func (a *App) rangeGroupsFromStock(ctx context.Context) {
 					return x.Metal == p.Metal && strings.EqualFold(x.Name, titleWords(sg.Name)) && x.MinTouchBps == sg.MinTouchBps && x.MaxTouchBps == sg.MaxTouchBps
 				})
 				if i < 0 {
-					made = append(made, RangeGroup{ID: uuid.NewString(), Name: titleWords(sg.Name), Metal: p.Metal, MinTouchBps: sg.MinTouchBps, MaxTouchBps: sg.MaxTouchBps})
+					made = append(made, RangeGroup{ID: uuid.NewString(), Name: titleWords(sg.Name), Metal: p.Metal, MinTouchBps: sg.MinTouchBps, MaxTouchBps: sg.MaxTouchBps, ProductMins: map[string]int64{}})
 					i = len(made) - 1
 				}
 				if !slices.Contains(made[i].ProductIDs, p.ID) && len(made[i].ProductIDs) < maxRangeProducts {
 					made[i].ProductIDs = append(made[i].ProductIDs, p.ID)
-					made[i].MinStockMg += sg.MinStockMg
+					made[i].ProductMins[p.ID] = sg.MinStockMg
 				}
 			}
 		}
 		groups := slices.Clone(company.RangeGroups)
-		for _, g := range made {
-			taken := func(name string) bool {
-				return slices.ContainsFunc(groups, func(x RangeGroup) bool { return x.Metal == g.Metal && strings.EqualFold(x.Name, name) })
+		if company.RangeMoved {
+			for i, g := range groups {
+				j := slices.IndexFunc(made, func(m RangeGroup) bool {
+					return m.Metal == g.Metal && m.MinTouchBps == g.MinTouchBps && m.MaxTouchBps == g.MaxTouchBps && (strings.EqualFold(g.Name, m.Name) || strings.EqualFold(g.Name, ranged(m)))
+				})
+				if len(g.ProductMins) > 0 || j < 0 {
+					continue
+				}
+				mins, sum := map[string]int64{}, int64(0)
+				for _, id := range g.ProductIDs {
+					if mg, ok := made[j].ProductMins[id]; ok {
+						mins[id], sum = mg, sum+mg
+					}
+				}
+				if len(mins) == 0 {
+					continue
+				}
+				if len(mins) == len(g.ProductIDs) && sum == g.MinStockMg {
+					groups[i].MinStockMg = 0
+				}
+				groups[i].ProductMins = mins
 			}
-			if taken(g.Name) {
-				g.Name = fmt.Sprintf("%s %s–%s", g.Name, touchLabel(g.MinTouchBps), touchLabel(g.MaxTouchBps))
+		} else {
+			for _, g := range made {
+				taken := func(name string) bool {
+					return slices.ContainsFunc(groups, func(x RangeGroup) bool { return x.Metal == g.Metal && strings.EqualFold(x.Name, name) })
+				}
+				if taken(g.Name) {
+					g.Name = ranged(g)
+				}
+				if taken(g.Name) || len(groups) >= maxRangeGroups {
+					continue // already there, from an earlier copy or by hand
+				}
+				groups = append(groups, g)
 			}
-			if taken(g.Name) || len(groups) >= maxRangeGroups {
-				continue // already there, from an earlier copy or by hand
-			}
-			groups = append(groups, g)
+			slices.SortStableFunc(groups, func(x, y RangeGroup) int {
+				return cmp.Or(cmp.Compare(x.MinTouchBps, y.MinTouchBps), cmp.Compare(x.MaxTouchBps, y.MaxTouchBps), strings.Compare(x.Name, y.Name))
+			})
 		}
-		slices.SortStableFunc(groups, func(x, y RangeGroup) int {
-			return cmp.Or(cmp.Compare(x.MinTouchBps, y.MinTouchBps), cmp.Compare(x.MaxTouchBps, y.MaxTouchBps), strings.Compare(x.Name, y.Name))
-		})
-		set := bson.M{"r_mv": true}
+		set := bson.M{"r_mv": true, "r_pm": true}
 		if len(groups) > 0 {
 			set["r_grp"] = groups
 		}
-		if _, e = companies.UpdateOne(ctx, bson.M{"_id": company.ID, "r_mv": bson.M{"$ne": true}}, bson.M{"$set": set}); e != nil {
+		if _, e = companies.UpdateOne(ctx, bson.M{"_id": company.ID, "r_pm": bson.M{"$ne": true}}, bson.M{"$set": set}); e != nil {
 			log.Printf("range groups: saving those of %s failed: %v", company.ID, e)
 		} else if n := len(groups) - len(company.RangeGroups); n > 0 {
 			log.Printf("range groups: %s got %d range groups from its products' stock groups (the products keep theirs)", company.ID, n)

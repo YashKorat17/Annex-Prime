@@ -665,6 +665,21 @@ func (a *App) updatePrint(c *gin.Context) {
 		fail(c, 400, msg)
 		return
 	}
+	if s := in.Statement; s != nil {
+		if s.Orientation == "portrait" {
+			s.Orientation = ""
+		}
+		if s.Margin == "normal" {
+			s.Margin = ""
+		}
+		if s.PerPage == 2 {
+			s.Orientation = "landscape"
+		}
+		if (s.PageSize != "" && !slices.Contains(pageSizes, s.PageSize)) || (s.Orientation != "" && s.Orientation != "landscape") || (s.Margin != "" && s.Margin != "narrow" && s.Margin != "wide") || s.PerPage < 0 || s.PerPage > 2 {
+			fail(c, 400, "Choose the statements' page size, portrait or landscape, margins and 1 or 2 copies a sheet")
+			return
+		}
+	}
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		for _, id := range []string{in.SignImage, in.LogoImage} {
@@ -679,6 +694,10 @@ func (a *App) updatePrint(c *gin.Context) {
 			return e
 		}
 		after = before
+		// AnnexPrime Printing's Print settings page does not send the statements' sheet: it stays as stored.
+		if in.Statement == nil && before.Print != nil {
+			in.Statement = before.Print.Statement
+		}
 		after.Print = &in
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"print": in}}); e != nil {
 			return e

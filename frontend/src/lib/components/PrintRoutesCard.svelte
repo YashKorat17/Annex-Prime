@@ -4,9 +4,9 @@
  // builds; products print their 50 × 25 mm tag or barcode.
  import { untrack } from 'svelte';
  import { toast } from 'svelte-sonner';
- import { Save } from '@lucide/svelte';
- import { Button } from '$lib/components/ui/button';
+ import { Check, LoaderCircle } from '@lucide/svelte';
  import { getPrintingDevices } from '$lib/api';
+ import { autosave } from '$lib/autosave';
  import { printRoutesOf, type PrintDoc, type PrintRoutes, type PrintingDevice } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
@@ -20,8 +20,7 @@
  ];
 
  let routes = $state<PrintRoutes>(untrack(() => printRoutesOf(store.company)));
- let saved = $derived(JSON.stringify(printRoutesOf(store.company)));
- let dirty = $derived(JSON.stringify(routes) !== saved);
+ let saved = $state(false);
  let devices = $state<PrintingDevice[]>([]);
  let loading = $state(true);
  let busy = $state(false);
@@ -42,11 +41,13 @@
   const dev = deviceFor(doc);
   if (routes[doc].printer && !dev?.printers?.some(p => p.name === routes[doc].printer)) routes[doc].printer = '';
  }
+ // Saves by itself on each change (autosave).
  async function save() {
-  error = ''; busy = true;
-  try { toast.success((await store.updatePrintRoutes($state.snapshot(routes))).message); }
-  catch (e) { error = (e as Error).message; } finally { busy = false; }
+  error = ''; saved = false; busy = true;
+  try { await store.updatePrintRoutes($state.snapshot(routes)); saved = true; }
+  catch (e) { error = (e as Error).message; toast.error(error, { id: 'settings-autosave' }); } finally { busy = false; }
  }
+ const queue = autosave(save);
 </script>
 
 <section class={card}>
@@ -55,7 +56,7 @@
   <p class="label">Print opens this browser’s print dialog. Instant Print sends the same PDF to AnnexPrime Printing, which prints it at once on the computer and printer chosen here; products print their tag or barcode.</p>
  </div>
  {#if !loading && !signedIn.length}<p class="text-destructive text-sm">No computer is signed in to AnnexPrime Printing yet; until one is, Instant Print cannot print.</p>{/if}
- <fieldset class="grid gap-3" disabled={!canEdit || busy}>
+ <fieldset class="grid gap-3" disabled={!canEdit} onchange={queue}>
   {#each docs as [doc, name, note] (doc)}
    {@const dev = deviceFor(doc)}
    <div class="grid gap-3 rounded-md border p-3 md:grid-cols-[minmax(0,14rem)_repeat(2,minmax(0,1fr))] md:items-end">
@@ -75,7 +76,7 @@
    </div>
   {/each}
  </fieldset>
- {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
- {#if canEdit}<Button class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" onclick={save} disabled={busy || !dirty}><Save data-icon="inline-start"/>{busy ? 'Saving…' : 'Save Instant Print'}</Button>
- {:else}<p class="label">Only the owner and administrators can change this.</p>{/if}
+ {#if !canEdit}<p class="label">Only the owner and administrators can change this.</p>
+ {:else if error}<p class="text-destructive" role="alert">{error}</p>
+ {:else}<p class="label flex items-center gap-1.5" aria-live="polite">{#if busy}<LoaderCircle class="size-4 animate-spin"/>Saving…{:else if saved}<Check class="size-4 text-green-700"/>Saved{:else}Changes save by themselves.{/if}</p>{/if}
 </section>

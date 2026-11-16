@@ -8,7 +8,7 @@
  import { pageSizes, type PrintOptions } from '$lib/types';
  import { answerPrintOptions, printAsk, savedPrintOptions } from '$lib/printoptions.svelte';
  // The Instant Print window of a statement (printoptions.svelte.ts): page size, orientation, margins, copies on one page and number
- // of copies. It opens on what printed last with Print focused, so Enter prints at once; Enter in a field prints too. Two copies
+ // of copies. It opens on the statements' sheet from Settings with Print focused, so Enter prints at once; Enter in a field prints too. Two copies
  // side by side always lie landscape; back to one a page turns the sheet portrait again, the way a statement is made.
  let o = $state<PrintOptions>({ pageSize: 'A4', orientation: '', margin: '', perPage: 1, copies: 1 });
  let printButton = $state<HTMLButtonElement | null>(null);
@@ -20,7 +20,7 @@
 
 <Dialog.Root bind:open={() => !!printAsk.current, v => { if (!v) answerPrintOptions(null); }}>
  <Dialog.Content class="sm:max-w-lg" onOpenAutoFocus={e => { e.preventDefault(); printButton?.focus(); }}>
-  <Dialog.Header><Dialog.Title>Instant Print{printAsk.current ? ` · ${printAsk.current.title}` : ''}</Dialog.Title><Dialog.Description>AnnexPrime Printing prints it at once. These choices are kept on this browser, so next time Enter prints straight away.</Dialog.Description></Dialog.Header>
+  <Dialog.Header><Dialog.Title>Instant Print{printAsk.current ? ` · ${printAsk.current.title}` : ''}</Dialog.Title><Dialog.Description>AnnexPrime Printing prints it at once. It opens on the statements' page from Settings → Printing → Statements; a change here is for this print only. Enter prints.</Dialog.Description></Dialog.Header>
   <form class="grid gap-4" onsubmit={submit}>
    <div class="grid gap-4 sm:grid-cols-2">
     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={o.pageSize}>{#each pageSizes as s (s)}<option value={s}>{s} ({sizes[s]})</option>{/each}</select></label>
