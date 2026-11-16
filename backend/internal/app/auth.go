@@ -81,6 +81,13 @@ func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.Handl
 			return
 		}
 		if n > int64(max) {
+			// Past the limit once is a suspicious point or three; three times past it is a flood, which blocks the browser.
+			switch n {
+			case int64(max) + 1:
+				a.strike(c, strikeFlood, "past the "+scope+" rate limit")
+			case 3 * int64(max):
+				a.strike(c, strikeFloodBig, "three times past the "+scope+" rate limit")
+			}
 			c.Header("Retry-After", fmt.Sprint(int(duration.Seconds())))
 			fail(c, 429, "Too many requests. Please try again later.")
 			return
@@ -147,6 +154,7 @@ func (a *App) authenticate(c *gin.Context) {
 		return
 	}
 	if !isBearer && c.Request.Method != "GET" && subtle.ConstantTimeCompare([]byte(c.GetHeader("X-CSRF-Token")), []byte(s.CSRF)) != 1 {
+		a.strike(c, strikeCSRF, "a change without the session's security token")
 		fail(c, 403, "Invalid security token")
 		return
 	}
@@ -202,7 +210,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 	if company.ID != u.TenantID {
 		message += " · working in " + company.Name
 	}
-	reply := gin.H{"message": message, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u), "firms": a.firmList(c.Request.Context(), u, s)}
+	reply := gin.H{"message": message, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u), "firms": a.firmList(c.Request.Context(), u, s), "access": a.accessReply(c.Request.Context(), company.ID)}
 	if resume != "" {
 		reply["resume"] = resume
 	}
@@ -902,7 +910,7 @@ func (a *App) me(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF, "root": a.isRoot(actor(c)), "firms": a.firmList(c.Request.Context(), actor(c), c.MustGet("session").(Session))})
+	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF, "root": a.isRoot(actor(c)), "firms": a.firmList(c.Request.Context(), actor(c), c.MustGet("session").(Session)), "access": c.MustGet("access")})
 }
 func (a *App) logout(c *gin.Context) {
 	token, _ := c.Cookie("annexprime_session")

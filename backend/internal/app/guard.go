@@ -23,12 +23,16 @@ import (
 //
 //	recoverPanic   a panic answers 500 instead of ending the API
 //	requestGuard   security headers, body size and time limits, the browser-origin check
+//	blockedDevice  a browser or client blocked after suspicious activity gets no further (block.go)
 //	logSlow        logs failed and slow requests by route (server.go)
 //	gzipJSON       compresses API replies and the app's files (server.go)
 //	rateLimit      requests a minute per person (signed in) or address (auth.go)
 //	riskCheck      scores every sign-in, code and M-Pin try first (risk.go)
 //	authenticate   a browser session: the person and their company (auth.go)
 //	printerAuth    an AnnexPrime Printing token: its computer and company (printer.go)
+//	entitled       the account's plan opens the route's feature, and root has not suspended it (plans.go)
+//	rootOnly       the root console: the root account, in its registered company, on its main device (root.go)
+//	rootUnlocked   and the account's password confirmed on this session lately (root.go)
 //	publicLink     a public link or shop page by its token (links.go)
 //	ownBody        no request names an owner: tid, user and creator fields are taken out of JSON bodies
 //	ownData        an :id on the route must be the signed-in company's (or person's, or computer's), or it is 404
@@ -36,6 +40,10 @@ import (
 //	selfOnly       a person's own ID only, unless they are the owner or an admin
 //	watchStock     low-stock check after a change (notify.go)
 //	announce       live "changed" event to the company's open pages after a change (live.go)
+//
+// What a request should never do (another site's page, a forged token, another company's IDs, a role's closed routes,
+// floods, the root console by anyone else) gives its browser suspicious points (strike, block.go); enough of them in
+// an hour block it.
 
 // recoverPanic answers a panic in a handler with a 500, so one bad request never stops the API.
 func recoverPanic() gin.HandlerFunc {
@@ -97,6 +105,7 @@ func (a *App) requestGuard(c *gin.Context) {
 	// AnnexPrime Printing's API takes its token in the Authorization header, never a cookie, so another site's page
 	// cannot send it; the desktop app's requests carry no browser origin.
 	if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !strings.HasPrefix(p, "/api/printer/") && !a.allowedOrigin(c) {
+		a.strike(c, strikeOrigin, "a change sent from another site's page")
 		fail(c, 403, "Request origin is not allowed")
 		return
 	}
@@ -199,22 +208,26 @@ var (
 	ownPin       = owner{param: "id", coll: "mpins", field: "ref", who: "uid"}
 	ownFirm      = owner{param: "id", who: "firm"}
 	ownDeviceJob = owner{param: "id", coll: "printing_jobs", who: "dev", quiet: "This computer has no such job"}
+	ownProblem   = owner{param: "id", coll: "problems", quiet: "No such problem report"}
 )
 
 // ownData lets a request through only when the ID its route names belongs to the signed-in company (or person, or
-// printing computer). Another company's ID answers 404, as if there were none, so IDs cannot be probed. Handlers
-// still name the company in every query; this guard stops a request before any of them runs.
+// printing computer). Another company's ID answers 404, as if there were none, so IDs cannot be probed; each one
+// tried is a suspicious point for the browser. Handlers still name the company in every query; this guard stops a
+// request before any of them runs.
 func (a *App) ownData(o owner) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param(o.param)
 		words := cmpOr(o.quiet, "Not found")
 		if id == "" || len(id) > 128 {
+			a.strike(c, strikeNotOwn, "an ID that is no ID")
 			fail(c, 404, words)
 			return
 		}
 		s := c.MustGet("session").(Session)
 		if o.who == "firm" {
 			if !slices.Contains(firmIDs(actor(c)), id) {
+				a.strike(c, strikeNotOwn, "a company that is not on the account")
 				fail(c, 404, "This company is not on your account")
 				return
 			}
@@ -240,6 +253,7 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 		}
 		err := a.db.Collection(coll).FindOne(c.Request.Context(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 		if errors.Is(err, mongo.ErrNoDocuments) {
+			a.strike(c, strikeNotOwn, "an ID that is not the company's ("+coll+")")
 			fail(c, 404, words)
 			return
 		}
@@ -252,16 +266,19 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 }
 
 // permit lets the person's role view (GET) a module, or add, change and delete its records (any other method), as
-// canRead and canWrite say. The module is area, or the route's :kind.
-func permit(area string) gin.HandlerFunc {
+// canRead and canWrite say. The module is area, or the route's :kind. The app never offers a role what it closes, so
+// asking anyway is a suspicious point.
+func (a *App) permit(area string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		kind, role := cmpOr(area, c.Param("kind")), actor(c).Role
 		if c.Request.Method == "GET" || c.Request.Method == "HEAD" {
 			if !canRead(role, kind) {
+				a.strike(c, strikeRole, "a "+role+" asked to read "+shortText(kind, 30))
 				fail(c, 403, "Your role does not allow this")
 				return
 			}
 		} else if !canWrite(role, kind) {
+			a.strike(c, strikeRole, "a "+role+" asked to change "+shortText(kind, 30))
 			fail(c, 403, "Your role does not allow this action")
 			return
 		}
@@ -270,9 +287,10 @@ func permit(area string) gin.HandlerFunc {
 }
 
 // selfOnly lets a person act on their own ID (the route's param) only; the owner and admins act on anyone's.
-func selfOnly(param string) gin.HandlerFunc {
+func (a *App) selfOnly(param string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if u := actor(c); u.ID != c.Param(param) && u.Role != "owner" && u.Role != "admin" {
+			a.strike(c, strikeRole, "a "+u.Role+" asked to change someone else's account")
 			fail(c, 403, "You can change only your own account")
 			return
 		}

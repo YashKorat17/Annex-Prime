@@ -11,10 +11,14 @@ import (
 //
 //	/api/status                 open: the status page (status.go), HTML, or JSON when asked
 //	/api/auth/*                 sign-in, codes, M-Pins: rateLimit, riskCheck
-//	/api/printer/*              AnnexPrime Printing: printerAuth, rateLimit, ownBody, ownData
+//	/api/printer/*              AnnexPrime Printing: printerAuth, entitled, rateLimit, ownBody, ownData
 //	/api/public/*               links, shops, customer care: rateLimit, publicLink
-//	/api/*                      the signed-in app: authenticate, rateLimit, ownBody, watchStock, announce,
+//	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
+//	/api/*                      the signed-in app: authenticate, rateLimit, entitled, ownBody, watchStock, announce,
 //	                            and per module permit, ownData, selfOnly
+//
+// blockedDevice runs before all of them: a browser or client blocked after suspicious activity (block.go) gets no
+// further, the status page aside.
 //
 // Every reply is {message, data} (ok) or {error} (fail).
 func (a *App) Router() *gin.Engine {
@@ -28,13 +32,14 @@ func (a *App) Router() *gin.Engine {
 	} else {
 		_ = r.SetTrustedProxies([]string{})
 	}
-	r.Use(recoverPanic(), a.requestGuard, logSlow, gzipJSON)
+	r.Use(recoverPanic(), a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
 	r.GET("/api/status", a.status)
 	a.authRoutes(r)
 	a.printerRoutes(r)
 	a.publicRoutes(r)
 
-	api := r.Group("/api", a.authenticate, a.rateLimit("api", 240, time.Minute), ownBody, a.watchStock, a.announce)
+	// entitled: the account's plan opens the route's feature and root has not suspended it (plans.go).
+	api := r.Group("/api", a.authenticate, a.rateLimit("api", 240, time.Minute), a.entitled, ownBody, a.watchStock, a.announce)
 	a.accountRoutes(api)
 	a.companyRoutes(api)
 	a.recordRoutes(api)
@@ -44,6 +49,8 @@ func (a *App) Router() *gin.Engine {
 	a.adminRoutes(api)
 	a.aesRoutes(api)
 	a.linkRoutes(api)
+	a.problemRoutes(api)
+	a.rootRoutes(api)
 	if a.cfg.StaticDir != "" {
 		r.NoRoute(a.static)
 	}
@@ -72,7 +79,7 @@ func (a *App) authRoutes(r *gin.Engine) {
 // own company's (a job: this computer's own).
 func (a *App) printerRoutes(r *gin.Engine) {
 	r.POST("/api/printer/login", a.rateLimit("printer-login", 10, time.Minute), a.riskCheck("printer sign-in"), a.printerLogin)
-	p := r.Group("/api/printer", a.printerAuth, a.rateLimit("printer", 240, time.Minute), ownBody)
+	p := r.Group("/api/printer", a.printerAuth, a.entitled, a.rateLimit("printer", 240, time.Minute), ownBody)
 	p.GET("/me", a.printerMe)
 	p.POST("/switch-company", a.printerSwitchCompany)
 	p.POST("/logout", a.printerLogout)
@@ -147,7 +154,7 @@ func (a *App) companyRoutes(api *gin.RouterGroup) {
 // recordRoutes: every kind of record (/records/:kind) and settlements. The role must be allowed the kind (permit),
 // and a record by ID must be the company's (ownData), before any handler runs.
 func (a *App) recordRoutes(api *gin.RouterGroup) {
-	kind := api.Group("/records/:kind", permit(""))
+	kind := api.Group("/records/:kind", a.permit(""))
 	kind.GET("", a.listRecords)
 	kind.POST("", a.createRecord)
 	kind.PATCH("", a.bulkUpdate)
@@ -231,7 +238,7 @@ func (a *App) adminRoutes(api *gin.RouterGroup) {
 	team := api.Group("/team")
 	team.GET("", a.listTeam)
 	team.POST("", a.createUser)
-	team.PATCH("/:id", a.ownData(ownTeam), selfOnly("id"), a.updateUser)
+	team.PATCH("/:id", a.ownData(ownTeam), a.selfOnly("id"), a.updateUser)
 	api.GET("/audit", a.listAudit)
 	api.GET("/audit/:id", a.ownData(ownAudit), a.getAudit)
 }
@@ -264,4 +271,41 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	api.GET("/care/safety", a.safetyReport)
 	// {status} moves a report along; {text} answers it.
 	api.PATCH("/care/:id", a.ownData(ownTicket), byPart(a.setTicketStatus, part{key: "text", handle: a.replyTicket}))
+}
+
+// problemRoutes: reports to AnnexPrime from the Report a problem button on Customer care (problems.go). Anyone signed
+// in reports one, a suspended account too; owners and admins read their company's, everyone else their own.
+func (a *App) problemRoutes(api *gin.RouterGroup) {
+	problems := api.Group("/problems")
+	problems.GET("", a.listProblems)
+	problems.POST("", a.rateLimit("problem-new", 5, time.Hour), a.reportProblem)
+	problems.POST("/:id", a.rateLimit("problem-more", 30, time.Hour), a.ownData(ownProblem), a.addProblemMessage)
+}
+
+// rootRoutes: the root console (root.go). rootOnly lets in the root account alone, in its registered company, on its
+// main device (anyone else hears Not found and gets suspicious points); every route but the lock itself also needs the
+// password confirmed on this session lately (rootUnlocked).
+func (a *App) rootRoutes(api *gin.RouterGroup) {
+	gate := api.Group("/root", a.rootOnly, a.rateLimit("root", 120, time.Minute))
+	gate.GET("/unlock", a.rootLockState)
+	gate.POST("/unlock", a.rateLimit("root-unlock", 5, 15*time.Minute), a.unlockRoot)
+	gate.DELETE("/unlock", a.lockRoot)
+	root := gate.Group("", a.rootUnlocked)
+	root.GET("/overview", a.rootOverview)
+	root.GET("/accounts", a.rootAccounts)
+	// {planId | full, free, endsAt, note} puts an account on a plan; DELETE ends it now.
+	root.PUT("/accounts/:id/subscription", a.giveSubscription)
+	root.DELETE("/accounts/:id/subscription", a.endSubscription)
+	root.POST("/accounts/:id/suspend", a.suspendAccount)
+	root.GET("/plans", a.listPlans)
+	root.POST("/plans", a.savePlan)
+	root.PATCH("/plans/:id", a.savePlan)
+	root.DELETE("/plans/:id", a.deletePlan)
+	root.GET("/problems", a.rootProblems)
+	// {status} moves a report along; {text} answers it.
+	root.PATCH("/problems/:id", byPart(a.setProblemStatus, part{key: "text", handle: a.answerProblem}))
+	root.GET("/blocks", a.listBlocks)
+	// {forGood: true} keeps a block until it is lifted; DELETE lifts it.
+	root.PATCH("/blocks/:id", a.keepBlock)
+	root.DELETE("/blocks/:id", a.liftBlock)
 }

@@ -62,6 +62,9 @@ func (a *App) createUser(c *gin.Context) {
 		fail(c, 403, "Only the company owner can appoint administrators")
 		return
 	}
+	if !a.roomForMember(c) {
+		return
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
 	if err != nil {
 		fail(c, 500, "Cannot secure password")

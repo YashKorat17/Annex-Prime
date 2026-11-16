@@ -54,7 +54,7 @@
 
 <div class="grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
  <aside class="hidden flex-col justify-between bg-black p-10 text-white lg:flex">
-  <div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexPrime</span></div>
+  <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexPrime</span><span class="label ml-2 text-white/60">← Home</span></a>
   <div class="grid max-w-md gap-8">
    <h1 class="text-4xl leading-tight font-semibold tracking-tight">Gold and silver business, weighed to the milligram.</h1>
    <ul class="grid gap-4 text-sm text-white/80">
@@ -68,7 +68,7 @@
  </aside>
  <main class="flex items-center justify-center px-4 py-10 sm:px-8">
   <div class="grid w-full max-w-md gap-6">
-   <div class="flex items-center gap-2 lg:hidden"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexPrime</span></div>
+   <a href="/" class="flex items-center gap-2 lg:hidden hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexPrime</span><span class="label ml-2">← Home</span></a>
    {#if pinMode&&device}
     <!-- This device has M-Pins: each company added to it signs in with its own, here only. -->
     <div class="grid justify-items-center gap-2 text-center">

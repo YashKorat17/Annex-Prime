@@ -248,6 +248,37 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 				groups = append(groups, *g)
 			}
 			message = fmt.Sprintf("%s saved: %s, %d product%s", groupPathOf(groups, *g), rangeLabelOf(groups, *g), len(g.ProductIDs), map[bool]string{true: "", false: "s"}[len(g.ProductIDs) == 1])
+			// When creating or saving a group inside a parent group: if they share the same touch range,
+			// automatically remove the child group's products from the parent group.
+			if g.Parent != "" && len(g.ProductIDs) > 0 {
+				parentIdx := slices.IndexFunc(groups, func(x RangeGroup) bool { return x.ID == g.Parent })
+				if parentIdx >= 0 {
+					pLo, pHi, pOk := groupRange(groups, groups[parentIdx])
+					cLo, cHi, cOk := groupRange(groups, *g)
+					if pLo == cLo && pHi == cHi && pOk == cOk {
+						childSet := make(map[string]struct{}, len(g.ProductIDs))
+						for _, pid := range g.ProductIDs {
+							childSet[pid] = struct{}{}
+						}
+						newParentIDs := make([]string, 0, len(groups[parentIdx].ProductIDs))
+						removedFromParent := 0
+						for _, pid := range groups[parentIdx].ProductIDs {
+							if _, inChild := childSet[pid]; !inChild {
+								newParentIDs = append(newParentIDs, pid)
+							} else {
+								removedFromParent++
+								if groups[parentIdx].ProductMins != nil {
+									delete(groups[parentIdx].ProductMins, pid)
+								}
+							}
+						}
+						groups[parentIdx].ProductIDs = newParentIDs
+						if removedFromParent > 0 {
+							message += fmt.Sprintf("; %d product%s removed from parent %s", removedFromParent, map[bool]string{true: "", false: "s"}[removedFromParent == 1], groups[parentIdx].Name)
+						}
+					}
+				}
+			}
 		}
 		after.RangeGroups = groups
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"r_grp": groups}}); e != nil {

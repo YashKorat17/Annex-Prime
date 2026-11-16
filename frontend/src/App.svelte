@@ -45,6 +45,7 @@
  import RemindersPage from '$lib/components/RemindersPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
+ import HomePage from '$lib/components/HomePage.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
@@ -76,16 +77,22 @@
  function chooseMetal(m:Metal){store.setMetal(m);const ms=record?metalsOfRecord(record):[];if(record&&ms.length&&!ms.includes(m))go(`/${kindPath(record.kind)}`)}
  let user=$derived(store.user);
  let isAdmin=$derived(!!user&&['owner','admin'].includes(user.role));
+ const homePaths=['/','/home','/plans','/pricing','/downloads','/download','/privacy','/terms'] as const;
+ let isHomePath=$derived((homePaths as readonly string[]).includes(route.path));
  const authPaths:Record<string,'login'|'register'|'forgot'>={'/login':'login','/register':'register','/forgot-password':'forgot'};
  let authMode=$derived(authPaths[route.path]);
- // Signed-out people see only the sign-in pages; signed-in people skip them.
- $effect(()=>{if(!ready)return;if(!user&&!authMode&&!startError)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
+ // Signed-out people see the home page or sign-in pages; protected pages redirect to login.
+ $effect(()=>{if(!ready)return;if(!user&&!authMode&&!isHomePath&&!startError)go('/login'+(route.path!=='/'?`?next=${encodeURIComponent(route.path)}`:''),true);else if(user&&authMode)go(/^\/(?![/\\])/.test(route.query.get('next')??'')?route.query.get('next')!:'/',true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
  let title=$derived(crumbs.at(-1)!.label);
- $effect(()=>{document.title=`${!user&&authMode?{login:'Sign in',register:'Register',forgot:'Reset password'}[authMode]:title} · AnnexPrime`});
+ $effect(()=>{
+  const homeTitle:Record<string,string>={'/':'Precious Metals & Jewellery ERP','/home':'Precious Metals & Jewellery ERP','/plans':'Plans & Pricing','/pricing':'Plans & Pricing','/downloads':'Downloads & Printing App','/download':'Downloads & Printing App','/privacy':'Privacy Policy','/terms':'Terms of Service'};
+  if(isHomePath&&(!user||route.path!=='/'))document.title=`${homeTitle[route.path]||'Jewellery ERP'} · AnnexPrime`;
+  else document.title=`${!user&&authMode?{login:'Sign in',register:'Register',forgot:'Reset password'}[authMode]:title} · AnnexPrime`;
+ });
  // ?print=1 (the Print action in lists) prints the record once its page has drawn; documents print as their PDF.
  $effect(()=>{const r=record;if(view.page==='detail'&&r&&route.query.get('print')){go(route.path,true);if(printsPDF(r))void import('$lib/pdf').then(p=>p.printRecordPDF(r,store.company,store.records,store.metal)).catch(e=>toast.error((e as Error).message));else void tick().then(()=>setTimeout(print,300))}});
  // A little after signing in, the PDF code and its fonts load in the background, so the first PDF or print does not wait for them.
@@ -144,7 +151,10 @@
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexPrime…</span></div></div>
 {:else if !user&&startError&&!authMode}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexPrime could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
- {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
+ {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>
+ {:else if isHomePath}<HomePage {user} company={store.company}/>{/if}
+{:else if isHomePath&&route.path!=='/'}
+ <HomePage {user} company={store.company}/>
 {:else}
 <Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false} {logout}/>
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
@@ -212,7 +222,7 @@
  <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexPrime</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a>{/if}</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/downloads" class="hover:text-black">Desktop Printing</a><a href="/home" class="hover:text-black">Home & Plans</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a>{/if}</span>
   </div>
  </footer>
 </div>

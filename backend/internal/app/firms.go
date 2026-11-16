@@ -187,6 +187,9 @@ func (a *App) createFirm(c *gin.Context) {
 		fail(c, 409, fmt.Sprintf("An account can run up to %d companies", maxFirms))
 		return
 	}
+	if !a.roomForFirm(c, len(firmIDs(u))) {
+		return
+	}
 	ctx := c.Request.Context()
 	if words, err := a.taken(ctx, "", "", firm.GSTIN); err != nil {
 		dbError(c, err)
@@ -318,5 +321,5 @@ func (a *App) switchFirm(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"message": "Working in " + company.Name, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u), "firms": a.firmList(ctx, u, s)})
+	c.JSON(200, gin.H{"message": "Working in " + company.Name, "user": u, "company": company, "csrfToken": s.CSRF, "root": a.isRoot(u), "firms": a.firmList(ctx, u, s), "access": a.accessReply(ctx, company.ID)})
 }

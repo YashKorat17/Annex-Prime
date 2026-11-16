@@ -268,6 +268,8 @@ type User struct {
 	LastFirm string `bson:"last_tid,omitempty" json:"-"`
 	// When the person asked to delete their account, it is locked and goes for good at DeleteAt (see account.go).
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
+	// Suspended: the root account stopped this owner's account, every company and the whole team (root.go, plans.go).
+	Suspended *Suspension `bson:"susp,omitempty" json:"-"`
 }
 
 // Session is one sign-in, kept in Redis. Device is the hash of the browser's device cookie; Agent, IP,
