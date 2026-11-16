@@ -240,6 +240,9 @@ func (a *App) adminRoutes(api *gin.RouterGroup) {
 	backups.GET("/:id", a.downloadBackup)
 	backups.POST("/:id/restore", a.restoreBackup)
 	backups.DELETE("/:id", a.deleteBackup)
+	downloads := api.Group("/downloads")
+	downloads.POST("", a.uploadDownload)
+	downloads.DELETE("/:file", a.deleteDownload)
 	team := api.Group("/team")
 	team.GET("", a.listTeam)
 	team.POST("", a.createUser)
@@ -313,4 +316,6 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	// {forGood: true} keeps a block until it is lifted; DELETE lifts it.
 	root.PATCH("/blocks/:id", a.keepBlock)
 	root.DELETE("/blocks/:id", a.liftBlock)
+	root.POST("/downloads", a.uploadDownload)
+	root.DELETE("/downloads/:file", a.deleteDownload)
 }

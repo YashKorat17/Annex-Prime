@@ -10,13 +10,14 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import RootAccounts from './RootAccounts.svelte';
  import RootPlans from './RootPlans.svelte';
+ import RootPrinting from './RootPrinting.svelte';
  import RootProblems from './RootProblems.svelte';
  import RootBlocks from './RootBlocks.svelte';
  // /root: the root account's console. The API decides who opens it (root.go), never this page: the root account, in the company it
  // registered, on its main device, with its password confirmed on this session lately. Anyone else is told Not found, and asking
  // counts against their device. The console locks itself after 15 minutes unused, and 2 hours after the password whatever.
  let {store}:{store:WorkspaceStore}=$props();
- const tabs=[['accounts','Users and accounts'],['plans','Plans'],['problems','Problem reports'],['blocks','Blocked devices']] as const;
+ const tabs=[['accounts','Users and accounts'],['plans','Plans'],['printing','Printing app'],['problems','Problem reports'],['blocks','Blocked devices']] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'accounts');
  // checking: asking the API whether this session has it open; refused: why the API will not open it here (not the main device…).
  let checking=$state(true);let open=$state(false);let until=$state('');let refused=$state('');let password=$state('');let busy=$state(false);
@@ -51,6 +52,7 @@
    <!-- Each tab loads when it opens, and again when the API says something changed (store.changes.root). -->
    <Tabs.Content value="accounts">{#if tab==='accounts'}<RootAccounts {store} {locked}/>{/if}</Tabs.Content>
    <Tabs.Content value="plans">{#if tab==='plans'}<RootPlans {locked}/>{/if}</Tabs.Content>
+   <Tabs.Content value="printing">{#if tab==='printing'}<RootPrinting {store} {locked}/>{/if}</Tabs.Content>
    <Tabs.Content value="problems">{#if tab==='problems'}<RootProblems {store} {locked}/>{/if}</Tabs.Content>
    <Tabs.Content value="blocks">{#if tab==='blocks'}<RootBlocks {store} {locked}/>{/if}</Tabs.Content>
   </Tabs.Root>

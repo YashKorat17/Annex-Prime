@@ -29,7 +29,7 @@ export type BulkEdit = { ids: string[]; category?: string; group?: string; hsn?:
 // minStockMg: the minimum for each product in the group; productMins: a product's own, in place of it. Mirrors the API's RangeGroup.
 // maxTouchBps 0: no range of its own, so its parent's, else every touch (a plain group such as Chain; the only kind a metal without
 // touch has). parent: the group it sits in (none: the top), so groups nest, Chain / Rope 50–60.
-export interface RangeGroup { id: string; name: string; metal: Metal; parent?: string; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds: string[]; productMins?: Record<string, number> }
+export interface RangeGroup { id: string; name: string; metal: Metal; parent?: string; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds?: string[] | null; productMins?: Record<string, number> | null }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexOne username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
@@ -687,7 +687,7 @@ export function groupsInside(groups: RangeGroup[], g: RangeGroup) {
 }
 // A group's products with those of every group inside it: a group inside another is part of it, so a product sits at one level of a
 // branch (the API's nestProducts moves a product ticked in an inner group out of every group above it).
-export const familyIds = (groups: RangeGroup[], g: RangeGroup) => [...new Set([g, ...groupsInside(groups, g)].flatMap(x => x.productIds))];
+export const familyIds = (groups: RangeGroup[], g: RangeGroup) => [...new Set([g, ...groupsInside(groups, g)].flatMap(x => x.productIds ?? []))];
 // The range a group counts: its own, else the nearest group above with one; null: every touch. Mirrors the API's groupRange.
 export const groupRange = (groups: RangeGroup[], g: RangeGroup): RangeGroup | null => [g, ...groupAncestors(groups, g)].find(hasRange) ?? null;
 export const inGroupRange = (groups: RangeGroup[], g: RangeGroup, touchBps: number) => { const r = groupRange(groups, g); return !r || inRange(r, touchBps); };
@@ -699,7 +699,7 @@ export const groupRangeLabel = (groups: RangeGroup[], g: RangeGroup) => { const 
 // first when two start alike, then A to Z.
 const byRange = (a: RangeGroup, b: RangeGroup) => Number(hasRange(a)) - Number(hasRange(b)) || a.minTouchBps - b.minTouchBps || a.maxTouchBps - b.maxTouchBps || a.name.localeCompare(b.name);
 // The range groups a product is in; stock bought or added at a touch goes to those whose range holds it (rangesAt).
-export const rangesOf = (c: Company, productId: string, metal: Metal) => (c.rangeGroups ?? []).filter(g => g.metal === metal && g.productIds.includes(productId)).sort(byRange);
+export const rangesOf = (c: Company, productId: string, metal: Metal) => (c.rangeGroups ?? []).filter(g => g.metal === metal && (g.productIds ?? []).includes(productId)).sort(byRange);
 export const rangesAt = (c: Company, productId: string, metal: Metal, touchBps: number) => rangesOf(c, productId, metal).filter(g => inGroupRange(c.rangeGroups ?? [], g, touchBps));
 // A product's minimum in a group: its own, else the group's for each product (0: no alert).
 export const minIn = (g: RangeGroup, productId: string) => g.productMins?.[productId] ?? g.minStockMg;
@@ -718,7 +718,7 @@ export function rangeTree(c: Company, records: ERPRecord[], metal: Metal): Range
  const products = new Map(records.filter(r => r.kind === 'products').map(p => [p.id, p]));
  const make = (group: RangeGroup, depth: number, seen: string[]): RangeView => {
   const range = groupRange(groups, group);
-  const members = group.productIds.flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => !range || inRange(range, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
+  const members = (group.productIds ?? []).flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => !range || inRange(range, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
   const kids = groups.filter(x => x.parent === group.id && !seen.includes(x.id)).sort(byRange).map(x => make(x, depth + 1, [...seen, x.id]));
   const low = byGap(members.filter(isShort));
   const held = members.reduce((sum, m) => sum + m.held, 0);

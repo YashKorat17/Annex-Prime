@@ -14,6 +14,17 @@ export const sitePlans = async () => (await api<Reply<SitePlans>>('/public/plans
 export interface SiteDownload { file: string; app: string; version: string; kind: 'msi' | 'exe'; size: number; sha256: string; updatedAt: string; url: string }
 export const siteDownloads = async () => (await api<Reply<SiteDownload[]>>('/public/downloads')).data;
 
+export async function uploadDownload(file: File, version?: string): Promise<SiteDownload> {
+ const form = new FormData();
+ form.append('file', file);
+ if (version?.trim()) form.append('version', version.trim());
+ return (await api<Reply<SiteDownload>>('/downloads', 'POST', form)).data;
+}
+
+export async function deleteDownload(file: string): Promise<void> {
+ await api<Reply<{ file: string }>>(`/downloads/${encodeURIComponent(file)}`, 'DELETE');
+}
+
 // "₹1,499" or "Free".
 export const planPrice = (p: Pick<SitePlan, 'pricePaise'>) => p.pricePaise > 0 ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: p.pricePaise % 100 ? 2 : 0 }).format(p.pricePaise / 100) : 'Free';
 // How long one payment lasts: "a month", "a year", "90 days", or no end.

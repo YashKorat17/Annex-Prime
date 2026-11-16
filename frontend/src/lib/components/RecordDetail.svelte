@@ -58,7 +58,7 @@
  let rackView=$state('single');
  let grouped=$derived(r.kind==='racks'?byRangeGroup(r.rackItems,i=>i.touchBps,company,r.metal):[]);
  // The range groups a product is in, each with this product's stock in its range and the whole group's.
- let ownRanges=$derived(r.kind==='products'?rangeViews(company,records,r.metal).filter(v=>v.group.productIds.includes(r.id)):[]);
+ let ownRanges=$derived(r.kind==='products'?rangeViews(company,records,r.metal).filter(v=>(v.group.productIds??[]).includes(r.id)):[]);
  // A rack's lines move only to another rack of its metal.
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id&&x.metal===r.metal).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${qtyLabel(x.weightMg,piecesOf(x.rackItems))}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);

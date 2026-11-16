@@ -197,3 +197,122 @@ func (a *App) siteDownload(c *gin.Context) {
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.FileAttachment(path, name)
 }
+
+// uploadDownload: POST /api/downloads (root only), saves an installer (.msi or .exe) in DOWNLOAD_DIR with its version.
+func (a *App) uploadDownload(c *gin.Context) {
+	if !a.isRoot(actor(c)) {
+		fail(c, 403, "Only the root account can upload the printing application")
+		return
+	}
+	header, err := c.FormFile("file")
+	if err != nil {
+		fail(c, 400, "Choose an AnnexOne Printing installer file (.msi or .exe)")
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	if ext != ".msi" && ext != ".exe" {
+		fail(c, 400, "The installer must be a .msi or .exe file")
+		return
+	}
+
+	version := strings.TrimSpace(c.Request.FormValue("version"))
+	version = strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
+	if version != "" {
+		if !versionIn.MatchString(version) {
+			fail(c, 400, "Enter a valid 3-part version number, such as 1.4.0")
+			return
+		}
+	} else {
+		if m := versionIn.FindStringSubmatch(header.Filename); len(m) > 0 {
+			version = m[0]
+		} else {
+			fail(c, 400, "Enter the version (e.g. 1.4.0) or include it in the installer filename")
+			return
+		}
+	}
+
+	name := fmt.Sprintf("AnnexOne-Printing-%s-x64%s", version, ext)
+	if err := os.MkdirAll(a.cfg.DownloadDir, 0o755); err != nil {
+		fail(c, 500, "The downloads folder could not be prepared")
+		return
+	}
+	targetPath := filepath.Join(a.cfg.DownloadDir, name)
+
+	src, err := header.Open()
+	if err != nil {
+		fail(c, 400, "The uploaded file could not be read")
+		return
+	}
+	defer src.Close()
+
+	dst, err := os.Create(targetPath)
+	if err != nil {
+		fail(c, 500, "The installer could not be saved")
+		return
+	}
+	defer dst.Close()
+
+	h := sha256.New()
+	w := io.MultiWriter(dst, h)
+	size, err := io.Copy(w, src)
+	if err != nil {
+		_ = os.Remove(targetPath)
+		fail(c, 500, "The installer could not be written")
+		return
+	}
+
+	sum := hex.EncodeToString(h.Sum(nil))
+	info, _ := os.Stat(targetPath)
+	modTime := time.Now().UTC()
+	if info != nil {
+		modTime = info.ModTime().UTC()
+	}
+	sumsMu.Lock()
+	sums[targetPath] = fileSum{size, modTime, sum}
+	sumsMu.Unlock()
+
+	d := siteDownload{
+		File:    name,
+		App:     "AnnexOne Printing",
+		Version: version,
+		Kind:    strings.TrimPrefix(ext, "."),
+		Size:    size,
+		SHA256:  sum,
+		At:      modTime,
+		URL:     "/api/public/downloads/" + name,
+	}
+
+	_ = a.auditChange(c.Request.Context(), c, "uploaded printing installer "+name, "system", "downloads", name, nil, gin.H{
+		"file": name, "version": version, "size": size, "sha256": sum,
+	})
+
+	ok(c, 200, fmt.Sprintf("AnnexOne Printing %s uploaded successfully", version), d)
+}
+
+// deleteDownload: DELETE /api/downloads/:file (root only), removes an installer from DOWNLOAD_DIR.
+func (a *App) deleteDownload(c *gin.Context) {
+	if !a.isRoot(actor(c)) {
+		fail(c, 403, "Only the root account can delete installers")
+		return
+	}
+	name := c.Param("file")
+	if !installerName.MatchString(name) || name != filepath.Base(name) {
+		fail(c, 400, "Invalid installer filename")
+		return
+	}
+	path := filepath.Join(a.cfg.DownloadDir, name)
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			fail(c, 404, "Installer not found")
+			return
+		}
+		fail(c, 500, "Could not remove the installer")
+		return
+	}
+	sumsMu.Lock()
+	delete(sums, path)
+	sumsMu.Unlock()
+
+	_ = a.auditChange(c.Request.Context(), c, "deleted installer "+name, "system", "downloads", name, nil, nil)
+	ok(c, 200, "Installer removed", gin.H{"file": name})
+}

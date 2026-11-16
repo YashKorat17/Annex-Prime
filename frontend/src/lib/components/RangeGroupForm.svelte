@@ -22,7 +22,7 @@
  let to=$state<number|null|undefined>(first&&first.maxTouchBps?first.maxTouchBps/100:undefined);
  let minStock=$state<number|null|undefined>(first?first.minStockMg/1000:undefined);
  // A group inside this one is part of it: a product one of them holds stays there, shown here but not to tick (held below).
- const below=(()=>new Map(first?groupsInside(groups,first).flatMap(k=>k.productIds.map(id=>[id,k] as const)):[]))();
+ const below=(()=>new Map(first?groupsInside(groups,first).flatMap(k=>(k.productIds??[]).map(id=>[id,k] as const)):[]))();
  const startIds=(first?.productIds??[]).filter(id=>!below.has(id));
  let ids=$state([...startIds]);
  // Each ticked product's own minimum in grams; blank follows the group's.

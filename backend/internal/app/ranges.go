@@ -252,6 +252,9 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 	if g != nil {
 		g.Name = titleWords(g.Name)
 		g.ProductIDs = slices.Compact(slices.Sorted(slices.Values(g.ProductIDs)))
+		if g.ProductIDs == nil {
+			g.ProductIDs = []string{}
+		}
 		if g.MaxTouchBps == 0 {
 			g.MinTouchBps = 0 // no range: its parent's, else every touch
 		}
@@ -390,6 +393,11 @@ func (a *App) saveRangeGroup(c *gin.Context) {
 			}
 			if kept > 0 {
 				message += fmt.Sprintf("; %d already in a group inside it stay%s there", kept, map[bool]string{true: "s", false: ""}[kept == 1])
+			}
+		}
+		for i := range groups {
+			if groups[i].ProductIDs == nil {
+				groups[i].ProductIDs = []string{}
 			}
 		}
 		after.RangeGroups = groups

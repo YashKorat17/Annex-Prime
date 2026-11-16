@@ -44,7 +44,7 @@ export function lowTree(c: Company, records: ERPRecord[], metal: Metal): LowTree
   return count ? { view: v, rows, kids, count } : null;
  };
  const groups = rangeTree(c, records, metal).map(walk).filter((g): g is LowGroup => !!g);
- const own = lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => row(`own:${r.product.id}`, r.product, null, null, r.product.stocks, r.held, r.min));
+ const own = lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => row(`own:${r.product.id}`, r.product, null, null, r.product.stocks ?? [], r.held, r.min));
  const flat = (list: LowGroup[]): LowRow[] => list.flatMap(g => [...g.rows, ...flat(g.kids)]);
  return { groups, own, all: [...flat(groups), ...own] };
 }
@@ -82,8 +82,8 @@ export function suggestOrder(row: LowRow, item: ReorderItem | undefined, records
  const bought = records.filter(r => r.kind === 'invoices' && r.type === 'purchase' && r.status !== 'draft' && r.lines.some(l => l.productId === row.product.id)).sort((a, b) => b.date.localeCompare(a.date));
  const touches = [
   ...[...(item?.purity ?? [])].sort((a, b) => b.share - a.share).map(p => p.touchBps),
-  ...pastOrders.flatMap(o => o.lines.filter(l => l.productId === row.product.id).map(l => l.stockTouchBps || (l.touchToBps ? Math.round((l.touchBps + l.touchToBps) / 2) : l.touchBps))),
-  ...[...row.product.stocks].sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? '') || b.weightMg - a.weightMg).map(s => s.touchBps),
+  ...pastOrders.flatMap(o => (o.lines ?? []).filter(l => l.productId === row.product.id).map(l => l.stockTouchBps || (l.touchToBps ? Math.round((l.touchBps + l.touchToBps) / 2) : l.touchBps))),
+  ...[...(row.product.stocks ?? [])].sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? '') || b.weightMg - a.weightMg).map(s => s.touchBps),
  ];
  const touchBps = imitation ? 0 : touches.find(fits) ?? row.range?.minTouchBps ?? 0;
  const [fromBps, toBps] = imitation ? [0, 0] : row.range ? [Math.max(1, row.range.minTouchBps), row.range.maxTouchBps] : [touchBps, 0];

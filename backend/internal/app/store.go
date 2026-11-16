@@ -47,7 +47,15 @@ func (a *App) findRecords(ctx context.Context, kind string, filter any, opts ...
 
 // readCompany reads a company by its ID.
 func (a *App) readCompany(ctx context.Context, id string, into *Company) error {
-	return a.db.Collection("companies").FindOne(ctx, bson.M{"_id": id}).Decode(into)
+	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": id}).Decode(into); err != nil {
+		return err
+	}
+	for i := range into.RangeGroups {
+		if into.RangeGroups[i].ProductIDs == nil {
+			into.RangeGroups[i].ProductIDs = []string{}
+		}
+	}
+	return nil
 }
 
 // findRecord reads one record of one kind.
