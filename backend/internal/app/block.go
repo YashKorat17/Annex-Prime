@@ -40,7 +40,7 @@ const (
 // Points a guard gives, by what it saw.
 const (
 	strikeOrigin   = 3  // a change sent from another site's page
-	strikeCSRF     = 3  // a session's change without its security token
+	strikeCSRF     = 2  // a session's change without its security token (an old tab reloads on the first; see api.ts)
 	strikeNotOwn   = 1  // an ID that is not the company's (or none)
 	strikeRole     = 2  // a route the role never opens, which the app does not offer it
 	strikeFlood    = 3  // past a rate limit

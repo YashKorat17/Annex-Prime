@@ -1,5 +1,5 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing } from '@lucide/svelte';
-import { canRead, canWrite, type User } from './types';
+import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing, Crown } from '@lucide/svelte';
+import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
 export type MenuItem = { href: string; label: string; icon: typeof Users; about?: string };
@@ -8,7 +8,8 @@ export type MenuSection = { title: string; items: MenuItem[] };
 // The cost marginer is off the sidebar: products open it, and global search still finds it (searchPages).
 // Staff do not see what the company spends and pays its people, so those pages and their empty sections stay off the menu.
 const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'works', '/wages': 'wages', '/expenses': 'expenses', '/reminders': 'expenses' };
-const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => !hidden[i.href] || canRead(user.role, hidden[i.href])) })).filter(s => s.items.length);
+// A page the account's plan leaves out (root console → Plans) is off the menu too; the API refuses it anyway.
+const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href)) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
@@ -27,8 +28,10 @@ export const apps = (user: User): MenuSection[] => {
   { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }] },
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills and payments due' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },
-  { title: 'Online', items: [...(canWrite(user.role, 'links') || canWrite(user.role, 'orders') ? [{ href: '/links', label: 'Links', icon: Link2, about: 'Shopping and customer links' }] : []), ...(canWrite(user.role, 'customers') ? [{ href: '/care', label: 'Customer care', icon: LifeBuoy, about: 'Reports from your customers' }] : [])] },
+  { title: 'Online', items: [...(canWrite(user.role, 'links') || canWrite(user.role, 'orders') ? [{ href: '/links', label: 'Links', icon: Link2, about: 'Shopping and customer links' }] : []), { href: '/care', label: 'Customer care', icon: LifeBuoy, about: canWrite(user.role, 'customers') && hasFeature('care') ? 'Reports from your customers, and problems to AnnexPrime' : 'Report a problem to AnnexPrime' }] },
   { title: 'Workspace', items: [{ href: '/downloads', label: 'Printing App & Tools', icon: Printer, about: 'AnnexPrime Printing desktop app, COM scale bridge and downloads' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, ...(user.root ? [{ href: '/backups', label: 'Backups', icon: DatabaseBackup, about: 'Copies of every company' }] : []), { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
+  // The root account alone: every user, plans and subscriptions, problem reports and blocked devices. The API checks it again.
+  ...(user.root ? [{ title: 'AnnexPrime', items: [{ href: '/root', label: 'Root console', icon: Crown, about: 'Users, plans, problem reports and blocks' }] }] : []),
  ]);
 };
 // Phones and tablets: the tab bar at the bottom holds the everyday pages; its Menu button opens the sidebar with the rest.
@@ -42,4 +45,5 @@ export const tabBar = (user: User): MenuItem[] => [
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.
 export const settingsTabs = [['business', 'Business', Building2], ['companies', 'Companies', Building], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['io', 'Printing & I/O Devices', Cable], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices and safety', MonitorSmartphone]] as const;
-export const settingsTabsFor = (user: User | null) => settingsTabs.filter(([v]) => v !== 'companies' || user?.role === 'owner');
+// Printing & I/O Devices is AnnexPrime Printing's, which the account's plan may leave out.
+export const settingsTabsFor = (user: User | null) => settingsTabs.filter(([v]) => (v !== 'companies' || user?.role === 'owner') && (v !== 'io' || hasFeature('printing')));

@@ -95,6 +95,17 @@ func (a *App) updateUser(c *gin.Context) {
 		fail(c, 400, "Select a valid role")
 		return
 	}
+	// Turning someone back on takes a place on the plan, like adding them.
+	if in.Active {
+		n, e := a.db.Collection("users").CountDocuments(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c), "active": true})
+		if e != nil {
+			dbError(c, e)
+			return
+		}
+		if n == 0 && !a.roomForMember(c) {
+			return
+		}
+	}
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var u User
 		if e := a.db.Collection("users").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&u); e != nil {

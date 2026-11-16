@@ -9,7 +9,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
- import { blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
+ import { accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
@@ -419,6 +419,14 @@
     <dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
     <Button variant="outline" class="justify-self-start" onclick={logout}><LogOut data-icon="inline-start"/>Log out</Button>
    </section>
+   <!-- The account's plan, given by AnnexPrime (root console); every company of the account and its whole team share it. -->
+   {#if store.access}{@const x=store.access}<section class={card}>
+    {@render head('Your plan',x.source==='root'?'The root account has every feature.':'Every company of your account and its whole team share it.')}
+    <dl class="facts"><div><dt>Plan</dt><dd>{x.plan}</dd></div><div><dt>Runs</dt><dd>{x.endsAt?accessLabel(x).split(' · ').at(-1):'With no end'}</dd></div><div><dt>Charge</dt><dd>{x.free?'Free of charge':x.source==='subscription'?'Paid':x.source==='default'?'Default plan':'—'}</dd></div><div><dt>Limits</dt><dd>{x.full?'None':`${x.maxUsers?`${x.maxUsers} team members`:'Any team'} · ${x.maxCompanies?`${x.maxCompanies} compan${x.maxCompanies===1?'y':'ies'}`:'up to 5 companies'}`}</dd></div></dl>
+    <p class="label">{x.full?'Every feature of AnnexPrime.':`It opens ${(x.features??[]).map(f=>featureLabels[f]??f).join(', ')||'the basics'}. Customers, products, metal stock, settings and devices are in every plan.`}</p>
+    {#if x.ended}<p>Your subscription ended on {dayOf(new Date(new Date(x.ended).getTime()-1000).toISOString())}; you are on {x.source==='default'?'the default plan':'every feature until AnnexPrime sets a default plan'}.</p>{/if}
+    <p class="label">To change your plan, <a class="underline underline-offset-2" href="/care?tab=problems">report a problem</a> about your plan to AnnexPrime.</p>
+   </section>{/if}
    {#if !store.user.username}<section class={card}>
     {@render head('Username','Sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.')}
     <form class="grid max-w-sm gap-2" onsubmit={saveUsername}>

@@ -119,6 +119,14 @@ func (a *App) printerLogin(c *gin.Context) {
 		fail(c, 423, "This account is locked while it is being deleted. Sign in on the web to keep it.")
 		return
 	}
+	// The plan (plans.go) must open AnnexPrime Printing; entitled checks it again on every call after this.
+	if has, e := a.companyHas(ctx, company.ID, "printing"); e != nil {
+		fail(c, 503, "Could not check your plan; try again in a moment")
+		return
+	} else if !has {
+		fail(c, 402, "Your plan does not include AnnexPrime Printing, or the account is suspended. Ask AnnexPrime to change your plan.")
+		return
+	}
 	token, now := printerTokenPrefix+randomToken(), time.Now().UTC()
 	name := cmpOr(shortText(in.Name, 60), shortText(in.Hostname, 60), "Printing computer")
 	c.Set("session", Session{UserID: u.ID, TenantID: company.ID})

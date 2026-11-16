@@ -9,7 +9,7 @@
  import { loadReorder, type ReorderItem, type ReorderPlan, type ReorderSent } from '$lib/ai';
  import type { MenuList } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { canRead, dateLabel, grams, isImitation, settingsOf, stockChip, touchAsked, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
+ import { canRead, hasFeature, dateLabel, grams, isImitation, settingsOf, stockChip, touchAsked, viewRange, type Company, type ERPRecord, type Metal, type Priority } from '$lib/types';
  // Products → Low stock: every product at its minimum or less, group by group as the range groups nest, then those under their own
  // minimum. Each row's priority comes from AnnexPrime AI's demand forecast (what it sells a day at the touches the row counts, against
  // the time an order takes); a product never sold goes by how much of its minimum is missing. A row on an open purchase order is
@@ -20,7 +20,8 @@
  let imitation=$derived(isImitation(settingsOf(company),metal));
  // The reorder plan of every product of the metal: loaded when the tab opens, again when the metal changes or Refresh is pressed.
  let plan=$state<ReorderPlan|null>(null);let planning=$state(false);let planError=$state('');
- let aiAllowed=$derived(canRead(store.user?.role??'','invoices'));
+ // AI priority also needs AI insights in the account's plan (root console → Plans).
+ let aiAllowed=$derived(canRead(store.user?.role??'','invoices')&&hasFeature('ai'));
  async function loadPlan(){if(!aiAllowed)return;const m=metal;planning=true;planError='';try{const p=await loadReorder(m,{lead:7,cover:30,service:95},true);if(m===metal)plan=p}catch(e){if(m===metal){plan=null;planError=(e as Error).message}}finally{planning=false}}
  let planFor='';
  $effect(()=>{if(metal!==planFor){planFor=metal;plan=null;void loadPlan()}});

@@ -1,0 +1,32 @@
+import { api, type Reply } from './api';
+import type { Block, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
+// The root console's calls (root.go). The API decides who opens it, never this page: only the root account, in the company it
+// registered, on its main device, with its password confirmed on this session lately. A 428 asks for the password again.
+export const rootLocked = (e: unknown) => (e as { status?: number }).status === 428;
+export interface RootLock { unlocked: boolean; until?: string }
+export const rootState = async () => (await api<Reply<RootLock>>('/root/unlock')).data;
+export const unlockRoot = async (password: string) => (await api<Reply<RootLock>>('/root/unlock', 'POST', { password })).data;
+export const lockRoot = () => api<Reply<RootLock>>('/root/unlock', 'DELETE');
+export const rootOverview = async () => (await api<Reply<RootOverview>>('/root/overview')).data;
+// Every account, newest first: q finds an owner, a company (name, company ID, GSTIN) or a team member.
+export const rootAccounts = (q: string, filter: string, limit: number, offset: number) => api<Reply<RootAccount[]>>(`/root/accounts?q=${encodeURIComponent(q)}&filter=${filter}&limit=${limit}&offset=${offset}`);
+// endsAt: the last day (YYYY-MM-DD) or blank for no end; full: every feature without a plan.
+export interface GiveInput { planId?: string; full: boolean; free: boolean; endsAt: string; note: string }
+export const giveSubscription = (id: string, input: GiveInput) => api<Reply<Subscription>>(`/root/accounts/${id}/subscription`, 'PUT', input);
+export const endSubscription = (id: string) => api<Reply>(`/root/accounts/${id}/subscription`, 'DELETE');
+export const suspendAccount = (id: string, suspend: boolean, reason = '') => api<Reply>(`/root/accounts/${id}/suspend`, 'POST', { suspend, reason });
+export interface PlanList { plans: Plan[]; accounts: Record<string, number>; features: Feature[]; maxCompanies: number }
+export const rootPlans = async () => (await api<Reply<PlanList>>('/root/plans')).data;
+export type PlanInput = Pick<Plan, 'name' | 'about' | 'pricePaise' | 'days' | 'features' | 'maxUsers' | 'maxCompanies' | 'default' | 'active'>;
+export const savePlan = (id: string, p: PlanInput) => id ? api<Reply<Plan>>(`/root/plans/${id}`, 'PATCH', p) : api<Reply<Plan>>('/root/plans', 'POST', p);
+export const deletePlan = (id: string) => api<Reply>(`/root/plans/${id}`, 'DELETE');
+// status: '' every report, waiting (not resolved), open, working or resolved.
+export const rootProblems = async (status: string, q: string) => (await api<Reply<Problem[]>>(`/root/problems?status=${status}&q=${encodeURIComponent(q)}`)).data;
+export const answerProblem = (id: string, text: string) => api<Reply<Problem>>(`/root/problems/${id}`, 'PATCH', { text });
+export const setProblemStatus = (id: string, status: Problem['status']) => api<Reply<Problem>>(`/root/problems/${id}`, 'PATCH', { status });
+export interface BlockList { blocks: Block[]; deviceStrikes: number; clientStrikes: number; deviceHours: number; clientHours: number }
+export const rootBlocks = async () => (await api<Reply<BlockList>>('/root/blocks')).data;
+export const liftBlock = (id: string) => api<Reply>(`/root/blocks/${id}`, 'DELETE');
+export const keepBlock = (id: string) => api<Reply>(`/root/blocks/${id}`, 'PATCH', { forGood: true });
+// A block still running: not lifted, and no end or an end ahead.
+export const blockRunning = (b: Block) => !b.liftedAt && (!b.until || new Date(b.until).getTime() > Date.now());

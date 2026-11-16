@@ -108,6 +108,14 @@ func indexModels() map[string][]mongo.IndexModel {
 		// file (printing_files, the PDF a bill was sent with) for two: long enough to reprint, and the list stays small.
 		"printing_jobs":  {{Keys: key("dev", 1, "status", 1, "c_at", 1)}, {Keys: key("c_at", -1)}, {Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(90 * 24 * 3600)}},
 		"printing_files": {{Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(2 * 24 * 3600)}},
+		// Plans (plans.go): one default at most. Subscriptions are by account (_id); a plan's accounts are counted
+		// before it is deleted, and the root console lists them by their end.
+		"plans":         {{Keys: one("dflt"), Options: unique().SetPartialFilterExpression(bson.M{"dflt": true})}},
+		"subscriptions": {{Keys: bson.D{{Key: "plan", Value: 1}, {Key: "to", Value: 1}}}, {Keys: one("to")}},
+		// Problem reports: a company's newest first (and a person's own), every company's for the root console.
+		"problems": {{Keys: key("c_at", -1)}, {Keys: key("uid", 1, "c_at", -1)}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "c_at", Value: -1}}}},
+		// Blocks (block.go): the root console lists them newest first; start-up reads the ones still running.
+		"blocked_devices": {{Keys: bson.D{{Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "lift_at", Value: 1}, {Key: "until", Value: 1}}}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are

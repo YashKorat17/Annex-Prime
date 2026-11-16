@@ -1,11 +1,12 @@
-import type { Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintJobPayload, DevicePortConfig, DeviceInput } from './types';
+import type { Access, Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintJobPayload, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
 let firm = '';
 let signedOut = () => {};
 // resume: the company the account was last working in, when the password signed in with does not open it: it asks for its own.
-export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[]; resume?: string }
+// access: what the account's plan opens (root console → Plans), and whether root suspended it.
+export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[]; resume?: string; access?: Access | null }
 // Every API reply carries a message for the person; data holds the record or rows.
 export interface Reply<T = unknown> { message: string; data: T; total?: number; next?: string }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.
@@ -14,7 +15,7 @@ export const sessionEnded = () => signedOut();
 // This tab's changes come back to it as live updates too (/api/live); the API names the tab so it can skip them.
 export const tabId = Math.random().toString(36).slice(2);
 // What went wrong in a few words, when the API's own reply says nothing (a proxy page, a dropped connection).
-const statusWords: Record<number, string> = { 400: 'The request was not valid', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 428: 'The safety check was not passed; try again', 429: 'Too many requests; wait a minute' };
+const statusWords: Record<number, string> = { 400: 'The request was not valid', 402: 'Your plan does not include this', 403: 'Your role does not allow this', 404: 'Not found; it may have been deleted', 409: 'Already exists or changed meanwhile; reload and try again', 413: 'Too large to send', 428: 'The safety check was not passed; try again', 429: 'Too many requests; wait a minute' };
 // The status rides along, so a page can answer one (423: an account in its lock-in before deletion).
 const failure = (status: number, error?: string) => Object.assign(new Error(error || (status >= 500 || status === 0 ? 'The server is not responding. Start the API and database, then try again.' : statusWords[status] ?? `Request failed (${status})`)), { status });
 // The app's version (VERSION at the project's root). The API sends its own with every reply (X-App-Version): a newer
@@ -42,6 +43,9 @@ export async function api<T = Reply>(path: string, method = 'GET', body?: unknow
  if (!response.ok) {
   if (response.status === 401 && !path.startsWith('/auth/')) signedOut();
   if (response.status === 412) setTimeout(() => location.reload(), 1500);
+  // A tab left open while the account signed in again holds an old security token: it reloads with the new one instead of
+  // trying again, as every refused token counts against the device (block.go).
+  if (response.status === 403 && data.error === 'Invalid security token') setTimeout(() => location.reload(), 1500);
   throw failure(response.status, data.error);
  }
  return data as T;

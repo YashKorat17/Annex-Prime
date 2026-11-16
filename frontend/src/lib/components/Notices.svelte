@@ -6,7 +6,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import type { Notice } from '$lib/types';
+ import { hasFeature, type Notice } from '$lib/types';
  // The header's notifications: invoices from other companies on AnnexPrime, companies a seller must confirm, orders from links, customer reports and
  // works past their due dates (workdue.go). New ones also show a message.
  let {store}:{store:WorkspaceStore}=$props();
@@ -17,7 +17,7 @@
  let seen:string[]|undefined;
  // A live update brings a notification at once (and read marks from other devices); the minute's check covers a stream that was down.
  async function check(){try{await store.loadNotices();const fresh=seen?store.notices.filter(n=>!n.read&&!seen!.includes(n.id)):[];seen=store.notices.map(n=>n.id);
-  if(fresh.length){toast.info(fresh.length===1?fresh[0].text:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});await store.loadAes()}}catch{/* the next check catches up */}}
+  if(fresh.length){toast.info(fresh.length===1?fresh[0].text:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});if(hasFeature('aes'))await store.loadAes()}}catch{/* the next check catches up */}}
  $effect(()=>{void store.changes.notices;void store.changes.all;untrack(()=>void check())});
  onMount(()=>{const timer=setInterval(check,60000);return()=>clearInterval(timer)});
  async function follow(n:Notice){open=false;go(n.link);if(!n.read)await store.readNotices(n.id).catch(e=>toast.error((e as Error).message))}

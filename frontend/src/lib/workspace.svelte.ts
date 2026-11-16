@@ -1,6 +1,6 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
-import { canRead, canWrite, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob, type Access, type Problem } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -35,8 +35,12 @@ export class WorkspaceStore {
  // Annex Reminder: payments to remember, soonest first; loaded at sign-in for those who see finance (Overview shows the due ones).
  reminders = $state<Reminder[]>([]);
  user = $state<User | null>(null);
- // The root account of the whole server (ROOT_EMAIL): it alone sees backups, which hold the entire database.
+ // The root account of the whole server (ROOT_EMAIL): it alone sees backups, which hold the entire database, and the root console.
  root = $state(false);
+ // What the account's plan opens and whether root suspended it (root console); hasFeature reads the same.
+ access = $state<Access | null>(null);
+ // The company's problem reports to AnnexPrime (Customer care → Problems), or the person's own.
+ problems = $state<Problem[]>([]);
  company = $state<Company>(noCompany());
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
  firms = $state<Firm[]>([]);
@@ -55,7 +59,9 @@ export class WorkspaceStore {
   catch (e) { if ((e as { status?: number }).status === 401) return; throw e; }
   await this.authenticate(auth);
  }
- async authenticate(auth: AuthResponse) { setAuth(auth); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (canRead(auth.user.role, 'expenses')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
+ // nothing more: its page says why and offers to report a problem.
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.access?.suspended) return; if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or for the registered company the account's password.
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
@@ -104,6 +110,8 @@ export class WorkspaceStore {
  }
  private reload(area: string) {
   if (area === 'signed-out') return sessionEnded();
+  // Root gave the account another plan, ended it or suspended it: the page starts again with what it opens now.
+  if (area === 'access') { void import('svelte-sonner').then(({ toast }) => toast.info('Your AnnexPrime plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
   this.changes[area] = (this.changes[area] ?? 0) + 1;
   const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
   const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
@@ -115,6 +123,7 @@ export class WorkspaceStore {
   if (is('aes', 'notices')) opened('aes', () => this.loadAes());
   if (is('devices')) opened('devices', () => this.loadDevices());
   if (is('reminders')) opened('reminders', () => this.loadReminders());
+  if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
  }
  // One reload at a time: every save reloads the workspace, so saves in a row share the next reload instead of each fetching every record.
  private loading: Promise<void> | null = null;
@@ -141,7 +150,7 @@ export class WorkspaceStore {
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
  }
- signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
@@ -278,5 +287,9 @@ export class WorkspaceStore {
  undoReminder(r: Reminder) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', { undo: true })); }
  // Email now: to the reminder's own addresses, else Settings → Notifications, whether or not it emails by itself.
  emailReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}/email`, 'POST')); }
+ // Problem reports to AnnexPrime (problems.go): the Report a problem button on Customer care, and their answers.
+ async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
+ async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }
+ async addToProblem(id: string, text: string) { const reply = await api<Reply<Problem>>(`/problems/${id}`, 'POST', { text }); await this.loadProblems(); return reply; }
  async safetyReport() { return (await api<Reply<SafetyReport>>('/care/safety')).data; }
 }

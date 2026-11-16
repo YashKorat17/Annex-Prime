@@ -142,6 +142,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.productGroupsToRange(ctx)
 	a.pinsV2(ctx)
 	a.retireMultiWorks(ctx)
+	a.loadBlocks(ctx)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)

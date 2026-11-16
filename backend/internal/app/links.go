@@ -694,6 +694,14 @@ func (a *App) publicLink(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	// A company whose plan no longer opens links (plans.go), or whose account is suspended, has its links closed.
+	if has, e := a.companyHas(ctx, link.TenantID, "links"); e != nil {
+		fail(c, 503, "This page is unavailable right now. Please try again in a moment.")
+		return
+	} else if !has {
+		fail(c, 410, "This link is closed. Ask the business that sent it.")
+		return
+	}
 	c.Set("link", link)
 	c.Set("company", company)
 	c.Next()

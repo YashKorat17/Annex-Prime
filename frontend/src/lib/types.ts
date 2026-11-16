@@ -368,6 +368,33 @@ export interface TicketMessage { id: string; from: 'customer'|'team'; by: string
 export interface Ticket { id: string; code: string; track: string; topic: string; status: 'open'|'working'|'resolved'; name: string; phone: string; email: string; linkName: string; messages: TicketMessage[]; createdAt: string }
 export const careTopics: Record<string,string> = { bill:'Wrong invoice or balance', order:'A problem with an order', payment:'A problem with a payment', account:'My ID or password', fraud:'A suspicious link, call or message', privacy:'My personal data', other:'Something else' };
 export const safetyTopic = (topic: string) => topic === 'fraud' || topic === 'privacy';
+// ----- plans, problem reports and the root console (plans.go, problems.go, root.go, block.go) -----
+// What the account may use now, from every sign-in reply. The API refuses the rest whatever the page shows; the app only
+// hides it. full: every feature; source: root, subscription, default (no live subscription) or open (no default plan yet).
+export interface Access { plan: string; planId?: string; full: boolean; features: string[] | null; maxUsers?: number; maxCompanies?: number; endsAt?: string; free?: boolean; source: 'root'|'subscription'|'default'|'open'; ended?: string; suspended?: string }
+let access: Access | null = null;
+// Set at sign-in, before the first page draws; a change (root gave another plan) reloads the page.
+export const setAccess = (x: Access | null) => { access = x; };
+// The plan opens feature f ('' is in every plan). Before any access is known, nothing is hidden: the API still decides.
+export const hasFeature = (f: string) => !f || !access || access.full || !!access.features?.includes(f);
+// The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
+export const kindFeatures: Record<string,string> = { invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
+// The feature each page needs, by its address.
+export const pageFeatures: Record<string,string> = { '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/ai':'ai', '/scanner':'scanner' };
+export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
+// The features' names, as the root console lists them (the API's featureList).
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexPrime Printing', team:'Team members', firms:'More companies' };
+export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
+export interface Feature { key: string; label: string; group: string; about: string }
+export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
+export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
+export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string }
+export interface RootMember { id: string; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
+export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
+export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }
+export interface Problem { id: string; code: string; topic: string; status: 'open'|'working'|'resolved'; by: string; email: string; company: string; slug: string; page: string; device: string; version: string; messages: { id: string; from: 'user'|'root'; by: string; text: string; at: string }[] | null; createdAt: string; updatedAt: string }
+export const problemTopics: Record<string,string> = { bug:'Something does not work', data:'Wrong numbers or data', slow:'Slow or not loading', print:'Printing', account:'Sign-in, account or devices', plan:'My plan or billing', idea:'An idea', other:'Something else' };
+export interface Block { id: string; kind: 'device'|'client'; ip: string; device: string; user: string; company: string; reasons: string[] | null; points: number; at: string; until?: string; liftedAt?: string; liftedBy?: string }
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
 // A product as a visitor gets it: only the fields its link shows are there at all.
 export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; selling?: number; trending?: number }
@@ -578,8 +605,9 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
 ];
 export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
-export const canRead = (role: string, kind: string) => (role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind);
-export const canWrite = (role: string, kind: string) => role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders'].includes(kind));
+// Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
+export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && ((role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));
+export const canWrite = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && (role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders'].includes(kind)));
 export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
 // Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
 export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);

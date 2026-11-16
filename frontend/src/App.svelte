@@ -11,7 +11,7 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canRead, canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, pathKind, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
  import { afterSave, type AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
@@ -45,6 +45,8 @@
  import RemindersPage from '$lib/components/RemindersPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
+ import RootConsole from '$lib/components/RootConsole.svelte';
+ import ReportProblem from '$lib/components/ReportProblem.svelte';
  import HomePage from '$lib/components/HomePage.svelte';
  const store=new WorkspaceStore();
  let ready=$state(false);let busy=$state(false);
@@ -60,8 +62,8 @@
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
- const pages=['scanner','statistics','backups','team','activity','settings','links','care','marginer','processes','apps','reminders','ai'] as const;
- const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder',ai:'AI insights'};
+ const pages=['scanner','statistics','backups','team','activity','settings','links','care','marginer','processes','apps','reminders','ai','root'] as const;
+ const pageTitles:Record<string,string>={scanner:'Scanner',statistics:'Statistics',backups:'Backups',team:'Team',activity:'Activity log',settings:'Settings',aes:'Annex Ecosystem',links:'Links',care:'Customer care',marginer:'Cost marginer',processes:'Processes',apps:'More apps',reminders:'Annex Reminder',ai:'AI insights',root:'Root console'};
  type View={page:'overview'|'missing'|(typeof pages)[number]}|{page:'list';kind:Kind}|{page:'form';kind:Kind;id?:string;invoice?:string}|{page:'detail';kind:Kind;id:string}|{page:'aes';bill?:string}|{page:'process';product:string;customer:string};
  // /customers · /customers/new · /payments/new/<invoice id> · /customers/<id> · /customers/<id>/edit · /aes · /aes/<invoice id>
  // /processes/<product id>/<customer id, self or stock>: one process (a product made for a customer) on its own page.
@@ -76,6 +78,10 @@
  // Switching metal on a record of the other metal goes to that module's list.
  function chooseMetal(m:Metal){store.setMetal(m);const ms=record?metalsOfRecord(record):[];if(record&&ms.length&&!ms.includes(m))go(`/${kindPath(record.kind)}`)}
  let user=$derived(store.user);
+ // The feature this page needs that the account's plan leaves out (root console → Plans), '' when it opens; the API refuses it anyway.
+ let planLocked=$derived.by(()=>{const v=view;const f='kind' in v?kindFeatures[v.kind]??'':v.page==='process'?'processes':pageFeatures['/'+v.page]??'';return hasFeature(f)?'':f});
+ // A suspended account (root console) opens Customer care alone, to report a problem; every other page says why.
+ let reporting=$state(false);
  let isAdmin=$derived(!!user&&['owner','admin'].includes(user.role));
  const homePaths=['/','/home','/plans','/pricing','/downloads','/download','/privacy','/terms'] as const;
  let isHomePath=$derived((homePaths as readonly string[]).includes(route.path));
@@ -176,7 +182,7 @@
    <details class="relative hidden sm:block" use:outside={()=>{if(account)account.open=false}} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
-     <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div></div>
+     <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
      <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={logout}><LogOut class="size-4"/>Log out</button>
@@ -187,7 +193,9 @@
  <!-- Weights draw with the company's decimals; a change in Settings redraws the page. -->
  {#key store.weightFormat}<main class={['mx-auto w-full max-w-7xl flex-1 p-3 sm:p-4 md:p-6',view.page!=='form'&&(newKind?'max-lg:pb-[calc(var(--tabbar-h)+5.5rem)]':'max-lg:pb-[calc(var(--tabbar-h)+1rem)]')]}>
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
-  {#if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
+  {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexPrime suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexPrime to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
+  {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexPrime to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexPrime</Button></div></div>
+  {:else if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
   {:else if view.page==='list'&&view.kind==='retail'}<RetailPage {store}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
   {:else if view.page==='form'}
@@ -204,7 +212,7 @@
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
-  {:else if view.page==='care'}{#if canWrite(user.role,'customers')}<CareDesk {store}/>{:else}<p>Your role does not allow this.</p>{/if}
+  {:else if view.page==='care'}<CareDesk {store}/>
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
@@ -214,6 +222,8 @@
   {:else if view.page==='apps'}<AppsPage {user}/>
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}<RemindersPage {store} writable={canWrite(user.role,'expenses')}/>{:else}<p>Your role does not allow this.</p>{/if}
   {:else if view.page==='backups'}{#if user.root}<Backups {store}/>{:else}<p>Only the root account of AnnexPrime can use backups.</p>{/if}
+  <!-- The root console: the API lets in the root account alone (root.go); anyone else sees this page does not exist. -->
+  {:else if view.page==='root'&&user.root}<RootConsole {store}/>
   {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}
   {:else if view.page==='activity'}<ActivityLog events={store.data.audit} live canRead={isAdmin}/>
   {:else if view.page==='settings'}<SettingsPage {store} canEdit={isAdmin} {logout}/>
@@ -222,7 +232,7 @@
  <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexPrime</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/downloads" class="hover:text-black">Desktop Printing</a><a href="/home" class="hover:text-black">Home & Plans</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a>{/if}</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/downloads" class="hover:text-black">Desktop Printing</a><a href="/home" class="hover:text-black">Home & Plans</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a><a href="/root" class="hover:text-black">Root console</a>{/if}</span>
   </div>
  </footer>
 </div>
@@ -241,4 +251,5 @@
 </Dialog.Content></Dialog.Root>
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
 <FirmUnlock {store}/>
+<ReportProblem {store} bind:open={reporting}/>
 {/if}

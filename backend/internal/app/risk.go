@@ -36,6 +36,9 @@ import (
 //     (which stays when a script hops addresses), and on the login it tries, from anywhere.
 //   - A browser that signed in here before (its device cookie) counts in its favour.
 //
+// Dropped and locked tries are also suspicious points for the browser (strike, block.go): a client that keeps at it
+// is blocked from the whole API, not only from signing in.
+//
 // Low risk goes through. Medium risk is challenged (428): the reply holds a small proof of work, which the app solves
 // in a fraction of a second and sends back in X-Risk-Proof; it costs a script farm far more than one person. High risk
 // is dropped at once (403, connection closed). Five wrong tries from one client (its address and fingerprint) lock it
@@ -237,6 +240,7 @@ func (a *App) riskCheck(action string) gin.HandlerFunc {
 			ttl, _ := a.redis.TTL(ctx, keys[0]).Result()
 			event.Level, event.Reasons = "high", []string{fmt.Sprintf("%d wrong tries from this device and network", clientFails)}
 			record("locked")
+			a.strike(c, strikeLocked, "another "+action+" while locked after wrong tries")
 			c.Header("Retry-After", strconv.Itoa(max(60, int(ttl.Seconds()))))
 			fail(c, 429, fmt.Sprintf("Too many wrong tries from this device. It is locked for %d minutes; you can reset your password by email meanwhile.", max(1, int(ttl.Round(time.Minute).Minutes()))))
 			return
@@ -299,6 +303,7 @@ func (a *App) riskCheck(action string) gin.HandlerFunc {
 		case score >= riskHigh:
 			event.Level = "high"
 			record("dropped")
+			a.strike(c, strikeDropped, action+" dropped by the risk check: "+strings.Join(reasons, ", "))
 			c.Header("Connection", "close")
 			c.AbortWithStatusJSON(403, gin.H{"error": "This sign-in was stopped by the safety check. Use a current browser on your own device, or try again later."})
 			return

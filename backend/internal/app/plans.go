@@ -77,7 +77,7 @@ type Plan struct {
 	PricePaise int64    `bson:"price,omitempty" json:"pricePaise"`
 	Days       int      `bson:"days,omitempty" json:"days"` // how long one subscription runs; 0: no end
 	Features   []string `bson:"feat" json:"features"`
-	MaxUsers   int      `bson:"m_usr,omitempty" json:"maxUsers"`     // active team members besides the owner; 0: any
+	MaxUsers   int      `bson:"m_usr,omitempty" json:"maxUsers"`      // active team members besides the owner; 0: any
 	MaxFirms   int      `bson:"m_firm,omitempty" json:"maxCompanies"` // companies, the registered one too; 0: up to maxFirms
 	// Default: accounts without a live subscription (new sign-ups, ended subscriptions) are on it. One plan at most.
 	Default bool `bson:"dflt,omitempty" json:"default"`

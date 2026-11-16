@@ -298,6 +298,7 @@ func (a *App) pinCheck(c *gin.Context, device, company, purpose string, in PinTr
 		return p, false
 	}
 	if !a.pinProof(ctx, device, p.Key, purpose, company, in.Nonce, in.Sig) {
+		a.strike(c, strikeKey, "an M-Pin not signed by the device's own key")
 		fail(c, 403, "This browser could not prove it is the device the M-Pin was saved on. Try again; if it keeps failing, use the password and add the M-Pin again.")
 		return p, false
 	}
@@ -553,6 +554,7 @@ func (a *App) setPin(c *gin.Context) {
 	}
 	_ = a.redis.Del(ctx, fails).Err()
 	if !a.pinProof(ctx, s.Device, in.Key, "save", strings.Join(in.Companies, ","), in.Nonce, in.Sig) {
+		a.strike(c, strikeKey, "an M-Pin saved without proof of the device key")
 		fail(c, 403, "This browser could not prove it holds its device key. Reload the page and try again.")
 		return
 	}

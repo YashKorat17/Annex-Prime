@@ -1,24 +1,33 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { Copy, FolderOpen, Send, ShieldAlert } from '@lucide/svelte';
+ import { Copy, FolderOpen, MessageSquareWarning, Send, ShieldAlert } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Textarea } from '$lib/components/ui/textarea';
  import TableMenu from './TableMenu.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
+ import ReportProblem from './ReportProblem.svelte';
  import { route, go } from '$lib/router.svelte';
- import { careTopics, dateLabel, safetyTopic, whenLabel, type SafetyReport, type Ticket } from '$lib/types';
+ import { canWrite, careTopics, dateLabel, hasFeature, problemTopics, safetyTopic, whenLabel, type Problem, type SafetyReport, type Ticket } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // The team's side of customer care: reports from customers, answered here and read on their private page, and a safety report of what is open to the outside.
+ // Problems: the company's own reports to AnnexPrime (Report a problem), answered from AnnexPrime's root console. Everyone signed in
+ // reports one; the customers' side needs a role that answers customers and Customer care in the account's plan.
  let {store}:{store:WorkspaceStore}=$props();
- let tab=$derived(route.query.get('tab')==='safety'?'safety':'reports');
+ let team=$derived(canWrite(store.user?.role??'','customers')&&hasFeature('care')&&!store.access?.suspended);
+ let tab=$derived(route.query.get('tab')==='problems'||!team?'problems':route.query.get('tab')==='safety'?'safety':'reports');
+ let reporting=$state(false);let problemId=$state('');let more=$state('');
+ let problem=$derived(store.problems.find(p=>p.id===problemId));
+ let problemsWaiting=$derived(store.problems.filter(p=>p.status!=='resolved').length);
+ const problemMenu=(p:Problem)=>[{label:'Open',icon:FolderOpen,run:()=>{problemId=p.id;more=''}}];
+ async function sendMore(e:SubmitEvent){e.preventDefault();if(!problem)return;busy=true;try{toast.success((await store.addToProblem(problem.id,more.trim())).message);more=''}catch(err){toast.error((err as Error).message)}finally{busy=false}}
  // Right-click a report (long-press on a phone) to open it or copy how to reach whoever sent it.
  const copyText=(text:string)=>navigator.clipboard.writeText(text).then(()=>toast.success('Copied'),()=>toast.error('Copying is blocked in this browser'));
  const reportMenu=(t:Ticket)=>[{label:'Open',icon:FolderOpen,run:()=>{openId=t.id;reply=''}},!!(t.phone||t.email)&&{label:`Copy ${t.phone?'phone':'email'}`,icon:Copy,run:()=>copyText(t.phone||t.email)}];
  let error=$state('');let loading=$state(true);let busy=$state(false);let openId=$state('');let reply=$state('');let report=$state<SafetyReport|null>(null);
- onMount(()=>{Promise.all([store.loadTickets(),store.safetyReport().then(r=>report=r)]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
+ onMount(()=>{Promise.all([store.loadProblems(),...(team?[store.loadTickets(),store.safetyReport().then(r=>report=r)]:[])]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
  let ticket=$derived(store.tickets.find(t=>t.id===openId));
  // Reports of fraud and misused data come first, then the oldest waiting.
  let list=$derived([...store.tickets].sort((a,b)=>Number(a.status==='resolved')-Number(b.status==='resolved')||Number(safetyTopic(b.topic))-Number(safetyTopic(a.topic))));
@@ -31,11 +40,12 @@
 
 {#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
 <div class="grid gap-3">
- <div class="flex flex-wrap items-center justify-between gap-2"><p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p><Button variant="outline" size="sm" onclick={()=>copy(helpPage)}><Copy data-icon="inline-start"/>Copy page address</Button></div>
+ <div class="flex flex-wrap items-center justify-between gap-2">{#if team}<p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p>{:else}<p class="label">Something not working in AnnexPrime? Report it here; AnnexPrime answers under Problems.</p>{/if}
+  <div class="flex flex-wrap gap-2">{#if team}<Button variant="outline" size="sm" onclick={()=>copy(helpPage)}><Copy data-icon="inline-start"/>Copy page address</Button>{/if}<Button size="sm" onclick={()=>reporting=true}><MessageSquareWarning data-icon="inline-start"/>Report a problem</Button></div></div>
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
  <Tabs.Root value={tab} onValueChange={v=>go(`/care?tab=${v}`,true)} class="grid gap-3">
   <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Customer care">
-   {#each [['reports',`Reports${waiting?` (${waiting} open)`:''}`],['safety','Safety report']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   {#each [...(team?[['reports',`Reports${waiting?` (${waiting} open)`:''}`],['safety','Safety report']]:[]),['problems',`Problems${problemsWaiting?` (${problemsWaiting} open)`:''}`]] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
   <Tabs.Content value="reports"><TableMenu rows={list} menu={reportMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
    {#each list as t,i (t.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{openId=t.id;reply=''}}>{t.code}</button>{#if t.linkName}<div class="label">{t.linkName}</div>{/if}</td><td><div class="font-medium">{t.name}</div><div class="label">{t.phone||t.email}</div></td><td><span class="inline-flex items-center gap-1.5">{#if safetyTopic(t.topic)}<ShieldAlert class="size-4 shrink-0" aria-label="Safety report"/>{/if}{careTopics[t.topic]||t.topic}</span></td><td class="whitespace-nowrap">{dateLabel(t.createdAt)}</td><td><Status value={t.status}/></td></tr>{/each}
@@ -55,8 +65,19 @@
     <div class="overflow-x-auto rounded-lg border px-2">{#if report.recent?.length}<table class="data-table w-full"><thead><tr><th>When</th><th>What</th><th>Address</th></tr></thead><tbody>{#each report.recent as r}<tr><td class="whitespace-nowrap">{whenLabel(r.at)}</td><td>{r.detail}</td><td class="tabular-nums">{r.ip}</td></tr>{/each}</tbody></table>{:else}<p class="label px-2 py-8 text-center">No wrong sign-ins in the last 30 days.</p>{/if}</div>
    {:else}<p class="label py-8 text-center">{loading?'Loading…':'The safety report is unavailable.'}</p>{/if}
   </Tabs.Content>
+  <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.problems.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>
+   {#each store.problems as p,i (p.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{problemId=p.id;more=''}}>{p.code}</button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td>{problemTopics[p.topic]||p.topic}{#if p.messages?.some(m=>m.from==='root')}<div class="label">AnnexPrime answered</div>{/if}</td><td>{p.by}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
+  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No problems reported. Use Report a problem when something in AnnexPrime does not work.'}</p>{/if}</TableMenu></Tabs.Content>
  </Tabs.Root>
 </div>
+
+<ReportProblem {store} bind:open={reporting} sent={()=>go('/care?tab=problems',true)}/>
+<Dialog.Root open={!!problem} onOpenChange={o=>{if(!o)problemId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if problem}{@const p=problem}
+ <Dialog.Header><Dialog.Title>{p.code}</Dialog.Title><Dialog.Description>{problemTopics[p.topic]||p.topic} · {p.by} · <Status value={p.status}/></Dialog.Description></Dialog.Header>
+ <ul class="grid gap-2">{#each p.messages??[] as m (m.id)}<li class={['grid max-w-[85%] gap-0.5 rounded-lg px-3 py-2',m.from==='root'?'justify-self-start bg-muted':'justify-self-end bg-black text-white']}><p class="whitespace-pre-wrap break-words">{m.text}</p><span class={['text-xs',m.from==='root'?'text-muted-foreground':'text-white/70']}>{m.by} · {whenLabel(m.at)}</span></li>{/each}</ul>
+ <form class="grid gap-2" onsubmit={sendMore}><label class="field"><span class="label">{p.status==='resolved'?'Still happening? Writing opens it again':'Anything to add for AnnexPrime'}</span><Textarea bind:value={more} rows={3} required minlength={2} maxlength={3000}/></label>
+  <div class="flex justify-end"><Button type="submit" disabled={busy||more.trim().length<2}><Send data-icon="inline-start"/>{busy?'Sending…':'Send'}</Button></div></form>
+{/if}</Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!ticket} onOpenChange={o=>{if(!o)openId=''}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl">{#if ticket}{@const t=ticket}
  <Dialog.Header><Dialog.Title>{t.code}</Dialog.Title><Dialog.Description>{careTopics[t.topic]||t.topic} · {t.name}{t.phone?` · ${t.phone}`:''}{t.email?` · ${t.email}`:''}</Dialog.Description></Dialog.Header>
