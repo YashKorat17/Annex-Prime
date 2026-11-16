@@ -16,23 +16,23 @@
  const few=5;
  let all=$state<Record<string,boolean>>({});
  const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);
- let invoices=$derived(records.filter(x=>x.kind==='invoices'));
+ let invoices=$derived((records ?? []).filter(x=>x.kind==='invoices'));
  // Sales: issued sales invoices and retail bills (their own table, and retail invoices made before it).
- let sales=$derived(records.filter(x=>(x.kind==='invoices'||x.kind==='retail')&&x.status!=='draft'&&['sales','retail'].includes(x.type||'sales')));
- let products=$derived(records.filter(x=>x.kind==='products'));
- let orders=$derived(records.filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
+ let sales=$derived((records ?? []).filter(x=>(x.kind==='invoices'||x.kind==='retail')&&x.status!=='draft'&&['sales','retail'].includes(x.type||'sales')));
+ let products=$derived((records ?? []).filter(x=>x.kind==='products'));
+ let orders=$derived((records ?? []).filter(x=>x.kind==='orders'&&['open','in_progress','ready'].includes(x.status)).sort((a,b)=>(a.dueDate||'9').localeCompare(b.dueDate||'9')));
  // Range groups and products at their minimum or less, the most urgent first.
- let low=$derived(lowList(company,records,metal));
- let due=$derived(reminders.filter(reminderDue));
- async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records,metal)}catch(e){toast.error((e as Error).message)}}
+ let low=$derived(lowList(company,records ?? [],metal));
+ let due=$derived((reminders ?? []).filter(reminderDue));
+ async function lowPDF(){try{const {exportLowStockPDF}=await import('$lib/pdf');await exportLowStockPDF(company,records ?? [],metal)}catch(e){toast.error((e as Error).message)}}
  // An imitation metal has no fine: its cards show the stock products hold and what customers owe in it instead.
  let imit=$derived(isImitation(settingsOf(company),metal));
- let owedHere=$derived(records.filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(amountOf(c,metal),0),0));
- let fineDue=$derived(records.filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
+ let owedHere=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(amountOf(c,metal),0),0));
+ let fineDue=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
  let stats=$derived([
-  {label:`${metal} sales`,value:money(sales.reduce((s,x)=>s+x.amountPaise,0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
-  {label:'Outstanding',value:money(sales.reduce((s,x)=>s+x.amountPaise-x.paidPaise,0)),sub:`${sales.filter(x=>x.paidPaise<x.amountPaise).length} invoices awaiting payment`,href:'/invoices'},
-  ...(imit?[{label:`${metal} stock`,value:qtyLabel(products.reduce((s,p)=>s+stockTotal(p),0),products.reduce((s,p)=>s+piecesOf(p.stocks),0)),sub:`${products.length} products`,href:'/products'},
+  {label:`${metal} sales`,value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0),0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
+  {label:'Outstanding',value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0)-(x.paidPaise ?? 0),0)),sub:`${sales.filter(x=>(x.paidPaise ?? 0)<(x.amountPaise ?? 0)).length} invoices awaiting payment`,href:'/invoices'},
+  ...(imit?[{label:`${metal} stock`,value:qtyLabel(products.reduce((s,p)=>s+stockTotal(p),0),products.reduce((s,p)=>s+piecesOf(p.stocks ?? []),0)),sub:`${products.length} products`,href:'/products'},
    {label:`Customers owe in ${metal.toLowerCase()}`,value:money(owedHere),sub:'Closing amount receivable from customers',href:'/customers'}]
   :[{label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
    {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'}]),

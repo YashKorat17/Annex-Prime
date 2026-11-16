@@ -11,7 +11,7 @@
  // logout signs out.
  let {user, company, firms, choose, collapsed, open, close, logout}:{user:User;company:Company;firms:Firm[];choose:(id:string)=>void;collapsed:boolean;open:boolean;close:()=>void;logout:()=>void}=$props();
  let sections=$derived(menu(user));
- let appLinks=$derived(apps(user).flatMap(s=>s.items.map(i=>i.href)));
+ let appLinks=$derived((apps(user)??[]).flatMap(s=>(s?.items??[]).map(i=>i.href)));
  const under=(href:string)=>route.path===href||route.path.startsWith(href+'/');
  // More apps stays marked on the pages it opens.
  const active=(href:string)=>href==='/'?route.path==='/':href===moreApps.href?under(href)||appLinks.some(under):under(href);

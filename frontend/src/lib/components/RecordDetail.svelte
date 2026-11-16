@@ -63,7 +63,7 @@
  let otherRacks=$derived(r.kind==='racks'?records.filter(x=>x.kind==='racks'&&x.id!==r.id&&x.metal===r.metal).map(x=>({value:x.id,label:x.name,hint:`${x.code} · ${qtyLabel(x.weightMg,piecesOf(x.rackItems))}`,text:`${x.name} ${x.code} ${x.qrCode}`,exact:[x.qrCode,x.code]})):[]);
  let party=$derived(r.balance?records.find(x=>x.id===r.customerId):undefined);
  let fine=$derived(fineLabel(r.lines));
- let racks=$derived(r.kind==='products'?records.filter(x=>x.kind==='racks'&&x.metal===r.metal).flatMap(rack=>rack.rackItems.filter(i=>i.productId===r.id).map(i=>({rack,...i}))).sort((a,b)=>a.rack.name.localeCompare(b.rack.name)||b.touchBps-a.touchBps):[]);
+ let racks=$derived(r.kind==='products'?(records??[]).filter(x=>x.kind==='racks'&&x.metal===r.metal).flatMap(rack=>(rack?.rackItems??[]).filter(i=>i.productId===r.id).map(i=>({rack,...i}))).sort((a,b)=>a.rack.name.localeCompare(b.rack.name)||b.touchBps-a.touchBps):[]);
  let onRacks=$derived(racks.reduce((s,x)=>s+x.weightMg,0));let onRackPieces=$derived(piecesOf(racks));
  // A customer's balance is the working metal's: another metal's bills never show here.
  let balance=$derived(r.kind==='customers'?amountOf(r,metal):0);

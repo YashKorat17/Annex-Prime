@@ -18,11 +18,11 @@
  let imitation=$derived(isImitation(settingsOf(company),metal));
  const has=(text:string)=>text.toLowerCase().includes(query.toLowerCase());
  // The tree a search leaves: matching groups whole, others with their matching products, and the groups holding either.
- const narrow=(list:RangeView[]):RangeView[]=>list.flatMap(v=>{if(has(v.path))return [v];const kids=narrow(v.kids);const members=v.members.filter(m=>has(`${m.product.name} ${m.product.code}`));return members.length||kids.length?[{...v,members,kids}]:[]});
+ const narrow=(list:RangeView[]):RangeView[]=> (list ?? []).flatMap(v=>{if(!v) return []; if(has(v.path ?? ''))return [v];const kids=narrow(v.kids ?? []);const members=(v.members ?? []).filter(m=>m?.product && has(`${m.product.name} ${m.product.code}`));return members.length||kids.length?[{...v,members,kids}]:[]});
  let views=$derived(!query?tree:narrow(tree));
  let flat=$derived(flatViews(views));
  // Right-click a product row for the list's menu: rows are every product shown, in order.
- let rows=$derived(flat.flatMap(v=>(v.members??[]).map(m=>m.product)));
+ let rows=$derived((flat ?? []).flatMap(v=>(v?.members??[]).map(m=>m.product).filter(Boolean)));
  let at=$derived(new Map(rows.map((x,i)=>[x.id,i])));
  // IDs of the collapsed groups.
  let shut=$state<string[]>([]);

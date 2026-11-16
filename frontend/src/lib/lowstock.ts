@@ -38,14 +38,14 @@ export function lowTree(c: Company, records: ERPRecord[], metal: Metal): LowTree
   return { key, product, view, range, stocks, held, min, ordered, orderedMg: ordered.reduce((sum, l) => sum + l.weightMg, 0) };
  };
  const walk = (v: RangeView): LowGroup | null => {
-  const kids = v.kids.map(walk).filter((g): g is LowGroup => !!g);
-  const rows = v.members.filter(isShort).map(m => row(`${v.group.id}:${m.product.id}`, m.product, v, v.range, m.stocks, m.held, m.min));
+  const kids = (v?.kids ?? []).map(walk).filter((g): g is LowGroup => !!g);
+  const rows = (v?.members ?? []).filter(isShort).map(m => row(`${v.group.id}:${m.product.id}`, m.product, v, v.range, m.stocks ?? [], m.held, m.min));
   const count = rows.length + kids.reduce((sum, k) => sum + k.count, 0);
   return count ? { view: v, rows, kids, count } : null;
  };
- const groups = rangeTree(c, records, metal).map(walk).filter((g): g is LowGroup => !!g);
- const own = lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => row(`own:${r.product.id}`, r.product, null, null, r.product.stocks ?? [], r.held, r.min));
- const flat = (list: LowGroup[]): LowRow[] => list.flatMap(g => [...g.rows, ...flat(g.kids)]);
+ const groups = rangeTree(c, records ?? [], metal).map(walk).filter((g): g is LowGroup => !!g);
+ const own = lowStock((records ?? []).filter(r => r && r.kind === 'products' && r.metal === metal)).map(r => row(`own:${r.product.id}`, r.product, null, null, r.product.stocks ?? [], r.held, r.min));
+ const flat = (list: LowGroup[]): LowRow[] => (list ?? []).flatMap(g => [...(g?.rows ?? []), ...flat(g?.kids ?? [])]);
  return { groups, own, all: [...flat(groups), ...own] };
 }
 

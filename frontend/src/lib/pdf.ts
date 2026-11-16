@@ -179,7 +179,7 @@ async function render(company: Company, title: string, reference: string, status
   doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
   const nameLines: string[] = doc.splitTextToSize(safeText(company.name), textWidth);
   doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
-  const detailLines: string[] = details.flatMap(d => doc.splitTextToSize(d, textWidth));
+  const detailLines: string[] = (details ?? []).flatMap(d => doc.splitTextToSize(d, textWidth));
   const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s, logoSize[1]);
   const pad = m * 0.75;
   const contentTop = pad + headerHeight + 7 * s;
@@ -714,8 +714,8 @@ export async function buildLowStockPDF(company: Company, records: ERPRecord[], m
     // Each top group a section; inside it, each group with low products a heading row (its place, what it counts) and its rows.
     const rowsOf = (g: LowGroup): Row[] => [
       ...(g.rows.length ? [{ group: `${g.view.path} - ${viewRange(g.view)} - ${g.rows.length} of ${plural(g.view.members.length, 'product')} low` }, ...byNeed(g.rows, need).map(productRow)] : []),
-      ...g.kids.flatMap(rowsOf)];
-    for (const g of tree.groups) section(`${g.view.path.toUpperCase()} - ${plural(g.count, 'product')} low`, rowsOf(g));
+      ...((g?.kids ?? []).flatMap(rowsOf))];
+    for (const g of (tree?.groups ?? [])) section(`${g.view.path.toUpperCase()} - ${plural(g.count, 'product')} low`, rowsOf(g));
     if (tree.own.length) section('PRODUCTS AT OR UNDER THEIR OWN MINIMUM (EVERY TOUCH)', byNeed(tree.own, need).map(productRow));
     if (!tree.all.length) y = table({ startY: y + gap(10), body: [[{ content: 'Nothing is at or under its minimum stock.', styles: { halign: 'center', textColor: 100, cellPadding: gap(8) } }]] });
     table({ startY: y + gap(8), body: [[usePlan
@@ -820,12 +820,12 @@ export async function buildMarginerPDF(product: ERPRecord, versions: Marginer[],
         body: [[cell(amount(t.costPaise), tone.cost, true), cell(amount(t.cashPrice), tone.cash, true), cell(amount(t.debitPrice), tone.debit, true), cell(amount(t.cashProfit), tone.profit, true)]],
         styles: { fontSize: f(11), cellPadding: pad(2.2), fillColor: 249 }, columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } } });
       // Group by group: the group and its total, then its lines.
-      const lines: CellInput[][] = m.groups.flatMap((g, gi) => {
-        const gt = t.groups[gi];
-        const head = [cell(`${g.name || 'Group'}  (${g.lines.length ? `${g.lines.length} ${g.lines.length === 1 ? 'line' : 'lines'}` : 'no costs'})`, 20, true, { colSpan: 5, fillColor: 244 }),
+      const lines: CellInput[][] = (m?.groups ?? []).flatMap((g, gi) => {
+        const gt = t?.groups?.[gi] ?? { paise: 0, creditPaise: 0 };
+        const head = [cell(`${g.name || 'Group'}  (${(g.lines ?? []).length ? `${(g.lines ?? []).length} ${(g.lines ?? []).length === 1 ? 'line' : 'lines'}` : 'no costs'})`, 20, true, { colSpan: 5, fillColor: 244 }),
           cell(gt.creditPaise !== gt.paise ? `${amount(gt.paise)}\ncredit ${amount(gt.creditPaise)}` : amount(gt.paise), 20, true, { fillColor: 244, halign: 'right' })];
-        if (!g.lines.length) return [head];
-        return [head, ...g.lines.map(l => {
+        if (!(g.lines ?? []).length) return [head];
+        return [head, ...(g.lines ?? []).map(l => {
           const cost = marginLineCost(l), credit = marginLineCost(l, true), unit = marginRateUnit(l);
           return [cell(l.name || '-'), cell(marginQtyText(l)), right(`${amount(l.ratePaise)} / ${unit}`), right(l.creditPaise ? `${amount(l.creditPaise)} / ${unit}` : 'Same'), right(l.days ? String(l.days) : '-'),
             right(credit !== cost ? `${amount(cost)}\ncredit ${amount(credit)}` : amount(cost))];

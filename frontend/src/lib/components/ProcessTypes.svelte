@@ -22,7 +22,7 @@
  // A template of the same name (Wax for Wax) when none is picked.
  const sameName = (n: string) => (store.company.workTemplates ?? []).find(w => w.name.toLowerCase() === n.toLowerCase())?.id ?? '';
  // The steps of this name on products, and how many are pending, in process and done.
- const stepsOf = (t: ProcessType) => store.records.filter(r => r.kind === 'products').flatMap(r => (r.processes ?? []).filter(p => p.name === t.name));
+ const stepsOf = (t: ProcessType) => (store.records ?? []).filter(r => r?.kind === 'products').flatMap(r => (r?.processes ?? []).filter(p => p?.name === t.name));
  const tally = (t: ProcessType) => { const all = stepsOf(t); return { all: all.length, running: all.filter(p => p.status === 'in-process').length, done: all.filter(p => p.status === 'done').length }; };
  const typeOf = (d: Draft, id: string): ProcessType => { const n = titleWords(d.name); return { id, name: n, templateId: d.templateId || sameName(n), ratePaise: paise(d.price), pieceRatePaise: paise(d.piece), employeeRatePaise: paise(d.cost), employeePieceRatePaise: paise(d.costPiece) }; };
  function check(t: ProcessType, id = '') {

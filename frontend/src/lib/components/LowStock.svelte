@@ -32,10 +32,10 @@
  let show=$state<'all'|'todo'|'ordered'>('all');let level=$state<''|Priority>('');
  const keep=(r:LowRow)=>(show==='all'||(show==='ordered')===(r.ordered.length>0))&&(!level||need(r).priority===level)&&(!query||`${r.product.name} ${r.product.code} ${r.view?.path??''}`.toLowerCase().includes(query.toLowerCase()));
  type Shown={g:LowGroup;rows:LowRow[];kids:Shown[];count:number};
- const narrow=(g:LowGroup):Shown|null=>{const kids=g.kids.map(narrow).filter((x):x is Shown=>!!x);const rows=byNeed(g.rows.filter(keep),need);const count=rows.length+kids.reduce((s,k)=>s+k.count,0);return count?{g,rows,kids,count}:null};
- let groups=$derived(tree.groups.map(narrow).filter((x):x is Shown=>!!x));
- let own=$derived(byNeed(tree.own.filter(keep),need));
- const flat=(list:Shown[]):LowRow[]=>list.flatMap(s=>[...s.rows,...flat(s.kids)]);
+ const narrow=(g:LowGroup):Shown|null=>{const kids=(g?.kids??[]).map(narrow).filter((x):x is Shown=>!!x);const rows=byNeed((g?.rows??[]).filter(keep),need);const count=rows.length+kids.reduce((s,k)=>s+k.count,0);return count?{g,rows,kids,count}:null};
+ let groups=$derived((tree?.groups ?? []).map(narrow).filter((x):x is Shown=>!!x));
+ let own=$derived(byNeed((tree?.own ?? []).filter(keep),need));
+ const flat=(list:Shown[]):LowRow[]=> (list ?? []).flatMap(s=>[...(s?.rows ?? []),...flat(s?.kids ?? [])]);
  // Every row on screen, in order: right-click one for the product's menu.
  let shown=$derived([...flat(groups),...own]);
  let at=$derived(new Map(shown.map((r,i)=>[r.key,i])));
@@ -87,7 +87,7 @@
   <div class="flex flex-wrap items-center gap-2">
    <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="Show">{#each filters as [v,label] (v)}<button type="button" role="radio" aria-checked={show===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',show===v?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>show=v}>{label} {v==='all'?tree.all.length:tree.all.filter(r=>(v==='ordered')===(r.ordered.length>0)).length}</button>{/each}</div>
    {#each (['high','medium','low'] as Priority[]) as p (p)}<button type="button" class={['rounded-full border px-3 py-1 text-sm',level===p?'bg-black text-white':'hover:bg-muted']} aria-pressed={level===p} onclick={()=>level=level===p?'':p}>{({high:'High',medium:'Medium',low:'Low'})[p]} {counts[p]}</button>{/each}
-   {#if groups.length}<span class="ml-auto flex gap-2"><Button variant="outline" size="sm" onclick={()=>shut=[]}><ChevronsUpDown data-icon="inline-start"/>Expand all</Button><Button variant="outline" size="sm" onclick={()=>shut=tree.groups.flatMap(function ids(g:LowGroup):string[]{return [g.view.group.id,...g.kids.flatMap(ids)]})}><ChevronsDownUp data-icon="inline-start"/>Collapse all</Button></span>{/if}
+   {#if groups.length}<span class="ml-auto flex gap-2"><Button variant="outline" size="sm" onclick={()=>shut=[]}><ChevronsUpDown data-icon="inline-start"/>Expand all</Button><Button variant="outline" size="sm" onclick={()=>shut=(tree?.groups ?? []).flatMap(function ids(g:LowGroup):string[]{return [g?.view?.group?.id ?? '',...(g?.kids ?? []).flatMap(ids)]})}><ChevronsDownUp data-icon="inline-start"/>Collapse all</Button></span>{/if}
   </div>
   {#if made.length}<section class="rounded-lg border px-4 py-3"><div class="flex items-center justify-between gap-2"><p class="font-medium">Orders made</p><Button variant="ghost" size="icon-sm" aria-label="Hide" onclick={()=>made=[]}><X/></Button></div>
    <ul class="mt-1 grid gap-2">{#each made as s (s.id)}<li class="flex flex-wrap items-center gap-2 text-sm"><a href={`/orders/${s.id}`} class="font-medium hover:underline">{s.code}</a><span class="label">{s.vendor} · {s.lines} line{s.lines===1?'':'s'}</span>{#if s.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>Sent on AES to {s.aesName}</span>{/if}

@@ -16,11 +16,11 @@
  let q=$state('');let found=$state<ERPRecord[]>([]);let scanning=$state(false);let active=$state(0);
  // The sidebar's pages and those on More apps.
  let sections=$derived([...menu(user),...apps(user)]);
- let icons=$derived(Object.fromEntries(sections.flatMap(s=>s.items).map(i=>[i.href,i.icon])) as Record<string,MenuItem['icon']>);
+ let icons=$derived(Object.fromEntries((sections??[]).flatMap(s=>s?.items??[]).map(i=>[i.href,i.icon])) as Record<string,MenuItem['icon']>);
  // Every page, settings tab and new record this person can open; a kind they cannot see has no menu icon, so it drops out. A page both the
  // sidebar and More apps list (AI insights) comes once: the results are a keyed list, and a key twice stops it from opening at all.
  let pages=$derived<Hit[]>([
-  ...sections.flatMap(s=>s.items.map(i=>({key:i.href,group:s.title||'Go to',title:i.label,sub:s.title,href:i.href,icon:i.icon}))),
+  ...(sections??[]).flatMap(s=>(s?.items??[]).map(i=>({key:i.href,group:s.title||'Go to',title:i.label,sub:s.title,href:i.href,icon:i.icon}))),
   ...searchPages.map(i=>({key:i.href,group:i.section,title:i.label,sub:i.section,href:i.href,icon:i.icon})),
   ...settingsTabsFor(user).map(([v,label,icon])=>({key:`tab-${v}`,group:'Settings',title:label,sub:'Settings',href:`/settings?tab=${v}`,icon})),
   ...kinds.filter(k=>canWrite(user.role,k)&&icons[`/${kindPath(k)}`]).map(k=>({key:`new-${k}`,group:'New',title:`New ${kindLabels[k].one.toLowerCase()}`,sub:kindLabels[k].many,href:`/${kindPath(k)}/new`,icon:Plus})),

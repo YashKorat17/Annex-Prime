@@ -48,18 +48,18 @@
  let bills = $derived(store.view.filter(r => r.kind === 'retail'));
  let periodBills = $derived(bills.filter(r => inRange(r.date)));
  const words = () => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
- const billText = (r: ERPRecord) => `${r.code} ${r.name} ${r.businessName} ${r.phones.join(' ')} ${r.city} ${r.lines.map(l => l.description).join(' ')}`.toLowerCase();
+ const billText = (r: ERPRecord) => `${r.code ?? ''} ${r.name ?? ''} ${r.businessName ?? ''} ${(r.phones ?? []).join(' ')} ${r.city ?? ''} ${(r.lines ?? []).map(l => l?.description ?? '').join(' ')}`.toLowerCase();
  const due = (r: ERPRecord) => Math.max(0, r.amountPaise - r.paidPaise);
- const netOf = (r: ERPRecord) => r.lines.reduce((s, l) => s + (l.netWeightMg || l.weightMg), 0);
+ const netOf = (r: ERPRecord) => (r.lines ?? []).reduce((s, l) => s + (l?.netWeightMg || l?.weightMg || 0), 0);
  const sorters: Record<Sort, (a: ERPRecord, b: ERPRecord) => number> = { new: (a, b) => b.date.localeCompare(a.date) || b.code.localeCompare(a.code), old: (a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code), big: (a, b) => b.amountPaise - a.amountPaise, due: (a, b) => due(b) - due(a) };
  let found = $derived(periodBills.filter(r => words().every(w => billText(r).includes(w))));
  let shown = $derived((tab === 'all' ? found : found.filter(r => paidOf(r) === tab)).toSorted(sorters[sort]));
  const count = (t: Paid) => t === 'all' ? found.length : found.filter(r => paidOf(r) === t).length;
 
  // What came in over the counter in the period, by method, from the payments taken on every bill (a later payment of an old bill too).
- let pays = $derived(bills.flatMap(r => (r.pays ?? []).filter(p => inRange(p.date))));
+ let pays = $derived((bills ?? []).flatMap(r => (r?.pays ?? []).filter(p => inRange(p.date))));
  let received = $derived(pays.reduce((s, p) => s + p.amountPaise, 0));
- let byMethod = $derived.by(() => { const m = new Map<string, number>(); for (const p of pays) for (const x of p.parts) m.set(x.method || 'Cash', (m.get(x.method || 'Cash') ?? 0) + x.amountPaise); const total = [...m.values()].reduce((s, v) => s + v, 0); return [...m].sort((a, b) => b[1] - a[1]).map(([method, paise]) => ({ method, paise, share: total ? paise / total : 0 })); });
+ let byMethod = $derived.by(() => { const m = new Map<string, number>(); for (const p of pays) for (const x of (p?.parts ?? [])) m.set(x.method || 'Cash', (m.get(x.method || 'Cash') ?? 0) + (x.amountPaise ?? 0)); const total = [...m.values()].reduce((s, v) => s + v, 0); return [...m].sort((a, b) => b[1] - a[1]).map(([method, paise]) => ({ method, paise, share: total ? paise / total : 0 })); });
  let returned = $derived(pays.reduce((s, p) => s + (p.returnPaise ?? 0), 0));
  let sales = $derived(periodBills.reduce((s, r) => s + r.amountPaise, 0));
  let owed = $derived(bills.filter(r => due(r) > 0));
@@ -72,7 +72,7 @@
  // The products sold most in the period, by amount.
  let topProducts = $derived.by(() => {
   const m = new Map<string, { name: string; mg: number; paise: number; bills: Set<string> }>();
-  for (const r of periodBills) for (const l of r.lines) { const key = l.productId || l.description; const x = m.get(key) ?? { name: l.description, mg: 0, paise: 0, bills: new Set<string>() }; x.mg += l.netWeightMg || l.weightMg; x.paise += l.amountPaise; x.bills.add(r.id); m.set(key, x); }
+  for (const r of periodBills) for (const l of (r.lines ?? [])) { const key = l.productId || l.description; const x = m.get(key) ?? { name: l.description, mg: 0, paise: 0, bills: new Set<string>() }; x.mg += l.netWeightMg || l.weightMg || 0; x.paise += l.amountPaise || 0; x.bills.add(r.id); m.set(key, x); }
   return [...m.values()].sort((a, b) => b.paise - a.paise).slice(0, 6);
  });
  // Sales by day (a period over two months goes by month): one bar each, from the baseline; hovering one names its day and amount.
@@ -91,15 +91,15 @@
  let trendMonthly = $derived(trend.length > 0 && trend[0].key.length === 7);
  let hover = $state(-1);
  const pill: Record<Exclude<Paid, 'all'>, [string, string]> = { unpaid: ['Not paid', 'bg-red-500/15 text-red-700'], part: ['Part paid', 'bg-amber-500/15 text-amber-700'], paid: ['Paid', 'bg-emerald-500/15 text-emerald-700'] };
- const items = (r: ERPRecord) => { const names = [...new Set(r.lines.map(l => l.description))]; return names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '); };
- const methods = (r: ERPRecord) => [...new Set((r.pays ?? []).flatMap(p => p.parts.map(x => x.method || 'Cash')))];
+ const items = (r: ERPRecord) => { const names = [...new Set((r.lines ?? []).map(l => l?.description ?? ''))]; return names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '); };
+ const methods = (r: ERPRecord) => [...new Set((r?.pays ?? []).flatMap(p => (p?.parts ?? []).map(x => x.method || 'Cash')))];
  // Buyers: the people on the bills (every date), one per name and first phone, with their bills, what they bought and what those still owe.
  type Buyer = { key: string; name: string; phone: string; city: string; bills: ERPRecord[]; bought: number; owes: number; last: string };
  let buyers = $derived.by(() => {
   const all = new Map<string, Buyer>();
-  for (const r of bills) {
-   const key = `${r.name.toLowerCase()}|${r.phones[0] ?? ''}`;
-   const b = all.get(key) ?? { key, name: r.name, phone: r.phones[0] ?? '', city: r.city, bills: [], bought: 0, owes: 0, last: r.date };
+  for (const r of (bills ?? [])) {
+   const key = `${(r.name ?? '').toLowerCase()}|${(r.phones ?? [])[0] ?? ''}`;
+   const b = all.get(key) ?? { key, name: r.name ?? '', phone: (r.phones ?? [])[0] ?? '', city: r.city ?? '', bills: [], bought: 0, owes: 0, last: r.date ?? '' };
    b.bills.push(r); b.bought += r.amountPaise; b.owes += due(r); if (r.date > b.last) b.last = r.date;
    all.set(key, b);
   }

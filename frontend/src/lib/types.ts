@@ -269,7 +269,7 @@ export const processTemplate = (c: Company, p: Pick<Process,'templateId'>) => p.
 export const processTemplateLabel = (c: Company, p: Pick<Process,'templateId'>) => { const t = processTemplate(c, p); return t ? `${t.name} · ${workTypes[t.type]?.label ?? t.type}` : ''; };
 // Every product's steps as rows, for the Processes page and a customer's page: the product, the step and its place in the chain.
 export interface ProcessRow { product: ERPRecord; step: Process; index: number }
-export const processRows = (records: ERPRecord[]): ProcessRow[] => records.filter(r => r.kind === 'products').flatMap(product => (product.processes ?? []).map((step, index) => ({ product, step, index })));
+export const processRows = (records: ERPRecord[]): ProcessRow[] => (records ?? []).filter(r => r?.kind === 'products').flatMap(product => (product?.processes ?? []).map((step, index) => ({ product, step, index })));
 // Steps grouped as Annex Enterprise's jobs: one product made for one customer (or for the company itself, or with none, for stock). A job is
 // done when every step is, in process once one has started, else pending. Its figures are actual (stepFigures): total what the customer
 // pays for what its works did (none for the company itself), cost what those works come to, profit the difference; employees are every
@@ -614,7 +614,7 @@ export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part pa
 // Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
 export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && ((role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));
 export const canWrite = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && (role === 'owner' || role === 'admin' || (role === 'manager' && kind !== 'team') || (role === 'accountant' && ['customers','invoices','retail','estimates','payments','expenses','employees','works','wages'].includes(kind)) || (role === 'staff' && ['customers','estimates','orders'].includes(kind)));
-export const stockTotal = (p: ERPRecord) => p.stocks.reduce((sum, s) => sum + s.weightMg, 0);
+export const stockTotal = (p: ERPRecord) => (p?.stocks ?? []).reduce((sum, s) => sum + s.weightMg, 0);
 // Pieces held: an imitation metal's product and rack lines count them; precious ones hold none.
 export const piecesOf = (rows: { pieces?: number }[]) => rows.reduce((sum, s) => sum + (s.pieces ?? 0), 0);
 // "12.500 g · 4 pcs", or the weight alone when there are no pieces.
@@ -642,7 +642,7 @@ export function byGroup<T>(rows: T[], groupOf: (row: T) => string) {
 export const groupLevels = (path: string) => path.split('/').map(x => x.trim()).filter(Boolean);
 export const groupJoin = (levels: string[]) => levels.join(' / ');
 export const groupParent = (path: string) => groupJoin(groupLevels(path).slice(0, -1));
-export const groupPaths = (groups: string[]) => [...new Set(groups.flatMap(g => groupLevels(g).map((_, i, all) => groupJoin(all.slice(0, i + 1)))))].sort();
+export const groupPaths = (groups: string[]) => [...new Set((groups ?? []).flatMap(g => groupLevels(g || '').map((_, i, all) => groupJoin(all.slice(0, i + 1)))))].sort();
 export const inGroup = (group: string, path: string) => group === path || group.startsWith(`${path} / `);
 export interface GroupNode<T> { name: string; path: string; rows: T[]; all: T[]; kids: GroupNode<T>[] }
 // Rows as a tree of groups: each node holds its own rows and, in all, those of every group inside it. Ungrouped rows come last, as a node without a name.
@@ -714,11 +714,11 @@ export interface RangeView { group: RangeGroup; path: string; depth: number; ran
 // Low stock is product by product: product A at 50.50% and 52.54% holds both lines added together in a 50–60 group, checked
 // against its minimum there, while its 42.50% line counts in a 40–50 group; in a group without any range every touch counts.
 export function rangeTree(c: Company, records: ERPRecord[], metal: Metal): RangeView[] {
- const groups = (c.rangeGroups ?? []).filter(g => g.metal === metal);
- const products = new Map(records.filter(r => r.kind === 'products').map(p => [p.id, p]));
+ const groups = (c?.rangeGroups ?? []).filter(g => g && g.metal === metal);
+ const products = new Map((records ?? []).filter(r => r && r.kind === 'products').map(p => [p.id, p]));
  const make = (group: RangeGroup, depth: number, seen: string[]): RangeView => {
   const range = groupRange(groups, group);
-  const members = (group.productIds ?? []).flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = product.stocks.filter(s => !range || inRange(range, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => a.product.name.localeCompare(b.product.name));
+  const members = (group.productIds ?? []).flatMap(id => { const product = products.get(id); if (!product) return []; const stocks = (product.stocks ?? []).filter(s => !range || inRange(range, s.touchBps)); return [{ product, stocks, held: stocks.reduce((sum, s) => sum + s.weightMg, 0), min: minIn(group, id) }]; }).sort((a, b) => (a.product?.name ?? '').localeCompare(b.product?.name ?? ''));
   const kids = groups.filter(x => x.parent === group.id && !seen.includes(x.id)).sort(byRange).map(x => make(x, depth + 1, [...seen, x.id]));
   const low = byGap(members.filter(isShort));
   const held = members.reduce((sum, m) => sum + m.held, 0);
@@ -727,26 +727,26 @@ export function rangeTree(c: Company, records: ERPRecord[], metal: Metal): Range
  return groups.filter(g => !g.parent || !groups.some(x => x.id === g.parent)).sort(byRange).map(g => make(g, 0, [g.id]));
 }
 // The tree in reading order: each group, then the groups inside it.
-export const flatViews = (tree: RangeView[]): RangeView[] => tree.flatMap(v => [v, ...flatViews(v.kids)]);
+export const flatViews = (tree: RangeView[]): RangeView[] => (tree ?? []).flatMap(v => [v, ...flatViews(v?.kids ?? [])]);
 export const rangeViews = (c: Company, records: ERPRecord[], metal: Metal) => flatViews(rangeTree(c, records, metal));
 // What a view counts, in words: "touch 50% – 60%" or "every touch".
-export const viewRange = (v: RangeView) => v.range ? `touch ${rangeLabel(v.range)}` : 'every touch';
+export const viewRange = (v: RangeView) => v?.range ? `touch ${rangeLabel(v.range)}` : 'every touch';
 // How urgent a low row is: the share of its minimum that is missing. Half or more is High, a fifth or more Medium, less Low.
 export type Priority = 'high' | 'medium' | 'low';
 export const priorityLabels: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
 export const shortShare = (held: number, min: number) => min > 0 ? Math.max(0, min - held) / min : 0;
 export const priorityOf = (held: number, min: number): Priority => { const s = shortShare(held, min); return s >= 0.5 ? 'high' : s >= 0.2 ? 'medium' : 'low'; };
-export const isShort = (x: { held: number; min: number }) => x.min > 0 && x.held <= x.min;
+export const isShort = (x: { held: number; min: number }) => x && x.min > 0 && x.held <= x.min;
 const priorityRank: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
 // The most urgent first: High before Medium before Low, then the biggest gap in grams.
 const gapOrder = (a: { held: number; min: number }, b: { held: number; min: number }) => priorityRank[priorityOf(a.held, a.min)] - priorityRank[priorityOf(b.held, b.min)] || (b.min - b.held) - (a.min - a.held);
-export const byGap = <T extends { held: number; min: number }>(rows: T[]) => [...rows].sort(gapOrder);
+export const byGap = <T extends { held: number; min: number }>(rows: T[]) => [...(rows ?? [])].sort(gapOrder);
 // Range groups with a product at its minimum or less, the group with the most urgent product first.
-export const lowRanges = (c: Company, records: ERPRecord[], metal: Metal) => rangeViews(c, records, metal).filter(v => v.low.length).sort((a, b) => gapOrder(a.low[0], b.low[0]));
+export const lowRanges = (c: Company, records: ERPRecord[], metal: Metal) => (rangeViews(c, records, metal) ?? []).filter(v => v?.low?.length).sort((a, b) => gapOrder(a.low[0], b.low[0]));
 // Everything low in a metal for a list: products low in a range group and products at their own minimum or less, the most urgent first.
 export const lowList = (c: Company, records: ERPRecord[], metal: Metal) => byGap([
- ...rangeViews(c, records, metal).flatMap(v => v.low.map(m => ({ key: `${v.group.id}:${m.product.id}`, name: m.product.name, label: `${v.path} · ${viewRange(v)}`, href: '/products?tab=low', held: m.held, min: m.min }))),
- ...lowStock(records.filter(r => r.kind === 'products' && r.metal === metal)).map(r => ({ key: r.key, name: r.product.name, label: r.label, href: '/products?tab=low', held: r.held, min: r.min }))]);
+ ...(rangeViews(c, records, metal) ?? []).flatMap(v => (v?.low ?? []).map(m => ({ key: `${v.group?.id ?? ''}:${m.product.id}`, name: m.product.name, label: `${v.path} · ${viewRange(v)}`, href: '/products?tab=low', held: m.held, min: m.min }))),
+ ...lowStock((records ?? []).filter(r => r && r.kind === 'products' && r.metal === metal)).map(r => ({ key: r.key, name: r.product.name, label: r.label, href: '/products?tab=low', held: r.held, min: r.min }))]);
 // The weight a rack counts as low at: its own (minStockMg), or the default in Settings; 0 means no alert.
 export const rackLimit = (r: ERPRecord, s: Settings) => r.minStockMg || s.rackLowMg;
 // A box (sold whole) and a rack counting pieces alone have no low weight. Mirrors the API's lowRack.
@@ -773,15 +773,15 @@ export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${m
 export const partsOf = (r: ERPRecord) => r.parts?.length ? r.parts : legacyParts(r);
 // What was paid against a bill, by method, and the change handed back at the counter.
 export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {
- const payments = records.filter(x => x.kind === 'payments' && x.invoiceId === invoice.id), methods = new Map<string, number>();
- for (const p of payments.flatMap(partsOf)) if (p.mode === 'cash') methods.set(p.method, (methods.get(p.method) ?? 0) + p.amountPaise);
+ const payments = (records ?? []).filter(x => x.kind === 'payments' && x.invoiceId === invoice.id), methods = new Map<string, number>();
+ for (const p of (payments ?? []).flatMap(x => (x ? partsOf(x) : []) ?? [])) if (p?.mode === 'cash') methods.set(p.method, (methods.get(p.method) ?? 0) + (p.amountPaise ?? 0));
  return { methods: [...methods], returned: payments.reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
 }
 // A retail bill (its own table) keeps its payments on itself: cash, UPI or card rows, the cash counter and the change, who took it.
 export interface RetailPay { id: string; date: string; parts: PayPart[]; amountPaise: number; cash?: NoteCount[]; returnPaise?: number; by?: string; at: string }
 export function retailPaid(bill: ERPRecord) {
  const methods = new Map<string, number>();
- for (const p of (bill.pays ?? []).flatMap(x => x.parts)) methods.set(p.method, (methods.get(p.method) ?? 0) + p.amountPaise);
+ for (const p of (bill?.pays ?? []).flatMap(x => x?.parts ?? [])) if (p) methods.set(p.method, (methods.get(p.method) ?? 0) + (p.amountPaise ?? 0));
  return { methods: [...methods], returned: (bill.pays ?? []).reduce((s, p) => s + (p.returnPaise ?? 0), 0) };
 }
 export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mode === 'cash' ? p.method : payModes[p.mode], value: partLabel(p, r.metal), short: p.mode === 'cash' ? money(p.amountPaise) : p.mode === 'fine' ? `${grams(p.fineMg)} fine` : `${money(p.amountPaise)} cut` }));

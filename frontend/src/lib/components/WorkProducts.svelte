@@ -22,20 +22,20 @@
  const key = (id: string, touchBps: number) => `${id}|${imit ? 0 : touchBps}`;
  const touchOf = (row: WorkRow) => imit ? 0 : Math.round((row.touch || 0) * 100);
  // One option for each product, then one for each touch it holds in stock, so a touch can be searched and picked at once.
- let options = $derived(products.flatMap(p => {
-  const text = `${p.name} ${p.code} ${p.qrCode} ${p.category}`, lines = imit ? [] : p.stocks.filter(s => s.weightMg > 0);
-  const held = imit ? qtyLabel(stockTotal(p), piecesOf(p.stocks)) : lines.map(s => `${percent(s.touchBps)} ${grams(s.weightMg)}`).join(', ') || 'no stock';
+ let options = $derived((products ?? []).flatMap(p => {
+  const text = `${p.name ?? ''} ${p.code ?? ''} ${p.qrCode ?? ''} ${p.category ?? ''}`, lines = imit ? [] : (p.stocks ?? []).filter(s => s.weightMg > 0);
+  const held = imit ? qtyLabel(stockTotal(p), piecesOf(p.stocks ?? [])) : lines.map(s => `${percent(s.touchBps)} ${grams(s.weightMg)}`).join(', ') || 'no stock';
   return [{ value: `${p.id}|`, label: p.name, hint: `${p.code} · ${held}`, text, exact: [p.qrCode, p.code].filter(Boolean) },
    ...lines.map(s => ({ value: `${p.id}|${s.touchBps}`, label: `${p.name} · ${percent(s.touchBps)}`, hint: `${grams(s.weightMg)} in stock`, text: `${text} ${s.touchBps / 100} ${percent(s.touchBps)}`, exact: [] }))];
  }));
  // The vector search finds products; each brings its touch options along.
- const search = (q: string) => searchRecords(q, 'products').then(found => found.flatMap(x => options.filter(o => o.value.startsWith(`${x.id}|`)).map(o => o.value)));
+ const search = (q: string) => searchRecords(q, 'products').then(found => (found ?? []).flatMap(x => options.filter(o => o.value.startsWith(`${x.id}|`)).map(o => o.value)));
  const picked = (row: WorkRow) => { if (!row.productId) return ''; const v = `${row.productId}|${touchOf(row)}`; return !imit && options.some(o => o.value === v) ? v : `${row.productId}|`; };
  // The touch a product goes out at when none was picked: the stock line holding the most.
- const mainTouch = (p: ERPRecord) => [...p.stocks].sort((a, b) => b.weightMg - a.weightMg)[0]?.touchBps ?? 0;
+ const mainTouch = (p: ERPRecord) => [...(p.stocks ?? [])].sort((a, b) => b.weightMg - a.weightMg)[0]?.touchBps ?? 0;
  // Stock against what the rows take, by product and touch, so two rows of one line add up.
  let wanted = $derived(rows.reduce<Record<string, number>>((m, r) => { if (r.productId) { const k = key(r.productId, touchOf(r)); m[k] = (m[k] ?? 0) + Math.round((r.weight || 0) * 1000); } return m; }, {}));
- function held(row: WorkRow) { const p = products.find(x => x.id === row.productId), t = touchOf(row); return (p?.stocks.find(s => s.touchBps === t)?.weightMg ?? 0) + (given[key(row.productId, t)] ?? 0); }
+ function held(row: WorkRow) { const p = (products ?? []).find(x => x.id === row.productId), t = touchOf(row); return ((p?.stocks ?? []).find(s => s.touchBps === t)?.weightMg ?? 0) + (given[key(row.productId, t)] ?? 0); }
  const focus = async (selector: string) => { await tick(); const box = el?.querySelector<HTMLInputElement>(selector); box?.focus(); box?.select(); };
  function pick(row: WorkRow, i: number, value: string) {
   const [id, t] = value.split('|'), p = products.find(x => x.id === id); if (!p) return;

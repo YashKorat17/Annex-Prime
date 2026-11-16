@@ -32,7 +32,7 @@
  let overdue = $derived(store.reminders.filter(r => reminderState(r) === 'overdue'));
  let dueNow = $derived(store.reminders.filter(r => ['today', 'soon'].includes(reminderState(r))));
  let thisMonth = $derived(store.reminders.filter(r => !r.done && r.dueDate.slice(0, 7) <= day.slice(0, 7)));
- let paidMonth = $derived(store.reminders.flatMap(r => r.paid ?? []).filter(p => p.date.slice(0, 7) === day.slice(0, 7)));
+ let paidMonth = $derived((store.reminders ?? []).flatMap(r => r.paid ?? []).filter(p => p.date.slice(0, 7) === day.slice(0, 7)));
  let tiles = $derived([
   ['Overdue', money(sum(overdue)), `${overdue.length} reminder${overdue.length === 1 ? '' : 's'} past their date`],
   ['Due now', money(sum(dueNow)), `${dueNow.length} due today or soon`],

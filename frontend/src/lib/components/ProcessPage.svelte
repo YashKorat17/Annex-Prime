@@ -32,11 +32,11 @@
  // The view below the pipeline, and the step picked on it: by default the one being worked on (the first not done), else the last.
  type View = 'steps' | 'tree' | 'works';
  let view = $state<View>('steps'); let picked = $state('');
- let current = $derived(job ? job.steps.find(s => s.id === picked) ?? job.steps.find(s => s.status !== 'done') ?? job.steps.at(-1) : undefined);
- let pct = $derived(job && job.steps.length ? Math.round(job.done / job.steps.length * 100) : 0);
+ let current = $derived(job ? (job.steps ?? []).find(s => s.id === picked) ?? (job.steps ?? []).find(s => s.status !== 'done') ?? (job.steps ?? []).at(-1) : undefined);
+ let pct = $derived(job && (job.steps ?? []).length ? Math.round(job.done / job.steps.length * 100) : 0);
  let margin = $derived(job && job.totalPaise > 0 ? Math.round(job.profitPaise / job.totalPaise * 1000) / 10 : null);
  // Every work linked to the process, newest first, with its step and what it earns.
- let works = $derived(job ? job.steps.flatMap(step => { const all = byStep.get(step.id) ?? []; return all.map(w => { const billed = own ? 0 : workBilled(store.company, step, w, all); return { w, step, billed, profit: billed - w.amountPaise, units: workUnits(w) }; }); }).sort((a, b) => b.w.date.localeCompare(a.w.date) || b.w.code.localeCompare(a.w.code)) : []);
+ let works = $derived(job ? (job.steps ?? []).flatMap(step => { const all = byStep.get(step.id) ?? []; return all.map(w => { const billed = own ? 0 : workBilled(store.company, step, w, all); return { w, step, billed, profit: billed - (w?.amountPaise ?? 0), units: workUnits(w) }; }); }).sort((a, b) => (b.w?.date ?? '').localeCompare(a.w?.date ?? '') || (b.w?.code ?? '').localeCompare(a.w?.code ?? '')) : []);
  let worksTotal = $derived(works.reduce((t, x) => ({ mg: t.mg + x.units.mg, pcs: t.pcs + x.units.pcs, amount: t.amount + x.w.amountPaise, billed: t.billed + x.billed, profit: t.profit + x.profit }), { mg: 0, pcs: 0, amount: 0, billed: 0, profit: 0 }));
  function edit() { edited = job; editing = true; }
  async function remove() {

@@ -23,7 +23,7 @@
  let timer:ReturnType<typeof setTimeout>|undefined;
  function search(){clearTimeout(timer);timer=setTimeout(()=>{page=0;void load()},300)}
  // Everyone: each account's owner, then its team, with the account's plan.
- let people=$derived(rows.flatMap(x=>[{id:x.id,name:x.name,email:x.email,username:x.username,role:x.root?'root':'owner',active:x.active,company:(x.companies??[]).map(c=>c.name).join(', '),account:x},...(x.team??[]).map(m=>({id:m.id,name:m.name,email:m.email,username:m.username,role:m.role,active:m.active,company:m.company,account:x}))]));
+ let people=$derived((rows??[]).flatMap(x=>x?[{id:x.id,name:x.name,email:x.email,username:x.username,role:x.root?'root':'owner',active:x.active,company:(x.companies??[]).map(c=>c.name).join(', '),account:x},...(x.team??[]).map(m=>({id:m.id,name:m.name,email:m.email,username:m.username,role:m.role,active:m.active,company:m.company,account:x}))]:[]));
  const toggle=(id:string)=>expanded=expanded.includes(id)?expanded.filter(x=>x!==id):[...expanded,id];
  async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);await load();return true}catch(e){if(!locked(e))toast.error((e as Error).message);return false}finally{busy=false}}
  // Days are India's: a subscription runs to the end of its last day there.

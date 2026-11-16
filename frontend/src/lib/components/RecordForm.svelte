@@ -327,9 +327,9 @@
  const firstFew=<T,>(values:T[],n=8)=>[...new Set(values)].slice(0,n);
  let earlierWorks=$derived(kind==='works'?recent(records.filter(x=>x.kind==='works'&&x.id!==start.id&&inMetal(x,recordMetal))):[]);
  let workRates=$derived(firstFew(earlierWorks.filter(x=>x.ratePaise&&(templateId?x.templateId===templateId:x.type===workType)).map(x=>x.ratePaise/100)));
- let pieceRates=$derived(firstFew(earlierWorks.flatMap(x=>x.pieceRows??[]).filter(p=>p.ratePaise).map(p=>p.ratePaise/100)));
- let workNames=$derived(kind==='works'?firstFew([...metalProducts.map(p=>p.name),...earlierWorks.flatMap(x=>[...(x.workItems??[]),...(x.pieceRows??[])].map(p=>p.name))].filter(Boolean),200):[]);
- let lineRates=$derived(isDocument&&lineProduct?firstFew(recent(records.filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.ratePaise/100)):[]);
+ let pieceRates=$derived(firstFew((earlierWorks??[]).flatMap(x=>x.pieceRows??[]).filter(p=>p.ratePaise).map(p=>p.ratePaise/100)));
+ let workNames=$derived(kind==='works'?firstFew([...metalProducts.map(p=>p.name),...(earlierWorks??[]).flatMap(x=>[...(x.workItems??[]),...(x.pieceRows??[])].map(p=>p.name))].filter(Boolean),200):[]);
+ let lineRates=$derived(isDocument&&lineProduct?firstFew(recent((records??[]).filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines??[]).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.ratePaise/100)):[]);
  // Employees: the templates they work on; their work offers only these (none ticked: all).
  let employeeTpl=$state<string[]>([...(start.templateIds??[])]);
  // Employees: an affiliate partner (handled as an employee, tagged Affiliate) earns commission on the bills and works that name them: a
@@ -373,7 +373,7 @@
  let boxes=$derived(sellsBox?racks.filter(r=>r.box&&r.rackItems.length):[]);
  let boxOptions=$derived(boxes.map(b=>({value:`box:${b.id}`,label:`${b.name} · box`,hint:`${b.code} · ${b.rackItems.length} line${b.rackItems.length===1?'':'s'} · ${qtyLabel(b.weightMg,piecesOf(b.rackItems))}`,text:`${b.name} ${b.code} ${b.qrCode} box`,exact:[b.qrCode,b.code]})));
  let boxNote=$state('');
- const lastRate=(productId:string,rateType:string)=>recent(records.filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines).find(l=>l.productId===productId&&l.ratePaise&&l.rateType===rateType)?.ratePaise??0;
+ const lastRate=(productId:string,rateType:string)=>recent((records??[]).filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines??[]).find(l=>l.productId===productId&&l.ratePaise&&l.rateType===rateType)?.ratePaise??0;
  function addBox(box:ERPRecord){
   formError='';
   if(lines.some(l=>l.rackId===box.id)){formError=`Box ${box.name} is already on this bill.`;return}
