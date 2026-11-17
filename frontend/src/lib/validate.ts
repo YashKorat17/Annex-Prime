@@ -17,7 +17,29 @@ export const patterns = {
 const full = (p: string) => new RegExp(`^(?:${p})$`);
 export const validPhone = (p: string) => { const digits = p.replace(/\D/g, '').length; return full(patterns.phone).test(p) && digits >= 7 && digits <= 15; };
 export const validGSTIN = (s: string) => !s || full(patterns.gstin).test(s);
-export const validEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) && s.length <= 254;
+export const isAllowedEmailDomain = (domain: string): boolean => {
+ const d = domain.trim().toLowerCase();
+ if (!d) return false;
+ // Annex ecosystem
+ if (d === 'anxme.in' || d.endsWith('.anxme.in')) return true;
+ // Google / Gmail
+ if (d === 'gmail.com' || d === 'googlemail.com' || d === 'google.com') return true;
+ // Yahoo
+ if (d === 'yahoo.com' || d === 'ymail.com' || d.startsWith('yahoo.') || d.endsWith('.yahoo.com')) return true;
+ // Microsoft
+ if (d === 'outlook.com' || d === 'hotmail.com' || d === 'live.com' || d === 'msn.com' || d === 'microsoft.com' ||
+     d.startsWith('outlook.') || d.startsWith('hotmail.') || d.startsWith('live.')) return true;
+ // Common trusted providers
+ if (d === 'icloud.com' || d === 'me.com' || d === 'mac.com' ||
+     d === 'zoho.com' || d === 'zoho.in' ||
+     d === 'proton.me' || d === 'protonmail.com') return true;
+ return false;
+};
+export const validEmail = (s: string) => {
+ if (!s || s.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return false;
+ const parts = s.split('@');
+ return parts.length === 2 && isAllowedEmailDomain(parts[1]);
+};
 // Sets an input's value and tells bindings about it; unchanged values stop the input event repeating.
 function setValue(el: HTMLInputElement, value: string) {
  if (el.value === value) return;

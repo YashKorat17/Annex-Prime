@@ -2,7 +2,7 @@
 // do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexOne Printing prints the same PDF at once; a product
 // its tag or barcode, a rack its label), its PDF, and Delete.
 import type { Users } from '@lucide/svelte';
-import { Barcode, ClipboardList, Eye, FileDown, Pencil, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
+import { Barcode, ClipboardList, Eye, FileDown, Pencil, Phone, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
 import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
 import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
@@ -63,9 +63,20 @@ export const afterSave = (r: ERPRecord, c: RecordMenu, after: AfterSave) => afte
 export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): MenuList {
   const pdf = printsPDF(r) || ['customers', 'racks'].includes(r.kind);
   const locked = (lock: string, what: string) => c.writable ? lock || false : `Your role cannot ${what}`;
+  const callChoices: MenuList = (r.phones ?? []).map(p => {
+    const clean = p.trim();
+    const digits = clean.replace(/[^\d+]/g, '');
+    if (!digits) return null;
+    return {
+      label: (r.phones ?? []).length > 1 ? `Call ${clean}` : 'Call',
+      icon: Phone,
+      href: `tel:${digits}`,
+    };
+  }).filter(Boolean);
   return [
     { label: 'View', icon: Eye, href: recordHref(r) },
     { label: 'Edit', icon: Pencil, href: `${recordHref(r)}/edit`, disabled: locked(editLock(r), 'edit') },
+    ...callChoices,
     ...extra,
     { label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true },
     ...(r.kind === 'products'

@@ -202,7 +202,7 @@ func validateRecord(r Record) error {
 		return businessError("HSN code must be 4–8 digits")
 	}
 	if r.Email != "" && !validEmail(r.Email) {
-		return businessError("Enter a valid email")
+		return businessError("Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in)")
 	}
 	for _, v := range []int64{r.AmountPaise, r.RatePaise, r.SaleRatePaise, r.PurchaseRatePaise, r.CreditLimitPaise, r.DebitLimitPaise} {
 		if v < 0 || v > maxMoney {
@@ -1126,7 +1126,7 @@ func (a *App) updateRecord(c *gin.Context) {
 					return e
 				}
 			}
-			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images
+			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images, r.Phones = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images, cleanList(in.Phones)
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
 			// Stock groups and the product's own group stay as stored: range groups replaced them both.
 			if r.QRCode == "" {

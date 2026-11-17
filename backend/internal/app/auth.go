@@ -62,9 +62,47 @@ func sessionKey(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return "annexprime:session:" + hex.EncodeToString(sum[:])
 }
+func isAllowedEmailDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return false
+	}
+	// Annex ecosystem
+	if d == "anxme.in" || strings.HasSuffix(d, ".anxme.in") {
+		return true
+	}
+	// Google / Gmail
+	if d == "gmail.com" || d == "googlemail.com" || d == "google.com" {
+		return true
+	}
+	// Yahoo
+	if d == "yahoo.com" || d == "ymail.com" || strings.HasPrefix(d, "yahoo.") || strings.HasSuffix(d, ".yahoo.com") {
+		return true
+	}
+	// Microsoft (Outlook, Hotmail, Live, MSN)
+	if d == "outlook.com" || d == "hotmail.com" || d == "live.com" || d == "msn.com" || d == "microsoft.com" ||
+		strings.HasPrefix(d, "outlook.") || strings.HasPrefix(d, "hotmail.") || strings.HasPrefix(d, "live.") {
+		return true
+	}
+	// Common trusted providers
+	if d == "icloud.com" || d == "me.com" || d == "mac.com" ||
+		d == "zoho.com" || d == "zoho.in" ||
+		d == "proton.me" || d == "protonmail.com" {
+		return true
+	}
+	return false
+}
+
 func validEmail(email string) bool {
 	a, err := mail.ParseAddress(email)
-	return err == nil && a.Address == email && len(email) <= 254
+	if err != nil || a.Address != email || len(email) > 254 {
+		return false
+	}
+	parts := strings.Split(email, "@")
+	if len(parts) != 2 {
+		return false
+	}
+	return isAllowedEmailDomain(parts[1])
 }
 func validPassword(p string) bool { return len(p) >= 8 && len(p) <= 72 }
 func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.HandlerFunc {
@@ -376,6 +414,7 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 		return
 	}
 	a.claimed(c.Request.Context(), company)
+	a.linkAnnexUserByPhone(c.Request.Context(), company, u.Username)
 	// The first owner signed up with ROOT_EMAIL becomes the server's one root account.
 	if a.claimRoot(c.Request.Context()) == u.ID {
 		u.Root = true
@@ -577,6 +616,7 @@ func (a *App) updateAccount(c *gin.Context) {
 	var company Company
 	if e := a.readCompany(c.Request.Context(), before.TenantID, &company); e == nil {
 		a.claimed(c.Request.Context(), company)
+		a.linkAnnexUserByPhone(c.Request.Context(), company, after.Username)
 	}
 	ok(c, 200, "Username saved", after)
 }

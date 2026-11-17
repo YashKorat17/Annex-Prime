@@ -13,7 +13,7 @@
   const i = Number((e.target as Element).closest<HTMLElement>('[data-menu]')?.dataset.menu ?? -1);
   choices = i >= 0 && i < rows.length ? menu(rows[i]).filter((c): c is MenuChoice => !!c) : [];
  }
- const choose = (c: MenuChoice) => { if (c.href) go(c.href); else void c.run?.(); };
+ const choose = (c: MenuChoice) => { if (c.run) void c.run(); else if (c.href?.startsWith('tel:')) location.href = c.href; else if (c.href) go(c.href); };
 </script>
 
 <ContextMenu.Root>

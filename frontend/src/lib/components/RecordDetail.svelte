@@ -1,7 +1,7 @@
 <script lang="ts">
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap } from '@lucide/svelte';
+ import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -239,6 +239,7 @@
     {#if !imit}<div><dt>Sale wastage</dt><dd>{percent(r.saleWastageBps)}</dd></div><div><dt>Purchase wastage</dt><dd>{percent(r.purchaseWastageBps)}</dd></div>{/if}
     <div><dt>Minimum stock</dt><dd>{r.minStockMg?grams(r.minStockMg):'No alert'}</dd></div><div><dt>Total stock</dt><dd>{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</dd></div>
     <div><dt>Groups</dt><dd>{ownRanges.map(v=>v.path).join(', ')||'—'}</dd></div>
+    {#if r.phones?.length}<div><dt>Mobile / Phone</dt><dd><a class="hover:underline inline-flex items-center gap-1 font-medium text-primary" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone class="size-3.5"/>{r.phones.join(', ')}</a></dd></div>{/if}
     <div class="sm:col-span-2"><dt>Cost estimate (marginer)</dt><dd>{#if primaryCost}{primaryCost.name}: cost {money(marginTotals(primaryCost).costPaise)} · cash {money(marginTotals(primaryCost).cashBeforeGst)} · {money(marginTotals(primaryCost).cashPrice)} with GST · debit {money(marginTotals(primaryCost).debitBeforeGst)} · {money(marginTotals(primaryCost).debitPrice)} with GST{#if (r.marginers?.length??0)>1}<span class="label"> · {r.marginers?.length} versions</span>{/if}{:else}None yet{/if} <Button size="sm" variant="outline" class="no-print ml-1" href={`/marginer?product=${r.id}`}>Open marginer</Button></dd></div>
    </dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
@@ -376,7 +377,7 @@
     />
    {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print barcode</Button>
+    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
     {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy} title="Print at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
     <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {/if}

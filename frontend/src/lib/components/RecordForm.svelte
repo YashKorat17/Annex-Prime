@@ -2,7 +2,7 @@
  import { tick, untrack, onMount, onDestroy } from 'svelte';
  import { toast } from 'svelte-sonner';
  import { Tabs } from 'bits-ui';
- import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown } from '@lucide/svelte';
+ import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
@@ -421,6 +421,7 @@
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
+  if((e.code==='KeyU'||e.key==='u'||e.key==='U')&&hit(isDocument,()=>{const prodInput=formEl?.querySelector<HTMLInputElement>('input[aria-label="Product"]');const txt=(prodInput?.value||lineDescription||'').trim();if(txt){typeProduct(txt);toast.success(`Using custom product: “${titleWords(txt)}”`,{duration:1500})}}))return;
   if(e.code==='KeyC'&&hit(entry==='retail',fineFromPrice))return;
   if(kind==='works'){
    const rows=hasPieces(workType)?pieceRows:itemRows;
@@ -503,11 +504,11 @@
   for(const key of ['name','businessName','category','city','state'] as const)r[key]=titleWords(r[key]);
   // A retail bill's new customer is saved last, so a bill that cannot save leaves no customer behind.
   const phones=shopper.phones.split(',').map(x=>x.trim()).filter(Boolean);
-  if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||!phones.length||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name and at least one phone number. Each phone number needs 7–15 digits; separate numbers with commas.`;return}
+  if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||!phones.length||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name and at least one valid phone number (7–15 digits each; separate multiple numbers with commas).`;return}
   // A retail bill (its own table) keeps its buyer on the bill: no customer record is made or needed.
   if(kind==='retail'){r.customerId='';r.name=titleWords(shopper.name);r.businessName=titleWords(shopper.businessName);r.phones=phones;r.city=titleWords(shopper.city)}
   if(r.phones.some(p=>!validPhone(p))){formError='Each phone number needs 7–15 digits, using only digits, spaces, +, - and brackets. Separate numbers with commas.';return}
-  if(r.email&&!validEmail(r.email)){formError='Enter a valid email.';return}
+  if(r.email&&!validEmail(r.email)){formError='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in, etc.).';return}
   if(['invoices','estimates','payments','orders'].includes(kind)){if(!customerId&&!isRetail){formError=`Choose a ${isVendor?'vendor':'customer'} from the list.`;return}r.customerId=customerId}
   if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
   if(kind==='works'){
@@ -577,7 +578,7 @@
  <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
-  <span class="label hidden xl:inline">{isDocument?'F2 product · F4 party · F9 scale weight · F8 phone · Enter or Alt A adds the line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
+  <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale weight · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
   <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
@@ -595,37 +596,99 @@
  </div>
  {#if kind==='customers'}
   <div class="grid gap-4 md:grid-cols-2">
-   <section class="form-card md:col-span-2">{@render head(Network,'Annex Ecosystem','A customer who is on AnnexOne gets their invoices in the app. Find them by username or GSTIN and their details fill in.')}
-    <div class="flex gap-2"><Input aria-label="Username or GSTIN" maxlength={30} autocapitalize="none" autocomplete="off" placeholder="Username or GSTIN" bind:value={aesQuery} onkeydown={e=>{if(e.key==='Enter'){e.preventDefault();void findAes()}}}/><Button type="button" variant="outline" disabled={aesBusy||!aesQuery.trim()} onclick={findAes}><Search data-icon="inline-start"/>{aesBusy?'Finding…':'Find'}</Button></div>
-    {#if aesNote}<p class="rounded-md bg-muted px-3 py-2">{aesNote}</p>{/if}
-    {#if aesError}<p class="text-destructive" role="alert">{aesError}</p>{/if}
-    <label class="field max-w-sm"><span class="label">AnnexOne username</span><Input name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" value={party.username}/></label>
+   <section class="form-card md:col-span-2 border-border/80 shadow-xs">
+    <div class="form-card-head flex items-center justify-between pb-1">
+     <h3><Network class="text-primary size-4"/>Annex Ecosystem</h3>
+     <span class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">AES Network</span>
+    </div>
+    <p class="text-muted-foreground text-xs -mt-1">Connect this customer with their AnnexOne account. Find them by Username, GSTIN, or Mobile number to automatically fill details and route invoices directly.</p>
+    <div class="flex gap-2 pt-1">
+     <div class="relative flex-1">
+      <Search class="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 opacity-60"/>
+      <Input class="pl-8" aria-label="Username, GSTIN or Mobile number" maxlength={30} autocapitalize="none" autocomplete="off" placeholder="Search by Username, GSTIN, or Mobile number…" bind:value={aesQuery} onkeydown={e=>{if(e.key==='Enter'){e.preventDefault();void findAes()}}}/>
+     </div>
+     <Button type="button" variant="outline" disabled={aesBusy||!aesQuery.trim()} onclick={findAes}><Search data-icon="inline-start"/>{aesBusy?'Finding…':'Find business'}</Button>
+    </div>
+    {#if aesNote}<div class="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-200"><CheckCircle2 class="size-4 shrink-0 mt-0.5 text-emerald-600"/><span>{aesNote}</span></div>{/if}
+    {#if aesError}<div class="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive"><TriangleAlert class="size-4 shrink-0 mt-0.5"/><span>{aesError}</span></div>{/if}
+    <label class="field max-w-sm pt-1"><span class="label flex items-center justify-between"><span>AnnexOne username</span><span class="text-[11px] text-muted-foreground">Optional ID</span></span><div class="relative"><span class="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm font-semibold">@</span><Input class="pl-7" name="username" maxlength={30} pattern={patterns.username} title="3–30 letters, numbers, dots, hyphens or underscores" autocapitalize="none" autocomplete="off" placeholder="username" value={party.username}/></div></label>
    </section>
-   <section class="form-card md:col-span-2">{@render head(UserRound,'Customer details','Each word of a name starts with a capital letter.')}
-    <div class="grid-form">
-     <label class="field"><span class="label">Customer name</span><Input name="name" required minlength={2} maxlength={160} value={party.name} oninput={title} autocomplete="off" placeholder="Ramesh Patel"/></label>
-     <label class="field"><span class="label">Business name</span><Input name="businessName" maxlength={160} value={start.businessName} oninput={title} placeholder="Patel Jewellers"/></label>
-     <label class="field"><span class="label">Phone numbers (at least one; separate with commas)</span><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" required maxlength={300} value={party.phones} placeholder="+91 98765 43210, +91 22 2345 6789"/></label>
-     <label class="field"><span class="label">Email</span><Input name="email" type="email" maxlength={254} value={party.email}/></label>
+
+   <section class="form-card md:col-span-2 border-border/80 shadow-xs">
+    <div class="form-card-head flex items-center justify-between pb-1">
+     <h3><UserRound class="text-primary size-4"/>Customer details</h3>
+     <span class="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Primary Contact</span>
+    </div>
+    <p class="text-muted-foreground text-xs -mt-1">Core customer identity and contact information. Each word of a name starts with a capital letter.</p>
+    <div class="grid-form pt-1">
+     <label class="field"><span class="label">Customer name *</span><Input name="name" required minlength={2} maxlength={160} value={party.name} oninput={title} autocomplete="off" placeholder="e.g. Ramesh Patel"/></label>
+     <label class="field"><span class="label">Business / Shop name</span><Input name="businessName" maxlength={160} value={start.businessName} oninput={title} placeholder="e.g. Patel Jewellers"/></label>
+     <label class="field">
+      <span class="label flex items-center justify-between">
+       <span>Mobile / Phone numbers *</span>
+       <span class="text-[11px] text-muted-foreground">Multiple allowed (comma separated)</span>
+      </span>
+      <div class="relative">
+       <Input name="phones" type="tel" inputmode="tel" autocomplete="tel" required maxlength={300} value={party.phones} placeholder="+91 98765 43210, +91 22 2345 6789"/>
+       <Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/>
+      </div>
+      <span class="text-[11px] text-muted-foreground">Supports calling and auto-linking username when customer joins AnnexOne</span>
+     </label>
+     <label class="field">
+      <span class="label flex items-center justify-between">
+       <span>Email address</span>
+       <span class="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">Gmail · Yahoo · Microsoft · anxme.in</span>
+      </span>
+      <div class="relative">
+       <Input name="email" type="email" maxlength={254} value={party.email} placeholder="customer@gmail.com"/>
+       <Mail class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/>
+      </div>
+     </label>
     </div>
    </section>
-   <section class="form-card md:col-span-2">{@render head(MapPin,'Address and GST',`Bills to ${company.state||'your state'} charge CGST and SGST; other states charge IGST. Without a state the customer counts as local.`)}
-    <div class="grid gap-4 sm:grid-cols-[2fr_1fr_1fr_1fr]">
-     <label class="field"><span class="label">Address</span><Input name="address" maxlength={500} value={party.address}/></label>
-     <label class="field"><span class="label">City</span><Input name="city" maxlength={80} value={party.city} oninput={title}/></label>
-     <label class="field"><span class="label">State</span><Input name="state" maxlength={80} list="states" value={party.state} oninput={title}/><datalist id="states">{#each indianStates as s}<option value={s}></option>{/each}</datalist></label>
-     <label class="field"><span class="label">GSTIN</span><Input name="gstin" maxlength={15} pattern={patterns.gstin} title="15 characters, like 24ABCDE1234F1Z5" oninput={upper} value={party.gstin} placeholder="24ABCDE1234F1Z5"/></label>
+
+   <section class="form-card md:col-span-2 border-border/80 shadow-xs">
+    <div class="form-card-head flex items-center justify-between pb-1">
+     <h3><MapPin class="text-primary size-4"/>Address and GST</h3>
+     <span class="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Location & Taxes</span>
+    </div>
+    <p class="text-muted-foreground text-xs -mt-1">Bills to {company.state||'your state'} charge CGST and SGST; other states charge IGST. Without a state the customer counts as local.</p>
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 pt-1">
+     <label class="field sm:col-span-2"><span class="label">Street address</span><Input name="address" maxlength={500} value={party.address} placeholder="Shop No, Building, Street, Area"/></label>
+     <label class="field"><span class="label">City</span><Input name="city" maxlength={80} value={party.city} oninput={title} placeholder="e.g. Rajkot"/></label>
+     <label class="field"><span class="label">State</span><Input name="state" maxlength={80} list="states" value={party.state} oninput={title} placeholder="e.g. Gujarat"/><datalist id="states">{#each indianStates as s}<option value={s}></option>{/each}</datalist></label>
+     <label class="field sm:col-span-2 lg:col-span-4"><span class="label flex items-center justify-between"><span>GSTIN</span><span class="text-[11px] text-muted-foreground">15 characters, like 24ABCDE1234F1Z5</span></span><Input name="gstin" maxlength={15} pattern={patterns.gstin} title="15 characters, like 24ABCDE1234F1Z5" oninput={upper} value={party.gstin} placeholder="24ABCDE1234F1Z5"/></label>
     </div>
    </section>
-   <section class="form-card">{@render head(Scale,`Opening balance · ${recordMetal.toLowerCase()}`,`Use minus when you owe them. Each metal keeps its own amount${imit?'':' and fine'}: switch metal in the header for another metal’s.`)}
-    <label class="field"><span class="label">Opening amount (₹) · {recordMetal.toLowerCase()}</span><Input name="openingPaise" type="number" step="0.01" value={amountOf(start,recordMetal,true)/100}/></label>
-    {#if !imit}<label class="field"><span class="label">Opening fine {recordMetal.toLowerCase()} (g)</span><Input name={recordMetal==='Silver'?'openingFineSilverMg':recordMetal==='Gold'?'openingFineGoldMg':'openingFine'} type="number" step="0.001" value={fineOf(start,recordMetal,true)/1000}/></label>{/if}
+
+   <section class="form-card border-border/80 shadow-xs">
+    <div class="form-card-head flex items-center justify-between pb-1">
+     <h3><Scale class="text-primary size-4"/>Opening balance · {recordMetal.toLowerCase()}</h3>
+     {@render metalBadge()}
+    </div>
+    <p class="text-muted-foreground text-xs -mt-1">Use minus when you owe them. Each metal keeps its own amount{imit?'':' and fine'}.</p>
+    <div class="grid gap-3 pt-1">
+     <label class="field"><span class="label">Opening amount (₹) · {recordMetal.toLowerCase()}</span><Input name="openingPaise" type="number" step="0.01" value={amountOf(start,recordMetal,true)/100} placeholder="0.00"/></label>
+     {#if !imit}<label class="field"><span class="label">Opening fine {recordMetal.toLowerCase()} (g)</span><Input name={recordMetal==='Silver'?'openingFineSilverMg':recordMetal==='Gold'?'openingFineGoldMg':'openingFine'} type="number" step="0.001" value={fineOf(start,recordMetal,true)/1000} placeholder="0.000"/></label>{/if}
+    </div>
    </section>
-   <section class="form-card">{@render head(ShieldCheck,'Limits','0 means no limit. Over a limit, the customer is flagged.')}
-    <label class="field"><span class="label">Credit limit (₹ they may owe you)</span><Input name="creditLimitPaise" type="number" min="0" step="0.01" value={start.creditLimitPaise/100}/></label>
-    <label class="field"><span class="label">Debit limit (₹ you may hold for them)</span><Input name="debitLimitPaise" type="number" min="0" step="0.01" value={start.debitLimitPaise/100}/></label>
+
+   <section class="form-card border-border/80 shadow-xs">
+    <div class="form-card-head flex items-center justify-between pb-1">
+     <h3><ShieldCheck class="text-primary size-4"/>Credit & Debit limits</h3>
+     <span class="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Risk Guard</span>
+    </div>
+    <p class="text-muted-foreground text-xs -mt-1">Set 0 for no limit. Warning alerts are shown when a bill exceeds these limits.</p>
+    <div class="grid gap-3 pt-1">
+     <label class="field"><span class="label">Credit limit (₹ they may owe you)</span><Input name="creditLimitPaise" type="number" min="0" step="0.01" value={start.creditLimitPaise/100} placeholder="0.00"/></label>
+     <label class="field"><span class="label">Debit limit (₹ you may hold for them)</span><Input name="debitLimitPaise" type="number" min="0" step="0.01" value={start.debitLimitPaise/100} placeholder="0.00"/></label>
+    </div>
    </section>
-   <section class="form-card md:col-span-2">{@render head(StickyNote,'Business details')}<Textarea name="notes" aria-label="Business details" maxlength={2000} rows={3} value={start.notes}/></section>
+
+   <section class="form-card md:col-span-2 border-border/80 shadow-xs">
+    {@render head(StickyNote,'Business details / Notes','Additional internal remarks, references, or preferences for this customer.')}
+    <Textarea name="notes" aria-label="Business details" maxlength={2000} rows={3} value={start.notes} placeholder="Notes, special instructions, or partner references…"/>
+   </section>
   </div>
  {:else if kind==='products'}
   <div class="grid gap-4 md:grid-cols-2">
@@ -636,6 +699,7 @@
      <label class="field"><span class="label">QR code (blank = product code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
      <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" value={start.hsn} placeholder="7113"/></label>
      <label class="field"><span class="label">Tax slab (%)</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required value={start.taxBps/100}/></label>
+     <label class="field sm:col-span-2 lg:col-span-1"><span class="label flex items-center justify-between"><span>Mobile / Phone (contact / call)</span><span class="text-[11px] text-muted-foreground">AnnexOne sync</span></span><div class="relative"><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210"/><Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/></div></label>
     </div>
     <datalist id="categories">{#each categories as c}<option value={c}></option>{/each}</datalist>
    </section>
@@ -762,7 +826,7 @@
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
        <label class="field"><span class="label">{kind==='retail'?'Buyer name':'Name'}</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/></label>
        <label class="field"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName}/></label>
-       <label class="field"><span class="label">Phone numbers (at least one)</span><Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="Separate with commas" bind:value={shopper.phones}/></label>
+       <label class="field"><span class="label flex items-center justify-between"><span>Mobile numbers *</span><span class="text-[11px] text-muted-foreground">Multiple supported</span></span><Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/></label>
        <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city}/></label>
       </div>
       {#if customer}<button type="button" class="label justify-self-start underline" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</button>{/if}

@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Search, Banknote, Eye, Printer, Store, Download, FileDown } from '@lucide/svelte';
+ import { Search, Banknote, Eye, Phone, Printer, Store, Download, FileDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -98,8 +98,8 @@
  let buyers = $derived.by(() => {
   const all = new Map<string, Buyer>();
   for (const r of (bills ?? [])) {
-   const key = `${(r.name ?? '').toLowerCase()}|${(r.phones ?? [])[0] ?? ''}`;
-   const b = all.get(key) ?? { key, name: r.name ?? '', phone: (r.phones ?? [])[0] ?? '', city: r.city ?? '', bills: [], bought: 0, owes: 0, last: r.date ?? '' };
+   const key = `${(r.name ?? '').toLowerCase()}|${(r.phones ?? []).join(',')}`;
+   const b = all.get(key) ?? { key, name: r.name ?? '', phone: (r.phones ?? []).join(', '), city: r.city ?? '', bills: [], bought: 0, owes: 0, last: r.date ?? '' };
    b.bills.push(r); b.bought += r.amountPaise; b.owes += due(r); if (r.date > b.last) b.last = r.date;
    all.set(key, b);
   }
@@ -185,7 +185,7 @@
     {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
      <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
-      <td>{r.name || '—'}{#if r.phones[0] || r.city}<span class="label block">{[r.phones[0], r.city].filter(Boolean).join(' · ')}</span>{/if}</td>
+      <td>{r.name || '—'}{#if r.phones?.length || r.city}<span class="label block">{[r.phones.join(', '), r.city].filter(Boolean).join(' · ')}</span>{/if}</td>
       <td class="max-w-56"><span class="block truncate" title={r.lines.map(l => l.description).join(', ')}>{items(r) || '—'}</span><span class="label block">{r.lines.length} item{r.lines.length === 1 ? '' : 's'} · {grams(netOf(r))}</span></td>
       <td class="num">{money(r.amountPaise)}{#if r.discountPaise}<span class="label block">{money(r.discountPaise)} off</span>{/if}</td>
       <td class="num">{r.paidPaise ? money(Math.min(r.paidPaise, r.amountPaise)) : '—'}{#if methods(r).length}<span class="label block">{methods(r).join(' + ')}</span>{/if}</td>
@@ -193,6 +193,7 @@
       <td><span class={['rounded px-1.5 py-0.5 text-xs font-medium', pill[p][1]]}>{pill[p][0]}</span></td>
       <td class="no-print"><div class="flex items-center justify-end gap-1">
        {#if writable && due(r) > 0}<Button size="sm" href={`/retail/${r.id}?pay=1`}><Banknote data-icon="inline-start"/>Take payment</Button>{/if}
+       {#if r.phones?.length}<Button size="icon-sm" variant="ghost" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`} aria-label={`Call ${r.phones[0]}`} title={`Call ${r.phones.join(', ')}`}><Phone/></Button>{/if}
        <Button size="icon-sm" variant="ghost" href={`/retail/${r.id}`} aria-label={`Open ${r.code}`} title="Open"><Eye/></Button>
        <Button size="icon-sm" variant="ghost" href={`/retail/${r.id}?print=1`} aria-label={`Print ${r.code}`} title="Print"><Printer/></Button>
        <Button size="icon-sm" variant="ghost" aria-label={`Download the PDF of ${r.code}`} title="Download PDF" disabled={downloading === r.id} onclick={() => pdf(r)}><FileDown/></Button>
@@ -204,12 +205,12 @@
     {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
      <li data-menu={i} class="rounded-lg border bg-white p-3">
       <a href={`/retail/${r.id}`} class="flex items-start justify-between gap-3">
-       <span class="min-w-0"><span class="block font-medium">{r.name || '—'}</span><span class="label block truncate">{r.code} · {dateLabel(r.date)}{r.phones[0] ? ` · ${r.phones[0]}` : ''}</span><span class="label block truncate">{items(r)} · {grams(netOf(r))}</span></span>
+       <span class="min-w-0"><span class="block font-medium">{r.name || '—'}</span><span class="label block truncate">{r.code} · {dateLabel(r.date)}{r.phones?.length ? ` · ${r.phones.join(', ')}` : ''}</span><span class="label block truncate">{items(r)} · {grams(netOf(r))}</span></span>
        <span class="shrink-0 text-right"><span class="block font-semibold tabular-nums">{money(r.amountPaise)}</span>{#if due(r) > 0}<span class="block text-xs font-medium text-red-700 tabular-nums">{money(due(r))} due</span>{/if}</span>
       </a>
       <div class="mt-2 flex items-center justify-between gap-2">
        <span class={['rounded px-1.5 py-0.5 text-xs font-medium', pill[p][1]]}>{pill[p][0]}</span>
-       <span class="flex gap-1">{#if writable && due(r) > 0}<Button size="sm" href={`/retail/${r.id}?pay=1`}><Banknote data-icon="inline-start"/>Take payment</Button>{/if}<Button size="icon-sm" variant="ghost" href={`/retail/${r.id}?print=1`} aria-label={`Print ${r.code}`}><Printer/></Button></span>
+       <span class="flex gap-1">{#if writable && due(r) > 0}<Button size="sm" href={`/retail/${r.id}?pay=1`}><Banknote data-icon="inline-start"/>Take payment</Button>{/if}{#if r.phones?.length}<Button size="icon-sm" variant="ghost" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`} aria-label={`Call ${r.phones[0]}`}><Phone/></Button>{/if}<Button size="icon-sm" variant="ghost" href={`/retail/${r.id}?print=1`} aria-label={`Print ${r.code}`}><Printer/></Button></span>
       </div>
      </li>
     {:else}<li class="label rounded-lg border py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}.`) : 'No retail bills yet.'}</li>{/each}

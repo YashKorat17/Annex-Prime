@@ -27,7 +27,7 @@ import (
 // therefore reaches a company by GSTIN only once the seller has confirmed that company (AESOk, on the
 // AES page or with Find). A username is the seller's own choice of company, so it needs no check.
 
-// aesCompany finds the company behind a username, or failing that a GSTIN; named says the username found it.
+// aesCompany finds the company behind a username, GSTIN, or mobile number; named says the username (or mobile owner) found it.
 func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, bool, error) {
 	var company Company
 	err := mongo.ErrNoDocuments
@@ -42,6 +42,21 @@ func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, 
 	}
 	if gstin != "" {
 		err = a.db.Collection("companies").FindOne(ctx, bson.M{"gstin": gstin}).Decode(&company)
+		if err == nil {
+			return company, false, nil
+		}
+	}
+	// Try matching by phone/mobile number
+	digits := digitsOf(username)
+	if len(digits) >= 7 {
+		last10 := digits
+		if len(last10) > 10 {
+			last10 = last10[len(last10)-10:]
+		}
+		phoneRegex := strings.Join(strings.Split(last10, ""), `[^0-9]*`) + "$"
+		if err = a.db.Collection("companies").FindOne(ctx, bson.M{"phone": bson.M{"$regex": phoneRegex}}).Decode(&company); err == nil {
+			return company, true, nil
+		}
 	}
 	return company, false, err
 }
@@ -267,6 +282,17 @@ func (a *App) claimInvoices(ctx context.Context, company Company) (int64, []Reco
 	for _, u := range members {
 		match = append(match, bson.M{"uname": u.Username})
 	}
+	if company.Phone != "" {
+		digits := digitsOf(company.Phone)
+		if len(digits) >= 7 {
+			last10 := digits
+			if len(last10) > 10 {
+				last10 = last10[len(last10)-10:]
+			}
+			phoneRegex := strings.Join(strings.Split(last10, ""), `[^0-9]*`) + "$"
+			match = append(match, bson.M{"phones": bson.M{"$regex": phoneRegex}})
+		}
+	}
 	if len(match) == 0 {
 		return 0, nil, nil
 	}
@@ -312,6 +338,38 @@ func (a *App) claimed(ctx context.Context, company Company) {
 	a.sentNotice(ctx, company.ID, n)
 	for _, p := range waiting {
 		a.askNotice(ctx, p, company, true)
+	}
+}
+
+// linkAnnexUserByPhone checks existing records (customers, products) whose phone numbers match this joining business's phone,
+// and sets their username so they are connected on AnnexOne.
+func (a *App) linkAnnexUserByPhone(ctx context.Context, company Company, username string) {
+	if company.Phone == "" || username == "" {
+		return
+	}
+	digits := digitsOf(company.Phone)
+	if len(digits) < 7 {
+		return
+	}
+	last10 := digits
+	if len(last10) > 10 {
+		last10 = last10[len(last10)-10:]
+	}
+	phoneRegex := strings.Join(strings.Split(last10, ""), `[^0-9]*`) + "$"
+	filter := bson.M{
+		"phones": bson.M{"$regex": phoneRegex},
+		"$or": bson.A{
+			bson.M{"uname": ""},
+			bson.M{"uname": bson.M{"$exists": false}},
+		},
+	}
+	for _, col := range []string{"customers", "products"} {
+		res, err := a.db.Collection(col).UpdateMany(ctx, filter, bson.M{"$set": bson.M{"uname": username}})
+		if err != nil {
+			log.Printf("AES: linking %s by phone failed: %v", col, err)
+		} else if res.ModifiedCount > 0 {
+			log.Printf("AES: linked %d %s record(s) with phone %s to username %s", res.ModifiedCount, col, company.Phone, username)
+		}
 	}
 }
 
@@ -672,18 +730,18 @@ func (a *App) remindAES() {
 	}
 }
 
-// findAES finds a business to add as a customer, by the exact username or GSTIN. A company that has
+// findAES finds a business to add as a customer, by the exact username, GSTIN or mobile number. A company that has
 // turned receiving off cannot be found.
 func (a *App) findAES(c *gin.Context) {
 	q := strings.TrimSpace(c.Query("q"))
 	if q == "" || len(q) > 30 {
-		fail(c, 400, "Enter a username or GSTIN")
+		fail(c, 400, "Enter a username, GSTIN or mobile number")
 		return
 	}
 	company, named, err := a.aesCompany(c.Request.Context(), strings.ToLower(q), strings.ToUpper(q))
 	switch {
 	case errors.Is(err, mongo.ErrNoDocuments) || (err == nil && settingsOf(company).AESReceiveOff):
-		fail(c, 404, "No business on AnnexOne has this username or GSTIN")
+		fail(c, 404, "No business on AnnexOne has this username, GSTIN or mobile number")
 	case err != nil:
 		dbError(c, err)
 	case company.ID == tenant(c):
@@ -691,7 +749,10 @@ func (a *App) findAES(c *gin.Context) {
 	default:
 		// The seller sees these details before saving the customer, which confirms the company.
 		found := Record{Name: company.Name, GSTIN: company.GSTIN, Email: company.Email, Phones: []string{company.Phone}, Address: company.Address, City: company.City, State: company.State, AESOk: company.ID}
-		if named {
+		var u User
+		if a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"tid": company.ID, "role": "owner", "active": true}).Decode(&u) == nil && u.Username != "" {
+			found.Username = u.Username
+		} else if named {
 			found.Username = strings.ToLower(q)
 		}
 		ok(c, 200, "Found "+company.Name, found)

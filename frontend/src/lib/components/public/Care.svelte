@@ -27,7 +27,7 @@
  async function report(e:SubmitEvent){e.preventDefault();error='';
   if(!form.phone.trim()&&!form.email.trim()){error='Enter a phone number or an email, so the business can reach you.';return}
   if(form.phone.trim()&&!validPhone(form.phone.trim())){error='Enter a valid phone number.';return}
-  if(form.email.trim()&&!validEmail(form.email.trim())){error='Enter a valid email.';return}
+  if(form.email.trim()&&!validEmail(form.email.trim())){error='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in).';return}
   busy=true;try{const r=await pub<{track:string}>('/care','POST',{...form,link:linkToken});go(`/help/${r.data.track}`)}catch(err){error=(err as Error).message}finally{busy=false}}
  async function check(e:SubmitEvent){e.preventDefault();busy=true;error='';verdict=null;try{verdict=(await pub<Check>('/care/check','POST',{link:pasted})).data}catch(err){error=(err as Error).message}finally{busy=false}}
  async function answer(e:SubmitEvent){e.preventDefault();busy=true;error='';try{ticket=(await pub<PublicTicket>(`/care/${code}`,'POST',{text:reply})).data;reply=''}catch(err){error=(err as Error).message}finally{busy=false}}

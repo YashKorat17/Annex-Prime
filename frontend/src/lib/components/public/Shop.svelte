@@ -102,7 +102,7 @@
  async function signOut(){busy=true;error='';try{await pub('/links/x/sign-out','POST',{});visitor=null;buyer=noBuyer();way='new'}catch(err){error=(err as Error).message}finally{busy=false}}
  async function submit(e:SubmitEvent){e.preventDefault();error='';
   if(!validPhone(buyer.phone.trim())){error='Enter a valid phone number.';return}
-  if(buyer.email&&!validEmail(buyer.email.trim())){error='Enter a valid email, or leave it blank.';return}
+  if(buyer.email&&!validEmail(buyer.email.trim())){error='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in), or leave it blank.';return}
   if(!validGSTIN(buyer.gstin.trim())){error='Enter a valid 15-character GSTIN, or leave it blank.';return}
   busy=true;try{const r=await pub<Placed>(`/links/${token}/orders`,'POST',{buyer,note,lines:cart.map(l=>({productId:l.productId,touchBps:l.touchBps,weightMg:l.weightMg,pieces:l.pieces,note:l.note}))});
    placed=r.data;orders=[r.data,...orders].slice(0,20);keep(ordersKey,orders);cart=[];keep(cartKey,[]);note=''}catch(err){error=(err as Error).message}finally{busy=false}}
@@ -114,7 +114,7 @@
  async function contact(e:SubmitEvent){e.preventDefault();error='';
   if(!message.phone.trim()&&!message.email.trim()){error='Enter a phone number or an email, so we can reply.';return}
   if(message.phone.trim()&&!validPhone(message.phone.trim())){error='Enter a valid phone number.';return}
-  if(message.email.trim()&&!validEmail(message.email.trim())){error='Enter a valid email.';return}
+  if(message.email.trim()&&!validEmail(message.email.trim())){error='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in).';return}
   busy=true;try{sent=(await pub<{track:string}>('/care','POST',{...message,company:'',link:token})).data.track;message={topic:'other',name:'',phone:'',email:'',text:''}}catch(err){error=(err as Error).message}finally{busy=false}}
  // An Indian mobile number without its country code gets +91 for WhatsApp.
  const whatsapp=(phone:string)=>{const d=phone.replace(/\D/g,'');return `https://wa.me/${d.length===10?'91'+d:d}`};

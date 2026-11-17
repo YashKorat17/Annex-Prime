@@ -107,7 +107,7 @@
  let setSaved=$state(false);
  async function saveSettings(){setError='';setSaved=false;const emails=mailTo.split(',').map(x=>x.trim()).filter(Boolean);
   const stop=(message:string)=>{setError=failed(message)};
-  if(emails.some(x=>!validEmail(x))||emails.length>5){stop('Enter up to 5 valid email addresses, separated by commas.');return}
+  if(emails.some(x=>!validEmail(x))||emails.length>5){stop('Enter up to 5 valid email addresses with supported domains (Gmail, Yahoo, Microsoft, anxme.in), separated by commas.');return}
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){stop('Enter a weight above zero and, for days, 1 to 3650.');return}
   if((rackLow||0)<0){stop('Enter a low rack weight of zero or more.');return}
   if((workDays&&!(Number.isInteger(workDays)&&workDays>=1&&workDays<=31))||(workHours&&!(workHours>=0.5&&workHours<=24))){stop('Working days are 1–31 a month and working hours ½–24 a day.');return}
