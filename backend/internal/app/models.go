@@ -472,8 +472,8 @@ func (l Line) stockTouch() int64 {
 }
 
 // PayPart is one row of a payment: cash (amount and method), fine metal (fine), or a fine cut, which
-// settles fine at a rate per gram: amount = fine × rate. A fine row may give the metal's weight and touch
-// (purity), and then its fine is weight × touch.
+// settles fine at a rate per gram: amount = fine × rate. A fine or fine cut row may give the metal's
+// weight and touch (purity), and then its fine is weight × touch.
 type PayPart struct {
 	Mode        string `bson:"mode,omitempty" json:"mode"` // cash, fine or cut
 	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`

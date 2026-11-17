@@ -141,7 +141,7 @@
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  const shortcuts:[string,[string,string][]][]=[
   ['Anywhere',[['Ctrl+K','Search'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
-  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
+  ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
   ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+R','Add or remove'],['Alt+S','Save']]],
  ];
@@ -198,7 +198,7 @@
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
   {:else if view.page==='form'}
    {@const v=view}
-   <div class={['mx-auto grid gap-3',['invoices','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
+   <div class={['mx-auto grid gap-3',['invoices','retail','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
     <Button variant="ghost" size="sm" class="no-print justify-self-start" href={v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>

@@ -295,7 +295,8 @@ export const processJobs = (rows: ProcessRow[], company: Company, records: ERPRe
 // A customer or employee as a searchable picker option.
 export const partyOption = (c: ERPRecord) => ({ value: c.id, label: c.name + (c.businessName ? ` · ${c.businessName}` : ''), hint: [c.phones?.[0], c.code].filter(Boolean).join(' · '), text: `${c.name} ${c.businessName ?? ''} ${(c.phones ?? []).join(' ')} ${c.code} ${c.gstin ?? ''} ${c.city ?? ''}`, exact: [c.code] });
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
-// A fine row may carry the metal's weight and touch (purity): its fine is then weight × touch, worked out as on a bill line.
+// A fine or fine cut row may carry the metal's weight and touch (purity): its fine is then weight × touch, as on a bill line.
+// The form leaves them off at 100% purity, so the weight is the fine.
 export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; weightMg?: number; touchBps?: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
 // One row of a cash counter: how many notes or coins of one value; "other" cash is one row of its amount.
@@ -769,7 +770,7 @@ export const payModes: Record<PayPart['mode'],string> = { cash:'Cash', fine:'Fin
 // rounds as its plus does.
 export const halfAway = (n: number) => Math.sign(n) * Math.round(Math.abs(n));
 export const fineFrom = (weightMg: number, touchBps: number) => halfAway(weightMg * touchBps / 10000);
-export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${grams(p.fineMg)} × ${money(p.ratePaise)}/g = ${money(p.amountPaise)}`;
+export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${p.weightMg && p.touchBps ? `${grams(p.weightMg)} × ${percent(p.touchBps)} = ` : ''}${grams(p.fineMg)} × ${money(p.ratePaise)}/g = ${money(p.amountPaise)}`;
 export const partsOf = (r: ERPRecord) => r.parts?.length ? r.parts : legacyParts(r);
 // What was paid against a bill, by method, and the change handed back at the counter.
 export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {

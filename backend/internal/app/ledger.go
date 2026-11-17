@@ -355,28 +355,30 @@ func sumPayment(r *Record) error {
 			if !slices.Contains(methods, p.Method) {
 				methods = append(methods, p.Method)
 			}
-		case "fine":
-			// Weight and touch given: the fine is worked out from them, as on a bill line (91.6% of 10 g is 9.160 g).
+		case "fine", "cut":
+			// Weight and purity given: the fine is worked out from them, as on a bill line (91.6% of 10 g is 9.160 g).
+			// The form leaves both off at 100%, sending the weight as the fine.
 			if p.WeightMg != 0 || p.TouchBps != 0 {
 				if p.WeightMg == 0 || abs(p.WeightMg) > maxWeight || p.TouchBps < 1 || p.TouchBps > 10000 {
-					return businessError("A fine row with a weight needs its touch (purity) too, up to 100%")
+					return businessError("A fine or fine cut row with a weight needs its purity too, up to 100%")
 				}
 				p.FineMg = halfAway(p.WeightMg*p.TouchBps, 10000)
 			}
+			if p.Mode == "cut" {
+				if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/abs(p.FineMg) {
+					return businessError("Each fine cut row needs a weight and a rate per gram")
+				}
+				p.Method, p.AmountPaise = "", halfAway(p.FineMg*p.RatePaise, 1000)
+				r.CutFineMg += p.FineMg
+				r.CutPaise += p.AmountPaise
+				rates = append(rates, p.RatePaise)
+				break
+			}
 			if p.FineMg == 0 || abs(p.FineMg) > maxWeight {
-				return businessError("Each fine row needs a fine weight, or a weight and touch")
+				return businessError("Each fine row needs a weight")
 			}
 			p.AmountPaise, p.Method, p.RatePaise = 0, "", 0
 			r.FineMg += p.FineMg
-		case "cut":
-			if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/abs(p.FineMg) {
-				return businessError("Each fine cut row needs a fine weight and a rate per gram")
-			}
-			p.WeightMg, p.TouchBps = 0, 0
-			p.Method, p.AmountPaise = "", halfAway(p.FineMg*p.RatePaise, 1000)
-			r.CutFineMg += p.FineMg
-			r.CutPaise += p.AmountPaise
-			rates = append(rates, p.RatePaise)
 		default:
 			return businessError("Choose cash, fine or fine cut for each row")
 		}
