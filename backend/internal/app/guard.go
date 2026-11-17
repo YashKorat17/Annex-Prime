@@ -91,7 +91,7 @@ func (a *App) requestGuard(c *gin.Context) {
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-	case strings.HasPrefix(p, "/api/downloads") || strings.HasPrefix(p, "/api/root/downloads") || strings.HasPrefix(p, "/api/public/downloads"):
+	case strings.HasPrefix(p, "/api/root/downloads") || strings.HasPrefix(p, "/api/public/downloads"):
 		limit, timeout = maxInstallerUpload, 10*time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))

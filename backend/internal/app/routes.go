@@ -240,9 +240,8 @@ func (a *App) adminRoutes(api *gin.RouterGroup) {
 	backups.GET("/:id", a.downloadBackup)
 	backups.POST("/:id/restore", a.restoreBackup)
 	backups.DELETE("/:id", a.deleteBackup)
-	downloads := api.Group("/downloads")
-	downloads.POST("", a.uploadDownload)
-	downloads.DELETE("/:file", a.deleteDownload)
+	// Installers the public site offers are put up and taken down only through the root console (/api/root/downloads),
+	// behind its main device and password: an /api/downloads beside it let a stolen root session publish a file.
 	team := api.Group("/team")
 	team.GET("", a.listTeam)
 	team.POST("", a.createUser)

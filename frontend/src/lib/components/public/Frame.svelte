@@ -4,6 +4,7 @@
  import { Input } from '$lib/components/ui/input';
  import { route, go } from '$lib/router.svelte';
  import type { LinkPage } from '$lib/types';
+ import LanguageSwitch from '../LanguageSwitch.svelte';
  // Every link's page, built like the business's own small website: its name, the banner its owner set, and how to reach them and
  // customer care. A shopping link also gets the shop's menu, a search box and the order button; base is where its pages start
  // (Shop) and count is the items in the order.
@@ -25,8 +26,9 @@
   <div class="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
    <a href={shop?home:undefined} class="flex min-w-0 items-center gap-3">
     <span class="grid size-9 shrink-0 place-items-center rounded-md bg-black text-xs font-semibold text-white">{initials(page.seller.name)}</span>
-    <span class="min-w-0"><span class="block truncate font-semibold">{page.seller.name}</span>{#if place}<span class="label block truncate">{place}</span>{/if}</span>
+    <span class="min-w-0"><span class="block truncate font-semibold" translate="no">{page.seller.name}</span>{#if place}<span class="label block truncate" translate="no">{place}</span>{/if}</span>
    </a>
+   <LanguageSwitch class={shop?'order-last':'ml-auto'}/>
    {#if shop}
     <form role="search" class="relative ml-auto hidden w-full max-w-sm md:block" onsubmit={e=>{e.preventDefault();typed()}}><Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search products" placeholder="Search products…" bind:value={query} oninput={typed}/></form>
     <a href={`${base}/cart`} class="ml-auto inline-flex shrink-0 items-center gap-2 rounded-md bg-black px-3 py-2 text-sm font-medium text-white hover:bg-black/85 md:ml-0" aria-label={`Your order, ${count} item${count===1?'':'s'}`}><ShoppingBag class="size-4"/><span class="hidden sm:inline">Your order</span>{#if count}<span class="grid min-w-5 place-items-center rounded-full bg-white px-1 text-xs font-semibold text-black tabular-nums">{count}</span>{/if}</a>

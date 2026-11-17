@@ -5,6 +5,8 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { deleteDownload, megabytes, siteDownloads, uploadDownload, type SiteDownload } from '$lib/sitedata';
+ import { rootLocked } from '$lib/root';
+ import { go } from '$lib/router.svelte';
  // AnnexOne Printing for Windows: the installers this server holds (GET /api/public/downloads, DOWNLOAD_DIR), the newest
  // first, each with its size and SHA-256 to check the file, and how to set it up. root: the server's root account, able
  // to upload a new version or delete one.
@@ -47,7 +49,7 @@
    uploadVersion = '';
    load();
   } catch (err) {
-   toast.error((err as Error).message);
+   failed(err);
   } finally {
    uploading = false;
    uploadProgress = 0;
@@ -61,8 +63,13 @@
    toast.success(`Removed ${file}`);
    load();
   } catch (err) {
-   toast.error((err as Error).message);
+   failed(err);
   }
+ }
+ // Installers change only through the root console: locked (428), it asks for the password there first.
+ function failed(err: unknown) {
+  if (rootLocked(err)) toast.error('Open the root console and confirm your password first, then try again', { action: { label: 'Root console', onClick: () => go('/root') } });
+  else toast.error((err as Error).message);
  }
 
  const steps: [string, string][] = [

@@ -8,6 +8,7 @@
  import Plans from './Plans.svelte';
  import Downloads from './Downloads.svelte';
  import Legal from './Legal.svelte';
+ import LanguageSwitch from '../LanguageSwitch.svelte';
  // The public site for someone signed out: the home page, plans, downloads, privacy and terms, each at its own address
  // (routes.ts). Signed in, plans, downloads and the legal pages open inside the workspace instead (App.svelte).
  let { page }: { page: SitePage | 'missing' } = $props();
@@ -26,11 +27,12 @@
    <nav aria-label="Site" class="hidden items-center gap-1 text-sm md:flex">
     {#each links as l (l.href)}<a href={l.href} aria-current={current(l.href)} class="rounded-md px-3 py-2 text-muted-foreground transition-colors hover:text-black aria-[current=page]:font-medium aria-[current=page]:text-black">{l.label}</a>{/each}
    </nav>
-   <div class="ml-auto hidden items-center gap-2 sm:flex">
+   <LanguageSwitch class="-mr-3 ml-auto sm:mr-0" label/>
+   <div class="hidden items-center gap-2 sm:flex">
     <Button href="/login" variant="ghost">Sign in</Button>
     <Button href="/register">Create account</Button>
    </div>
-   <Button variant="ghost" size="icon" class="ml-auto sm:ml-0 md:hidden" aria-expanded={open} aria-controls="site-menu" aria-label={open?'Close menu':'Open menu'} onclick={()=>open=!open}>{#if open}<X/>{:else}<Menu/>{/if}</Button>
+   <Button variant="ghost" size="icon" class="md:hidden" aria-expanded={open} aria-controls="site-menu" aria-label={open?'Close menu':'Open menu'} onclick={()=>open=!open}>{#if open}<X/>{:else}<Menu/>{/if}</Button>
   </div>
   {#if open}<nav id="site-menu" aria-label="Site" class="grid gap-1 border-t px-4 py-3 md:hidden">
    {#each links as l (l.href)}<a href={l.href} aria-current={current(l.href)} class="rounded-md px-3 py-2.5 aria-[current=page]:bg-muted aria-[current=page]:font-medium">{l.label}</a>{/each}

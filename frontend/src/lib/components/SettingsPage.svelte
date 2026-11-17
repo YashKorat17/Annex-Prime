@@ -14,6 +14,7 @@
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
+ import LanguageSwitch from './LanguageSwitch.svelte';
  import PrintingDevices from './PrintingDevices.svelte';
  import PrintRoutesCard from './PrintRoutesCard.svelte';
  import SignaturePad from './SignaturePad.svelte';
@@ -418,8 +419,13 @@
    {@render top('Your account','Your own sign-in, for every company of the account.')}
    <section class={card}>
     {@render head('Signed in as')}
-    <dl class="facts"><div><dt>Name</dt><dd>{store.user.name}</dd></div><div><dt>Email</dt><dd>{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
+    <dl class="facts"><div><dt>Name</dt><dd translate="no">{store.user.name}</dd></div><div><dt>Email</dt><dd translate="no">{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
     <Button variant="outline" class="justify-self-start" onclick={logout}><LogOut data-icon="inline-start"/>Log out</Button>
+   </section>
+   <!-- The language of the app on this device (lib/i18n.svelte.ts); printed bills, statements and PDFs stay in English. -->
+   <section class={card}>
+    {@render head('Language','The app on this device in English, Hindi or Gujarati. Printed bills, statements and PDFs stay in English.')}
+    <LanguageSwitch variant="buttons"/>
    </section>
    <!-- The account's plan, given by AnnexOne (root console); every company of the account and its whole team share it. -->
    {#if store.access}{@const x=store.access}<section class={card}>

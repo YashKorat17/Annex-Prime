@@ -4,6 +4,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import PinPad from './PinPad.svelte';
+ import LanguageSwitch from './LanguageSwitch.svelte';
  import { prove } from '$lib/devicekey';
  import { api, type AuthResponse, type Reply } from '$lib/api';
  import { go } from '$lib/router.svelte';
@@ -66,7 +67,8 @@
   </div>
   <p class="text-xs text-white/50">© {new Date().getFullYear()} AnnexOne</p>
  </aside>
- <main class="flex items-center justify-center px-4 py-10 sm:px-8">
+ <main class="relative flex items-center justify-center px-4 py-10 sm:px-8">
+  <div class="absolute top-3 right-3"><LanguageSwitch label/></div>
   <div class="grid w-full max-w-md gap-6">
    <a href="/" class="flex items-center gap-2 lg:hidden hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-7"/><span class="text-base font-semibold">AnnexOne</span><span class="label ml-2">← Home</span></a>
    {#if pinMode&&device}

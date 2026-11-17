@@ -14,19 +14,21 @@ export const sitePlans = async () => (await api<Reply<SitePlans>>('/public/plans
 export interface SiteDownload { file: string; app: string; version: string; kind: 'msi' | 'exe'; size: number; sha256: string; updatedAt: string; url: string }
 export const siteDownloads = async () => (await api<Reply<SiteDownload[]>>('/public/downloads')).data;
 
+// Putting an installer up or taking one down goes through the root console (/api/root/downloads): only on root's main device,
+// with the root console's password confirmed lately (a 428 asks for it; see root.ts rootLocked).
 export async function uploadDownload(file: File, version?: string, progress?: (percent: number) => void): Promise<SiteDownload> {
  const form = new FormData();
  form.append('file', file);
  if (version?.trim()) form.append('version', version.trim());
  if (progress) {
-  const reply = await sendFile<Reply<SiteDownload>>('/downloads', form, progress);
+  const reply = await sendFile<Reply<SiteDownload>>('/root/downloads', form, progress);
   return reply.data;
  }
- return (await api<Reply<SiteDownload>>('/downloads', 'POST', form)).data;
+ return (await api<Reply<SiteDownload>>('/root/downloads', 'POST', form)).data;
 }
 
 export async function deleteDownload(file: string): Promise<void> {
- await api<Reply<{ file: string }>>(`/downloads/${encodeURIComponent(file)}`, 'DELETE');
+ await api<Reply<{ file: string }>>(`/root/downloads/${encodeURIComponent(file)}`, 'DELETE');
 }
 
 // "₹1,499" or "Free".

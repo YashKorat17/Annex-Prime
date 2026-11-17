@@ -36,7 +36,9 @@
 }
 
 @theme inline {
-	--font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
+	/* Hindi and Gujarati (lib/i18n.svelte.ts) take their letters from the system's own fonts: Nirmala UI on Windows, Noto on
+	   Android and Linux, Kohinoor and Sangam on Apple devices. */
+	--font-sans: 'Inter Variable', Inter, 'Nirmala UI', 'Noto Sans Devanagari', 'Noto Sans Gujarati', 'Kohinoor Devanagari', 'Gujarati Sangam MN', system-ui, sans-serif;
 	--color-ring: var(--ring);
 	--color-input: var(--input);
 	--color-border: var(--border);
