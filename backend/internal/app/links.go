@@ -727,6 +727,11 @@ func (a *App) publicLink(c *gin.Context) {
 // shopHost answers Caddy's on-demand TLS check (Caddyfile, ?domain=<host>): a certificate is made only for the
 // web address of a shopping link that exists, so made-up names cannot make the server ask for certificates.
 func (a *App) shopHost(c *gin.Context) {
+	// The master console's address (master.go) gets its certificate the same way.
+	if a.cfg.Domain != "" && bareHost(c.Query("domain")) == a.masterHost() {
+		ok(c, 200, "Master console", nil)
+		return
+	}
 	slug := a.hostSlug(c.Query("domain"))
 	if slug == "" || a.db.Collection("links").FindOne(c.Request.Context(), bson.M{"site": slug}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err() != nil {
 		fail(c, 404, "No shop has this address")

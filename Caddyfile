@@ -28,9 +28,12 @@
 	import app
 }
 
-# The master console: the root account's own service (backend master.go), the same app and port. A name of its own, so
-# it gets its own certificate up front and never goes through the shops' on-demand check.
+# The master console: the root account's own service (backend master.go), the same app and port. Its certificate comes
+# on demand as the shops' do (a name under the wildcard site is not issued up front); the ask endpoint approves it.
 master.{$DOMAIN} {
+	tls {
+		on_demand
+	}
 	header X-Robots-Tag "noindex, nofollow"
 	import app
 }
