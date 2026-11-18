@@ -227,6 +227,11 @@ func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 	pipe.Set(c.Request.Context(), sessionKey(token), data, sessionTTL)
 	pipe.SAdd(c.Request.Context(), userSessionsKey(u.ID), sessionKey(token))
 	pipe.Expire(c.Request.Context(), userSessionsKey(u.ID), sessionTTL)
+	// Signing in to master took the password and the emailed code just now: the root console opens without asking
+	// the password again, until it locks (root.go).
+	if s.Master && u.Root {
+		pipe.Set(c.Request.Context(), a.rootUnlockFor(sessionKey(token)), now.Unix(), rootUnlockIdle)
+	}
 	if _, err := pipe.Exec(c.Request.Context()); err != nil {
 		fail(c, 503, "Cannot start a session; try signing in again")
 		return
@@ -444,6 +449,7 @@ func (a *App) login(c *gin.Context) {
 		Login    string `json:"login"`
 		Password string `json:"password"`
 		Keep     bool   `json:"keep"` // stop the deletion of an account in its lock-in (see account.go)
+		Code     string `json:"code"` // the master console's emailed sign-in code (master.go)
 	}
 	if c.ShouldBindJSON(&in) != nil || len(in.Password) > 72 || in.Password == "" || strings.TrimSpace(in.Login) == "" || len(in.Login) > 254 {
 		fail(c, 400, "Enter your email or username, and your password")
@@ -472,6 +478,11 @@ func (a *App) login(c *gin.Context) {
 		a.countFail(c.Request.Context(), fails)
 		a.strike(c, strikeRoot, "tried to sign in to the master console without being root")
 		fail(c, 401, "Email, username or password is incorrect")
+		return
+	}
+	// The master console's second step: the right password emails a 10-digit code (202, no session yet), and the
+	// password with that code signs in. Five wrong codes cancel it; a new one comes once a minute, ten a day.
+	if a.onMaster(c) && !a.masterCode(c, u, in.Code) {
 		return
 	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()

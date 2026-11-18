@@ -1,7 +1,7 @@
 import { api, type Reply } from './api';
-import type { Block, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
+import type { Block, Company, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
 // The root console's calls (root.go). The API decides who opens it, never this page: only the root account, in the company it
-// registered, on its main device, with its password confirmed on this session lately. A 428 asks for the password again.
+// registered, signed in on the master console, with its password confirmed on this session lately. A 428 asks for the password again.
 export const rootLocked = (e: unknown) => (e as { status?: number }).status === 428;
 export interface RootLock { unlocked: boolean; until?: string }
 export const rootState = async () => (await api<Reply<RootLock>>('/root/unlock')).data;
@@ -37,3 +37,8 @@ export interface Usage { days: number; since: string; users: UsageUser[]; compan
 export const rootUsage = async (days: number) => (await api<Reply<Usage>>(`/root/usage?days=${days}`)).data;
 export interface LogFile { day: string; size: number; updated: string }
 export const rootLogs = async () => (await api<Reply<{ files: LogFile[]; size: number }>>('/root/logs')).data;
+// All data: one company's own records of each kind, and its AnnexOne Shop listings and orders, read only (backend rootdata.go).
+export interface RootCompanyData { company: Company; counts: Record<string, number> }
+export const rootCompanyData = async (tid: string) => (await api<Reply<RootCompanyData>>(`/root/companies/${encodeURIComponent(tid)}/data`)).data;
+export const rootCompanyRows = <T = Record<string, unknown>>(tid: string, kind: string, q: string, page: number, limit: number) =>
+ api<Omit<Reply<T[]>, 'total'> & { total: number; page: number; limit: number }>(`/root/companies/${encodeURIComponent(tid)}/data/${encodeURIComponent(kind)}?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);

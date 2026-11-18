@@ -42,7 +42,9 @@ export const tabBar = (user: User): MenuItem[] => [
  { href: '/invoices', label: 'Invoices', icon: ReceiptText },
  { href: '/customers', label: 'Customers', icon: Users },
  { href: '/products', label: 'Products', icon: Gem },
-].filter(i => i.href === '/' || canRead(user.role, i.href.slice(1)));
+ // The AnnexOne Shop is every business's, whatever its role: always a tap away when the plan has it.
+ ...(pageOpens('/shop') ? [{ href: '/shop', label: 'Shop', icon: ShoppingBasket }] : []),
+].filter(i => i.href === '/' || i.href === '/shop' || canRead(user.role, i.href.slice(1)));
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.

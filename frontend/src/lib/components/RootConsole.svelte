@@ -16,12 +16,13 @@
  import RootBlocks from './RootBlocks.svelte';
  import RootCategories from './RootCategories.svelte';
  // /root: the root account's console. The API decides who opens it (root.go), never this page: the root account, in the company it
- // registered, on its main device, with its password confirmed on this session lately. Anyone else is told Not found, and asking
+ // registered, signed in on the master console (password and emailed code), with its password confirmed on this session lately (signing
+// in counts). Anyone else is told Not found, and asking
  // counts against their device. The console locks itself after 15 minutes unused, and 2 hours after the password whatever.
  let {store,devices='/settings?tab=devices'}:{store:WorkspaceStore;devices?:string}=$props();
  const tabs=[['accounts','Users and accounts'],['usage','Usage and logs'],['plans','Plans'],['printing','Printing app'],['problems','Problem reports'],['blocks','Blocked devices'],['categories','Categories']] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'accounts');
- // checking: asking the API whether this session has it open; refused: why the API will not open it here (not the main device…).
+ // checking: asking the API whether this session has it open; refused: why the API will not open it here (another company…).
  let checking=$state(true);let open=$state(false);let until=$state('');let refused=$state('');let password=$state('');let busy=$state(false);
  const untilLabel=$derived(until?new Intl.DateTimeFormat('en-IN',{hour:'2-digit',minute:'2-digit'}).format(new Date(until)):'');
  async function check(){checking=true;refused='';try{const s=await rootState();open=s.unlocked;until=s.until??''}catch(e){open=false;refused=(e as Error).message}finally{checking=false}}
@@ -38,7 +39,7 @@
   {#if open}<div class="flex items-center gap-2"><span class="label inline-flex items-center gap-1.5"><LockKeyholeOpen class="size-4"/>Open{untilLabel?` · locks by ${untilLabel} if unused`:''}</span><Button variant="outline" size="sm" onclick={lock}><LockKeyhole data-icon="inline-start"/>Lock</Button></div>{/if}
  </div>
  {#if checking}<p class="label py-10 text-center">Checking…</p>
- {:else if refused}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console does not open here</p><p class="label">{refused}</p><div><Button variant="outline" size="sm" href={devices}>Devices and safety</Button></div></div>
+ {:else if refused}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console does not open here</p><p class="label">{refused}</p>{#if devices}<div><Button variant="outline" size="sm" href={devices}>Devices and safety</Button></div>{/if}</div>
  {:else if !open}
   <form class="grid max-w-md gap-3 rounded-lg border p-5" onsubmit={unlock}>
    <div class="flex items-center gap-2"><LockKeyhole class="size-5"/><h3 class="font-semibold">Confirm it is you</h3></div>

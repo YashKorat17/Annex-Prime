@@ -93,53 +93,82 @@ func (a *App) sendOTP(c *gin.Context) {
 	a.mailCode(c, in.Purpose, email)
 }
 
-// mailCode emails a 6-digit code for purpose ("register", "reset", "main" for a main device, "delete" for deleting
-// an account, "password" for changing it signed in) and says so.
+// codeDigits is how long a purpose's code is: the master console's sign-in takes 10 digits, every other code 6.
+func codeDigits(purpose string) int {
+	if purpose == "master" {
+		return 10
+	}
+	return 6
+}
+
+// codeError is why a code could not be sent, with the status the API answers.
+type codeError struct {
+	status int
+	msg    string
+}
+
+func (e *codeError) Error() string { return e.msg }
+
+// mailCode emails a code for purpose ("register", "reset", "main" for a main device, "delete" for deleting an
+// account, "password" for changing it signed in, "master" for signing in to the master console) and says so.
 func (a *App) mailCode(c *gin.Context, purpose, email string) {
-	ctx := c.Request.Context()
+	sent, err := a.newCode(c.Request.Context(), purpose, email)
+	var ce *codeError
+	if errors.As(err, &ce) {
+		fail(c, ce.status, ce.msg)
+		return
+	}
+	ok(c, 200, sent, nil)
+}
+
+// newCode makes and emails a code for purpose (codeDigits long) and returns what to tell the person.
+func (a *App) newCode(ctx context.Context, purpose, email string) (string, error) {
 	key := otpKey(purpose, email)
+	digits := codeDigits(purpose)
 	// Limits come before the account check, so asking twice answers alike for every address and tells no one who has an account.
 	if fresh, err := a.redis.SetNX(ctx, key+":wait", 1, otpWait).Result(); err != nil {
-		fail(c, 503, "Verification service unavailable; try again")
-		return
+		return "", &codeError{503, "Verification service unavailable; try again"}
 	} else if !fresh {
-		fail(c, 429, "Wait a minute before asking for another code")
-		return
+		return "", &codeError{429, "Wait a minute before asking for another code"}
 	}
 	if used, err := a.bump(ctx, key+":day", 24*time.Hour); err != nil {
-		fail(c, 503, "Verification service unavailable; try again")
-		return
+		return "", &codeError{503, "Verification service unavailable; try again"}
 	} else if used > otpDaily {
-		fail(c, 429, "Too many codes for this email today. Try again tomorrow.")
-		return
+		return "", &codeError{429, "Too many codes for this email today. Try again tomorrow."}
 	}
-	sent := "We sent a 6-digit code to " + email + ". It expires in 10 minutes."
+	sent := fmt.Sprintf("We sent a %d-digit code to %s. It expires in 10 minutes.", digits, email)
+	if purpose == "master" {
+		sent = fmt.Sprintf("We sent a %d-digit code to %s. It expires in 10 minutes.", digits, maskEmail(email))
+	}
 	if purpose == "reset" {
 		sent = "If an account uses " + email + ", we sent it a 6-digit code. It expires in 10 minutes."
 		if n, err := a.db.Collection("users").CountDocuments(ctx, bson.M{"email": email, "active": true}); err != nil || n == 0 {
-			ok(c, 200, sent, nil)
-			return
+			return sent, nil
 		}
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
+	n, err := rand.Int(rand.Reader, limit)
 	if err != nil {
-		fail(c, 500, "Could not create a code")
-		return
+		return "", &codeError{500, "Could not create a code"}
 	}
-	code := fmt.Sprintf("%06d", n.Int64())
+	code := fmt.Sprintf("%0*d", digits, n.Int64())
 	pipe := a.redis.TxPipeline()
 	pipe.Del(ctx, key)
 	pipe.HSet(ctx, key, "hash", otpHash(purpose, email, code), "tries", 0)
 	pipe.Expire(ctx, key, otpTTL)
 	if _, err = pipe.Exec(ctx); err != nil {
-		fail(c, 503, "Verification service unavailable; try again")
-		return
+		return "", &codeError{503, "Verification service unavailable; try again"}
 	}
-	what := map[string]string{"register": "create your AnnexOne company", "reset": "reset your AnnexOne password", "main": "make a device your main AnnexOne device, the one that signs out your others", "delete": "delete your AnnexOne account", "password": "change your AnnexOne password"}[purpose]
+	what := map[string]string{"register": "create your AnnexOne company", "reset": "reset your AnnexOne password", "main": "make a device your main AnnexOne device, the one that signs out your others", "delete": "delete your AnnexOne account", "password": "change your AnnexOne password", "master": "sign in to the AnnexOne master console"}[purpose]
 	if strings.HasPrefix(purpose, "firm-delete:") { // firms.go: one company of the account, for good
 		what = "delete a company and all its data from your AnnexOne account"
 	}
 	subject, text := "Your AnnexOne code: "+code, "Your code to "+what+" is "+code+".\r\n\r\nIt expires in 10 minutes. If you did not ask for it, ignore this email.\r\n"
+	if purpose == "master" {
+		// The subject stays without the code: a lock screen showing it would hand the console to whoever holds the phone.
+		subject = "Your AnnexOne master console sign-in code"
+		text += "\r\nIf this was not you, change your password at once: the password was right.\r\n"
+	}
 	// Every code answers at once and is mailed in the background, so the page never waits for the mail server
 	// (which would also show a reset's address has an account). A failed email frees the minute's wait, so asking
 	// again works at once; the person sees only that no code came.
@@ -151,14 +180,27 @@ func (a *App) mailCode(c *gin.Context, purpose, email string) {
 			_ = a.redis.Del(delCtx, key, key+":wait").Err()
 		}
 	})
-	ok(c, 200, sent, nil)
+	return sent, nil
+}
+
+// maskEmail shows enough of an address to recognise it: y****7@gmail.com.
+func maskEmail(email string) string {
+	at := strings.LastIndex(email, "@")
+	if at < 1 {
+		return email
+	}
+	name := email[:at]
+	if len(name) <= 2 {
+		return name[:1] + "****" + email[at:]
+	}
+	return name[:1] + "****" + name[len(name)-1:] + email[at:]
 }
 
 // checkOTP accepts a code once; five wrong tries cancel it.
 func (a *App) checkOTP(ctx context.Context, purpose, email, code string) error {
 	trimmed := strings.TrimSpace(code)
 	expectedHash := ""
-	if len(trimmed) == 6 {
+	if len(trimmed) == codeDigits(purpose) {
 		expectedHash = otpHash(purpose, email, trimmed)
 	}
 	key := otpKey(purpose, email)

@@ -22,10 +22,12 @@ import (
 // device blocks. The server decides who opens it, never the app:
 //
 //  1. rootOnly: the signed-in account is root (User.Root, set only by claimRoot; ownBody takes "root" out of every
-//     body), working in the company it registered, on its main device (confirmed by an emailed code, devices.go).
-//     Anyone else hears "Not found", and asking gives their browser suspicious points (block.go).
+//     body), signed in on the master console (its password and a 10-digit code emailed to it, master.go), working
+//     in the company it registered. Anyone else hears "Not found", and asking gives their browser suspicious points
+//     (block.go).
 //  2. rootUnlocked: this session confirmed the account's password in the last rootUnlockIdle, and at most
-//     rootUnlockMax ago. Wrong passwords count as suspicious too, and five in 15 minutes stop trying.
+//     rootUnlockMax ago; signing in to master counts as confirming it. Wrong passwords count as suspicious too,
+//     and five in 15 minutes stop trying.
 //  3. Its own rate limit, and every change in the root company's activity log with the address it came from.
 
 const (
@@ -33,7 +35,7 @@ const (
 	rootUnlockMax  = 2 * time.Hour    // and this long after the password, whatever
 )
 
-// rootOnly lets only the root account in, in its registered company, on its main device.
+// rootOnly lets only the root account in, signed in on master, in its registered company.
 func (a *App) rootOnly(c *gin.Context) {
 	u, s := actor(c), c.MustGet("session").(Session)
 	switch {
@@ -45,18 +47,17 @@ func (a *App) rootOnly(c *gin.Context) {
 		fail(c, 404, "Not found")
 	case s.TenantID != u.TenantID:
 		fail(c, 403, "Switch to the company you registered to open the root console")
-	case u.MainDevice == "":
-		fail(c, 403, "Make this device your main device first (Settings → Devices and safety): the root console opens only on it")
-	case s.Device != u.MainDevice:
-		fail(c, 403, "The root console opens only on your main device")
 	default:
 		c.Next()
 	}
 }
 
 // rootUnlockKey holds when this session last confirmed the password, by the session's own hash.
-func (a *App) rootUnlockKey(c *gin.Context) string {
-	return "annexprime:" + a.cfg.Database + ":root-ok:" + strings.TrimPrefix(c.GetString("sessionKey"), "annexprime:session:")
+func (a *App) rootUnlockKey(c *gin.Context) string { return a.rootUnlockFor(c.GetString("sessionKey")) }
+
+// rootUnlockFor is rootUnlockKey for the session stored at key.
+func (a *App) rootUnlockFor(key string) string {
+	return "annexprime:" + a.cfg.Database + ":root-ok:" + strings.TrimPrefix(key, "annexprime:session:")
 }
 
 // rootUntil reads when this session's unlock ends; zero when it is locked.

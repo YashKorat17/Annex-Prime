@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"log"
 	"net"
 	"strings"
 
@@ -11,8 +13,9 @@ import (
 // served by this same app on the same port, but the Host header makes it a different service:
 //
 //   - its own frontend: master.html (frontend/src/master.ts), the root console and backups, never the workspace
-//   - its own API surface: signing in with a password, the session, live updates, devices (to make this browser the
-//     main device), categories, backups and /api/root/*; every other /api path is Not found there
+//   - its own API surface: signing in (the password, then a 10-digit code emailed to the root account), the session,
+//     live updates, categories, backups and /api/root/*; every other /api path is Not found there. No main device:
+//     the emailed code is what proves the browser, every time it signs in
 //   - its own sessions: a session made on master carries Master, works only on master, and only the root account
 //     signs in there; a session from the app's own address never opens master, and the other way round
 //   - /api/root/* and /api/backups/* answer only on master: on the app's own address and on shops' addresses they
@@ -49,12 +52,6 @@ func masterAPI(method, p string) bool {
 		return method == "GET"
 	case p == "/api/auth/login", p == "/api/auth/logout":
 		return method == "POST"
-	case p == "/api/devices":
-		return method == "GET"
-	case p == "/api/devices/main":
-		return method == "POST"
-	case strings.HasPrefix(p, "/api/devices/"):
-		return method == "DELETE" // signing out another session of this account
 	case p == "/api/backups", strings.HasPrefix(p, "/api/backups/"):
 		return true
 	case p == "/api/root", strings.HasPrefix(p, "/api/root/"):
@@ -86,3 +83,33 @@ func (a *App) hostGate(c *gin.Context) {
 
 // sessionFits refuses a session on the other service's address: master sessions open master alone.
 func (a *App) sessionFits(c *gin.Context, s Session) bool { return s.Master == a.onMaster(c) }
+
+// masterCode is the master console's second sign-in step, once the password is right: without a code it emails one
+// to the root account (202, Code needed) and stops; with one it lets the sign-in go on only when the code checks out.
+func (a *App) masterCode(c *gin.Context, u User, code string) bool {
+	ctx := c.Request.Context()
+	if strings.TrimSpace(code) == "" {
+		sent, err := a.newCode(ctx, "master", u.Email)
+		var ce *codeError
+		if errors.As(err, &ce) {
+			fail(c, ce.status, ce.msg)
+			return false
+		}
+		if err := a.auditChange(ctx, c, "master code sent", "users", u.ID, "A master console sign-in code was emailed for "+deviceName(c.Request.UserAgent()), nil, nil); err != nil {
+			log.Printf("activity log: %v", err)
+		}
+		c.JSON(202, gin.H{"message": sent, "codeNeeded": true, "digits": codeDigits("master")})
+		return false
+	}
+	if err := a.checkOTP(ctx, "master", u.Email, code); err != nil {
+		var be businessError
+		if errors.As(err, &be) {
+			a.strike(c, strikeRootPass, "a wrong master console sign-in code")
+			fail(c, 401, be.Error())
+			return false
+		}
+		fail(c, 503, "Verification service unavailable; try again")
+		return false
+	}
+	return true
+}

@@ -1,7 +1,7 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
- import { Crown, DatabaseBackup, LogOut, MonitorSmartphone, ShieldCheck } from '@lucide/svelte';
+ import { ArrowLeft, Crown, Database, DatabaseBackup, LogOut, MailCheck, ShieldCheck } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Toaster } from '$lib/components/ui/sonner';
  import { Button } from '$lib/components/ui/button';
@@ -10,19 +10,28 @@
  import { route, go } from '$lib/router.svelte';
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import RootConsole from '../RootConsole.svelte';
+ import RootData from '../RootData.svelte';
  import Backups from '../Backups.svelte';
- import Devices from '../Devices.svelte';
- // The master console, master.<DOMAIN>: the root account's own service. It signs in with the password alone (no M-Pin), and its session
- // opens this address only; the API refuses every other account here, and has nothing of the workspace (backend master.go).
+ // The master console, master.<DOMAIN>: the root account's own service. It signs in with the password and then a 10-digit code emailed to
+ // the root account (no M-Pin, no main device), and its session opens this address only; the API refuses every other account here, and
+ // has nothing of the workspace (backend master.go).
  const store=new WorkspaceStore();store.master=true;
  let ready=$state(false);let startError=$state('');let busy=$state(false);let error=$state('');
- const pages=[['console','Root console',Crown],['backups','Backups',DatabaseBackup],['devices','Devices',MonitorSmartphone]] as const;
- let page=$derived(route.path==='/backups'?'backups':route.path==='/devices'?'devices':'console');
+ // step: the password first; once it is right the API emails a code, and the same sign-in goes again with it.
+ let step=$state<'password'|'code'>('password');let login=$state('');let password=$state('');let code=$state('');let sent=$state('');let digits=$state(10);
+ const pages=[['console','Root console',Crown],['data','All data',Database],['backups','Backups',DatabaseBackup]] as const;
+ let page=$derived(route.path==='/backups'?'backups':route.path==='/data'?'data':'console');
  function start(){startError='';ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
  onMount(()=>{onSignedOut(()=>{if(store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}});start();document.title='AnnexOne Master'});
- async function signIn(e:SubmitEvent){e.preventDefault();error='';busy=true;const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));
-  try{const auth=await api<AuthResponse>('/auth/login','POST',f);if(!auth.root){await api('/auth/logout','POST').catch(()=>{});error='Email, username or password is incorrect';return}await store.authenticate(auth);toast.success('Signed in to the master console')}
+ type Login=AuthResponse&{codeNeeded?:boolean;digits?:number};
+ async function signIn(e:SubmitEvent){e.preventDefault();error='';busy=true;
+  try{const auth=await api<Login>('/auth/login','POST',{login,password,...(step==='code'?{code:code.trim()}:{})});
+   if(auth.codeNeeded){step='code';sent=auth.message??'';digits=auth.digits??10;code='';return}
+   if(!auth.root){await api('/auth/logout','POST').catch(()=>{});error='Email, username or password is incorrect';return}
+   await store.authenticate(auth);password='';code='';step='password';toast.success('Signed in to the master console')}
   catch(err){error=(err as Error).message}finally{busy=false}}
+ async function resend(){error='';busy=true;try{const r=await api<Login>('/auth/login','POST',{login,password});sent=r.message??'';toast.success('A new code is on its way')}catch(err){error=(err as Error).message}finally{busy=false}}
+ function back(){step='password';code='';error='';sent=''}
  async function logout(){try{await store.logout()}catch{/* signed out here anyway */}go('/',true)}
 </script>
 
@@ -32,11 +41,17 @@
 {:else if !store.user}
  <main class="grid min-h-dvh place-items-center bg-neutral-950 p-4">
   <form class="grid w-full max-w-sm gap-4 rounded-2xl bg-white p-6 shadow-2xl dark:bg-card" onsubmit={signIn}>
-   <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><ShieldCheck class="size-5"/></span><div><h1 class="text-lg font-semibold">AnnexOne Master</h1><p class="label text-xs">The root account's console. Every sign-in here is logged.</p></div></div>
-   <label class="field"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocomplete="username" autocapitalize="none"/></label>
-   <label class="field"><span class="label">Password</span><Input name="password" type="password" required maxlength={72} autocomplete="current-password"/></label>
+   <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white">{#if step==='code'}<MailCheck class="size-5"/>{:else}<ShieldCheck class="size-5"/>{/if}</span><div><h1 class="text-lg font-semibold">AnnexOne Master</h1><p class="label text-xs">{step==='code'?'Step 2 of 2 · the code from your email':'Step 1 of 2 · your password. Every sign-in here is logged.'}</p></div></div>
+   {#if step==='password'}
+    <label class="field"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocomplete="username" autocapitalize="none" bind:value={login}/></label>
+    <label class="field"><span class="label">Password</span><Input name="password" type="password" required maxlength={72} autocomplete="current-password" bind:value={password}/></label>
+   {:else}
+    <p class="rounded-lg bg-muted p-3 text-sm">{sent||`We emailed you a ${digits}-digit code.`}</p>
+    <label class="field"><span class="label">{digits}-digit code</span><Input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern={`[0-9]{${digits}}`} minlength={digits} maxlength={digits} placeholder={'0'.repeat(digits)} class="text-center font-mono text-lg tracking-[0.3em]" bind:value={code} oninput={()=>code=code.replace(/\D/g,'').slice(0,digits)}/></label>
+   {/if}
    {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
-   <Button type="submit" disabled={busy}>{busy?'Signing in…':'Sign in'}</Button>
+   <Button type="submit" disabled={busy||(step==='code'&&code.length!==digits)}>{busy?'Checking…':step==='code'?'Sign in':'Continue'}</Button>
+   {#if step==='code'}<div class="flex items-center justify-between gap-2"><Button type="button" variant="ghost" size="sm" onclick={back}><ArrowLeft data-icon="inline-start"/>Back</Button><Button type="button" variant="ghost" size="sm" disabled={busy} onclick={resend}>Send a new code</Button></div>{/if}
   </form>
  </main>
 {:else}
@@ -48,12 +63,12 @@
   </header>
   <main class="mx-auto grid max-w-7xl gap-4 p-4 sm:p-6">
    <Tabs.Root value={page} onValueChange={v=>go(v==='console'?'/':`/${v}`)} class="grid gap-4">
-    <Tabs.List class="flex gap-1 overflow-x-auto border-b" aria-label="Master console">
+    <Tabs.List class="no-scrollbar flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Master console">
      {#each pages as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
     </Tabs.List>
-    <Tabs.Content value="console">{#if page==='console'}<RootConsole {store} devices="/devices"/>{/if}</Tabs.Content>
+    <Tabs.Content value="console">{#if page==='console'}<RootConsole {store} devices=""/>{/if}</Tabs.Content>
+    <Tabs.Content value="data">{#if page==='data'}<RootData {store}/>{/if}</Tabs.Content>
     <Tabs.Content value="backups">{#if page==='backups'}<Backups {store}/>{/if}</Tabs.Content>
-    <Tabs.Content value="devices">{#if page==='devices'}<Devices {store} {logout}/>{/if}</Tabs.Content>
    </Tabs.Root>
   </main>
  </div>

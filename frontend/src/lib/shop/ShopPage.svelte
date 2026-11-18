@@ -10,7 +10,8 @@
  import { myListings } from './api';
  import { count } from './format';
  import type { Listing, ShopHost } from './types';
- // The AnnexOne Shop: /shop (Browse, ?tab=selling, ?tab=buying), /shop/new, /shop/<listing> and /shop/<listing>/edit.
+ // The AnnexOne Shop: /shop (Browse, ?tab=selling, ?tab=buying), /shop/new, /shop/<listing> and /shop/<listing>/edit. The three tabs are a
+ // segmented control that never scrolls: a bordered tab row that overflowed by its border made the row scroll up and down.
  let {host,listing,edit=false}:{host:ShopHost;listing?:string;edit?:boolean}=$props();
  const tabs=[['browse','Browse',Store],['selling','Selling',Tag],['buying','Buying',ShoppingBag]] as const;
  let tab=$derived(tabs.some(([v])=>v===host.query('tab'))?host.query('tab')!:'browse');
@@ -23,8 +24,8 @@
 {:else}
  <Tabs.Root value={tab} onValueChange={v=>host.navigate(v==='browse'?'/shop':`/shop?tab=${v}`,true)} class="grid gap-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
-   <Tabs.List class="flex gap-1 overflow-x-auto border-b" aria-label="AnnexOne Shop">
-    {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+   <Tabs.List class="inline-flex max-w-full items-center gap-1 rounded-xl bg-muted p-1" aria-label="AnnexOne Shop">
+    {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} class="inline-flex min-w-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition hover:text-black data-[state=active]:bg-white data-[state=active]:text-black data-[state=active]:shadow-sm dark:data-[state=active]:bg-card"><Icon class="size-4 shrink-0"/>{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    {#if host.canSell}<Button size="sm" href="/shop/new"><Plus data-icon="inline-start"/>List a product</Button>{/if}
   </div>

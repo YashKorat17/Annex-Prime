@@ -168,3 +168,36 @@ func dbFail(c *gin.Context, err error) {
 		fail(c, 500, "The AnnexOne Shop could not save that; try again")
 	}
 }
+
+// SellerListings is a business's listings, paused ones too, newest change first: the host's root console reads them.
+func (s *Service) SellerListings(ctx context.Context, companyID string, skip, limit int64) ([]Listing, int64, error) {
+	filter := bson.M{"seller": companyID}
+	total, err := s.col("listings").CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := []Listing{}
+	cur, err := s.col("listings").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "u_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip(skip).SetLimit(limit))
+	if err == nil {
+		err = cur.All(ctx, &rows)
+	}
+	for i := range rows {
+		rows[i] = shown(rows[i])
+	}
+	return rows, total, err
+}
+
+// CompanyOrders is the shop orders a business placed or took, newest first: the host's root console reads them.
+func (s *Service) CompanyOrders(ctx context.Context, companyID string, skip, limit int64) ([]Order, int64, error) {
+	filter := bson.M{"$or": bson.A{bson.M{"seller": companyID}, bson.M{"buyer": companyID}}}
+	total, err := s.col("orders").CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := []Order{}
+	cur, err := s.col("orders").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip(skip).SetLimit(limit))
+	if err == nil {
+		err = cur.All(ctx, &rows)
+	}
+	return rows, total, err
+}

@@ -48,6 +48,7 @@
  import Onboarding from '$lib/components/Onboarding.svelte';
  import { masterUrl } from '$lib/site';
  import ShopPage from '$lib/shop/ShopPage.svelte';
+ import ShopStrip from '$lib/shop/ShopStrip.svelte';
  import { shopHost } from '$lib/shop/host';
  import ReportProblem from '$lib/components/ReportProblem.svelte';
  import Site from '$lib/components/site/Site.svelte';
@@ -201,6 +202,8 @@
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}<SitePlans access={store.access} signedIn/>{:else if view.site==='downloads'}<SiteDownloads root={!!user.root}/>{:else}<div class="mx-auto max-w-3xl"><SiteLegal page={view.site}/></div>{/if}</div>
   {:else if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
+   <!-- The AnnexOne Shop's navigation and trending products on the home page: every business can see the shop. -->
+   {#if hasFeature('shop')}<div class="mt-6">{#key store.company.id}<ShopStrip host={shop}/>{/key}</div>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}<RetailPage {store}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
   {:else if view.page==='form'}

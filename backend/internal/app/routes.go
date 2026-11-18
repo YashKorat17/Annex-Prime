@@ -252,7 +252,7 @@ func (a *App) adminRoutes(api *gin.RouterGroup) {
 	backups.POST("/:id/restore", a.restoreBackup)
 	backups.DELETE("/:id", a.deleteBackup)
 	// Installers the public site offers are put up and taken down only through the root console (/api/root/downloads),
-	// behind its main device and password: an /api/downloads beside it let a stolen root session publish a file.
+	// behind master's emailed code and password: an /api/downloads beside it let a stolen root session publish a file.
 	team := api.Group("/team")
 	team.GET("", a.listTeam)
 	team.POST("", a.createUser)
@@ -300,9 +300,9 @@ func (a *App) problemRoutes(api *gin.RouterGroup) {
 	problems.POST("/:id", a.rateLimit("problem-more", 30, time.Hour), a.ownData(ownProblem), a.addProblemMessage)
 }
 
-// rootRoutes: the root console (root.go). rootOnly lets in the root account alone, in its registered company, on its
-// main device (anyone else hears Not found and gets suspicious points); every route but the lock itself also needs the
-// password confirmed on this session lately (rootUnlocked).
+// rootRoutes: the root console (root.go). rootOnly lets in the root account alone, signed in on master (password and
+// emailed code), in its registered company (anyone else hears Not found and gets suspicious points); every route but
+// the lock itself also needs the password confirmed on this session lately (rootUnlocked; signing in counts).
 func (a *App) rootRoutes(api *gin.RouterGroup) {
 	gate := api.Group("/root", a.rootOnly, a.rateLimit("root", 120, time.Minute))
 	gate.GET("/unlock", a.rootLockState)
@@ -333,4 +333,7 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.POST("/downloads", a.uploadDownload)
 	root.DELETE("/downloads/:file", a.deleteDownload)
 	root.PUT("/categories", a.saveCategories)
+	// Every company's own data, read only (rootdata.go): its records of each kind, and its shop listings and orders.
+	root.GET("/companies/:tid/data", a.rootCompanyData)
+	root.GET("/companies/:tid/data/:kind", a.rootCompanyRecords)
 }

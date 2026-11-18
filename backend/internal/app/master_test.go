@@ -21,7 +21,8 @@ func TestHostGate(t *testing.T) {
 		{"master.one.anxme.in", "GET", "/api/root/overview", 200},
 		{"master.one.anxme.in", "POST", "/api/auth/login", 200},
 		{"master.one.anxme.in", "GET", "/api/backups", 200},
-		{"master.one.anxme.in", "POST", "/api/devices/main", 200},
+		{"master.one.anxme.in", "POST", "/api/devices/main", 404}, // no main device on master: the emailed code proves the browser
+		{"master.one.anxme.in", "GET", "/api/devices", 404},
 		{"master.one.anxme.in", "GET", "/", 200}, // its page
 		{"master.one.anxme.in", "GET", "/api/records/products", 404},
 		{"master.one.anxme.in", "POST", "/api/auth/register", 404},

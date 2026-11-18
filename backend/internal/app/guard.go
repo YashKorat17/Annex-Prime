@@ -31,7 +31,7 @@ import (
 //	authenticate   a browser session: the person and their company (auth.go)
 //	printerAuth    an AnnexOne Printing token: its computer and company (printer.go)
 //	entitled       the account's plan opens the route's feature, and root has not suspended it (plans.go)
-//	rootOnly       the root console: the root account, in its registered company, on its main device (root.go)
+//	rootOnly       the root console: the root account, signed in on master, in its registered company (root.go)
 //	rootUnlocked   and the account's password confirmed on this session lately (root.go)
 //	publicLink     a public link or shop page by its token (links.go)
 //	ownBody        no request names an owner: tid, user and creator fields are taken out of JSON bodies

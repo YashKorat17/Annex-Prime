@@ -1,5 +1,5 @@
 <script lang="ts">
- import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowUp, Gem, Image as ImageIcon, ImagePlus, LoaderCircle, PackageSearch, Plus, Save, Text, Trash2, X } from '@lucide/svelte';
+ import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowUp, Copy, Gem, Image as ImageIcon, ImagePlus, Layers, LoaderCircle, Package, PackageSearch, Plus, Save, Scale, Tag, Text, Trash2, X } from '@lucide/svelte';
  import Combobox from '$lib/components/Combobox.svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -8,7 +8,7 @@
  import { imageUrl, openListing, saveListing, uploadPhoto } from './api';
  import { money, percent } from './format';
  import { shrink } from './host';
- import { at, blankVariant, rateUnits, unitLabel, unitPaise, type Block, type Listing, type RateUnit, type ShopHost, type ShopProductSeed } from './types';
+ import { at, blankVariant, unitLabel, unitPaise, type Block, type Listing, type RateUnit, type ShopHost, type ShopProductSeed } from './types';
  // A listing, new or the seller's own: start from one of the business's products (its name, category, metal, notes, photos and the touches it
  // holds come in) or write one from nothing. Variants are what a buyer picks; each has a touch, wastage, rate, weight and price, any of them
  // left blank. Inputs show percent, rupees and grams; the listing keeps hundredths of a percent, paise and milligrams. A rate is for a gram,
@@ -16,15 +16,38 @@
  // orders their own wastage and rate. The description is parts: text, or text with a photo.
  let {host,id}:{host:ShopHost;id?:string}=$props();
  type TierRow={min?:number;wastage?:number;rate?:number};
- type Row={id:string;name:string;touch?:number;wastage?:number;rate?:number;unit:RateUnit;weight?:number;price?:number;minQty?:number;inStock:boolean;tiers:TierRow[]};
- const toRow=(v:Listing['variants'][number]):Row=>({id:v.id,name:v.name,touch:v.touchBps?v.touchBps/100:undefined,wastage:v.wastageBps?v.wastageBps/100:undefined,rate:v.ratePaise?v.ratePaise/100:undefined,unit:v.rateUnit||'g',weight:v.weightMg?v.weightMg/1000:undefined,price:v.pricePaise?v.pricePaise/100:undefined,minQty:v.minQty||undefined,inStock:v.inStock,
+ // mode: how the variant is priced, which decides the fields it shows. By weight: a rate a gram or kilogram of fine (of weight with no touch),
+ // times the piece's weight. Per piece: a rate a piece, whatever it weighs. Fixed: one price a piece, no rate. The listing keeps the same
+ // fields as before (a fixed price is pricePaise, a piece rate is rateUnit 'pc'); the mode only says which of them count.
+ type Mode='weight'|'piece'|'fixed';
+ type Row={id:string;name:string;mode:Mode;touch?:number;wastage?:number;rate?:number;unit:RateUnit;weight?:number;price?:number;minQty?:number;inStock:boolean;tiers:TierRow[]};
+ const modes:[Mode,string,string,typeof Scale][]=[['weight','By weight','Rate of fine × weight',Scale],['piece','Per piece','One rate a piece',Package],['fixed','Fixed price','Set price a piece',Tag]];
+ const toRow=(v:Listing['variants'][number]):Row=>({id:v.id,name:v.name,mode:v.pricePaise>0?'fixed':v.rateUnit==='pc'?'piece':'weight',touch:v.touchBps?v.touchBps/100:undefined,wastage:v.wastageBps?v.wastageBps/100:undefined,rate:v.ratePaise?v.ratePaise/100:undefined,unit:v.rateUnit==='kg'?'kg':v.rateUnit==='pc'?'pc':'g',weight:v.weightMg?v.weightMg/1000:undefined,price:v.pricePaise?v.pricePaise/100:undefined,minQty:v.minQty||undefined,inStock:v.inStock,
   tiers:(v.tiers??[]).map(t=>({min:t.minQty,wastage:t.wastageBps/100,rate:t.ratePaise?t.ratePaise/100:undefined}))});
- const toVariant=(r:Row)=>({...blankVariant(),id:r.id,name:r.name.trim(),touchBps:Math.round((r.touch||0)*100),wastageBps:Math.round((r.wastage||0)*100),ratePaise:Math.round((r.rate||0)*100),rateUnit:r.unit,weightMg:Math.round((r.weight||0)*1000),pricePaise:Math.round((r.price||0)*100),minQty:Math.round(r.minQty||0),inStock:r.inStock,
-  tiers:r.tiers.filter(t=>t.min).map(t=>({minQty:Math.round(t.min||0),wastageBps:Math.round((t.wastage||0)*100),ratePaise:Math.round((t.rate||0)*100)}))});
+ // What a buyer reads when the seller leaves the name blank: "92.5 touch · 10 g".
+ const suggest=(r:Row)=>[r.touch?`${r.touch} touch`:'',r.weight?`${r.weight} g`:''].filter(Boolean).join(' · ');
+ const toVariant=(r:Row)=>{const fixed=r.mode==='fixed',piece=r.mode==='piece';return {...blankVariant(),id:r.id,name:r.name.trim()||suggest(r),touchBps:Math.round((r.touch||0)*100),wastageBps:r.mode==='weight'?Math.round((r.wastage||0)*100):0,
+  ratePaise:fixed?0:Math.round((r.rate||0)*100),rateUnit:(fixed?'':piece?'pc':r.unit==='kg'?'kg':'g') as RateUnit,weightMg:Math.round((r.weight||0)*1000),pricePaise:fixed?Math.round((r.price||0)*100):0,minQty:Math.round(r.minQty||0),inStock:r.inStock,
+  tiers:fixed?[]:r.tiers.filter(t=>t.min).map(t=>({minQty:Math.round(t.min||0),wastageBps:piece?0:Math.round((t.wastage||0)*100),ratePaise:Math.round((t.rate||0)*100)}))}};
+ function setMode(r:Row,m:Mode){r.mode=m;if(m==='piece')r.unit='pc';else if(r.unit==='pc')r.unit='g'}
  // A new quantity price starts from the variant's own wastage, at double the last quantity.
  const addTier=(r:Row)=>{const last=r.tiers.at(-1)?.min??Math.max(1,r.minQty||1);r.tiers.push({min:Math.max(2,last*2),wastage:r.wastage,rate:undefined})};
+ // Another weight or touch of the same design starts as a copy.
+ const duplicate=(i:number)=>{const r=rows[i];rows.splice(i+1,0,{...r,id:'',name:'',tiers:r.tiers.map(t=>({...t}))})};
+ const num=(n:number,max=3)=>n.toLocaleString('en-IN',{maximumFractionDigits:max});
+ // How the price was worked out, in the buyer's terms: "10 g × (92.5% + 8%) = 10.05 g fine × ₹7,500 / g".
+ function workings(r:Row):string{const v=toVariant(r);
+  if(r.mode==='fixed')return v.pricePaise?'Fixed price, whatever the rate of the day':'Enter the price a piece';
+  if(!v.ratePaise)return 'Enter a rate, or leave it blank for price on request';
+  if(r.mode==='piece')return `${money(v.ratePaise)} a piece${r.weight?` · ${num(r.weight)} g`:''}`;
+  if(!v.weightMg)return `Weight not set: the buyer sees ${money(v.ratePaise)} / ${unitLabel(v.rateUnit)} and you confirm the price on order`;
+  const per=`${money(v.ratePaise)} / ${unitLabel(v.rateUnit)}`;
+  if(!v.touchBps)return `${num(r.weight??0)} g × ${per}`;
+  const fine=Math.round(v.weightMg*(v.touchBps+v.wastageBps)/10000)/1000;
+  return `${num(r.weight??0)} g × (${num(r.touch??0,2)}%${r.wastage?` + ${num(r.wastage,2)}% wastage`:''}) = ${num(fine)} g fine × ${per}`}
  let title=$state('');let description=$state('');let blocks=$state<Block[]>([]);let category=$state('');let metal=$state(host.metal);let images=$state<string[]>([]);let active=$state(true);let productId=$state('');
  let rows=$state<Row[]>([{...toRow(blankVariant()),inStock:true}]);
+ let cheapest=$derived(rows.map(r=>unitPaise(toVariant(r))).filter(x=>x>0).sort((a,b)=>a-b)[0]??0);
  let loading=$state(!!id);let busy=$state(false);let uploading=$state(0);let error=$state('');let find=$state('');
  $effect(()=>{if(!id)return;loading=true;openListing(id).then(p=>{const l=p.listing;if(!p.mine){error='Only its seller changes a listing.';return}
   title=l.title;description=l.description;blocks=l.blocks?.length?l.blocks.map(b=>({...b})):l.description?[{text:l.description}]:[];category=l.category;metal=l.metal||host.metal;images=[...l.images];active=l.active;productId=l.productId??'';rows=l.variants.map(toRow)}).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
@@ -43,7 +66,7 @@
  let categoryOptions=$derived([{value:'',label:'No category',text:'none no category'},...host.categories.map(c=>({value:c,label:c,text:c}))]);
  async function save(e:SubmitEvent){e.preventDefault();error='';const variants=rows.filter(r=>r.name.trim()||r.rate||r.price||r.weight||r.touch).map(toVariant);
   if(!variants.length){error='Add at least one variant: what a buyer picks, such as 92.5 touch · 10 g.';return}
-  if(variants.some(v=>!v.name)){error='Name every variant.';return}
+  if(variants.some(v=>!v.name)){error='Name every variant (or give it a touch or weight, and the name fills itself in).';return}
   busy=true;try{const r=await saveListing(id??'',{title:title.trim(),description:description.trim(),blocks:blocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),category,metal,images,variants,active,productId});toast.success(r.message);host.navigate(`/shop/${r.data.id}`)}catch(err){error=(err as Error).message}finally{busy=false}}
 </script>
 
@@ -94,33 +117,74 @@
   </li>{/each}</ul>{:else}<p class="label">No photos yet. Listings with photos are opened far more often.</p>{/if}
  </section>
 
- <section class="form-card grid gap-3">
-  <div><h3 class="font-semibold">Variants and prices</h3><p class="label text-xs">One row for each touch, weight or design a buyer can pick. A fixed price a piece wins. Otherwise choose what the rate is for: a piece (no weight needed), or a gram or kilogram, priced weight × (touch + wastage) × rate of fine (weight × rate on an imitation metal). Weight not known yet? Leave it blank: the buyer sees the rate and you confirm the price. Quantity prices give bigger orders a lower wastage or rate.</p></div>
-  <div class="grid gap-3">
-   {#each rows as r,i (i)}{@const unit=unitPaise(toVariant(r))}{@const v=toVariant(r)}<div class="grid gap-2 rounded-lg border p-3">
-    <div class="flex items-center gap-2"><Input class="flex-1 font-medium" aria-label={`Variant ${i+1} name`} maxlength={80} placeholder="92.5 touch · 10 g" bind:value={r.name}/>
-     <Button type="button" size="icon" variant="ghost" class="text-destructive" aria-label="Remove variant" disabled={rows.length<2} onclick={()=>rows.splice(i,1)}><Trash2/></Button></div>
-    <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-     <label class="field"><span class="label text-xs">Touch (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={r.touch}/></label>
-     <label class="field"><span class="label text-xs">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={r.wastage}/></label>
-     <div class="field"><span class="label text-xs">Rate (₹ / {unitLabel(r.unit)})</span><div class="flex"><Input class="min-w-0 rounded-r-none" type="number" min="0" step="0.01" bind:value={r.rate}/><select class="select w-auto rounded-l-none border-l-0 px-1.5" aria-label="Rate for" bind:value={r.unit}>{#each rateUnits as [u,label] (u)}<option value={u}>{label}</option>{/each}</select></div></div>
-     <label class="field"><span class="label text-xs">Weight a piece (g){r.unit==='pc'?'':' · optional'}</span><Input type="number" min="0" step="0.001" placeholder={r.unit==='pc'?'Not needed':'Not known yet'} bind:value={r.weight}/></label>
-     <label class="field"><span class="label text-xs">Price a piece (₹)</span><Input type="number" min="0" step="0.01" placeholder="Worked out" bind:value={r.price}/></label>
-     <label class="field"><span class="label text-xs">Least order</span><Input type="number" min="0" step="1" placeholder="1" bind:value={r.minQty}/></label>
+ <section class="form-card grid gap-4">
+  <div class="flex flex-wrap items-end justify-between gap-2">
+   <div><h3 class="flex items-center gap-2 font-semibold"><Layers class="size-4"/>Variants and prices</h3><p class="label text-xs">One for each touch, weight or design a buyer can pick. Each has its own price.</p></div>
+   <p class="label text-sm">{rows.length} variant{rows.length===1?'':'s'}{cheapest?` · from ${money(cheapest)}`:''}</p>
+  </div>
+  <div class="grid gap-4">
+   {#each rows as r,i (i)}{@const v=toVariant(r)}{@const unit=unitPaise(v)}
+   <div class="overflow-hidden rounded-xl border bg-white dark:bg-card">
+    <div class="flex items-center gap-2 border-b bg-muted/40 px-3 py-2">
+     <span class="grid size-6 shrink-0 place-items-center rounded-full bg-black text-xs font-semibold text-white tabular-nums">{i+1}</span>
+     <Input class="h-9 flex-1 border-transparent bg-transparent font-medium shadow-none focus-visible:bg-white" aria-label={`Variant ${i+1} name`} maxlength={80} placeholder={suggest(r)||'Name it, e.g. 92.5 touch · 10 g'} bind:value={r.name}/>
+     {#if rows.length<20}<Button type="button" size="icon" variant="ghost" aria-label="Copy this variant" title="Copy: another weight or touch of the same design" onclick={()=>duplicate(i)}><Copy/></Button>{/if}
+     <Button type="button" size="icon" variant="ghost" class="text-destructive" aria-label="Remove variant" disabled={rows.length<2} onclick={()=>rows.splice(i,1)}><Trash2/></Button>
     </div>
-    {#if r.tiers.length}<div class="grid gap-1.5 rounded-md bg-muted/50 p-2">
-     <p class="label text-xs">Quantity prices: from this many pieces on, this wastage and rate (blank rate: the variant's own).</p>
-     {#each r.tiers as t,k (k)}{@const tp=unitPaise(at(v,Math.round(t.min||0)))}<div class="grid grid-cols-[repeat(3,minmax(0,1fr))_auto] items-end gap-2">
-      <label class="field"><span class="label text-xs">From pieces</span><Input type="number" min="2" step="1" bind:value={t.min}/></label>
-      <label class="field"><span class="label text-xs">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={t.wastage}/></label>
-      <label class="field"><span class="label text-xs">Rate (₹ / {unitLabel(r.unit)})</span><Input type="number" min="0" step="0.01" placeholder={r.rate?String(r.rate):''} bind:value={t.rate}/></label>
-      <div class="flex items-center gap-1"><span class="label hidden w-24 text-right text-xs tabular-nums sm:inline">{tp?`${money(tp)} a pc`:'on request'}</span><Button type="button" size="icon" variant="ghost" class="text-destructive" aria-label="Remove quantity price" onclick={()=>r.tiers.splice(k,1)}><X/></Button></div>
-     </div>{/each}
+    <div class="grid gap-4 p-3 md:grid-cols-[minmax(0,1fr)_15rem]">
+     <div class="grid content-start gap-3">
+      <div class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1" role="radiogroup" aria-label={`How variant ${i+1} is priced`}>
+       {#each modes as [m,label,about,Icon] (m)}<button type="button" role="radio" aria-checked={r.mode===m} class={['grid justify-items-center gap-0.5 rounded-md px-2 py-1.5 text-center text-sm font-medium transition',r.mode===m?'bg-white text-black shadow-sm dark:bg-card':'text-muted-foreground hover:text-black']} onclick={()=>setMode(r,m)}><span class="inline-flex items-center gap-1.5"><Icon class="size-4 shrink-0"/>{label}</span><span class="hidden text-[11px] font-normal opacity-70 sm:block">{about}</span></button>{/each}
+      </div>
+      {#if r.mode==='weight'}
+       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <label class="field"><span class="label text-xs">Touch (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="92.5" bind:value={r.touch}/></label>
+        <label class="field"><span class="label text-xs">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={r.wastage}/></label>
+        <label class="field"><span class="label text-xs">Weight a piece (g)</span><Input type="number" min="0" step="0.001" placeholder="Not known yet" bind:value={r.weight}/></label>
+        <div class="field"><span class="label text-xs">Rate (₹)</span><div class="flex"><Input class="min-w-0 rounded-r-none" type="number" min="0" step="0.01" aria-label="Rate" bind:value={r.rate}/><div class="flex rounded-r-md border border-l-0" role="radiogroup" aria-label="Rate for">{#each [['g','/ g'],['kg','/ kg']] as [u,label] (u)}<button type="button" role="radio" aria-checked={r.unit===u} class={['px-2 text-xs font-medium',r.unit===u?'bg-black text-white':'text-muted-foreground hover:bg-muted']} onclick={()=>r.unit=u as RateUnit}>{label}</button>{/each}</div></div></div>
+       </div>
+       <p class="label text-xs">{r.touch?'Rate of fine: weight × (touch + wastage) × rate.':'No touch (an imitation metal): weight × rate.'} Weight left blank: the buyer sees the rate and you confirm the price.</p>
+      {:else if r.mode==='piece'}
+       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <label class="field"><span class="label text-xs">Rate a piece (₹)</span><Input type="number" min="0" step="0.01" bind:value={r.rate}/></label>
+        <label class="field"><span class="label text-xs">Touch (%) · optional</span><Input type="number" min="0" max="100" step="0.01" bind:value={r.touch}/></label>
+        <label class="field"><span class="label text-xs">Weight (g) · optional</span><Input type="number" min="0" step="0.001" bind:value={r.weight}/></label>
+       </div>
+      {:else}
+       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <label class="field"><span class="label text-xs">Price a piece (₹)</span><Input type="number" min="0" step="0.01" bind:value={r.price}/></label>
+        <label class="field"><span class="label text-xs">Touch (%) · optional</span><Input type="number" min="0" max="100" step="0.01" bind:value={r.touch}/></label>
+        <label class="field"><span class="label text-xs">Weight (g) · optional</span><Input type="number" min="0" step="0.001" bind:value={r.weight}/></label>
+       </div>
+      {/if}
+      <div class="flex flex-wrap items-end gap-3">
+       <label class="field w-32"><span class="label text-xs">Least order (pcs)</span><Input type="number" min="0" step="1" placeholder="1" bind:value={r.minQty}/></label>
+       <div class="field"><span class="label text-xs">Availability</span><div class="flex rounded-md border p-0.5" role="radiogroup" aria-label="Availability">{#each [[true,'In stock'],[false,'Made to order']] as [on,label] (label)}<button type="button" role="radio" aria-checked={r.inStock===on} class={['rounded px-2.5 py-1 text-sm font-medium',r.inStock===on?'bg-black text-white':'text-muted-foreground hover:bg-muted']} onclick={()=>r.inStock=on as boolean}>{label}</button>{/each}</div></div>
+      </div>
+     </div>
+     <aside class="grid content-start gap-1 rounded-lg bg-muted/60 p-3">
+      <span class="label text-xs">A buyer pays</span>
+      <span class="text-2xl font-semibold tracking-tight tabular-nums">{unit?money(unit):v.ratePaise&&r.mode==='weight'?`${money(v.ratePaise)} / ${unitLabel(v.rateUnit)}`:'On request'}</span>
+      <span class="label text-xs">{unit?'a piece':v.ratePaise&&r.mode==='weight'?'weighed on order':'you say the price on order'}{r.minQty&&r.minQty>1?` · at least ${r.minQty} pcs`:''}</span>
+      <p class="mt-1 border-t pt-2 text-xs leading-relaxed text-muted-foreground">{workings(r)}</p>
+     </aside>
+    </div>
+    {#if r.mode!=='fixed'}<div class="grid gap-2 border-t px-3 py-3">
+     <div class="flex flex-wrap items-center justify-between gap-2"><div><p class="text-sm font-medium">Bulk prices</p><p class="label text-xs">Bigger orders get {r.mode==='weight'?'a lower wastage or rate':'a lower rate'}. Blank rate: the variant's own.</p></div>
+      {#if r.tiers.length<10}<Button type="button" size="sm" variant="outline" onclick={()=>addTier(r)}><Plus data-icon="inline-start"/>Add bulk price</Button>{/if}</div>
+     {#if r.tiers.length}<div class="overflow-x-auto"><table class="w-full text-sm">
+      <thead><tr class="label text-left text-xs"><th class="py-1 pr-2 font-normal">From (pcs)</th>{#if r.mode==='weight'}<th class="py-1 pr-2 font-normal">Wastage (%)</th>{/if}<th class="py-1 pr-2 font-normal">Rate (₹{r.mode==='weight'?` / ${unitLabel(v.rateUnit)}`:' a piece'})</th><th class="py-1 pr-2 text-right font-normal">A piece</th><th class="w-8"></th></tr></thead>
+      <tbody>{#each r.tiers as t,k (k)}{@const tp=unitPaise(at(v,Math.round(t.min||0)))}<tr>
+       <td class="py-1 pr-2"><Input class="h-8 min-w-20" type="number" min="2" step="1" aria-label="From pieces" bind:value={t.min}/></td>
+       {#if r.mode==='weight'}<td class="py-1 pr-2"><Input class="h-8 min-w-20" type="number" min="0" max="100" step="0.01" aria-label="Wastage" bind:value={t.wastage}/></td>{/if}
+       <td class="py-1 pr-2"><Input class="h-8 min-w-24" type="number" min="0" step="0.01" aria-label="Rate" placeholder={r.rate?String(r.rate):''} bind:value={t.rate}/></td>
+       <td class="py-1 pr-2 text-right whitespace-nowrap tabular-nums">{tp?money(tp):'on request'}{#if tp&&unit&&tp<unit}<span class="ml-1 text-xs text-emerald-600">−{Math.round((1-tp/unit)*100)}%</span>{/if}</td>
+       <td class="py-1"><Button type="button" size="icon-sm" variant="ghost" class="text-destructive" aria-label="Remove bulk price" onclick={()=>r.tiers.splice(k,1)}><X/></Button></td>
+      </tr>{/each}</tbody></table></div>{/if}
     </div>{/if}
-    <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><span class="flex flex-wrap items-center gap-3"><label class="inline-flex items-center gap-2"><input type="checkbox" bind:checked={r.inStock}/>In stock (else made to order)</label>{#if r.tiers.length<10}<Button type="button" size="sm" variant="ghost" onclick={()=>addTier(r)}><Plus data-icon="inline-start"/>Quantity price</Button>{/if}</span><span class="tabular-nums">A piece: <span class="font-semibold">{unit?money(unit):r.rate&&r.unit!=='pc'?`${money(Math.round(r.rate*100))} / ${unitLabel(r.unit)}, weighed on order`:'on request'}</span></span></div>
    </div>{/each}
   </div>
-  {#if rows.length<20}<Button type="button" variant="outline" class="justify-self-start" onclick={()=>rows.push(toRow(blankVariant()))}><Plus data-icon="inline-start"/>Add a variant</Button>{/if}
+  {#if rows.length<20}<Button type="button" variant="outline" class="justify-self-start border-dashed" onclick={()=>rows.push(toRow(blankVariant()))}><Plus data-icon="inline-start"/>Add a variant</Button>{/if}
  </section>
 
  <label class="flex items-center gap-2 rounded-lg border p-3 text-sm"><input type="checkbox" bind:checked={active}/><span><span class="font-medium">On the shop</span><span class="label"> · untick to keep it paused, seen only by you</span></span></label>
