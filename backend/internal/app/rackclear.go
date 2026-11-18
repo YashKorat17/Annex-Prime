@@ -149,8 +149,7 @@ func (a *App) auditAuto(ctx context.Context, tid, action, entity, id, detail str
 	if e != nil {
 		return e
 	}
-	_, e = a.db.Collection("audit").InsertOne(ctx, Audit{ID: uuid.NewString(), TenantID: tid, Actor: "Automatic", Action: action, Entity: entity, RecordID: id, Detail: boundAuditText(detail, 2000), At: time.Now().UTC(), Before: old, After: next, Changes: auditChanges(old, next)})
-	return e
+	return a.saveAudit(ctx, Audit{ID: uuid.NewString(), TenantID: tid, Actor: "Automatic", Action: action, Entity: entity, RecordID: id, Detail: boundAuditText(detail, 2000), At: time.Now().UTC(), Before: old, After: next, Changes: auditChanges(old, next)})
 }
 
 // autoClearRacks checks every company that turned it on, soon after start and then hourly.

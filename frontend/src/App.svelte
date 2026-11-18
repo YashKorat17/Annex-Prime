@@ -47,12 +47,16 @@
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
  import RootConsole from '$lib/components/RootConsole.svelte';
+ import ShopPage from '$lib/shop/ShopPage.svelte';
+ import { shopHost } from '$lib/shop/host';
  import ReportProblem from '$lib/components/ReportProblem.svelte';
  import Site from '$lib/components/site/Site.svelte';
  import SitePlans from '$lib/components/site/Plans.svelte';
  import SiteDownloads from '$lib/components/site/Downloads.svelte';
  import SiteLegal from '$lib/components/site/Legal.svelte';
  const store=new WorkspaceStore();
+ // The AnnexOne Shop reads the workspace only through this (lib/shop/host.ts).
+ const shop=shopHost(store);
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
  let startError=$state('');
@@ -91,6 +95,7 @@
   if(!user&&route.path!=='/'&&isWorkspacePath(route.path))go(`/login?next=${encodeURIComponent(here)}`,true);
   else if(user&&authMode)go(nextPath(route.query.get('next')),true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
+  if(view.page==='shop')return [{label:'AnnexOne Shop',href:'/shop'},...(view.edit?[{label:view.listing?'Edit listing':'New listing'}]:view.listing?[{label:'Listing'}]:[])];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
@@ -210,6 +215,7 @@
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
+  {:else if view.page==='shop'}<div class="mx-auto max-w-6xl">{#key store.company.id}<ShopPage host={shop} listing={view.listing} edit={!!view.edit}/>{/key}</div>
   {:else if view.page==='care'}<CareDesk {store}/>
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}

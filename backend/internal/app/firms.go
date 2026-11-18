@@ -232,6 +232,117 @@ func (a *App) createFirm(c *gin.Context) {
 	ok(c, 201, firm.Name+" registered. Add it to this device with an M-Pin under Settings → Devices, then switch to it.", firm)
 }
 
+// firmToDelete checks a company may be deleted from the account (Settings → Companies → Delete): one the owner added,
+// never the registered company (it goes only with the account: Your account → Delete account), never the one this
+// session works in, and only from a sign-in that proved the account.
+func (a *App) firmToDelete(c *gin.Context) (Company, bool) {
+	u, id := actor(c), c.Param("id")
+	switch {
+	case u.Role != "owner":
+		fail(c, 403, "Only the owner of the account can delete a company")
+	case id == u.TenantID:
+		fail(c, 409, "The company you registered goes only with your account: Settings → Your account → Delete account")
+	case !slices.Contains(u.Firms, id):
+		fail(c, 404, "This company is not on your account")
+	case !fullAccess(c):
+		fail(c, 403, "Switch to the company you registered (its M-Pin or your account's password) to delete a company")
+	case c.MustGet("session").(Session).TenantID == id:
+		fail(c, 409, "You are working in this company: switch to another one first")
+	default:
+		var company Company
+		if err := a.readCompany(c.Request.Context(), id, &company); err != nil {
+			dbError(c, err)
+			return Company{}, false
+		}
+		return company, true
+	}
+	return Company{}, false
+}
+
+// firmCodePurpose ties a deletion code to one company, so a code asked for one cannot delete another.
+func firmCodePurpose(id string) string { return "firm-delete:" + id }
+
+// deleteFirmCode: POST /firms/:id/delete {password}, step one: the account's password is right, so a code for step two
+// goes to the account's email.
+func (a *App) deleteFirmCode(c *gin.Context) {
+	company, found := a.firmToDelete(c)
+	if !found {
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+	}
+	if c.ShouldBindJSON(&in) != nil || !a.passwordIs(c, in.Password) {
+		if !c.IsAborted() {
+			fail(c, 400, "Enter your password")
+		}
+		return
+	}
+	a.mailCode(c, firmCodePurpose(company.ID), actor(c).Email)
+}
+
+// deleteFirm: POST /firms/:id/delete {password, code}, step two: the password again and the emailed code. The company
+// leaves the account at once and is deleted for good in the background: its records, team, M-Pins, files, backups and
+// AnnexOne Shop listings (deleteCompany). It cannot be undone; root's whole-database backups are the only copy left.
+func (a *App) deleteFirm(c *gin.Context) {
+	company, found := a.firmToDelete(c)
+	if !found {
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if c.ShouldBindJSON(&in) != nil || !a.passwordIs(c, in.Password) {
+		if !c.IsAborted() {
+			fail(c, 400, "Enter your password and the emailed code")
+		}
+		return
+	}
+	ctx, u := c.Request.Context(), actor(c)
+	if err := a.checkOTP(ctx, firmCodePurpose(company.ID), u.Email, in.Code); err != nil {
+		operationError(c, err)
+		return
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	err := a.tx(ctx, func(ctx context.Context) error {
+		res, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "firms": company.ID}, bson.M{"$pull": bson.M{"firms": company.ID}})
+		if e != nil {
+			return e
+		}
+		if res.ModifiedCount != 1 {
+			return businessError("This company is no longer on your account")
+		}
+		// Signing in again must not try to start in it.
+		if _, e = a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "last_tid": company.ID}, bson.M{"$unset": bson.M{"last_tid": ""}}); e != nil {
+			return e
+		}
+		if _, e = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID, "own": u.ID}, bson.M{"$set": bson.M{"del_at": now}}); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "deleted firm", "companies", company.ID, company.Name+" deleted from "+u.Name+"'s account", company, map[string]any{"deleteAt": now})
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.forgetUser(ctx, u.ID)
+	a.spawn("firm deletion", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if e := a.deleteCompany(ctx, company.ID); e != nil {
+			log.Printf("firm deletion of %s failed; the hourly account deletion retries it: %v", company.ID, e)
+		}
+	})
+	a.spawn("firm deletion email", func() {
+		body := company.Name + " was deleted from your AnnexOne account on " + dayLabel(now) + ", with all its records, team, files and backups.\r\n\r\nIf you did not do this, sign in and change your password at once.\r\n"
+		if e := a.mail(u.Email, company.Name+" was deleted from AnnexOne", body); e != nil {
+			log.Printf("firm deletion email to %s failed: %v", u.Email, e)
+		}
+	})
+	ok(c, 200, company.Name+" is deleted with all its data", nil)
+}
+
 // saveSession writes a changed session back over the one this request runs in, keeping its time left.
 func (a *App) saveSession(ctx context.Context, c *gin.Context, s Session) error {
 	data, err := json.Marshal(s)

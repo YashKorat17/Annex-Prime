@@ -22,7 +22,7 @@
  import WorkTemplates from './WorkTemplates.svelte';
  import WorksBoard from './WorksBoard.svelte';
  import PaySlips from './PaySlips.svelte';
- import { money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
+ import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
@@ -35,7 +35,7 @@
  // Search goes through the API: exact QR or code, then the vector index, so typos and scanned codes still match.
  $effect(()=>{const q=query.trim();if(!q){found=null;searchError='';return}const t=setTimeout(()=>search(q).then(r=>{const ids=new Set(r.map(x=>x.id));found=all.filter(x=>ids.has(x.id)).sort((a,b)=>r.findIndex(x=>x.id===a.id)-r.findIndex(x=>x.id===b.id));searchError=''}).catch(e=>{found=null;searchError=(e as Error).message}),250);return()=>clearTimeout(t)});
  const balance=(c:ERPRecord)=>amountOf(c,metal);
- const overLimit=(c:ERPRecord)=>{const b=balance(c);return (c.creditLimitPaise>0&&b>c.creditLimitPaise)||(c.debitLimitPaise>0&&-b>c.debitLimitPaise)};
+ const overLimit=(c:ERPRecord)=>!!limitBreach(c,metal,balance(c),fineOf(c,metal));
  let settings=$derived(settingsOf(company));
  // An imitation metal (Brass) has no touch or fine: stock and racks show weight and pieces.
  let imit=$derived(isImitation(settings,metal));
@@ -201,7 +201,7 @@
 <Dialog.Root bind:open={bulkOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Delete {chosenRows.length} {kind==='works'?'work':'rack'}{chosenRows.length===1?'':'s'}?</Dialog.Title><Dialog.Description>{#if kind==='works'}They disappear from lists but stay saved, with their history, in the activity log. Each employee’s balance moves back by the work’s amount, {money(chosenRows.reduce((t,r)=>t+r.amountPaise,0))} in all. This cannot be undone from here.{:else}They disappear from lists but stay saved in the activity log. Product stock stays as it is.{/if}</Dialog.Description></Dialog.Header>
  <ul class="label max-h-48 overflow-y-auto">{#each chosenRows as r (r.id)}<li>{#if kind==='works'}{r.code} · {r.customerName||'—'} · {dateLabel(r.date)} · {money(r.amountPaise)}{:else}{r.name} · {r.code}{r.rackItems.length?` · holds ${grams(r.weightMg)}`:''}{/if}</li>{/each}</ul>
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>bulkOpen=false}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmBulk}>{deleteBusy?'Deleting…':`Delete ${chosenRows.length}`}</Button></div></Dialog.Content></Dialog.Root>
-{#if editOpen}<ProductBulkEdit bind:open={editOpen} rows={picked} categories={[...new Set(all.map(x=>x.category).filter(Boolean))].sort()} save={saveBulk}/>{/if}
+{#if editOpen}<ProductBulkEdit bind:open={editOpen} rows={picked} categories={store.categories} save={saveBulk}/>{/if}
 {#if groupOpen}<GroupForm bind:open={groupOpen} {kind} {...groupStart} rows={all} save={saveBulk}/>{/if}
 {#if kind==='commodities'}<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Metal stock statement</Dialog.Title><Dialog.Description>Fine {metal.toLowerCase()} added and removed, with the running balance.</Dialog.Description></Dialog.Header><MetalStatement {company} {records} {metal}/></Dialog.Content></Dialog.Root>{/if}
 {#if kind==='works'||kind==='employees'}<WorkTemplates {store} bind:open={templatesOpen} {writable}/>{/if}

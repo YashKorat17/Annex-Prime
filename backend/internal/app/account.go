@@ -214,12 +214,26 @@ func (a *App) deleteDueAccounts() {
 			_ = a.dropPins(ctx, u.ID, "")
 			if _, err = a.db.Collection("users").DeleteOne(ctx, merge(bson.M{"_id": u.ID}, due)); err == nil {
 				a.forgetUser(ctx, u.ID)
-				_, err = a.db.Collection("audit").InsertOne(ctx, Audit{ID: uuid.NewString(), TenantID: u.TenantID, Actor: "Automatic", Action: "deleted account", Entity: "users", RecordID: u.ID, Detail: u.Name + "'s account was deleted, as they asked 15 days before", At: time.Now().UTC()})
+				err = a.saveAudit(ctx, Audit{ID: uuid.NewString(), TenantID: u.TenantID, Actor: "Automatic", Action: "deleted account", Entity: "users", RecordID: u.ID, Detail: u.Name + "'s account was deleted, as they asked 15 days before", At: time.Now().UTC()})
 				a.changed(u.TenantID, "team", "")
 			}
 		}
 		if err != nil {
 			log.Printf("account deletion of %s failed: %v", u.ID, err)
+		}
+	}
+	// A firm its owner deleted (firms.go) is off the account at once and gone here should its deletion have stopped.
+	var firms []string
+	if err = a.db.Collection("companies").Distinct(ctx, "_id", merge(bson.M{"own": bson.M{"$exists": true}}, due)).Decode(&firms); err != nil {
+		log.Printf("firm deletion: %v", err)
+		return
+	}
+	for _, id := range firms {
+		if n, e := a.db.Collection("users").CountDocuments(ctx, bson.M{"firms": id}); e != nil || n > 0 {
+			continue // still on its owner's account: it goes with the account
+		}
+		if e := a.deleteCompany(ctx, id); e != nil && !errors.Is(e, mongo.ErrNoDocuments) {
+			log.Printf("firm deletion of %s failed: %v", id, e)
 		}
 	}
 }
@@ -261,6 +275,10 @@ func (a *App) deleteCompany(ctx context.Context, tid string) error {
 		}
 	}
 	log.Printf("account deletion: company %s deleted", tid)
+	// Its AnnexOne Shop listings and photos go too (their own database); orders stay as the other businesses' history.
+	if err := a.shop.DropSeller(ctx, tid); err != nil {
+		log.Printf("account deletion: removing company %s from the AnnexOne Shop failed: %v", tid, err)
+	}
 	// Its searchable copy goes too; Qdrant down meanwhile, the next resync removes it.
 	a.spawn("search cleanup", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

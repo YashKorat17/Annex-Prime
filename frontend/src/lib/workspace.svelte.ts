@@ -45,6 +45,8 @@ export class WorkspaceStore {
  company = $state<Company>(noCompany());
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
  firms = $state<Firm[]>([]);
+ // AnnexOne's product categories (root console → Categories): product forms and the AnnexOne Shop pick from them.
+ categories = $state<string[]>([]);
  // The company a switch waits on (FirmUnlock): every switch asks for the M-Pin this device keeps for it, or for the registered
  // company the account's password; a company not on this device is added under Settings → Devices first.
  unlocking = $state<Firm | null>(null);
@@ -62,7 +64,7 @@ export class WorkspaceStore {
  }
  // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
  // nothing more: its page says why and offers to report a problem.
- async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.access?.suspended) return; if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or for the registered company the account's password.
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
@@ -82,6 +84,12 @@ export class WorkspaceStore {
   location.assign('/');
  }
  async loadFirms() { this.firms = (await api<Reply<Firm[]>>('/firms')).data; }
+ // Deleting one of the account's companies: the password emails a code; the password and the code delete it for good.
+ deleteFirmCode(id: string, password: string) { return api<Reply>(`/firms/${id}/delete`, 'POST', { password }); }
+ async deleteFirm(id: string, password: string, code: string) { const reply = await api<Reply>(`/firms/${id}/delete`, 'POST', { password, code }); await this.loadFirms(); return reply; }
+ async loadCategories() { this.categories = (await api<Reply<string[]>>('/categories')).data ?? []; }
+ // Root alone (the API checks): the list in its order.
+ async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/root/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
  async addFirm(input: Partial<Company>) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
  async signInSafety() { return (await api<Reply<SignInSafety>>('/account/safety')).data; }
@@ -204,8 +212,10 @@ export class WorkspaceStore {
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
- // A new password signs out the account's other devices; this one stays.
- changePassword(current: string, password: string) { return this.withDevices(api<Reply>('/account/password', 'POST', { current, password })); }
+ // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out
+ // the account's other devices (this one stays).
+ passwordCode(current: string, password: string) { return api<Reply>('/account/password', 'POST', { current, password }); }
+ changePassword(current: string, password: string, code: string) { return this.withDevices(api<Reply>('/account/password', 'POST', { current, password, code })); }
  // Deleting the account, one address in two steps: the password emails a code; the password and code lock it for 15 days, then it goes.
  deleteCode(password: string) { return api<Reply>('/account/delete', 'POST', { password }); }
  async deleteAccount(password: string, code: string) { const reply = await api<Reply>('/account/delete', 'POST', { password, code }); this.signedOut(); return reply; }

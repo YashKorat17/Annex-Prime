@@ -44,14 +44,23 @@
  // Delete account: the password sends a code to the account's email; both lock the account for 15 days, then it goes for good.
  let del=$state({password:'',code:'',sent:false,busy:false,error:'',open:false});
  async function deleteStep(e:SubmitEvent){e.preventDefault();del.error='';del.busy=true;try{if(!del.sent){toast.success((await store.deleteCode(del.password)).message);del.sent=true}else{toast.success((await store.deleteAccount(del.password,del.code)).message,{duration:15000});go('/login')}}catch(err){del.error=(err as Error).message}finally{del.busy=false}}
- let pass=$state({current:'',next:'',again:''});let passBusy=$state(false);let passError=$state('');
- async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{const reply=await store.changePassword(pass.current,pass.next);toast.success(reply.message);pass={current:'',next:'',again:''}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
+ // Step 1 checks both passwords and emails a code to the account; step 2 sends them again with the code.
+ const noPass={current:'',next:'',again:'',code:'',sent:false};
+ let pass=$state({...noPass});let passBusy=$state(false);let passError=$state('');
+ async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{if(!pass.sent){toast.success((await store.passwordCode(pass.current,pass.next)).message);pass.sent=true}else{toast.success((await store.changePassword(pass.current,pass.next,pass.code)).message);pass={...noPass}}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
  // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books.
  // Only the registered company has a password (the account's). Every company opens on a device with the M-Pin that device keeps for
  // it, set only under Devices; every switch asks for it.
  let firmBusy=$state(false);let firmError=$state('');
  async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
+ // Deleting a company the account added (never the registered one, nor the one open now): the account's password emails a code, and the
+ // password with that code deletes it and all its data for good. Only from the registered company or a sign-in with the password.
+ let firmDel=$state({id:'',password:'',code:'',sent:false,busy:false,error:''});
+ const openFirmDelete=(id:string)=>{firmDel={id,password:'',code:'',sent:false,busy:false,error:''}};
+ async function deleteFirmStep(e:SubmitEvent){e.preventDefault();const firm=store.firms.find(f=>f.id===firmDel.id);if(!firm)return;firmDel.error='';firmDel.busy=true
+  try{if(!firmDel.sent){toast.success((await store.deleteFirmCode(firm.id,firmDel.password)).message);firmDel.sent=true}else{toast.success((await store.deleteFirm(firm.id,firmDel.password,firmDel.code)).message,{duration:10000});firmDel={id:'',password:'',code:'',sent:false,busy:false,error:''}}}
+  catch(err){firmDel.error=(err as Error).message}finally{firmDel.busy=false}}
  async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const f=Object.fromEntries(new FormData(form)) as Record<string,string>;
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
@@ -202,7 +211,19 @@
    <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
     <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
      {#if !f.pin}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
-     {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}</div>
+     {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}
+     {#if !f.main&&f.id!==c.id&&firmDel.id!==f.id}<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={()=>openFirmDelete(f.id)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}</div>
+    {#if firmDel.id===f.id}
+     <form class="grid gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3" onsubmit={deleteFirmStep}>
+      <p class="text-sm"><span class="font-semibold text-destructive">Delete {f.name} for good?</span> Its records, team, M-Pins, files, backups and AnnexOne Shop listings go with it, and it cannot be undone. {firmDel.sent?`Enter the 6-digit code we emailed to ${store.user?.email??'your email'}.`:'Enter your account’s password: we email you a code to confirm.'}</p>
+      <fieldset class="grid gap-3 sm:grid-cols-2" disabled={firmDel.busy}>
+       <label class="grid gap-1.5"><span class="label">Your password</span><Input type="password" bind:value={firmDel.password} required maxlength={72} autocomplete="current-password"/></label>
+       {#if firmDel.sent}<label class="grid gap-1.5"><span class="label">Emailed code</span><Input bind:value={firmDel.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code" placeholder="6 digits"/></label>{/if}
+      </fieldset>
+      {#if firmDel.error}<p class="text-destructive text-sm" role="alert">{firmDel.error}</p>{/if}
+      <div class="flex flex-wrap gap-2"><Button type="submit" variant="destructive" size="sm" disabled={firmDel.busy}><Trash2 data-icon="inline-start"/>{firmDel.busy?'Working…':firmDel.sent?`Delete ${f.name}`:'Email me a code'}</Button><Button type="button" variant="ghost" size="sm" onclick={()=>openFirmDelete('')}>Cancel</Button></div>
+     </form>
+    {/if}
    </li>{/each}</ul>
   </section>
   <section class={card}>
@@ -444,13 +465,14 @@
     </form>
    </section>{/if}
    <section class={card}>
-    {@render head('Change password','This signs out your other devices, so anyone using your old password is out too; this one stays signed in. If someone else chose your first password, change it now. Once you have a main device (see Devices and safety), change it there.')}
+    {@render head('Change password',`It takes your current password and a code sent to ${store.user.email}. This signs out your other devices, so anyone using your old password is out too; this one stays signed in. If someone else chose your first password, change it now. Once you have a main device (see Devices and safety), change it there.`)}
     <form class="grid max-w-sm gap-2" onsubmit={changePassword}>
-     <label class="grid gap-1.5"><span class="label">Current password</span><Input bind:value={pass.current} type="password" required maxlength={72} autocomplete="current-password"/></label>
-     <label class="grid gap-1.5"><span class="label">New password (8–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
-     <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+     <label class="grid gap-1.5"><span class="label">Current password</span><Input bind:value={pass.current} type="password" required maxlength={72} autocomplete="current-password" disabled={pass.sent}/></label>
+     <label class="grid gap-1.5"><span class="label">New password (8–72 characters)</span><Input bind:value={pass.next} type="password" required minlength={8} maxlength={72} autocomplete="new-password" disabled={pass.sent}/></label>
+     <label class="grid gap-1.5"><span class="label">New password again</span><Input bind:value={pass.again} type="password" required minlength={8} maxlength={72} autocomplete="new-password" disabled={pass.sent}/></label>
+     {#if pass.sent}<label class="grid gap-1.5"><span class="label">The 6-digit code emailed to {store.user.email}</span><Input bind:value={pass.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code"/></label>{/if}
      {#if passError}<p class="text-destructive" role="alert">{passError}</p>{/if}
-     <Button type="submit" variant="outline" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Saving…':'Change password'}</Button>
+     <div class="flex flex-wrap gap-2"><Button type="submit" variant="outline" class="max-sm:w-full" disabled={passBusy}><Save data-icon="inline-start"/>{passBusy?'Please wait…':pass.sent?'Change password':'Email me a code'}</Button>{#if pass.sent}<Button type="button" variant="ghost" class="max-sm:w-full" disabled={passBusy} onclick={()=>{pass={...noPass};passError=''}}>Start over</Button>{/if}</div>
     </form>
    </section>
    <section class={cn(card,'border-destructive/40')}>

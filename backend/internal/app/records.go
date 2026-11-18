@@ -209,6 +209,16 @@ func validateRecord(r Record) error {
 			return businessError("Amounts and rates are outside the supported range")
 		}
 	}
+	if len(r.CreditFineMg) > 20 || len(r.DebitFineMg) > 20 {
+		return businessError("Fine limits are kept for up to 20 metals")
+	}
+	for _, by := range []map[string]int64{r.CreditFineMg, r.DebitFineMg} {
+		for m, v := range by {
+			if len(m) > 40 || v < 0 || v > maxWeight {
+				return businessError("Fine limits cannot be negative or past the supported weight")
+			}
+		}
+	}
 	if r.WeightMg < 0 || r.WeightMg > maxWeight || r.MinStockMg < 0 || r.MinStockMg > maxWeight || abs(r.OpeningPaise) > maxMoney || abs(r.OpeningFineGoldMg) > maxWeight || abs(r.OpeningFineSilverMg) > maxWeight {
 		return businessError("Weights and opening balances are outside the supported range")
 	}
@@ -748,6 +758,20 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Metals = slices.Compact(slices.Sorted(slices.Values(r.Metals))) // the metal the form is in
 	}
 	r.Name, r.BusinessName, r.Category, r.City, r.State, r.Group = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.City), titleWords(r.State), groupPath(r.Group)
+	// A product's category is one of AnnexOne's (categories.go), in the list's spelling.
+	if kind == "products" {
+		cat, e := a.pickCategory(c.Request.Context(), r.Category, "")
+		if e != nil {
+			operationError(c, e)
+			return
+		}
+		r.Category = cat
+	}
+	if kind != "customers" {
+		r.CreditFineMg, r.DebitFineMg = nil, nil
+	} else {
+		r.CreditFineMg, r.DebitFineMg = nonZero(r.CreditFineMg), nonZero(r.DebitFineMg)
+	}
 	r.GSTIN = strings.ToUpper(strings.TrimSpace(r.GSTIN))
 	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
 	r.Phones = cleanList(r.Phones)
@@ -1023,6 +1047,13 @@ func (a *App) updateRecord(c *gin.Context) {
 				r.addClosingFine(Metal(m), in.OpeningFine[m]-r.OpeningFine[m])
 			}
 			r.OpeningFineGoldMg, r.OpeningFineSilverMg, r.OpeningPaise, r.CreditLimitPaise, r.DebitLimitPaise, r.OpeningFine, r.OpeningAmounts = in.OpeningFineGoldMg, in.OpeningFineSilverMg, in.OpeningPaise, in.CreditLimitPaise, in.DebitLimitPaise, in.OpeningFine, in.OpeningAmounts
+			// Fine limits are per metal: an edit without them keeps them; the form sends every metal's, the one it is in changed.
+			if in.CreditFineMg != nil {
+				r.CreditFineMg = nonZero(in.CreditFineMg)
+			}
+			if in.DebitFineMg != nil {
+				r.DebitFineMg = nonZero(in.DebitFineMg)
+			}
 			// Find confirms a company; an edit without it leaves the answer given on the AES page.
 			r.Username, r.AESOk = strings.ToLower(strings.TrimSpace(in.Username)), cmp.Or(in.AESOk, r.AESOk)
 			if relinked = r.Username != before.Username || r.GSTIN != before.GSTIN || r.AESOk != before.AESOk; relinked {
@@ -1125,6 +1156,9 @@ func (a *App) updateRecord(c *gin.Context) {
 				if r, e = a.changeStock(ctx, c, r, m.TouchBps, m.WeightMg, m.Pieces, in.StockReason); e != nil {
 					return e
 				}
+			}
+			if in.Category, e = a.pickCategory(ctx, in.Category, r.Category); e != nil {
+				return e
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images, r.Phones = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images, cleanList(in.Phones)
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
@@ -1347,7 +1381,7 @@ func (in bulkEdit) apply(r *Record) {
 		}
 	}
 	if in.Category != nil {
-		r.Category = titleWords(*in.Category)
+		r.Category = *in.Category // bulkUpdate put it in the list's spelling
 	}
 	if in.Group != nil {
 		r.Group = groupPath(*in.Group)
@@ -1377,6 +1411,13 @@ func (a *App) bulkUpdate(c *gin.Context) {
 	} else if in.Group != nil { // products are grouped in range groups now (Products → Range groups)
 		fail(c, 400, "Products are grouped under Products → Range groups")
 		return
+	} else if in.Category != nil { // a new category for them all is one of the list's; blank clears it
+		cat, e := a.pickCategory(c.Request.Context(), *in.Category, "")
+		if e != nil {
+			operationError(c, e)
+			return
+		}
+		in.Category = &cat
 	}
 	in.IDs = slices.Compact(slices.Sorted(slices.Values(in.IDs)))
 	// ponytail: 1,000 keeps one transaction inside the request timeout; batch the calls if a company lists more.

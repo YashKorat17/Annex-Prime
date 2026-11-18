@@ -14,6 +14,7 @@ import (
 //	/api/printer/*              AnnexOne Printing: printerAuth, entitled, rateLimit, ownBody, ownData
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
+//	/api/shop/*                 the AnnexOne Shop (package shop), signed in as below
 //	/api/*                      the signed-in app: authenticate, rateLimit, entitled, ownBody, watchStock, announce,
 //	                            and per module permit, ownData, selfOnly
 //
@@ -51,6 +52,8 @@ func (a *App) Router() *gin.Engine {
 	a.linkRoutes(api)
 	a.problemRoutes(api)
 	a.rootRoutes(api)
+	// The AnnexOne Shop (package shop, shophost.go): every business's listings, orders between them and their ratings.
+	a.shop.Routes(api.Group("/shop"))
 	if a.cfg.StaticDir != "" {
 		r.NoRoute(a.static)
 	}
@@ -132,12 +135,15 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	account := api.Group("/account")
 	account.PATCH("", a.updateAccount)
 	account.GET("/safety", a.signInSafety)
-	account.POST("/password", a.rateLimit("password", 10, time.Minute), a.changePassword)
+	// Two steps, one address: the passwords alone email a code; the passwords and the code change it.
+	account.POST("/password", a.rateLimit("password", 10, time.Minute), byPart(a.passwordCode, part{key: "code", handle: a.changePassword}))
 	// Two steps, one address: the password alone emails a code; the password and the code lock the account.
 	account.POST("/delete", a.rateLimit("password", 10, time.Minute), byPart(a.deleteCode, part{key: "code", handle: a.deleteAccount}))
 	api.GET("/firms", a.listFirms)
 	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
 	api.POST("/firms/:id/switch", a.rateLimit("firm-switch", 30, time.Minute), a.ownData(ownFirm), a.switchFirm)
+	// Two steps, as deleting the account: the password alone emails a code; the password and the code delete the company.
+	api.POST("/firms/:id/delete", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), byPart(a.deleteFirmCode, part{key: "code", handle: a.deleteFirm}))
 	devices := api.Group("/devices")
 	devices.GET("", a.listDevices)
 	devices.DELETE("/:id", a.removeDevice) // the person's own sessions only (sessionsOf)
@@ -216,6 +222,8 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	ai.GET("/works", a.aiWorks)
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)
+	// AnnexOne's product categories (categories.go); root changes them under /root/categories.
+	api.GET("/categories", a.listCategories)
 }
 
 // reminderRoutes: Annex Reminder (reminders.go).
@@ -311,10 +319,15 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.GET("/problems", a.rootProblems)
 	// {status} moves a report along; {text} answers it.
 	root.PATCH("/problems/:id", byPart(a.setProblemStatus, part{key: "text", handle: a.answerProblem}))
+	// How each person and company uses AnnexOne, and the activity logs kept on disk, a file a day (usage.go).
+	root.GET("/usage", a.rootUsage)
+	root.GET("/logs", a.rootLogs)
+	root.GET("/logs/:day", a.rootLogFile)
 	root.GET("/blocks", a.listBlocks)
 	// {forGood: true} keeps a block until it is lifted; DELETE lifts it.
 	root.PATCH("/blocks/:id", a.keepBlock)
 	root.DELETE("/blocks/:id", a.liftBlock)
 	root.POST("/downloads", a.uploadDownload)
 	root.DELETE("/downloads/:file", a.deleteDownload)
+	root.PUT("/categories", a.saveCategories)
 }

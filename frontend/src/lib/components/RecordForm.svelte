@@ -19,7 +19,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
+ import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, interState, lineTax, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -114,7 +114,8 @@
  // A bill's lines go on or come off racks of its own metal.
  let racks=$derived(records.filter(x=>x.kind==='racks'&&x.metal===recordMetal));
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
- let categories=$derived([...new Set(products.map(p=>p.category).filter(Boolean))]);
+ // Product categories are AnnexOne's list (root console → Categories); a product saved before it keeps its own until changed.
+ let categories=$derived([...(store?.categories??[]),...(start.category&&!(store?.categories??[]).some(c=>c.toLowerCase()===start.category.toLowerCase())?[start.category]:[])]);
  let groupNames=$derived(groupPaths(records.filter(x=>x.kind===kind&&inMetal(x,recordMetal)).map(x=>x.group)));
  let customer=$derived(customers.find(x=>x.id===customerId));
  // A customer's balance here is the document's metal's; an employee's has no metal.
@@ -175,9 +176,17 @@
  let docSign=$derived(invoiceSign[invType]??1);
  let projected=$derived(customer?basePaise+docSign*total:0);
  // Shown from the moment the party is chosen, and it follows each line added. It warns; the bill can still be saved.
- let limitNote=$derived.by(()=>{if(kind!=='invoices'||!customer)return '';const credit=customer.creditLimitPaise,debit=customer.debitLimitPaise;
-  if(credit>0&&projected>credit)return `Credit limit exceeded by ${money(projected-credit)}: ${customer.name} would owe ${money(projected)}; the limit is ${money(credit)}.`;
-  if(debit>0&&-projected>debit)return `Debit limit exceeded by ${money(-projected-debit)}: you would owe ${customer.name} ${money(-projected)}; the limit is ${money(debit)}.`;
+ // The fine balance follows the bill's fine the same way: fine sold is owed to you, fine bought you owe.
+ let projectedFine=$derived(customer?baseFine+docSign*lineFine:0);
+ // Payments warn too: money or fine given back can take the party past a debit limit.
+ let limitNote=$derived.by(()=>{if((kind!=='invoices'&&kind!=='payments')||!customer)return '';
+  const [paise,fine]=kind==='payments'?[afterPaise,afterFine]:[projected,projectedFine];const l=limitsOf(customer,recordMetal),who=customer.name;
+  switch(limitBreach(customer,recordMetal,paise,imit?0:fine)){
+   case 'credit':return `Credit limit exceeded by ${money(paise-l.creditPaise)}: ${who} would owe ${money(paise)}; the limit is ${money(l.creditPaise)}.`;
+   case 'debit':return `Debit limit exceeded by ${money(-paise-l.debitPaise)}: you would owe ${who} ${money(-paise)}; the limit is ${money(l.debitPaise)}.`;
+   case 'credit fine':return `Credit fine limit exceeded by ${grams(fine-l.creditFineMg)}: ${who} would owe ${grams(fine)} fine ${recordMetal.toLowerCase()}; the limit is ${grams(l.creditFineMg)}.`;
+   case 'debit fine':return `Debit fine limit exceeded by ${grams(-fine-l.debitFineMg)}: you would owe ${who} ${grams(-fine)} fine ${recordMetal.toLowerCase()}; the limit is ${grams(l.debitFineMg)}.`;
+  }
   return ''});
  let isVendor=$derived(((kind==='invoices'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'));
  // Purchases and sales returns bring stock in, so their lines are stored on a rack; the rest take it off one.
@@ -371,8 +380,14 @@
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
  function pickProduct(){lineDescription='';pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
+  else if(product)fillRate();
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;
   if(product)setTimeout(()=>weightEl?.focus())}
+ // A weight or piece line (and a retail line's labour) fills its rate when the product is picked: the rate this party was last billed for
+ // it (recent puts their bills first), else anyone's last, else the product's own sale or purchase rate, which is a gram's and so ×1000
+ // on a weight line's ₹ per kg. A piece rate has no product rate to fall back on.
+ function fillRate(){if(!product)return;const rt=entry==='retail'?'retail':lineRateType,own=invType.startsWith('purchase')?product.purchaseRatePaise:product.saleRatePaise;
+  lineRate=(lastRate(product.id,rt)||(rt==='weight'?own*1000:0))/100||undefined}
  function typeProduct(text:string){lineProduct='';lineDescription=titleWords(text);formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
  function loadScan(s:Scan){lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}
@@ -487,6 +502,9 @@
   if(f.has('openingFine'))r.openingFine={...start.openingFine,[recordMetal]:scaled('openingFine',1000)};
   // A customer's opening amount is kept per metal: this one is the metal the form is in; the others stay.
   if(kind==='customers')r.openingAmounts={...start.openingAmounts,[recordMetal]:scaled('openingPaise',100)};
+  // Fine limits are per metal too: this metal's from the form, the others' as they were.
+  if(kind==='customers'&&f.has('creditFineMg'))r.creditFineMg={...start.creditFineMg,[recordMetal]:scaled('creditFineMg',1000)};
+  if(kind==='customers'&&f.has('debitFineMg'))r.debitFineMg={...start.debitFineMg,[recordMetal]:scaled('debitFineMg',1000)};
   if(kind==='employees'){r.templateIds=[...employeeTpl];r.employeeType=empType;r.affInvoiceBps=0;r.affWorks=[];
    if(empType==='affiliate'){if((affInvoice??0)<0||(affInvoice??0)>100||affWork.some(x=>(x.value??0)<0||(x.mode==='pct'&&(x.value??0)>100))){formError='Commissions are 0–100%, or an amount of zero or more.';return}
     r.affInvoiceBps=Math.round((affInvoice||0)*100);r.affWorks=affWork.filter(x=>x.value).map(x=>({templateId:x.templateId,mode:x.mode,value:Math.round((x.value||0)*100)}))}}
@@ -501,7 +519,8 @@
    const need=counts.weight&&counts.pieces?'a weight or pieces':counts.weight?'a weight':'a number of pieces';
    if(r.rackItems.some(x=>!x.productId||(!imit&&(x.touchBps<1||x.touchBps>10000))||x.weightMg<0||(x.pieces??0)<0||x.weightMg+(x.pieces??0)<1||(counts.weight&&!counts.pieces&&x.weightMg<1)||(counts.pieces&&!counts.weight&&(x.pieces??0)<1))){formError=`Each rack line needs a product${imit?'':', a touch of 0.01–100%'} and ${need}.`;return}
    r.keepStock=keepStock;if(editing)r.rev=start.rev}
-  for(const key of ['name','businessName','category','city','state'] as const)r[key]=titleWords(r[key]);
+  // A category keeps the list's spelling (Ear-Rings); the API checks it is on the list.
+  for(const key of ['name','businessName','category','city','state'] as const)if(key!=='category'||kind!=='products')r[key]=titleWords(r[key]);
   // A retail bill's new customer is saved last, so a bill that cannot save leaves no customer behind.
   const phones=shopper.phones.split(',').map(x=>x.trim()).filter(Boolean);
   if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||!phones.length||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name and at least one valid phone number (7–15 digits each; separate multiple numbers with commas).`;return}
@@ -678,10 +697,18 @@
      <h3><ShieldCheck class="text-primary size-4"/>Credit & Debit limits</h3>
      <span class="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">Risk Guard</span>
     </div>
-    <p class="text-muted-foreground text-xs -mt-1">Set 0 for no limit. Warning alerts are shown when a bill exceeds these limits.</p>
-    <div class="grid gap-3 pt-1">
-     <label class="field"><span class="label">Credit limit (₹ they may owe you)</span><Input name="creditLimitPaise" type="number" min="0" step="0.01" value={start.creditLimitPaise/100} placeholder="0.00"/></label>
-     <label class="field"><span class="label">Debit limit (₹ you may hold for them)</span><Input name="debitLimitPaise" type="number" min="0" step="0.01" value={start.debitLimitPaise/100} placeholder="0.00"/></label>
+    <p class="text-muted-foreground text-xs -mt-1">Blank or 0 is no limit. Bills warn as soon as they would pass one; they can still be saved. {imit?'':`Fine limits are ${recordMetal.toLowerCase()}'s own; the amount limits cover every metal.`}</p>
+    <div class="grid gap-3 pt-1 sm:grid-cols-2">
+     <div class="grid gap-3 rounded-md border border-emerald-600/25 bg-emerald-500/5 p-3">
+      <span class="text-xs font-semibold tracking-wide text-emerald-800 uppercase dark:text-emerald-200">Credit · they may owe you</span>
+      <label class="field"><span class="label">Credit limit (₹)</span><Input name="creditLimitPaise" type="number" min="0" step="0.01" value={start.creditLimitPaise?start.creditLimitPaise/100:undefined} placeholder="No limit"/></label>
+      {#if !imit}<label class="field"><span class="label">Credit fine {recordMetal.toLowerCase()} (g)</span><Input name="creditFineMg" type="number" min="0" step="0.001" value={start.creditFineMg?.[recordMetal]?start.creditFineMg[recordMetal]/1000:undefined} placeholder="No limit"/></label>{/if}
+     </div>
+     <div class="grid gap-3 rounded-md border border-amber-600/25 bg-amber-500/5 p-3">
+      <span class="text-xs font-semibold tracking-wide text-amber-800 uppercase dark:text-amber-200">Debit · you may hold for them</span>
+      <label class="field"><span class="label">Debit limit (₹)</span><Input name="debitLimitPaise" type="number" min="0" step="0.01" value={start.debitLimitPaise?start.debitLimitPaise/100:undefined} placeholder="No limit"/></label>
+      {#if !imit}<label class="field"><span class="label">Debit fine {recordMetal.toLowerCase()} (g)</span><Input name="debitFineMg" type="number" min="0" step="0.001" value={start.debitFineMg?.[recordMetal]?start.debitFineMg[recordMetal]/1000:undefined} placeholder="No limit"/></label>{/if}
+     </div>
     </div>
    </section>
 
@@ -695,13 +722,12 @@
    <section class="form-card md:col-span-2">{@render head(Gem,'Product',`A ${recordMetal.toLowerCase()} product. Each word of a name starts with a capital letter.`)}
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label">Product name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="Silver Payal Chain"/></label>
-     <label class="field"><span class="label">Category</span><Input name="category" maxlength={80} list="categories" value={start.category} oninput={title}/></label>
+     <label class="field"><span class="label">Category</span><select class="select" name="category" value={start.category}><option value="">No category</option>{#each categories as c (c)}<option value={c}>{c}{store?.categories.includes(c)?'':' (no longer listed)'}</option>{/each}</select></label>
      <label class="field"><span class="label">QR code (blank = product code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
      <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" value={start.hsn} placeholder="7113"/></label>
      <label class="field"><span class="label">Tax slab (%)</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required value={start.taxBps/100}/></label>
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label flex items-center justify-between"><span>Mobile / Phone (contact / call)</span><span class="text-[11px] text-muted-foreground">AnnexOne sync</span></span><div class="relative"><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210"/><Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/></div></label>
     </div>
-    <datalist id="categories">{#each categories as c}<option value={c}></option>{/each}</datalist>
    </section>
    <section class="form-card">{@render head(Percent,imit?'Rates':'Rates and wastage','Rates are rupees per gram.')}
     <div class="grid-form">
@@ -879,7 +905,7 @@
       {@render touchChips()}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
        {#if !imit}{@render stockPurity()}{/if}
-       <label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType}><option value="weight">Weight (₹ per kg)</option><option value="piece">Piece (₹ per piece)</option></select></label>
+       <label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per kg)</option><option value="piece">Piece (₹ per piece)</option></select></label>
        {#if lineRateType==='piece'&&!imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
        <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':'kg'})</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
        {@render rackField()}

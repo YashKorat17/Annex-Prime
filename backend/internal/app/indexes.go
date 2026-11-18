@@ -83,6 +83,8 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: key("entity", 1, "at", -1, "_id", -1)},
 			{Keys: key("act_id", 1, "at", -1, "_id", -1)},
 			{Keys: key("action", 1, "at", -1, "_id", -1)},
+			// The root console's Usage reads the whole server's latest days, across companies (usage.go).
+			{Keys: bson.D{{Key: "at", Value: -1}}},
 		},
 		"notices": {{Keys: key("at", -1, "_id", 1)}},
 		// M-Pins open by device and company (_id, pinKey); the sign-in page reads a device's (dev); a person's devices

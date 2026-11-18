@@ -531,26 +531,53 @@ func (a *App) resetPassword(c *gin.Context) {
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
 }
 
-// changePassword lets a signed-in person replace their password and signs out their other devices, so
-// anyone using the old one is out. A team member's first password is one someone else chose. Once there is
-// a main device, only it changes the password: someone who learned the password elsewhere cannot use it
-// to throw the owner out. The emailed reset still works from anywhere.
-func (a *App) changePassword(c *gin.Context) {
-	var in struct {
-		Current  string `json:"current"`
-		Password string `json:"password"`
-	}
-	if c.ShouldBindJSON(&in) != nil || len(in.Current) > 72 || !validPassword(in.Password) {
+// passwordInput is a password change, both steps: the current password and the new one, then also the emailed code.
+type passwordInput struct {
+	Current  string `json:"current"`
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+
+// passwordChange reads and checks a password change, as both steps do: the new password, the main device and the
+// current password.
+func (a *App) passwordChange(c *gin.Context, in *passwordInput) bool {
+	if c.ShouldBindJSON(in) != nil || len(in.Current) > 72 || !validPassword(in.Password) {
 		fail(c, 400, "Enter your current password and a new 8–72 character password")
-		return
+		return false
 	}
 	u := actor(c)
 	if u.MainDevice != "" && c.MustGet("session").(Session).Device != u.MainDevice {
 		fail(c, 403, "Change your password on your main device, or reset it by email from the sign-in page")
+		return false
+	}
+	if bcrypt.CompareHashAndPassword([]byte(a.withHash(c.Request.Context(), u).PasswordHash), []byte(in.Current)) != nil {
+		fail(c, 422, "Your current password is not right")
+		return false
+	}
+	return true
+}
+
+// passwordCode is step one of a password change: the passwords are right, so a code goes to the account's email.
+func (a *App) passwordCode(c *gin.Context) {
+	var in passwordInput
+	if a.passwordChange(c, &in) {
+		a.mailCode(c, "password", actor(c).Email)
+	}
+}
+
+// changePassword is step two: the passwords again and the emailed code. It replaces the password and signs out the
+// other devices, so anyone using the old one is out. A team member's first password is one someone else chose. Once
+// there is a main device, only it changes the password: someone who learned the password elsewhere cannot use it
+// to throw the owner out. The emailed code means the password alone, learned or guessed, never changes it. The
+// emailed reset still works from anywhere.
+func (a *App) changePassword(c *gin.Context) {
+	var in passwordInput
+	if !a.passwordChange(c, &in) {
 		return
 	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Current)) != nil {
-		fail(c, 422, "Your current password is not right")
+	u := actor(c)
+	if err := a.checkOTP(c.Request.Context(), "password", u.Email, in.Code); err != nil {
+		operationError(c, err)
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)

@@ -30,3 +30,10 @@ export const liftBlock = (id: string) => api<Reply>(`/root/blocks/${id}`, 'DELET
 export const keepBlock = (id: string) => api<Reply>(`/root/blocks/${id}`, 'PATCH', { forGood: true });
 // A block still running: not lifted, and no end or an end ahead.
 export const blockRunning = (b: Block) => !b.liftedAt && (!b.until || new Date(b.until).getTime() > Date.now());
+// Usage (usage.go): how each person and company used AnnexOne in the last days (1–366), and the activity logs kept on disk, a file a day.
+export interface UsageUser { id: string; name: string; email: string; username: string; role: string; root?: boolean; active: boolean; company: string; createdAt: string; devices: number; lastSeen?: string; actions: number; signIns: number; activeDays: number; lastAction?: string; lastAt?: string; lastIp?: string }
+export interface UsageCompany { id: string; name: string; owner: string; users: number; records: number; storage: number; actions: number; lastAt?: string }
+export interface Usage { days: number; since: string; users: UsageUser[]; companies: UsageCompany[] }
+export const rootUsage = async (days: number) => (await api<Reply<Usage>>(`/root/usage?days=${days}`)).data;
+export interface LogFile { day: string; size: number; updated: string }
+export const rootLogs = async () => (await api<Reply<{ files: LogFile[]; size: number }>>('/root/logs')).data;

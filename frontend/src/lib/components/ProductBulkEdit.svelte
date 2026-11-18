@@ -4,7 +4,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { BulkEdit, ERPRecord } from '$lib/types';
- import { patterns, titleWords, title } from '$lib/validate';
+ import { patterns } from '$lib/validate';
  // Touch ranges with a minimum are range groups now (Products → Range groups), not part of each product.
  let {open=$bindable(),rows,categories,save}: {open:boolean;rows:ERPRecord[];categories:string[];save:(edit:BulkEdit)=>Promise<{message:string}>}=$props();
  // Inputs show rupees, percent and grams; each value is scaled to paise, hundredths of a percent or milligrams.
@@ -16,7 +16,7 @@
   // A blank box leaves that value as it is; 0 is a value.
   const edit:BulkEdit={ids:rows.map(r=>r.id)};
   for(const [key,,by] of numbers)if(s(key)!=='')edit[key]=Math.round(Number(s(key))*by);
-  if(s('category'))edit.category=titleWords(s('category'));
+  if(s('category'))edit.category=s('category');
   if(s('hsn'))edit.hsn=s('hsn');
   if(Object.keys(edit).length===1){error='Fill in at least one box.';return}
   busy=true;try{toast.success((await save(edit)).message);open=false}catch(err){error=(err as Error).message}finally{busy=false}
@@ -27,9 +27,8 @@
  <form class="grid gap-4" onsubmit={apply}>
   <div class="grid gap-4 sm:grid-cols-2">
    {#each numbers as [key,label,by]}<label class="field"><span class="label">{label}</span><Input name={key} type="number" min="0" max={key.endsWith('Bps')?100:undefined} step={by===1000?0.001:0.01}/></label>{/each}
-   <label class="field"><span class="label">Category</span><Input name="category" maxlength={80} list="categories" oninput={title}/></label>
+   <label class="field"><span class="label">Category</span><select class="select" name="category"><option value="">Leave as it is</option>{#each categories as c (c)}<option value={c}>{c}</option>{/each}</select></label>
    <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits"/></label>
-   <datalist id="categories">{#each categories as c}<option value={c}></option>{/each}</datalist>
   </div>
   {#if error}<p class="text-destructive">{error}</p>{/if}
   <div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={()=>open=false}>Cancel</Button><Button type="submit" disabled={busy}>{busy?'Saving…':`Save ${rows.length} product${rows.length===1?'':'s'}`}</Button></div>

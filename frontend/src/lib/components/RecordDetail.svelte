@@ -1,7 +1,7 @@
 <script lang="ts">
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap } from '@lucide/svelte';
+ import { BadgeCheck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -27,7 +27,7 @@
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -67,7 +67,13 @@
  let onRacks=$derived(racks.reduce((s,x)=>s+x.weightMg,0));let onRackPieces=$derived(piecesOf(racks));
  // A customer's balance is the working metal's: another metal's bills never show here.
  let balance=$derived(r.kind==='customers'?amountOf(r,metal):0);
- let overLimit=$derived((r.creditLimitPaise>0&&balance>r.creditLimitPaise)||(r.debitLimitPaise>0&&-balance>r.debitLimitPaise));
+ // A customer's fine in the working metal, and the limit it or the amount passes, if any (both warn only).
+ let fineNow=$derived(r.kind==='customers'?fineOf(r,metal):0);
+ let limits=$derived(limitsOf(r,metal));
+ let breach=$derived(r.kind==='customers'?limitBreach(r,metal,balance,imit?0:fineNow):'');
+ let overLimit=$derived(!!breach);
+ const initials=(name:string)=>name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
+ const tone=(v:number)=>v>0?'text-emerald-700 dark:text-emerald-300':v<0?'text-amber-700 dark:text-amber-300':'';
  let subtotal=$derived(r.lines.reduce((s,x)=>s+x.amountPaise,0));
  let hasLines=$derived(['invoices','retail','estimates','orders'].includes(r.kind)&&r.lines.length>0);
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
@@ -151,6 +157,10 @@
   await run('shift',{toRackId:shiftTo,productId:shiftItem.productId,touchBps:shiftItem.touchBps,weightMg,pieces});if(!error){shiftLine=0;shiftWeight=r.rackItems[0]?.weightMg/1000;shiftPieces=r.rackItems[0]?.pieces||undefined;shiftTo=''}}
  const next:Record<string,string>={open:'in_progress',in_progress:'ready',ready:'completed'};
 </script>
+{#snippet limitBar(label:string,used:number,limit:number,fmt:(n:number)=>string,fill:string)}<div class="grid gap-1.5">
+ <div class="flex items-baseline justify-between gap-2 text-sm"><span class="font-medium">{label}</span><span class="label tabular-nums">{limit?`${fmt(Math.max(used,0))} of ${fmt(limit)}`:'No limit'}</span></div>
+ {#if limit}{@const pct=Math.min(100,Math.max(0,used)*100/limit)}<div class="h-2 overflow-hidden rounded-full bg-muted" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.max(used,0)}><div class={['h-full rounded-full transition-[width]',used>limit?'bg-red-600':pct>=80?'bg-amber-500':fill]} style={`width:${pct}%`}></div></div>{/if}
+</div>{/snippet}
 {#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
 {#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-2"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
  <BalanceChange wide fine={!imit} entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg}/></section>{/snippet}
@@ -165,20 +175,37 @@
  </div>
 
  {#if r.kind==='customers'}
-  <div class="grid gap-3 sm:grid-cols-3">
-   {@render stat(`Closing balance · ${metal.toLowerCase()}`,owed(balance,money),`Opening ${money(amountOf(r,metal,true))}`,metal)}
-   {#if !imit}{@render stat(`Closing fine ${metal.toLowerCase()}`,owed(fineOf(r,metal),grams),`Opening ${grams(fineOf(r,metal,true))}`,metal)}{/if}
-   {@render stat('Credit limit',r.creditLimitPaise?money(r.creditLimitPaise):'None',`Debit limit ${r.debitLimitPaise?money(r.debitLimitPaise):'none'}`)}
+  <!-- Who they are and how to reach them, then where they stand in the working metal, then their limits. -->
+  <div class="grid gap-4 rounded-xl border bg-gradient-to-br from-muted/60 to-transparent p-4 sm:p-5">
+   <div class="flex flex-wrap items-start gap-4">
+    <span class="grid size-14 shrink-0 place-items-center rounded-full bg-black text-lg font-semibold text-white" aria-hidden="true">{initials(r.name)}</span>
+    <div class="grid min-w-0 flex-1 gap-1">
+     <div class="flex flex-wrap items-center gap-2"><span class="text-lg font-semibold break-words">{r.businessName||r.name}</span>{#if r.username}<span class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"><Network class="size-3"/>@{r.username}</span>{/if}{#if r.aesOk}<span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700"><BadgeCheck class="size-3"/>On AnnexOne</span>{/if}</div>
+     <p class="label">{r.businessName?`${r.name} · `:''}{r.code}{r.gstin?` · GSTIN ${r.gstin}`:''}</p>
+     <div class="flex flex-wrap gap-2 pt-1">
+      {#each r.phones as phone,i (i)}<a class="inline-flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-sm hover:bg-muted" href={`tel:${phone.replace(/[^\d+]/g,'')}`}><Phone class="size-3.5"/>{phone}</a>{:else}<span class="text-destructive inline-flex items-center gap-1.5 rounded-md border border-destructive/40 px-2.5 py-1 text-sm font-medium"><Phone class="size-3.5"/>No phone: edit to add one</span>{/each}
+      {#if r.email}<a class="inline-flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-sm hover:bg-muted" href={`mailto:${r.email}`}><Mail class="size-3.5"/>{r.email}</a>{/if}
+      {#if r.address||r.city||r.state}<span class="inline-flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-sm"><MapPin class="size-3.5"/>{[r.address,r.city,r.state].filter(Boolean).join(', ')}</span>{/if}
+     </div>
+    </div>
+   </div>
+   <div class="grid gap-3 sm:grid-cols-3">
+    <div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><div class={['mt-1 text-2xl font-semibold tabular-nums break-words',tone(balance)]}>{owed(balance,money)}</div><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
+    {#if !imit}<div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><div class={['mt-1 text-2xl font-semibold tabular-nums break-words',tone(fineNow)]}>{owed(fineNow,grams)}</div><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
+    <div class="grid content-start gap-2 rounded-lg border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div><CreditScore score={credit}/><p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
+   </div>
   </div>
-  <div class="grid gap-3 sm:grid-cols-[auto_1fr] sm:items-center"><CreditScore score={credit}/><p class="label">Credit score: the average days from a sales bill to its last rupee and gram paid, oldest bills paid first, in {metal.toLowerCase()}. Unpaid bills count by their age. Green is 30 days or less, black up to 60, red more.</p></div>
-  {#if overLimit}<p class="rounded-md border border-black px-3 py-2">This customer is over their {balance>0?'credit':'debit'} limit.</p>{/if}
-  <dl class="facts">
-   <div><dt>Business</dt><dd>{r.businessName||'—'}</dd></div><div><dt>Phone numbers</dt><dd>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive font-medium">Missing: edit to add one</span>{/if}</dd></div>
-   <div><dt>Email</dt><dd>{r.email||'—'}</dd></div><div><dt>GSTIN</dt><dd>{r.gstin||'—'}</dd></div>
-   {#if r.username}<div><dt>AnnexOne username</dt><dd>{r.username}</dd></div>{/if}
-   <div class="sm:col-span-2"><dt>Address</dt><dd>{[r.address,r.city,r.state].filter(Boolean).join(', ')||'—'}</dd></div>
-  </dl>
-  {#if r.notes}<div><div class="label">Business details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+  <section class="grid gap-3 rounded-xl border p-4 sm:p-5">
+   <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="flex items-center gap-2 font-semibold"><ShieldCheck class="size-4"/>Credit and debit limits</h3>{#if breach}<span class="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-semibold text-white">Over the {breach} limit</span>{:else if limits.creditPaise||limits.debitPaise||limits.creditFineMg||limits.debitFineMg}<span class="rounded-full bg-emerald-600/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">Within limits</span>{/if}</div>
+   <div class="grid gap-4 sm:grid-cols-2">
+    {@render limitBar('Credit · they owe you (₹)',balance,limits.creditPaise,money,'bg-emerald-600')}
+    {@render limitBar('Debit · you hold for them (₹)',-balance,limits.debitPaise,money,'bg-amber-500')}
+    {#if !imit}{@render limitBar(`Credit fine · ${metal.toLowerCase()}`,fineNow,limits.creditFineMg,grams,'bg-emerald-600')}
+    {@render limitBar(`Debit fine · ${metal.toLowerCase()}`,-fineNow,limits.debitFineMg,grams,'bg-amber-500')}{/if}
+   </div>
+   <p class="label text-xs">Bills warn when they would pass a limit; they can still be saved. Set limits with Edit.</p>
+  </section>
+  {#if r.notes}<section class="grid gap-1 rounded-xl border p-4 sm:p-5"><h3 class="flex items-center gap-2 font-semibold"><StickyNote class="size-4"/>Business details</h3><p class="whitespace-pre-wrap">{r.notes}</p></section>{/if}
   <Tabs.Root bind:value={partyView} class="grid gap-3">
    {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills, payments and process works`],['processes',`Processes (${customerSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>

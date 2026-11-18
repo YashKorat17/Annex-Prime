@@ -839,7 +839,7 @@ func (a *App) linkVisit(c *gin.Context, link Link) *linkVisitor {
 // visitorAudit keeps what a visitor did in the company's activity log. A lost entry costs less than a refused page, so a failure is only logged.
 func (a *App) visitorAudit(c *gin.Context, tid, who, action, entity, id, detail string) {
 	event := Audit{ID: uuid.NewString(), TenantID: tid, Actor: who, ActorRole: "visitor", Action: action, Entity: entity, RecordID: id, Detail: boundAuditText(detail, 2000), At: time.Now().UTC(), RequestID: c.Writer.Header().Get("X-Request-ID"), IP: c.ClientIP(), UserAgent: boundAuditText(c.Request.UserAgent(), 512), Method: c.Request.Method, Path: c.FullPath(), Before: map[string]any{}, After: map[string]any{}, Changes: []AuditChange{}}
-	if _, err := a.db.Collection("audit").InsertOne(c.Request.Context(), event); err != nil {
+	if err := a.saveAudit(c.Request.Context(), event); err != nil {
 		log.Printf("activity log for link %s failed: %v", id, err)
 	}
 }

@@ -83,9 +83,9 @@ func (a *App) requestGuard(c *gin.Context) {
 	limit, timeout := int64(smallBody), 12*time.Second
 	p := c.Request.URL.Path
 	switch {
-	case strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images"):
+	case strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") || p == "/api/shop/images":
 		limit, timeout = maxBackupUpload, 10*time.Minute
-		if strings.HasPrefix(p, "/api/images") {
+		if strings.HasPrefix(p, "/api/images") || p == "/api/shop/images" {
 			limit = maxImageBytes + 1<<20
 		}
 		rc := http.NewResponseController(c.Writer)

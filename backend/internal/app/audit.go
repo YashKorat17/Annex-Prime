@@ -111,8 +111,7 @@ func (a *App) auditChange(ctx context.Context, c *gin.Context, action, entity, i
 	}
 	u := actor(c)
 	event := Audit{ID: uuid.NewString(), TenantID: tenant(c), Actor: u.Name, ActorID: u.ID, ActorEmail: u.Email, ActorRole: u.Role, Action: action, Entity: entity, RecordID: id, Detail: detail, At: time.Now().UTC(), RequestID: c.Writer.Header().Get("X-Request-ID"), IP: c.ClientIP(), UserAgent: boundAuditText(c.Request.UserAgent(), 512), Method: c.Request.Method, Path: boundAuditText(c.Request.URL.Path, 1024), Before: old, After: next, Changes: auditChanges(old, next)}
-	_, err = a.db.Collection("audit").InsertOne(ctx, event)
-	return err
+	return a.saveAudit(ctx, event)
 }
 func (a *App) listAudit(c *gin.Context) {
 	if !requireWrite(c, "team") {

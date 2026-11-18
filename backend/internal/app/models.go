@@ -559,6 +559,10 @@ type Record struct {
 	OpeningPaise        int64  `bson:"op_amt,omitempty" json:"openingPaise,omitempty"`
 	CreditLimitPaise    int64  `bson:"cr_lim,omitempty" json:"creditLimitPaise,omitempty"`
 	DebitLimitPaise     int64  `bson:"dr_lim,omitempty" json:"debitLimitPaise,omitempty"`
+	// Customers: the fine they may owe you (credit) and the fine you may hold for them (debit), by metal name, as each
+	// metal keeps its own fine; a metal without one has no limit. Like the amount limits, they warn and never refuse.
+	CreditFineMg map[string]int64 `bson:"cr_fine,omitempty" json:"creditFineMg,omitempty"`
+	DebitFineMg  map[string]int64 `bson:"dr_fine,omitempty" json:"debitFineMg,omitempty"`
 	// Closing balances start at the opening ones and move as invoices issue and payments post.
 	ClosingPaise        int64  `bson:"cl_amt,omitempty" json:"closingPaise,omitempty"`
 	ClosingFineGoldMg   int64  `bson:"cl_fg,omitempty" json:"closingFineGoldMg,omitempty"`

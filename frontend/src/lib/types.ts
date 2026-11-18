@@ -38,6 +38,8 @@ export interface ERPRecord {
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
  pays?: RetailPay[]; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
+ // Customers: the fine they may owe you (credit) and you may hold for them (debit), by metal name; a metal without one has no limit.
+ creditFineMg?: Record<string, number>; debitFineMg?: Record<string, number>;
  closingPaise: number; closingFineGoldMg: number; closingFineSilverMg: number;
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
  category: string; group: string; metal: string; metals?: string[]; purity: string; hsn: string; qrCode: string; images: string[];
@@ -387,10 +389,10 @@ export const hasFeature = (f: string) => {
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
 export const kindFeatures: Record<string,string> = { invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/ai':'ai', '/scanner':'scanner' };
+export const pageFeatures: Record<string,string> = { '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/shop':'shop', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Printing', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Printing', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
@@ -840,6 +842,18 @@ export function gstRows(lines: Line[], igst: boolean) {
 export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} · ${grams(l.bagWeightMg)}` : '—';
 export const bagRowsLabel = (l: Line) => l.bags.map(b => `${b.count} × ${grams(b.bagWeightMg)}`).join(' + ');
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
+// A customer's limits in one metal: the amount limits (₹, shared by every metal) and that metal's fine limits; 0 is none.
+export const limitsOf = (c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string) => ({ creditPaise: c.creditLimitPaise || 0, debitPaise: c.debitLimitPaise || 0, creditFineMg: c.creditFineMg?.[metal] ?? 0, debitFineMg: c.debitFineMg?.[metal] ?? 0 });
+export type LimitBreach = '' | 'credit' | 'debit' | 'credit fine' | 'debit fine';
+// The limit a balance passes, if any. A positive balance is owed to you (credit), a negative one you owe (debit).
+export function limitBreach(c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string, paise: number, fineMg: number): LimitBreach {
+ const l = limitsOf(c, metal);
+ if (l.creditPaise > 0 && paise > l.creditPaise) return 'credit';
+ if (l.debitPaise > 0 && -paise > l.debitPaise) return 'debit';
+ if (l.creditFineMg > 0 && fineMg > l.creditFineMg) return 'credit fine';
+ if (l.debitFineMg > 0 && -fineMg > l.debitFineMg) return 'debit fine';
+ return '';
+}
 export const owed = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} receivable` : v < 0 ? `${format(-v)} payable` : 'Nil';
 // Fine totals per metal, for invoice totals and balances.
 export const fineByMetal = (lines: Line[]) => lines.reduce<Record<string,number>>((t, l) => (t[l.metal] = (t[l.metal] ?? 0) + l.fineMg, t), {});
