@@ -138,7 +138,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		a.Close()
 		return nil, err
 	}
-	a.shop = shop.New(m.Database(cfg.ShopDatabase), cfg.ShopDir, a.shopHost())
+	a.shop = shop.New(m.Database(cfg.ShopDatabase), cfg.ShopDir, a.shopBridge())
 	if err = a.shop.EnsureIndexes(ctx); err != nil {
 		a.Close()
 		return nil, err

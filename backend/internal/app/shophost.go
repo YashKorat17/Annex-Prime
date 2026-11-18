@@ -16,8 +16,8 @@ import (
 // (SHOP_UPLOAD_DIR), and knows this app only through the Host below: who is signing in, the product categories, and
 // the notifications. Moving it to an application of its own means giving it that Host there.
 
-// shopHost is what the shop asks of this app.
-func (a *App) shopHost() shop.Host {
+// shopBridge is what the shop asks of this app.
+func (a *App) shopBridge() shop.Host {
 	return shop.Host{Viewer: a.shopViewer, Categories: a.categories, Notify: a.shopNotify}
 }
 
