@@ -4,10 +4,11 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
+ import { Magnifier } from '$lib/components/ui/magnifier';
  import Stars from './Stars.svelte';
  import { imageUrl, openListing, placeOrder, removeListing, saveListing, verifyListing } from './api';
  import { count, day, grams, money, percent } from './format';
- import { unitPaise, type ListingPage, type ShopHost } from './types';
+ import { at, unitLabel, unitPaise, type ListingPage, type ShopHost, type Variant } from './types';
  // One listing: its photos, variants with what each costs, ordering (another business's listing), the seller's own controls, root's badge,
  // and the ratings of received orders.
  let {host,id}:{host:ShopHost;id:string}=$props();
@@ -17,13 +18,15 @@
  $effect(()=>{void id;host.news();void load()});
  let l=$derived(page?.listing);
  let lines=$derived(l?l.variants.filter(v=>(qty[v.id]??0)>0).map(v=>({v,qty:Math.round(qty[v.id]!)})):[]);
- let total=$derived(lines.reduce((s,x)=>s+unitPaise(x.v)*x.qty,0));
- let onRequest=$derived(lines.some(x=>!unitPaise(x.v)));
+ // Each line is priced at the tier its quantity reaches, as the API prices the order.
+ let total=$derived(lines.reduce((s,x)=>s+unitPaise(at(x.v,x.qty))*x.qty,0));
+ let onRequest=$derived(lines.some(x=>!unitPaise(at(x.v,x.qty))));
+ const rateText=(v:Pick<Variant,'ratePaise'|'rateUnit'|'touchBps'>)=>`${money(v.ratePaise)} / ${unitLabel(v.rateUnit)}${v.touchBps&&v.rateUnit!=='pc'?' fine':''}`;
  let canOrder=$derived(!!l&&!page?.mine&&host.canBuy&&l.active);
  async function order(e:SubmitEvent){e.preventDefault();if(!l)return;if(!lines.length){toast.error('Enter how many of a variant you want');return}
   for(const x of lines)if(x.qty<Math.max(1,x.v.minQty)){toast.error(`${x.v.name}: order at least ${Math.max(1,x.v.minQty)}`);return}
   busy=true;try{const r=await placeOrder(l.id,lines.map(x=>({variantId:x.v.id,qty:x.qty})),note.trim());toast.success(r.message,{action:{label:'Your orders',onClick:()=>host.navigate('/shop?tab=buying')}});qty={};note=''}catch(err){toast.error((err as Error).message)}finally{busy=false}}
- async function pause(){if(!l)return;busy=true;try{const r=await saveListing(l.id,{title:l.title,description:l.description,category:l.category,metal:l.metal,images:l.images,variants:l.variants,productId:l.productId,active:!l.active});toast.success(r.message);await load()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
+ async function pause(){if(!l)return;busy=true;try{const r=await saveListing(l.id,{title:l.title,description:l.description,blocks:l.blocks??[],category:l.category,metal:l.metal,images:l.images,variants:l.variants,productId:l.productId,active:!l.active});toast.success(r.message);await load()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
  async function remove(){if(!l)return;busy=true;try{toast.success((await removeListing(l.id)).message);host.navigate('/shop?tab=selling')}catch(e){toast.error((e as Error).message)}finally{busy=false}}
  async function verify(){if(!l)return;busy=true;try{toast.success((await verifyListing(l.id,!l.verified)).message);await load()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
@@ -36,10 +39,10 @@
   <div class="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
    <div class="grid content-start gap-2">
     <div class="relative aspect-square overflow-hidden rounded-2xl border bg-muted">
-     {#if l.images[photo]}<img src={imageUrl(l.images[photo])} alt={`${l.title}, photo ${photo+1}`} class="size-full object-contain"/>{:else}<div class="grid size-full place-items-center text-muted-foreground/40"><Gem class="size-16"/></div>{/if}
+     {#if l.images[photo]}{#key l.images[photo]}<Magnifier src={imageUrl(l.images[photo])} alt={`${l.title}, photo ${photo+1}`} class="size-full"/>{/key}{:else}<div class="grid size-full place-items-center text-muted-foreground/40"><Gem class="size-16"/></div>{/if}
      {#if l.verified}<span class="absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/85 px-3 py-1 text-xs font-semibold text-white"><BadgeCheck class="size-4 text-sky-300"/>Verified by AnnexOne</span>{/if}
     </div>
-    {#if l.images.length>1}<div class="flex gap-2 overflow-x-auto">{#each l.images as img,i (img)}<button type="button" class={['size-16 shrink-0 overflow-hidden rounded-lg border-2',i===photo?'border-black':'border-transparent opacity-70 hover:opacity-100']} aria-label={`Photo ${i+1}`} onclick={()=>photo=i}><img src={imageUrl(img)} alt="" class="size-full object-cover"/></button>{/each}</div>{/if}
+    {#if l.images.length>1}<div class="flex gap-2 overflow-x-auto">{#each l.images as img,i (img)}<button type="button" class={['size-16 shrink-0 overflow-hidden rounded-lg border-2',i===photo?'border-black':'border-transparent opacity-70 hover:opacity-100']} aria-label={`Photo ${i+1}`} onclick={()=>photo=i}><img src={imageUrl(img,true)} alt="" loading="lazy" class="size-full object-cover"/></button>{/each}</div>{/if}
    </div>
 
    <div class="grid content-start gap-4">
@@ -66,14 +69,19 @@
     <form class="grid gap-3 rounded-xl border p-4" onsubmit={order}>
      <h3 class="font-semibold">{canOrder?'Choose variants and quantities':'Variants'}</h3>
      <div class="overflow-x-auto"><table class="data-table w-full text-sm"><thead><tr><th>Variant</th><th class="num">Touch + wastage</th><th class="num">Weight</th><th class="num">Price a piece</th>{#if canOrder}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
-      {#each l.variants as v (v.id)}{@const unit=unitPaise(v)}<tr class={v.inStock?'':'opacity-60'}>
+      {#each l.variants as v (v.id)}{@const q=Math.round(qty[v.id]??0)}{@const cur=at(v,Math.max(q,1,v.minQty))}{@const unit=unitPaise(cur)}<tr class={v.inStock?'':'opacity-60'}>
        <td><span class="font-medium">{v.name}</span>{#if !v.inStock}<span class="label"> · made to order</span>{/if}{#if v.minQty>1}<span class="label"> · at least {v.minQty}</span>{/if}</td>
-       <td class="num tabular-nums">{v.touchBps?`${percent(v.touchBps)}${v.wastageBps?` + ${percent(v.wastageBps)}`:''}`:'—'}</td>
-       <td class="num tabular-nums">{v.weightMg?grams(v.weightMg):'—'}</td>
-       <td class="num tabular-nums"><span class="font-medium">{unit?money(unit):'On request'}</span>{#if !v.pricePaise&&v.ratePaise}<div class="label text-xs">{money(v.ratePaise)} / g{v.touchBps?' fine':''}</div>{/if}</td>
+       <td class="num tabular-nums">{v.touchBps?`${percent(v.touchBps)}${cur.wastageBps?` + ${percent(cur.wastageBps)}`:''}`:'—'}</td>
+       <td class="num tabular-nums">{v.weightMg?grams(v.weightMg):v.rateUnit==='pc'?'—':'Weighed on order'}</td>
+       <td class="num tabular-nums"><span class="font-medium">{unit?money(unit):'On request'}</span>{#if !v.pricePaise&&cur.ratePaise}<div class="label text-xs">{rateText(cur)}</div>{/if}</td>
        {#if canOrder}<td class="num"><Input class="ml-auto w-20 text-right" type="number" min="0" step="1" aria-label={`Pieces of ${v.name}`} bind:value={qty[v.id]}/></td>{/if}
       </tr>{/each}
      </tbody></table></div>
+     {#each l.variants.filter(v=>v.tiers?.length) as v (v.id)}{@const steps=[{minQty:Math.max(1,v.minQty)},...(v.tiers??[])]}{@const q=Math.round(qty[v.id]??0)}<div class="grid gap-1 rounded-lg bg-muted/50 p-3 text-sm">
+      <p class="font-medium">{v.name}: order more, pay less</p>
+      <ul class="flex flex-wrap gap-2">{#each steps as t (t.minQty)}{@const tv=at(v,t.minQty)}{@const p=unitPaise(tv)}{@const reached=q>=t.minQty&&!steps.some(o=>o.minQty>t.minQty&&o.minQty<=q)}
+       <li class={['rounded-md border bg-white px-2.5 py-1.5 dark:bg-card',reached&&'border-black ring-1 ring-black']}><span class="font-semibold tabular-nums">{t.minQty}+ pcs</span><span class="label"> · {v.touchBps?`wastage ${percent(tv.wastageBps)} · `:''}{rateText(tv)}{p?` · ${money(p)} a piece`:''}</span></li>{/each}</ul>
+     </div>{/each}
      {#if canOrder}
       <Textarea aria-label="Note for the seller" maxlength={1000} rows={2} placeholder="A note for the seller: size, finish, delivery…" bind:value={note}/>
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -82,7 +90,10 @@
       </div>
      {:else if !page?.mine&&!host.canBuy}<p class="label">Your role does not allow ordering. Ask your company's owner.</p>{/if}
     </form>
-    {#if l.description}<section class="grid gap-1"><h3 class="font-semibold">About this product</h3><p class="whitespace-pre-wrap text-sm leading-relaxed">{l.description}</p></section>{/if}
+    {#if l.blocks?.length}<section class="grid gap-3"><h3 class="font-semibold">About this product</h3>
+     {#each l.blocks as b,i (i)}{#if b.image}<div class={['grid items-start gap-3',b.text&&'sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]']}><img src={imageUrl(b.image)} alt="" loading="lazy" class="w-full rounded-xl border object-cover"/>{#if b.text}<p class="whitespace-pre-wrap text-sm leading-relaxed">{b.text}</p>{/if}</div>
+     {:else}<p class="whitespace-pre-wrap text-sm leading-relaxed">{b.text}</p>{/if}{/each}</section>
+    {:else if l.description}<section class="grid gap-1"><h3 class="font-semibold">About this product</h3><p class="whitespace-pre-wrap text-sm leading-relaxed">{l.description}</p></section>{/if}
    </div>
   </div>
 

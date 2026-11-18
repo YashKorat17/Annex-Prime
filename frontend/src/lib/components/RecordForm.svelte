@@ -115,6 +115,8 @@
  let racks=$derived(records.filter(x=>x.kind==='racks'&&x.metal===recordMetal));
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
  // Product categories are AnnexOne's list (root console → Categories); a product saved before it keeps its own until changed.
+ // The product's category, picked in a searchable list (Combobox) and sent with the form.
+ let productCategory=$state(untrack(()=>start.category??''));
  let categories=$derived([...(store?.categories??[]),...(start.category&&!(store?.categories??[]).some(c=>c.toLowerCase()===start.category.toLowerCase())?[start.category]:[])]);
  let groupNames=$derived(groupPaths(records.filter(x=>x.kind===kind&&inMetal(x,recordMetal)).map(x=>x.group)));
  let customer=$derived(customers.find(x=>x.id===customerId));
@@ -722,7 +724,7 @@
    <section class="form-card md:col-span-2">{@render head(Gem,'Product',`A ${recordMetal.toLowerCase()} product. Each word of a name starts with a capital letter.`)}
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label">Product name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="Silver Payal Chain"/></label>
-     <label class="field"><span class="label">Category</span><select class="select" name="category" value={start.category}><option value="">No category</option>{#each categories as c (c)}<option value={c}>{c}{store?.categories.includes(c)?'':' (no longer listed)'}</option>{/each}</select></label>
+     <div class="field"><span class="label">Category</span><Combobox label="Category" placeholder="Search categories…" options={[{value:'',label:'No category',text:'none no category'},...categories.map(c=>({value:c,label:c,hint:store?.categories.includes(c)?undefined:'no longer listed',text:c}))]} bind:value={productCategory}/><input type="hidden" name="category" value={productCategory}/></div>
      <label class="field"><span class="label">QR code (blank = product code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
      <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" value={start.hsn} placeholder="7113"/></label>
      <label class="field"><span class="label">Tax slab (%)</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required value={start.taxBps/100}/></label>

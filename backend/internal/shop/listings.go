@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,7 +54,7 @@ func words(q string) bson.A {
 			break
 		}
 		re := bson.Regex{Pattern: regexp.QuoteMeta(w), Options: "i"}
-		all = append(all, bson.M{"$or": bson.A{bson.M{"title": re}, bson.M{"desc": re}, bson.M{"cat": re}, bson.M{"metal": re}, bson.M{"seller_n": re}}})
+		all = append(all, bson.M{"$or": bson.A{bson.M{"title": re}, bson.M{"desc": re}, bson.M{"blks.text": re}, bson.M{"cat": re}, bson.M{"metal": re}, bson.M{"seller_n": re}}})
 	}
 	return all
 }
@@ -79,6 +80,18 @@ func (s *Service) listListings(c *gin.Context) {
 	for param, field := range map[string]string{"category": "cat", "metal": "metal", "seller": "seller"} {
 		if val := strings.TrimSpace(c.Query(param)); val != "" {
 			filter[field] = val
+		}
+	}
+	// cats: any of several categories (a person's interests from their first visit), comma separated.
+	if raw := strings.TrimSpace(c.Query("cats")); raw != "" && c.Query("category") == "" {
+		var cats []string
+		for _, cat := range strings.Split(raw, ",") {
+			if cat = strings.TrimSpace(cat); cat != "" && len(cats) < 30 {
+				cats = append(cats, cat)
+			}
+		}
+		if len(cats) > 0 {
+			filter["cat"] = bson.M{"$in": cats}
 		}
 	}
 	if c.Query("verified") == "1" {
@@ -193,9 +206,17 @@ type ListingInput struct {
 	Category    string    `json:"category"`
 	Metal       string    `json:"metal"`
 	Images      []string  `json:"images"`
+	Blocks      []Block   `json:"blocks"`
 	Variants    []Variant `json:"variants"`
 	Active      *bool     `json:"active"`
 }
+
+// maxBlocks: parts of a description; each block's text runs to maxBlockText characters.
+const (
+	maxBlocks    = 20
+	maxBlockText = 2000
+	maxTiers     = 10
+)
 
 // clean checks a listing as a seller sent it and tidies it; the error is for the person.
 func (s *Service) clean(ctx context.Context, v Viewer, in ListingInput) (ListingInput, error) {
@@ -204,7 +225,7 @@ func (s *Service) clean(ctx context.Context, v Viewer, in ListingInput) (Listing
 	switch {
 	case len(in.Title) < 2 || len(in.Title) > 160:
 		return in, problem("Give the listing a title of 2–160 characters")
-	case len(in.Description) > 4000:
+	case len(in.Blocks) == 0 && len(in.Description) > 4000:
 		return in, problem("Keep the description under 4,000 characters")
 	case len(in.Metal) > 40 || len(in.ProductID) > 64:
 		return in, problem("The metal or product is not valid")
@@ -227,13 +248,41 @@ func (s *Service) clean(ctx context.Context, v Viewer, in ListingInput) (Listing
 			return in, problem("Choose a category from the list")
 		}
 	}
-	// Photos must be ones this business put up on the shop.
-	if len(in.Images) > 0 {
-		n, err := s.col("images").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": in.Images}, "co": v.CompanyID})
+	// The description's blocks: text, or text with a photo. Their text is the description searches read.
+	if len(in.Blocks) > maxBlocks {
+		return in, problem(fmt.Sprintf("A description has up to %d parts", maxBlocks))
+	}
+	blocks, texts, blockImages := []Block{}, []string{}, []string{}
+	for _, b := range in.Blocks {
+		b.Text, b.Image = strings.TrimSpace(b.Text), strings.TrimSpace(b.Image)
+		if b.Text == "" && b.Image == "" {
+			continue
+		}
+		if len(b.Text) > maxBlockText {
+			return in, problem(fmt.Sprintf("Keep each part of the description under %d characters", maxBlockText))
+		}
+		if b.Image != "" {
+			blockImages = append(blockImages, b.Image)
+		}
+		if b.Text != "" {
+			texts = append(texts, b.Text)
+		}
+		blocks = append(blocks, b)
+	}
+	in.Blocks = blocks
+	if len(blocks) > 0 {
+		in.Description = strings.Join(texts, "\n\n")
+		if len(in.Description) > maxBlocks*maxBlockText {
+			return in, problem("The description is too long")
+		}
+	}
+	// Photos, the listing's and the description's, must be ones this business put up on the shop.
+	if all := uniq(append(slices.Clone(in.Images), blockImages...)); len(all) > 0 {
+		n, err := s.col("images").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": all}, "co": v.CompanyID})
 		if err != nil {
 			return in, err
 		}
-		if n != int64(len(uniq(in.Images))) {
+		if n != int64(len(all)) {
 			return in, problem("A photo is missing; upload it again")
 		}
 		in.Images = uniq(in.Images)
@@ -258,7 +307,28 @@ func (s *Service) clean(ctx context.Context, v Viewer, in ListingInput) (Listing
 			return in, problem(x.Name + ": the weight is outside 0–100 kg")
 		case x.MinQty < 0 || x.MinQty > 1_000_000:
 			return in, problem(x.Name + ": the least order is outside the supported range")
+		case x.RateUnit != "" && x.RateUnit != PerGram && x.RateUnit != PerKg && x.RateUnit != PerPiece:
+			return in, problem(x.Name + ": a rate is a gram, a kilogram or a piece")
+		case len(x.Tiers) > maxTiers:
+			return in, problem(fmt.Sprintf("%s: up to %d quantity prices", x.Name, maxTiers))
 		}
+		if x.RateUnit == PerGram {
+			x.RateUnit = "" // the default, as listings saved before units
+		}
+		// Quantity prices: each from a quantity above the least order, once, lowest first.
+		seen := map[int64]bool{}
+		for _, t := range x.Tiers {
+			switch {
+			case t.MinQty < 2 || t.MinQty > 1_000_000 || t.MinQty <= x.MinQty || seen[t.MinQty]:
+				return in, problem(x.Name + ": each quantity price starts at its own quantity, above the least order")
+			case t.WastageBps < 0 || t.WastageBps > 10000:
+				return in, problem(x.Name + ": wastage runs 0–100%")
+			case t.RatePaise < 0 || t.RatePaise > maxMoney:
+				return in, problem(x.Name + ": a quantity rate is outside the supported range")
+			}
+			seen[t.MinQty] = true
+		}
+		slices.SortFunc(x.Tiers, func(a, b Tier) int { return int(a.MinQty - b.MinQty) })
 	}
 	return in, nil
 }
@@ -309,7 +379,7 @@ func (s *Service) createListing(c *gin.Context) {
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	l := Listing{ID: uuid.NewString(), Seller: v.CompanyID, SellerName: v.CompanyName, SellerCity: v.City, Verified: v.Root, ProductID: in.ProductID,
-		Title: in.Title, Description: in.Description, Category: in.Category, Metal: in.Metal, Images: in.Images, Variants: in.Variants,
+		Title: in.Title, Description: in.Description, Blocks: in.Blocks, Category: in.Category, Metal: in.Metal, Images: in.Images, Variants: in.Variants,
 		Active: in.Active == nil || *in.Active, Stars: bayes(0, 0), Hot: heat(heatView, now), CreatedAt: now, UpdatedAt: now}
 	if _, err = s.col("listings").InsertOne(ctx, l); err != nil {
 		dbFail(c, err)
@@ -335,7 +405,7 @@ func (s *Service) updateListing(c *gin.Context) {
 		dbFail(c, err)
 		return
 	}
-	set := bson.M{"title": in.Title, "desc": in.Description, "cat": in.Category, "metal": in.Metal, "imgs": in.Images, "vars": in.Variants, "pro_id": in.ProductID,
+	set := bson.M{"title": in.Title, "desc": in.Description, "blks": in.Blocks, "cat": in.Category, "metal": in.Metal, "imgs": in.Images, "vars": in.Variants, "pro_id": in.ProductID,
 		"seller_n": v.CompanyName, "seller_c": v.City, "u_at": time.Now().UTC().Truncate(time.Millisecond)}
 	if in.Active != nil {
 		set["act"] = *in.Active

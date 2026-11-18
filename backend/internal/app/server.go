@@ -38,7 +38,7 @@ type App struct {
 	memory   *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
 	live     *liveHub             // the one Redis subscription every live, shop and scan stream shares
 	index    *searchIndex
-	shop     *shop.Service // the AnnexOne Shop, on its own database (shophost.go)
+	shop     *shop.Service                        // the AnnexOne Shop, on its own database (shophost.go)
 	indexQ   chan []Record                        // records waiting to reach the search copy
 	mail     func(to, subject, body string) error // sends one plain-text email
 	jobs     sync.WaitGroup                       // work running after its request ended
@@ -213,13 +213,24 @@ func (a *App) static(c *gin.Context) {
 	// A page another site opens in a window cannot reach back into the app through window.opener, and the other way round.
 	c.Header("Cross-Origin-Opener-Policy", "same-origin")
 	c.Header("Cache-Control", "no-cache")
+	if a.onMaster(c) {
+		c.Header("X-Robots-Tag", "noindex, nofollow")
+	}
 	clean := path.Clean("/" + p)
 	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(clean))
 	// Only plain names inside the folder are files. On Windows path.Clean does not see "..\" or a drive,
 	// so such a path would climb out to .env; ServeFile happens to refuse it, and this no longer relies on that.
 	plain := !strings.ContainsAny(p, "\\:\x00") && !strings.Contains(clean, "/.") && (clean == "/" || filepath.IsLocal(filepath.FromSlash(clean[1:])))
-	if info, err := os.Stat(file); !plain || err != nil || info.IsDir() {
-		file = filepath.Join(a.cfg.StaticDir, "index.html")
+	// The master console's address serves its own page (master.go), and the app's address never serves that page.
+	page := "index.html"
+	if a.onMaster(c) {
+		page = "master.html"
+	}
+	if clean == "/master.html" && !a.onMaster(c) {
+		plain = false
+	}
+	if info, err := os.Stat(file); !plain || err != nil || info.IsDir() || (a.onMaster(c) && clean == "/index.html") {
+		file = filepath.Join(a.cfg.StaticDir, page)
 	} else if strings.HasPrefix(p, "/assets/") {
 		c.Header("Cache-Control", "public, max-age=31536000, immutable") // Vite names these by content hash
 	}
@@ -243,7 +254,7 @@ func (a *App) allowedOrigin(c *gin.Context) bool {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Host != c.Request.Host {
 		return false
 	}
-	return !a.cfg.Production || (u.Scheme == "https" && a.hostSlug(u.Host) != "")
+	return !a.cfg.Production || (u.Scheme == "https" && (a.hostSlug(u.Host) != "" || bareHost(u.Host) == a.masterHost()))
 }
 
 // defaultLimit is how many rows every list API sends when the request names no limit. A page that shows a whole list

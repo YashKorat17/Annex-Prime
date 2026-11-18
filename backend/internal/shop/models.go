@@ -8,18 +8,21 @@ import "time"
 // reference) or be written here alone: a description and photos. Variants are what a buyer picks: one touch or
 // another, one weight or another, each with its own wastage, rate and price.
 type Listing struct {
-	ID          string    `bson:"_id" json:"id"`
-	Seller      string    `bson:"seller" json:"sellerId"`
-	SellerName  string    `bson:"seller_n" json:"sellerName"`
-	SellerCity  string    `bson:"seller_c,omitempty" json:"sellerCity,omitempty"`
-	Verified    bool      `bson:"ver" json:"verified"`
-	ProductID   string    `bson:"pro_id,omitempty" json:"productId,omitempty"`
-	Title       string    `bson:"title" json:"title"`
-	Description string    `bson:"desc,omitempty" json:"description"`
-	Category    string    `bson:"cat,omitempty" json:"category"`
-	Metal       string    `bson:"metal,omitempty" json:"metal"`
-	Images      []string  `bson:"imgs,omitempty" json:"images"`
-	Variants    []Variant `bson:"vars" json:"variants"`
+	ID          string   `bson:"_id" json:"id"`
+	Seller      string   `bson:"seller" json:"sellerId"`
+	SellerName  string   `bson:"seller_n" json:"sellerName"`
+	SellerCity  string   `bson:"seller_c,omitempty" json:"sellerCity,omitempty"`
+	Verified    bool     `bson:"ver" json:"verified"`
+	ProductID   string   `bson:"pro_id,omitempty" json:"productId,omitempty"`
+	Title       string   `bson:"title" json:"title"`
+	Description string   `bson:"desc,omitempty" json:"description"`
+	Category    string   `bson:"cat,omitempty" json:"category"`
+	Metal       string   `bson:"metal,omitempty" json:"metal"`
+	Images      []string `bson:"imgs,omitempty" json:"images"`
+	// Blocks are the description as the seller laid it out: paragraphs of text, some beside a photo. Description is
+	// their text alone, for search and for listings saved before blocks.
+	Blocks   []Block   `bson:"blks,omitempty" json:"blocks"`
+	Variants []Variant `bson:"vars" json:"variants"`
 	// Active: on the shop. A paused listing shows only to its seller.
 	Active bool  `bson:"act" json:"active"`
 	Stats  Stats `bson:"st" json:"stats"`
@@ -33,6 +36,12 @@ type Listing struct {
 	UpdatedAt time.Time `bson:"u_at" json:"updatedAt"`
 }
 
+// Block is one part of a listing's description: text, or text with a photo (one of the seller's shop photos).
+type Block struct {
+	Text  string `bson:"text,omitempty" json:"text"`
+	Image string `bson:"img,omitempty" json:"image,omitempty"`
+}
+
 // Stats are what the shop counted on a listing.
 type Stats struct {
 	Views     int64 `bson:"v" json:"views"`    // businesses that opened it, once a day each
@@ -42,14 +51,34 @@ type Stats struct {
 	Ratings   int64 `bson:"rn" json:"ratings"`
 }
 
+// Rate units: what a variant's rate is for. A gram or a kilogram of fine (of weight with no touch) needs the piece's
+// weight to price a piece; a piece's rate is its price, whatever it weighs.
+const (
+	PerGram  = "g"
+	PerKg    = "kg"
+	PerPiece = "pc"
+)
+
+// Tier is what a variant costs from MinQty pieces on: its own wastage and rate (0: the variant's own rate), so a
+// bigger order can get a lower wastage or rate. The tier with the highest MinQty an order reaches applies.
+type Tier struct {
+	MinQty     int64 `bson:"min" json:"minQty"`
+	WastageBps int64 `bson:"wst,omitempty" json:"wastageBps"`
+	RatePaise  int64 `bson:"rate,omitempty" json:"ratePaise"`
+}
+
 // Variant is one choice of a listing. Its price is PricePaise a piece when set; otherwise the shop works it out from
-// one piece's weight, its touch and wastage, and the rate (unitPaise). No weight and no price: price on request.
+// the rate in its unit (a gram, a kilogram or a piece) and, by weight, one piece's weight, touch and wastage
+// (unitPaise). The weight is optional: without it a weight-rated variant is priced on request. Tiers change the
+// wastage and rate for bigger orders.
 type Variant struct {
 	ID         string `bson:"id" json:"id"`
 	Name       string `bson:"name" json:"name"`                  // what the buyer reads: "92.5 touch · 10 g"
 	TouchBps   int64  `bson:"touch,omitempty" json:"touchBps"`   // purity; 0 on an imitation metal
 	WastageBps int64  `bson:"wst,omitempty" json:"wastageBps"`   // added to the touch: the fine charged
-	RatePaise  int64  `bson:"rate,omitempty" json:"ratePaise"`   // a gram of fine, or of weight when there is no touch
+	RatePaise  int64  `bson:"rate,omitempty" json:"ratePaise"`   // a RateUnit of fine, or of weight when there is no touch; a piece
+	RateUnit   string `bson:"unit,omitempty" json:"rateUnit"`    // PerGram (blank too), PerKg or PerPiece
+	Tiers      []Tier `bson:"tiers,omitempty" json:"tiers"`      // by MinQty, lowest first
 	WeightMg   int64  `bson:"wt,omitempty" json:"weightMg"`      // one piece
 	PricePaise int64  `bson:"price,omitempty" json:"pricePaise"` // a fixed price a piece, in place of the worked-out one
 	MinQty     int64  `bson:"min,omitempty" json:"minQty"`       // the fewest pieces an order takes; 0 is 1
@@ -89,6 +118,7 @@ type OrderLine struct {
 	TouchBps    int64  `bson:"touch,omitempty" json:"touchBps"`
 	WastageBps  int64  `bson:"wst,omitempty" json:"wastageBps"`
 	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateUnit    string `bson:"unit,omitempty" json:"rateUnit"`
 	WeightMg    int64  `bson:"wt,omitempty" json:"weightMg"`
 	UnitPaise   int64  `bson:"unit,omitempty" json:"unitPaise"`
 	Qty         int64  `bson:"qty" json:"qty"`
@@ -121,5 +151,6 @@ type Image struct {
 	Type    string    `bson:"type" json:"type"`
 	Size    int64     `bson:"size" json:"size"`
 	File    string    `bson:"file" json:"-"`
+	Thumb   string    `bson:"thumb,omitempty" json:"-"` // the small copy lists show (?size=thumb); blank: the file itself
 	At      time.Time `bson:"at" json:"-"`
 }

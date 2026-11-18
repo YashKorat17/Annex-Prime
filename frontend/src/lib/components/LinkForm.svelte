@@ -18,7 +18,7 @@
  let bannerImage=$state(start?.bannerImage||'');let bannerTitle=$state(start?.bannerTitle||'');let bannerText=$state(start?.bannerText||'');
  let about=$state(start?.about||'');let showAddress=$state(!!start?.showAddress);let slug=$state(start?.slug||'');
  let metal=$state<Metal>((start?.metal as Metal)||untrack(()=>store.metal));
- let reach=$state(start?.productIds?.length?'picked':start?.group?'group':'all');let group=$state(start?.group||'');let picked=$state<string[]>(start?.productIds??[]);let find=$state('');
+ let reach=$state(start?.productIds?.length?'picked':start?.categories?.length?'category':start?.group?'group':'all');let cats=$state<string[]>(start?.categories??[]);let group=$state(start?.group||'');let picked=$state<string[]>(start?.productIds??[]);let find=$state('');
  let show=$state<string[]>(start?.show??['photos','category','group','purity','available','touches']);
  let customerId=$state(start?.customerId||'');let login=$state(start?.login||'');let autoLogin='';let password=$state('');let reveal=$state(false);
  let busy=$state(false);let uploading=$state(false);let error=$state('');
@@ -40,8 +40,9 @@
   if(ending==='custom'&&!endsAt){error='Choose the date and time the link ends.';return}
   if(type==='shop'&&reach==='group'&&!group){error='Choose a range group.';return}
   if(type==='shop'&&reach==='picked'&&!picked.length){error='Tick at least one product.';return}
+  if(type==='shop'&&reach==='category'&&!cats.length){error='Tick at least one category.';return}
   if(type==='customer'&&!customerId){error='Choose the customer.';return}
-  const input:LinkInput={type,name,expiresAt:expiresAt(),bannerImage,bannerTitle,bannerText,about,showAddress,slug:type==='shop'?slug.trim():'',metal:type==='shop'?metal:'',group:reach==='group'?group:'',productIds:reach==='picked'?picked:[],show,customerId,login,password};
+  const input:LinkInput={type,name,expiresAt:expiresAt(),bannerImage,bannerTitle,bannerText,about,showAddress,slug:type==='shop'?slug.trim():'',metal:type==='shop'?metal:'',group:reach==='group'?group:'',productIds:reach==='picked'?picked:[],categories:reach==='category'?cats:[],show,customerId,login,password};
   busy=true;try{const reply=start?await store.updateLink(start.id,input):await store.createLink(input);done(reply.data,password)}catch(err){error=(err as Error).message}finally{busy=false}}
 </script>
 
@@ -60,8 +61,10 @@
  {:else}
   <div class="grid gap-3 rounded-md border p-3">
    {#if !store.settings.oneMetal&&!start}<div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Metal">{#each store.settings.metals.map(x=>x.name) as m (m)}<label class="choice"><input type="radio" class="sr-only" name="metal" value={m} bind:group={metal}/>{m}</label>{/each}</div>{/if}
-   <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Products on this link">{#each [['all',`All ${metal.toLowerCase()} products`],['group','A range group'],['picked','Products I choose']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="reach" {value} bind:group={reach}/>{label}</label>{/each}</div>
-   {#if reach==='group'}<label class="field"><span class="label">Range group (and the groups inside it)</span><select class="select" bind:value={group}><option value="">Choose…</option>{#if group&&!groups.includes(group)}<option value={group}>{group} (no such group now)</option>{/if}{#each groups as g (g)}<option>{g}</option>{/each}</select></label>
+   <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Products on this link">{#each [['all',`All ${metal.toLowerCase()} products`],['picked','Products I choose'],['category','Products of categories'],['group','Products of a range group']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="reach" {value} bind:group={reach}/>{label}</label>{/each}</div>
+   {#if reach==='category'}<div class="field"><span class="label">Categories: the link shows every {metal.toLowerCase()} product in them, and new ones as you add them</span>
+    <div class="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto rounded-md border p-1 sm:grid-cols-3">{#each store.categories as c (c)}<label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-muted"><input type="checkbox" checked={cats.includes(c)} onchange={e=>cats=e.currentTarget.checked?[...cats,c]:cats.filter(x=>x!==c)}/><span class="min-w-0 truncate">{c}</span><span class="label ml-auto shrink-0 text-xs">{products.filter(p=>p.category===c).length}</span></label>{:else}<p class="label px-2 py-2">No categories yet: root adds them.</p>{/each}</div></div>
+   {:else if reach==='group'}<label class="field"><span class="label">Range group (and the groups inside it)</span><select class="select" bind:value={group}><option value="">Choose…</option>{#if group&&!groups.includes(group)}<option value={group}>{group} (no such group now)</option>{/if}{#each groups as g (g)}<option>{g}</option>{/each}</select></label>
    {:else if reach==='picked'}<div class="grid gap-2"><Input aria-label="Search products" placeholder="Search products…" bind:value={find}/><ul class="grid max-h-56 gap-0.5 overflow-y-auto rounded-md border p-1">{#each listed as p (p.id)}<li><label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-muted"><input type="checkbox" checked={picked.includes(p.id)} onchange={e=>togglePicked(p.id,e.currentTarget.checked)}/><span class="min-w-0 truncate">{p.name}</span><span class="label ml-auto shrink-0">{p.code}</span></label></li>{:else}<li class="label px-2 py-2">No products match.</li>{/each}</ul><span class="label">{picked.length} chosen</span></div>{/if}
    <div class="field"><span class="label">What customers can see of each product. The name always shows; purchase rates and racks never do.</span>
     <div class="grid grid-cols-2 gap-1 sm:grid-cols-3">{#each linkFields as [key,label] (key)}<label class="flex cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-muted"><input type="checkbox" checked={show.includes(key)} onchange={e=>toggleShow(key,e.currentTarget.checked)}/>{label}</label>{/each}</div>

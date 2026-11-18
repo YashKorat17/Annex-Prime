@@ -83,9 +83,11 @@ func (s *Service) placeOrder(c *gin.Context) {
 			fail(c, 400, fmt.Sprintf("%s: order at least %d", va.Name, max(1, va.MinQty)))
 			return
 		}
-		unit := va.unitPaise()
+		// The order's quantity picks the tier: its wastage and rate are what the line keeps.
+		priced := va.at(x.Qty)
+		unit := priced.unitPaise()
 		onRequest = onRequest || unit == 0
-		o.Lines = append(o.Lines, OrderLine{VariantID: va.ID, Name: va.Name, TouchBps: va.TouchBps, WastageBps: va.WastageBps, RatePaise: va.RatePaise, WeightMg: va.WeightMg, UnitPaise: unit, Qty: x.Qty, AmountPaise: unit * x.Qty})
+		o.Lines = append(o.Lines, OrderLine{VariantID: va.ID, Name: va.Name, TouchBps: priced.TouchBps, WastageBps: priced.WastageBps, RatePaise: priced.RatePaise, RateUnit: priced.RateUnit, WeightMg: priced.WeightMg, UnitPaise: unit, Qty: x.Qty, AmountPaise: unit * x.Qty})
 		o.TotalPaise += unit * x.Qty
 	}
 	if onRequest {

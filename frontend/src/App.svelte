@@ -28,7 +28,6 @@
  import EmployeeStatement from '$lib/components/EmployeeStatement.svelte';
  import ActivityLog from '$lib/components/ActivityLog.svelte';
  import Team from '$lib/components/Team.svelte';
-  import Backups from '$lib/components/Backups.svelte';
  import SettingsPage from '$lib/components/SettingsPage.svelte';
  import GlobalSearch from '$lib/components/GlobalSearch.svelte';
  import Statistics from '$lib/components/Statistics.svelte';
@@ -46,7 +45,8 @@
  import RemindersPage from '$lib/components/RemindersPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
- import RootConsole from '$lib/components/RootConsole.svelte';
+ import Onboarding from '$lib/components/Onboarding.svelte';
+ import { masterUrl } from '$lib/site';
  import ShopPage from '$lib/shop/ShopPage.svelte';
  import { shopHost } from '$lib/shop/host';
  import ReportProblem from '$lib/components/ReportProblem.svelte';
@@ -156,6 +156,8 @@
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 <PrintOptionsDialog/>
+<!-- The first visit's questions: buyer, seller or both, and the categories needed now. -->
+{#if ready&&user}<Onboarding {store}/>{/if}
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
 {:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
@@ -225,9 +227,9 @@
   {:else if view.page==='process'}{#key `${view.product}/${view.customer}`}<ProcessPage {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}
   {:else if view.page==='apps'}<AppsPage {user}/>
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}<RemindersPage {store} writable={canWrite(user.role,'expenses')}/>{:else}<p>Your role does not allow this.</p>{/if}
-  {:else if view.page==='backups'}{#if user.root}<Backups {store}/>{:else}<p>Only the root account of AnnexOne can use backups.</p>{/if}
-  <!-- The root console: the API lets in the root account alone (root.go); anyone else sees this page does not exist. -->
-  {:else if view.page==='root'&&user.root}<RootConsole {store}/>
+  <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend master.go); this address has neither. -->
+  {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
+  {:else if view.page==='backups'}<p>Only the root account of AnnexOne can use backups.</p>
   {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}
   {:else if view.page==='activity'}<ActivityLog events={store.data.audit} live canRead={isAdmin}/>
   {:else if view.page==='settings'}<SettingsPage {store} canEdit={isAdmin} {logout}/>
@@ -236,7 +238,7 @@
  <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexOne</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/plans" class="hover:text-black">Plans</a><a href="/downloads" class="hover:text-black">AnnexOne Printing</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href="/backups" class="hover:text-black">Backups</a><a href="/root" class="hover:text-black">Root console</a>{/if}</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/plans" class="hover:text-black">Plans</a><a href="/downloads" class="hover:text-black">AnnexOne Printing</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
   </div>
  </footer>
 </div>

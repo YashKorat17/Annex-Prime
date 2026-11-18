@@ -1,5 +1,6 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, DatabaseBackup, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing, Crown, BadgeIndianRupee, ShoppingBasket } from '@lucide/svelte';
+import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing, Crown, BadgeIndianRupee, ShoppingBasket } from '@lucide/svelte';
 import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
+import { masterUrl } from './site';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
 export type MenuItem = { href: string; label: string; icon: typeof Users; about?: string };
@@ -29,9 +30,10 @@ export const apps = (user: User): MenuSection[] => {
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills and payments due' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },
   { title: 'Online', items: [...(canWrite(user.role, 'links') || canWrite(user.role, 'orders') ? [{ href: '/links', label: 'Links', icon: Link2, about: 'Shopping and customer links' }] : []), { href: '/care', label: 'Customer care', icon: LifeBuoy, about: canWrite(user.role, 'customers') && hasFeature('care') ? 'Reports from your customers, and problems to AnnexOne' : 'Report a problem to AnnexOne' }] },
-  { title: 'Workspace', items: [{ href: '/downloads', label: 'AnnexOne Printing', icon: Printer, about: 'The Windows app for instant printing and scales: download and set up' }, { href: '/plans', label: 'Plans', icon: BadgeIndianRupee, about: 'What each plan opens, and your own' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, ...(user.root ? [{ href: '/backups', label: 'Backups', icon: DatabaseBackup, about: 'Copies of every company' }] : []), { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
+  { title: 'Workspace', items: [{ href: '/downloads', label: 'AnnexOne Printing', icon: Printer, about: 'The Windows app for instant printing and scales: download and set up' }, { href: '/plans', label: 'Plans', icon: BadgeIndianRupee, about: 'What each plan opens, and your own' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },
   // The root account alone: every user, plans and subscriptions, problem reports and blocked devices. The API checks it again.
-  ...(user.root ? [{ title: 'AnnexOne', items: [{ href: '/root', label: 'Root console', icon: Crown, about: 'Users, plans, problem reports and blocks' }] }] : []),
+  // The root console and backups are the master console's own address (master.<DOMAIN>), with its own sign-in.
+  ...(user.root ? [{ title: 'AnnexOne', items: [{ href: masterUrl, label: 'Master console', icon: Crown, about: 'Root console and backups, on their own address' }] }] : []),
  ]);
 };
 // Phones and tablets: the tab bar at the bottom holds the everyday pages; its Menu button opens the sidebar with the rest.

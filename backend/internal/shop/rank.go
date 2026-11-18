@@ -74,31 +74,67 @@ func average(sum, count int64) float64 {
 // share is a × b ÷ c rounded half up, for non-negative a, b and positive c.
 func share(a, b, c int64) int64 { return (a*b + c/2) / c }
 
-// unitPaise is what one piece of a variant costs: its fixed price, else its fine (weight × (touch + wastage)) at the rate
-// a gram of fine, or weight × rate with no touch (an imitation metal). 0: price on request.
+// at is the variant as an order of qty pieces prices it: the wastage and rate of the highest tier qty reaches.
+func (v Variant) at(qty int64) Variant {
+	best := int64(0)
+	for _, t := range v.Tiers {
+		if t.MinQty > best && qty >= t.MinQty {
+			best = t.MinQty
+			v.WastageBps = t.WastageBps
+			if t.RatePaise > 0 {
+				v.RatePaise = t.RatePaise
+			}
+		}
+	}
+	return v
+}
+
+// unitPaise is what one piece of a variant costs: its fixed price; else, rated by the piece, the rate; else its fine
+// (weight × (touch + wastage)) at the rate a gram or a kilogram of fine, or weight × rate with no touch (an imitation
+// metal). 0: price on request (no rate, or a weight-rated variant without its weight).
 func (v Variant) unitPaise() int64 {
 	if v.PricePaise > 0 {
 		return v.PricePaise
 	}
-	if v.WeightMg <= 0 || v.RatePaise <= 0 {
+	if v.RatePaise <= 0 {
 		return 0
 	}
+	if v.RateUnit == PerPiece {
+		return v.RatePaise
+	}
+	if v.WeightMg <= 0 {
+		return 0
+	}
+	per := int64(1000) // milligrams in a gram
+	if v.RateUnit == PerKg {
+		per = 1_000_000
+	}
 	if v.TouchBps <= 0 {
-		return share(v.WeightMg, v.RatePaise, 1000)
+		return share(v.WeightMg, v.RatePaise, per)
 	}
 	fine := share(v.WeightMg, v.TouchBps+v.WastageBps, 10000)
-	return share(fine, v.RatePaise, 1000)
+	return share(fine, v.RatePaise, per)
 }
 
-// fromPaise is the lowest priced variant's price, for "from ₹…"; 0 when none has a price.
+// fromPaise is the lowest priced variant's price, for "from ₹…", at its best tier; 0 when none has a price.
 func fromPaise(vs []Variant) int64 {
 	var low int64
 	for _, v := range vs {
-		if p := v.unitPaise(); p > 0 && (low == 0 || p < low) {
-			low = p
+		for _, q := range append([]int64{max(1, v.MinQty)}, tierQtys(v)...) {
+			if p := v.at(q).unitPaise(); p > 0 && (low == 0 || p < low) {
+				low = p
+			}
 		}
 	}
 	return low
+}
+
+func tierQtys(v Variant) []int64 {
+	out := make([]int64, len(v.Tiers))
+	for i, t := range v.Tiers {
+		out[i] = t.MinQty
+	}
+	return out
 }
 
 // shown fills what a listing's reply works out: its average and its lowest price.
@@ -106,6 +142,9 @@ func shown(l Listing) Listing {
 	l.Average, l.From = average(l.Stats.RatingSum, l.Stats.Ratings), fromPaise(l.Variants)
 	if l.Images == nil {
 		l.Images = []string{}
+	}
+	if l.Blocks == nil {
+		l.Blocks = []Block{}
 	}
 	return l
 }

@@ -87,7 +87,7 @@ func (s *Service) EnsureIndexes(ctx context.Context) error {
 
 // Routes mounts the shop on g (the host's /api/shop), which the host's sign-in already guards.
 //
-//	GET    /listings              the shop: ?q= &category= &metal= &seller= &sort= (rank.go) &limit= &offset=
+//	GET    /listings              the shop: ?q= &category= (or &cats=a,b) &metal= &seller= &sort= (rank.go) &limit= &offset=
 //	GET    /listings/:id          one listing with its latest ratings; counts a view
 //	POST   /listings              list a product (sellers)
 //	PATCH  /listings/:id          change your listing

@@ -28,6 +28,13 @@
 	import app
 }
 
+# The master console: the root account's own service (backend master.go), the same app and port. A name of its own, so
+# it gets its own certificate up front and never goes through the shops' on-demand check.
+master.{$DOMAIN} {
+	header X-Robots-Tag "noindex, nofollow"
+	import app
+}
+
 *.{$DOMAIN} {
 	tls {
 		on_demand

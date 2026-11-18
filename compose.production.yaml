@@ -1,7 +1,7 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app, MongoDB (a replica set with a password),
 # Redis, Qdrant, and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
-# 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN),
-#    and open ports 80 and 443.
+# 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN) and
+#    the root account's master console (master.DOMAIN, the root console and backups), and open ports 80 and 443.
 # 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
 #    and set DOMAIN in .env to the server's domain.
 # 3. docker compose -f compose.production.yaml up -d --build

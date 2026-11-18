@@ -17,7 +17,41 @@ import (
 
 // Product photos and signatures are files under UPLOAD_DIR (see uploadRel); MongoDB keeps what each
 // one is. The browser shrinks photos before upload, so 5 MB is plenty.
-const maxImageBytes = 5 << 20
+const (
+	maxImageBytes = 5 << 20
+	maxThumbBytes = 512 << 10
+)
+
+// formImage reads an uploaded image field and checks its kind by its bytes; good false: none, or not a photo.
+func formImage(c *gin.Context, field string, limit int64) (data []byte, kind, ext string, good bool) {
+	header, err := c.FormFile(field)
+	if err != nil || header.Size < 1 || header.Size > limit {
+		return nil, "", "", false
+	}
+	src, err := header.Open()
+	if err != nil {
+		return nil, "", "", false
+	}
+	defer src.Close()
+	data, err = io.ReadAll(io.LimitReader(src, limit+1))
+	kind = http.DetectContentType(data)
+	ext, isImage := imageExt[kind]
+	if err != nil || int64(len(data)) > limit || !isImage {
+		return nil, "", "", false
+	}
+	return data, kind, ext, true
+}
+
+// openImage opens an image's file, or its small copy when asked and it has one, with the type to send.
+func (a *App) openImage(img Image, small bool) (*os.File, string, error) {
+	if small && img.Thumb != "" && validUpload(img.TenantID, img.Thumb) {
+		if f, err := a.openUpload(img.Thumb); err == nil {
+			return f, img.ThumbType, nil
+		}
+	}
+	f, err := a.openUpload(img.Path)
+	return f, img.Type, err
+}
 
 var imageExt = map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
@@ -35,27 +69,33 @@ func (a *App) uploadImage(c *gin.Context) {
 	if !requireWrite(c, module) {
 		return
 	}
-	header, err := c.FormFile("file")
-	if err != nil || header.Size < 1 || header.Size > maxImageBytes {
+	data, kind, ext, good := formImage(c, "file", maxImageBytes)
+	if !good {
 		fail(c, 400, "Upload a JPEG, PNG or WebP image under 5 MB")
 		return
 	}
-	src, err := header.Open()
-	if err != nil {
-		fail(c, 400, "The image could not be read")
-		return
+	// A small copy (thumb) is optional: lists and a shop's front show it, so they load quickly on a phone.
+	var thumb []byte
+	var thumbKind, thumbExt string
+	if _, e := c.FormFile("thumb"); e == nil {
+		if thumb, thumbKind, thumbExt, good = formImage(c, "thumb", maxThumbBytes); !good {
+			fail(c, 400, "The small copy must be a JPEG, PNG or WebP under 512 KB")
+			return
+		}
 	}
-	defer src.Close()
-	data, err := io.ReadAll(io.LimitReader(src, maxImageBytes+1))
-	kind := http.DetectContentType(data)
-	ext, isImage := imageExt[kind]
-	if err != nil || len(data) > maxImageBytes || !isImage {
-		fail(c, 400, "Upload a JPEG, PNG or WebP image under 5 MB")
-		return
+	name := ""
+	if header, e := c.FormFile("file"); e == nil {
+		name = header.Filename
 	}
-	img := Image{ID: uuid.NewString(), TenantID: tenant(c), Use: use, Name: cleanFileName(header.Filename), Type: kind, Size: int64(len(data)), CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID}
+	img := Image{ID: uuid.NewString(), TenantID: tenant(c), Use: use, Name: cleanFileName(name), Type: kind, Size: int64(len(data)), CreatedAt: time.Now().UTC().Truncate(time.Millisecond), CreatedBy: actor(c).ID}
 	img.Path = uploadRel(img.TenantID, use, img.ID, ext, img.CreatedAt)
-	if err = writeFile(a.uploadPath(img.Path), bytes.NewReader(data)); err != nil {
+	err := writeFile(a.uploadPath(img.Path), bytes.NewReader(data))
+	if err == nil && thumb != nil {
+		img.Thumb, img.ThumbType = uploadRel(img.TenantID, use, img.ID+".thumb", thumbExt, img.CreatedAt), thumbKind
+		err = writeFile(a.uploadPath(img.Thumb), bytes.NewReader(thumb))
+	}
+	if err != nil {
+		_ = os.Remove(a.uploadPath(img.Path))
 		log.Printf("request %s storing image failed: %v", c.Writer.Header().Get("X-Request-ID"), err)
 		fail(c, 500, "The image could not be stored")
 		return
@@ -68,6 +108,9 @@ func (a *App) uploadImage(c *gin.Context) {
 	})
 	if err != nil {
 		_ = os.Remove(a.uploadPath(img.Path))
+		if img.Thumb != "" {
+			_ = os.Remove(a.uploadPath(img.Thumb))
+		}
 		dbError(c, err)
 		return
 	}
@@ -80,13 +123,13 @@ func (a *App) getImage(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	f, err := a.openUpload(img.Path)
+	f, kind, err := a.openImage(img, c.Query("size") == "thumb")
 	if err != nil {
 		fail(c, 404, "The image is missing from storage; restore it from a backup")
 		return
 	}
 	defer f.Close()
-	c.Header("Content-Type", img.Type)
+	c.Header("Content-Type", kind)
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(c.Writer, c.Request, "", img.CreatedAt, f)
 }

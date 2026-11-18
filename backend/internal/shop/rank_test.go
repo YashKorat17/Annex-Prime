@@ -45,3 +45,32 @@ func TestRanking(t *testing.T) {
 		t.Fatalf("unknown sort should be trending, got %v", d)
 	}
 }
+
+func TestUnitsAndTiers(t *testing.T) {
+	// 10 g of 92.5 touch at 5% wastage: 9.75 g fine.
+	g := Variant{TouchBps: 9250, WastageBps: 500, RatePaise: 10000, WeightMg: 10000}
+	if got := g.unitPaise(); got != 97500 {
+		t.Fatalf("per gram: %d", got)
+	}
+	kg := g
+	kg.RateUnit, kg.RatePaise = PerKg, 10_000_000 // ₹1,00,000 a kg is ₹100 a g
+	if got := kg.unitPaise(); got != 97500 {
+		t.Fatalf("per kg: %d", got)
+	}
+	pc := Variant{RateUnit: PerPiece, RatePaise: 2500} // no weight needed
+	if got := pc.unitPaise(); got != 2500 {
+		t.Fatalf("per piece: %d", got)
+	}
+	if got := (Variant{RatePaise: 10000}).unitPaise(); got != 0 {
+		t.Fatalf("weight-rated without weight is on request: %d", got)
+	}
+	g.Tiers = []Tier{{MinQty: 10, WastageBps: 300}, {MinQty: 50, WastageBps: 100, RatePaise: 9000}}
+	for qty, want := range map[int64]int64{1: 97500, 10: 95500, 49: 95500, 50: 84150} {
+		if got := g.at(qty).unitPaise(); got != want {
+			t.Fatalf("qty %d: %d, want %d", qty, got, want)
+		}
+	}
+	if got := fromPaise([]Variant{g}); got != 84150 {
+		t.Fatalf("from: %d", got)
+	}
+}

@@ -103,6 +103,20 @@ export async function shrinkImage(file: File): Promise<Blob> {
  throw new Error('This image is too detailed to upload. Try a smaller photo.');
 }
 
+// The small copy of a photo that lists and a shop's front show (about 480 px, under 512 KB), so a page of many photos
+// loads quickly and spends little data; the full photo opens on the product's own page.
+export async function thumbImage(file: Blob): Promise<Blob> {
+ const bitmap = await createImageBitmap(file);
+ const scale = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
+ const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+ const g = canvas.getContext('2d')!;
+ g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+ g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+ bitmap.close();
+ for (const quality of [0.75, 0.55, 0.4]) { const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', quality)); if (blob && blob.size < 500_000) return blob; }
+ throw new Error('The small copy of this photo could not be made. Try a smaller photo.');
+}
+
 // AnnexOne Printing Desktop App
 export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });

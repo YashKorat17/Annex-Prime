@@ -40,6 +40,9 @@ func (a *App) rootOnly(c *gin.Context) {
 	case !u.Root:
 		a.strike(c, strikeRoot, "asked for the root console without being root")
 		fail(c, 404, "Not found")
+	case !a.onMaster(c) || !s.Master:
+		// hostGate already keeps /api/root off every other address; this holds should a route move.
+		fail(c, 404, "Not found")
 	case s.TenantID != u.TenantID:
 		fail(c, 403, "Switch to the company you registered to open the root console")
 	case u.MainDevice == "":

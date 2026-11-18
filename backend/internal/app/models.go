@@ -272,6 +272,16 @@ type User struct {
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Suspended: the root account stopped this owner's account, every company and the whole team (root.go, plans.go).
 	Suspended *Suspension `bson:"susp,omitempty" json:"-"`
+	// Intro: what the person answered the first time they came (onboarding.go); nil until then.
+	Intro *Intro `bson:"intro,omitempty" json:"intro,omitempty"`
+}
+
+// Intro is what a person answered on their first visit: whether they buy, sell or both on the AnnexOne Shop, and the
+// categories they need now. The shop opens on those categories.
+type Intro struct {
+	Side       string    `bson:"side" json:"side"` // buyer, seller or both
+	Categories []string  `bson:"cats,omitempty" json:"categories"`
+	At         time.Time `bson:"at" json:"at"`
 }
 
 // Session is one sign-in, kept in Redis. Device is the hash of the browser's device cookie; Agent, IP,
@@ -287,6 +297,8 @@ type Session struct {
 	Seen     time.Time `json:"seen"`
 	// Home: this sign-in proved the account itself, with its password or the registered company's M-Pin (firms.go).
 	Home bool `json:"home,omitempty"`
+	// Master: signed in on the master console's address (master.go); such a session opens nothing else.
+	Master bool `json:"master,omitempty"`
 }
 
 // Metal is "Gold", "Silver" or a metal the company added (Settings.Metals) in the API. Gold and Silver are
@@ -830,13 +842,16 @@ type EmpOutput struct {
 
 // Image is a product photo or a signature; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).
 type Image struct {
-	ID        string    `bson:"_id,omitempty" json:"id"`
-	TenantID  string    `bson:"tid,omitempty" json:"-"`
-	Use       string    `bson:"use,omitempty" json:"use"` // products, signatures, logos or banners: the folder it is stored in
-	Name      string    `bson:"name,omitempty" json:"name"`
-	Type      string    `bson:"type,omitempty" json:"type"`
-	Size      int64     `bson:"size,omitempty" json:"size"`
-	Path      string    `bson:"path,omitempty" json:"-"`
+	ID       string `bson:"_id,omitempty" json:"id"`
+	TenantID string `bson:"tid,omitempty" json:"-"`
+	Use      string `bson:"use,omitempty" json:"use"` // products, signatures, logos or banners: the folder it is stored in
+	Name     string `bson:"name,omitempty" json:"name"`
+	Type     string `bson:"type,omitempty" json:"type"`
+	Size     int64  `bson:"size,omitempty" json:"size"`
+	Path     string `bson:"path,omitempty" json:"-"`
+	// Thumb is the small copy (?size=thumb) that lists and a shop's front show; blank: the photo itself.
+	Thumb     string    `bson:"thumb,omitempty" json:"-"`
+	ThumbType string    `bson:"thumb_t,omitempty" json:"-"`
 	CreatedAt time.Time `bson:"c_at,omitempty" json:"-"`
 	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 }
@@ -874,6 +889,9 @@ type Link struct {
 	Metal      Metal    `bson:"c,omitempty" json:"metal"`
 	Group      string   `bson:"grp,omitempty" json:"group"`
 	ProductIDs []string `bson:"pro_ids,omitempty" json:"productIds"`
+	// Categories: the link shows the metal's products in these AnnexOne categories (a link names products, categories
+	// or a group, one of them).
+	Categories []string `bson:"cats,omitempty" json:"categories"`
 	Show       []string `bson:"show" json:"show"` // stored even when empty: nothing ticked is a choice
 	// Customer links: whose account, and the user ID and password the business gave them. Stamp changes
 	// with either, which ends sessions signed in with the old ones.

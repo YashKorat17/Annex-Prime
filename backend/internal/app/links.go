@@ -62,7 +62,7 @@ var tokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 func newToken() string { return randomToken()[:32] }
 
 // reservedSlugs are names a shop cannot take as its own web address: the site's own and common service names.
-var reservedSlugs = []string{"www", "api", "app", "admin", "mail", "smtp", "ftp", "help", "care", "support", "status", "static", "assets", "cdn", "dev", "test", "staging"}
+var reservedSlugs = []string{"www", "api", "app", "admin", "mail", "smtp", "ftp", "help", "care", "support", "status", "static", "assets", "cdn", "dev", "test", "staging", masterLabel}
 
 // validSlug: a shop's own web address is one DNS label of 3–40 lowercase letters, numbers and single hyphens.
 func validSlug(s string) bool { return len(s) >= 3 && len(s) <= 40 && slugPattern.MatchString(s) }
@@ -84,7 +84,7 @@ func (a *App) hostSlug(host string) string {
 		host = h
 	}
 	slug, found := strings.CutSuffix(strings.ToLower(host), "."+a.cfg.Domain)
-	if a.cfg.Domain == "" || !found || !validSlug(slug) {
+	if a.cfg.Domain == "" || !found || !validSlug(slug) || slug == masterLabel {
 		return ""
 	}
 	return slug
@@ -103,12 +103,14 @@ func (l Link) state(now time.Time) string {
 	return "active"
 }
 
-// shopFilter finds a shopping link's products: those it names, else those of its group (a range group's place, such as
-// "Chain") and the groups inside it, else all of its metal.
+// shopFilter finds a shopping link's products: those it names, else those of its categories, else those of its group (a
+// range group's place, such as "Chain") and the groups inside it, else all of its metal.
 func shopFilter(l Link, company Company) bson.M {
 	filter := bson.M{"tid": l.TenantID, "c": l.Metal, "is_delete": bson.M{"$ne": true}}
 	if len(l.ProductIDs) > 0 {
 		filter["_id"] = bson.M{"$in": l.ProductIDs}
+	} else if len(l.Categories) > 0 {
+		filter["cat"] = bson.M{"$in": l.Categories}
 	} else if l.Group != "" {
 		filter["_id"] = bson.M{"$in": groupProductIDs(company, l.Metal, l.Group)}
 	}
@@ -129,6 +131,7 @@ type linkInput struct {
 	Metal       Metal      `json:"metal"`
 	Group       string     `json:"group"`
 	ProductIDs  []string   `json:"productIds"`
+	Categories  []string   `json:"categories"`
 	Show        []string   `json:"show"`
 	CustomerID  string     `json:"customerId"`
 	Login       string     `json:"login"`
@@ -212,8 +215,22 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 			return businessError("Every product on a " + string(in.Metal) + " link must be " + string(in.Metal) + "; " + p.Name + " is " + string(p.Metal))
 		}
 	}
-	l.Metal, l.Group, l.ProductIDs = in.Metal, groupPath(in.Group), ids
+	// Categories are AnnexOne's (categories.go), in their spelling.
+	known, cats := a.categories(ctx), []string{}
+	for _, raw := range in.Categories {
+		i := slices.IndexFunc(known, func(k string) bool { return strings.EqualFold(k, strings.TrimSpace(raw)) })
+		if i < 0 {
+			return businessError("Choose categories from the list")
+		}
+		if !slices.Contains(cats, known[i]) {
+			cats = append(cats, known[i])
+		}
+	}
+	// One source of products: those chosen, else categories, else a range group, else all of the metal.
+	l.Metal, l.Group, l.ProductIDs, l.Categories = in.Metal, groupPath(in.Group), ids, cats
 	if len(ids) > 0 {
+		l.Group, l.Categories = "", nil
+	} else if len(cats) > 0 {
 		l.Group = ""
 	}
 	return nil
@@ -783,13 +800,13 @@ func (a *App) linkImage(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	f, err := a.openUpload(img.Path)
+	f, kind, err := a.openImage(img, c.Query("size") == "thumb")
 	if err != nil {
 		fail(c, 404, "Image not found")
 		return
 	}
 	defer f.Close()
-	c.Header("Content-Type", img.Type)
+	c.Header("Content-Type", kind)
 	c.Header("Cache-Control", "public, max-age=3600")
 	http.ServeContent(c.Writer, c.Request, "", img.CreatedAt, f)
 }

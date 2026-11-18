@@ -1,6 +1,6 @@
-import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, tabId, getPrintingDevices, type AuthResponse, type Reply } from './api';
+import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, thumbImage, tabId, getPrintingDevices, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -38,6 +38,8 @@ export class WorkspaceStore {
  user = $state<User | null>(null);
  // The root account of the whole server (ROOT_EMAIL): it alone sees backups, which hold the entire database, and the root console.
  root = $state(false);
+ // master: this page is the master console (master.ts), whose API has the root console, backups and devices alone: nothing else loads.
+ master = false;
  // What the account's plan opens and whether root suspended it (root console); hasFeature reads the same.
  access = $state<Access | null>(null);
  // The company's problem reports to AnnexOne (Customer care → Problems), or the person's own.
@@ -64,7 +66,7 @@ export class WorkspaceStore {
  }
  // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
  // nothing more: its page says why and offers to report a problem.
- async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) { quiet(this.loadCategories()); return; } if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or for the registered company the account's password.
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
@@ -206,11 +208,15 @@ export class WorkspaceStore {
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product), signature, logo or banner; the API stores it under uploads/<company>/<use>/ and returns its ID.
  async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'banners' = 'products') {
-  const form = new FormData(); form.append('use', use); form.append('file', await shrinkImage(file), file.name.replace(/\.[^.]*$/, '') + '.jpg');
+  const form = new FormData(); const full = await shrinkImage(file); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + '.jpg');
+  // Product photos and banners also go up small: lists and shops show that copy (?size=thumb).
+  if (use === 'products' || use === 'banners') form.append('thumb', await thumbImage(full), 'thumb.jpg');
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
+ // The first visit's answers (Onboarding): buyer, seller or both, and the categories needed now.
+ async saveIntro(side: 'buyer' | 'seller' | 'both', categories: string[]) { const reply = await api<Reply<Intro>>('/account/intro', 'POST', { side, categories }); if (this.user) this.user = { ...this.user, intro: reply.data }; return reply; }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out
  // the account's other devices (this one stays).

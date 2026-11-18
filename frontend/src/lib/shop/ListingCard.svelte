@@ -9,7 +9,7 @@
 </script>
 <a href={`/shop/${l.id}`} class="group grid h-full min-w-0 content-start overflow-hidden rounded-xl border bg-white transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-2 dark:bg-card">
  <div class="relative aspect-[4/3] overflow-hidden bg-muted">
-  {#if l.images[0]}<img src={imageUrl(l.images[0])} alt={l.title} loading="lazy" class="size-full object-cover transition duration-300 group-hover:scale-105"/>
+  {#if l.images[0]}<img src={imageUrl(l.images[0],true)} alt={l.title} loading="lazy" decoding="async" class="size-full object-cover transition duration-300 group-hover:scale-105"/>
   {:else}<div class="grid size-full place-items-center text-muted-foreground/50"><Gem class="size-10"/></div>{/if}
   {#if l.verified}<span class="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/85 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur"><BadgeCheck class="size-3.5 text-sky-300"/>Verified</span>{/if}
   {#if rank}<span class="absolute top-2 right-2 grid size-6 place-items-center rounded-full bg-white/90 text-xs font-bold tabular-nums shadow">{rank}</span>{/if}

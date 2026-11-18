@@ -9,6 +9,8 @@
  import { route, go } from '$lib/router.svelte';
  import { grams, indianStates, money, percent, whenLabel, type LinkPage, type ShopProduct, type Visitor, type WebBuyer } from '$lib/types';
  import { patterns, title, upper, validEmail, validGSTIN, validPhone } from '$lib/validate';
+ import { Magnifier } from '$lib/components/ui/magnifier';
+ import { visible } from '$lib/shop/visible';
  import Frame from './Frame.svelte';
  import Closed from './Closed.svelte';
  // A shopping link, as the business's own small website, under base (/s/<token>, or '' on its own web address): the products with
@@ -42,7 +44,8 @@
  let sub=$derived(parts[0]??'');
  let products=$derived(page?.products??[]);
  const shows=(field:string)=>!!page?.show?.includes(field);
- const image=(id:string)=>`/api/public/links/${token}/images/${id}`;
+ // small: the photo's small copy, for the grid; a product's own page shows the full photo.
+ const image=(id:string,small=false)=>`/api/public/links/${token}/images/${id}${small?'?size=thumb':''}`;
  let count=$derived(cart.length);
  let totalMg=$derived(cart.reduce((s,l)=>s+l.weightMg,0));
 
@@ -69,6 +72,8 @@
  // A sort shows only when the link has what it sorts by.
  let sortOptions=$derived.by(()=>{const has:Record<string,boolean>={trending:trendingCount>0,selling:sellingCount>0,rate:shows('rate'),rateDesc:shows('rate'),weight:shows('weight')};
   return Object.entries(sorts).filter(([k])=>has[k]??true)});
+ // The grid draws a page of products at a time, and the next as its end scrolls near: photos load only for what is drawn.
+ let drawn=$state(24);
  let shown=$derived.by(()=>{const q=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const rows=products.filter(p=>q.every(w=>words(p).includes(w))&&(!groups.length||groups.includes(p.group??''))&&(!categories.length||categories.includes(p.category??''))&&(!purities.length||purities.includes(p.purity??''))
    &&(!trending||!!p.trending)&&(!topSelling||!!p.selling)&&(!inStock||!!p.available)&&(minRate==null||(p.saleRatePaise??0)>=minRate*100)&&(maxRate==null||(p.saleRatePaise??0)<=maxRate*100));
@@ -122,11 +127,12 @@
  let address=$derived(page?.seller.address?[page.seller.address,place,page.seller.pincode].filter(Boolean).join(', '):'');
  // Leaving a page clears its form message and the order-placed note.
  $effect(()=>{void sub;untrack(()=>{error='';if(sub!=='contact')sent='';if(sub!=='cart')placed=null})});
+ $effect(()=>{void shown;drawn=24});
 </script>
 
 {#snippet card(p:ShopProduct)}
  <a href={`${base}/p/${p.id}`} class="group grid h-full content-start overflow-hidden rounded-lg border bg-white transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none">
-  <span class="grid aspect-square place-items-center overflow-hidden bg-muted">{#if p.images?.length}<img src={image(p.images[0])} alt={p.name} loading="lazy" class="size-full object-cover transition-transform duration-300 group-hover:scale-105"/>{:else}<Gem class="text-muted-foreground size-8"/>{/if}</span>
+  <span class="grid aspect-square place-items-center overflow-hidden bg-muted">{#if p.images?.length}<img src={image(p.images[0],true)} alt={p.name} loading="lazy" decoding="async" class="size-full object-cover transition-transform duration-300 group-hover:scale-105"/>{:else}<Gem class="text-muted-foreground size-8"/>{/if}</span>
   <span class="grid gap-0.5 p-3"><span class="font-medium break-words">{p.name}</span>
    {#if p.code||p.purity}<span class="label">{[p.code,p.purity].filter(Boolean).join(' · ')}</span>{/if}
    {#if p.saleRatePaise}<span class="tabular-nums">{money(p.saleRatePaise)} / g</span>{/if}
@@ -169,7 +175,8 @@
     </div>
     <div class="relative md:hidden"><Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search products" placeholder="Search products…" bind:value={query}/></div>
     {#if chips.length}<div class="flex flex-wrap gap-1.5">{#each chips as c (c.label)}<button type="button" class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs hover:bg-muted" aria-label={`Remove filter ${c.label}`} onclick={c.drop}>{c.label}<X class="size-3"/></button>{/each}</div>{/if}
-    {#if shown.length}<ul class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">{#each shown as p (p.id)}<li>{@render card(p)}</li>{/each}</ul>
+    {#if shown.length}<ul class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">{#each shown.slice(0,drawn) as p (p.id)}<li>{@render card(p)}</li>{/each}</ul>
+     {#if drawn<shown.length}{#key drawn}<div use:visible={{fn:()=>drawn+=24}} class="h-8" aria-hidden="true"></div>{/key}{/if}
     {:else}<div class="grid justify-items-center gap-2 py-16 text-center"><PackageSearch class="text-muted-foreground size-8"/><p class="label">{products.length?'No products match your search or filters.':'There are no products here yet.'}</p>{#if chips.length||query}<Button variant="outline" size="sm" onclick={clearAll}>Clear search and filters</Button>{/if}</div>{/if}
    </div>
   </div>
@@ -180,8 +187,8 @@
     {@render back()}
     <div class="grid gap-6 md:grid-cols-2 md:gap-10">
      <div class="grid content-start gap-2">
-      {#if product.images?.length}<img src={image(product.images[photo])} alt={product.name} class="aspect-square w-full rounded-lg border bg-muted object-contain"/>
-       {#if product.images.length>1}<div class="no-scrollbar flex gap-2 overflow-x-auto">{#each product.images as id,i (id)}<button type="button" class={['size-16 shrink-0 overflow-hidden rounded-md border-2',i===photo?'border-black':'border-transparent']} aria-label={`Photo ${i+1}`} onclick={()=>photo=i}><img src={image(id)} alt="" class="size-full object-cover"/></button>{/each}</div>{/if}
+      {#if product.images?.length}{#key product.images[photo]}<Magnifier src={image(product.images[photo])} alt={product.name} class="aspect-square w-full overflow-hidden rounded-lg border bg-muted"/>{/key}
+       {#if product.images.length>1}<div class="no-scrollbar flex gap-2 overflow-x-auto">{#each product.images as id,i (id)}<button type="button" class={['size-16 shrink-0 overflow-hidden rounded-md border-2',i===photo?'border-black':'border-transparent']} aria-label={`Photo ${i+1}`} onclick={()=>photo=i}><img src={image(id,true)} loading="lazy" alt="" class="size-full object-cover"/></button>{/each}</div>{/if}
       {:else}<div class="grid aspect-square place-items-center rounded-lg border bg-muted"><Gem class="text-muted-foreground size-12"/></div>{/if}
      </div>
      <div class="grid content-start gap-4">
@@ -281,7 +288,7 @@
    </section>
    {#if groupFacet.length}<section class="grid gap-3"><h2 class="text-lg font-semibold">Our collections</h2>
     <ul class="grid grid-cols-2 gap-3 md:grid-cols-4">{#each groupFacet as [g,n] (g)}{@const cover=products.find(p=>p.group===g&&p.images?.length)}<li><button type="button" class="group grid w-full overflow-hidden rounded-lg border text-left hover:shadow-md" onclick={()=>browse(g)}>
-     <span class="grid aspect-[4/3] place-items-center overflow-hidden bg-muted">{#if cover?.images}<img src={image(cover.images[0])} alt="" loading="lazy" class="size-full object-cover transition-transform duration-300 group-hover:scale-105"/>{:else}<Gem class="text-muted-foreground size-7"/>{/if}</span>
+     <span class="grid aspect-[4/3] place-items-center overflow-hidden bg-muted">{#if cover?.images}<img src={image(cover.images[0],true)} alt="" loading="lazy" class="size-full object-cover transition-transform duration-300 group-hover:scale-105"/>{:else}<Gem class="text-muted-foreground size-7"/>{/if}</span>
      <span class="grid p-3"><span class="font-medium">{g}</span><span class="label">{n} product{n===1?'':'s'}</span></span>
     </button></li>{/each}</ul>
    </section>{/if}

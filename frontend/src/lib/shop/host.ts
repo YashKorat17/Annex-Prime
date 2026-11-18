@@ -7,12 +7,14 @@ import type { ShopHost } from './types';
 // shop in an application of its own, rewrite this file there; the rest of lib/shop uses only it and the generic ui components.
 export const call = api;
 // Photos are made smaller in the browser before they go up (under 5 MB, 1600 px).
-export { shrinkImage as shrink } from '$lib/api';
+export { shrinkImage as shrink, thumbImage as thumb } from '$lib/api';
 // Made once: each field reads the workspace when used, so pages follow it without the host being made again. Those who may change
 // products sell on the shop, those who may take orders buy (the API decides the same from the role).
 export function shopHost(store: WorkspaceStore): ShopHost {
  const role = () => store.user?.role ?? '';
  return {
+  get interests() { return store.user?.intro?.categories ?? []; },
+  get side() { return store.user?.intro?.side ?? ''; },
   get companyId() { return store.company.id; },
   get root() { return store.root; },
   get canSell() { return canWrite(role(), 'products'); },

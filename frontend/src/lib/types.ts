@@ -312,7 +312,9 @@ export function changeNotes(paise: number) {
 }
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; intro?: Intro }
+// What the person answered on their first visit (Onboarding): buyer, seller or both on the AnnexOne Shop, and the categories they need.
+export interface Intro { side: 'buyer' | 'seller' | 'both'; categories: string[]; at: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
@@ -354,8 +356,8 @@ export interface Notice { id: string; text: string; link: string; read: boolean;
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
 // about: the shop's About us page; showAddress puts the business address on its Contact us page.
-export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
-export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; show: string[]; password: string };
+export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
+export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; categories: string[]; show: string[]; password: string };
 // What a shopping link can show of a product, as the API's linkFields. Purchase rates, racks and minimums are not on the list and cannot be shown.
 export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['category','Category'],['group','Range group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
 export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
@@ -593,7 +595,8 @@ const dateFormat = new Intl.DateTimeFormat('en-IN', {day:'2-digit',month:'short'
 export const dateLabel = (date: string) => date ? dateFormat.format(new Date(date.slice(0,10)+'T12:00:00')) : '—';
 // crypto.randomUUID only exists on HTTPS or localhost; phones on the LAN use plain HTTP.
 export const uid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
-export const imageSrc = (image: string) => image.startsWith('data:') ? image : `/api/images/${image}`;
+// small: the photo's small copy, for lists (the API sends the photo itself when it has none).
+export const imageSrc = (image: string, small = false) => image.startsWith('data:') ? image : `/api/images/${image}${small ? '?size=thumb' : ''}`;
 // The API sends no save times. Lists arrive newest first and the workspace keeps that order (a new record goes to the front),
 // so a stable sort by date keeps the newest first among records of one day; oldestFirst turns the list round first, for sorts
 // that run oldest first.

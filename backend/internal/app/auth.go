@@ -176,6 +176,11 @@ func (a *App) authenticate(c *gin.Context) {
 		fail(c, 401, "Session expired. Please sign in.")
 		return
 	}
+	// A session works on the address it was made on: the app's or the master console's (master.go).
+	if !a.sessionFits(c, s) {
+		fail(c, 401, "Please sign in")
+		return
+	}
 	// Last seen, for the devices list: once a minute is close enough and spares Redis a write per request. Only
 	// over the session as read: requests running alongside a company switch would otherwise switch it back.
 	if time.Since(s.Seen) > time.Minute {
@@ -213,7 +218,7 @@ func (a *App) authenticate(c *gin.Context) {
 func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 	token := randomToken()
 	now := time.Now().UTC()
-	s := Session{UserID: u.ID, TenantID: company.ID, CSRF: randomToken(), Device: a.deviceID(c), Agent: c.Request.UserAgent(), IP: c.ClientIP(), At: now, Seen: now, Home: home}
+	s := Session{UserID: u.ID, TenantID: company.ID, CSRF: randomToken(), Device: a.deviceID(c), Agent: c.Request.UserAgent(), IP: c.ClientIP(), At: now, Seen: now, Home: home, Master: a.onMaster(c)}
 	if len(s.Agent) > 300 {
 		s.Agent = s.Agent[:300]
 	}
@@ -462,9 +467,16 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
+	// The master console (master.go) signs in the root account alone; anyone else hears what a wrong password hears.
+	if a.onMaster(c) && !u.Root {
+		a.countFail(c.Request.Context(), fails)
+		a.strike(c, strikeRoot, "tried to sign in to the master console without being root")
+		fail(c, 401, "Email, username or password is incorrect")
+		return
+	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
 	// The company left last, when this device keeps an M-Pin for it: the app asks for it next.
-	if u.Role == "owner" && u.LastFirm != "" && u.LastFirm != u.TenantID && slices.Contains(firmIDs(u), u.LastFirm) {
+	if !a.onMaster(c) && u.Role == "owner" && u.LastFirm != "" && u.LastFirm != u.TenantID && slices.Contains(firmIDs(u), u.LastFirm) {
 		if _, here := a.devicePins(c.Request.Context(), u.ID, deviceOf(c))[u.LastFirm]; here {
 			c.Set("resume", u.LastFirm)
 		}

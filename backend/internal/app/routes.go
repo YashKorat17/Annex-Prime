@@ -33,7 +33,8 @@ func (a *App) Router() *gin.Engine {
 	} else {
 		_ = r.SetTrustedProxies([]string{})
 	}
-	r.Use(recoverPanic(), a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
+	// hostGate first: master.<DOMAIN> is the root console's own service (master.go), the same port, another API.
+	r.Use(recoverPanic(), a.hostGate, a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
 	r.GET("/api/status", a.status)
 	a.authRoutes(r)
 	a.printerRoutes(r)
@@ -134,6 +135,8 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	api.GET("/live", a.liveEvents)
 	account := api.Group("/account")
 	account.PATCH("", a.updateAccount)
+	// The first visit's questions (onboarding.go): buyer, seller or both, and the categories needed now.
+	account.POST("/intro", a.saveIntro)
 	account.GET("/safety", a.signInSafety)
 	// Two steps, one address: the passwords alone email a code; the passwords and the code change it.
 	account.POST("/password", a.rateLimit("password", 10, time.Minute), byPart(a.passwordCode, part{key: "code", handle: a.changePassword}))
