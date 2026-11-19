@@ -9,7 +9,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
- import { hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
+ import { shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
@@ -94,10 +94,12 @@
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  // Annex Ecosystem: invoices go to and come from other companies on AnnexOne unless turned off.
  let aesSend=$state(!saved.aesSendOff);let aesReceive=$state(!saved.aesReceiveOff);
+ // Rack weights are typed in the unit of the metal the app is in (Settings → Metals), g or kg, as this page opened.
+ const rackUnit=shownUnit();
  // Low rack alert: the default weight; blank is no alert.
- let rackLow=$state<number|undefined>(saved.rackLowMg?saved.rackLowMg/1000:undefined);
+ let rackLow=$state<number|undefined>(saved.rackLowMg?toUnit(saved.rackLowMg,rackUnit):undefined);
  // Rack auto-remove: the weight, and 1, 2, 6 or 12 months or a number of days.
- let rackClear=$state(saved.rackClear);let rackGrams=$state<number|undefined>(saved.rackClearMg?saved.rackClearMg/1000:undefined);
+ let rackClear=$state(saved.rackClear);let rackGrams=$state<number|undefined>(saved.rackClearMg?toUnit(saved.rackClearMg,rackUnit):undefined);
  let rackTime=$state(saved.rackClearUnit==='days'?'days':String(saved.rackClearAfter));let rackDays=$state<number|undefined>(saved.rackClearUnit==='days'?saved.rackClearAfter:30);
  const rackTimes=[['1','1 month'],['2','2 months'],['6','6 months'],['12','12 months'],['days','Days']];
  let rackWait=$derived(rackTime==='days'?`${rackDays||0} day${rackDays===1?'':'s'}`:rackTimes.find(([v])=>v===rackTime)?.[1]);
@@ -126,7 +128,7 @@
   if(new Set(metals.map(m=>m.name.toLowerCase())).size!==metals.length){stop('Two metals have the same name.');return}
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){stop('Choose the metal the app opens in from the list.');return}
-  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:Math.round((rackGrams||0)*1000),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:Math.round((rackLow||0)*1000),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60)}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
+  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60)}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
  const queueSettings=autosave(saveSettings);
  // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
  // They save by themselves when a field is left; a field not filled in right is named and nothing saves until it is.
@@ -341,17 +343,17 @@
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queueSettings}>
    <section class={card}>
     {@render head('Low rack alert','When a rack’s weight falls to this weight or less, the app asks whether to fill the rack or remove it. Low racks show at the top of every page and first in the rack list, and an email goes to the addresses under Notifications.')}
-    <label class="grid max-w-56 gap-1.5"><span class="label">Default low weight (g), blank for no alert</span><Input type="number" min="0" step="0.001" bind:value={rackLow} placeholder="500"/></label>
+    <label class="grid max-w-56 gap-1.5"><span class="label">Default low weight ({rackUnit}), blank for no alert</span><Input type="number" min="0" step={unitStep(rackUnit)} bind:value={rackLow} placeholder={rackUnit==='kg'?'0.5':'500'}/></label>
     <span class="label">A rack with its own low weight, set on its form, uses that one instead.</span>
    </section>
    <section class={card}>
     {@render head('Rack auto-remove','Takes small lines nobody uses off the racks. Only the rack changes: the product keeps its stock, and you can place the weight on a rack again.')}
     <label class="flex items-center gap-2"><input type="checkbox" bind:checked={rackClear}/>Remove small, unused lines from racks automatically</label>
-    <label class="grid max-w-56 gap-1.5"><span class="label">Weight of the rack line: at or under (g)</span><Input type="number" min="0.001" step="0.001" disabled={!rackClear} bind:value={rackGrams} placeholder="300"/></label>
+    <label class="grid max-w-56 gap-1.5"><span class="label">Weight of the rack line: at or under ({rackUnit})</span><Input type="number" min={unitStep(rackUnit)} step={unitStep(rackUnit)} disabled={!rackClear} bind:value={rackGrams} placeholder={rackUnit==='kg'?'0.3':'300'}/></label>
     <div class="grid gap-1.5"><span class="label">Not used for</span>
      <div class="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Not used for">{#each rackTimes as [value,label]}<label class="choice"><input type="radio" class="sr-only" {value} disabled={!rackClear} bind:group={rackTime}/>{label}</label>{/each}{#if rackTime==='days'}<Input class="w-24" type="number" min="1" max="3650" step="1" aria-label="Number of days" disabled={!rackClear} bind:value={rackDays}/>{/if}</div>
     </div>
-    {#if rackClear}<p class="rounded-md bg-muted px-3 py-2">A rack line of {rackGrams?grams(Math.round(rackGrams*1000)):'the weight above'} or less comes off its rack when its weight has not changed and no issued bill has that product at that touch for {rackWait}.</p>{/if}
+    {#if rackClear}<p class="rounded-md bg-muted px-3 py-2">A rack line of {rackGrams?grams(fromUnit(rackGrams,rackUnit)):'the weight above'} or less comes off its rack when its weight has not changed and no issued bill has that product at that touch for {rackWait}.</p>{/if}
     <span class="label">A change applies at once when it saves, then it is checked every hour. Each removal is in the activity log.</span>
    </section>
   </fieldset>

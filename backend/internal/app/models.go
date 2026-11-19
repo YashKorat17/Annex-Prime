@@ -20,14 +20,14 @@ type Company struct {
 	// WorksIn: what the business deals in, chosen on registering: "gold", "silver" or "general" (neither: an imitation
 	// metal named General, with no touch or fine). It sets the company's first metals (worksInSettings); blank before v1.8.
 	WorksIn string `bson:"works_in,omitempty" json:"worksIn,omitempty"`
-	Email        string `bson:"email,omitempty" json:"email"`
-	Phone        string `bson:"phone,omitempty" json:"phone"`
-	Address      string `bson:"addr,omitempty" json:"address"`
-	City         string `bson:"city,omitempty" json:"city"`
-	State        string `bson:"state,omitempty" json:"state"`
-	Pincode      string `bson:"pin,omitempty" json:"pincode"`
-	GSTIN        string `bson:"gstin,omitempty" json:"gstin"`
-	PAN          string `bson:"pan,omitempty" json:"pan"`
+	Email   string `bson:"email,omitempty" json:"email"`
+	Phone   string `bson:"phone,omitempty" json:"phone"`
+	Address string `bson:"addr,omitempty" json:"address"`
+	City    string `bson:"city,omitempty" json:"city"`
+	State   string `bson:"state,omitempty" json:"state"`
+	Pincode string `bson:"pin,omitempty" json:"pincode"`
+	GSTIN   string `bson:"gstin,omitempty" json:"gstin"`
+	PAN     string `bson:"pan,omitempty" json:"pan"`
 	// Bank is the account the business is paid into and UPI its UPI ID, saved with the business details (Settings →
 	// Business); bills, estimates and orders print them as Pay to, and a UPI QR code pays what is due (print show "upiQr").
 	Bank     *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
@@ -495,8 +495,11 @@ type PayPart struct {
 	Method      string `bson:"method,omitempty" json:"method"`
 	FineMg      int64  `bson:"fine,omitempty" json:"fineMg"`
 	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
-	WeightMg    int64  `bson:"wt,omitempty" json:"weightMg,omitempty"`
-	TouchBps    int64  `bson:"touch,omitempty" json:"touchBps,omitempty"`
+	// RateKgPaise is a fine cut's rate a kg, sent in place of RatePaise when the metal is weighed in kg: a kg's rate in rupees
+	// is not always a whole number of paise a gram. RatePaise then holds it a gram, rounded, for what reads a gram's rate.
+	RateKgPaise int64 `bson:"rate_kg,omitempty" json:"rateKgPaise,omitempty"`
+	WeightMg    int64 `bson:"wt,omitempty" json:"weightMg,omitempty"`
+	TouchBps    int64 `bson:"touch,omitempty" json:"touchBps,omitempty"`
 }
 
 // NoteCount is how many notes or coins of one value the cash counter holds; "other" cash is one row of its amount.
@@ -567,10 +570,10 @@ type Record struct {
 	GSTIN        string   `bson:"gstin,omitempty" json:"gstin,omitempty"`
 	Username     string   `bson:"uname,omitempty" json:"username,omitempty"` // customers: their AnnexOne username; it or their GSTIN sends them their invoices (see aes.go)
 	// Customers: the company the seller confirmed holds their GSTIN rightly, and the one it turned down.
-	AESOk               string `bson:"aes_ok,omitempty" json:"aesOk,omitempty"`
+	AESOk string `bson:"aes_ok,omitempty" json:"aesOk,omitempty"`
 	// Customers: who they are to the business: "customer" (buys from it), "vendor" (sells to it) or "both"; blank is both,
 	// as for customers saved before. Sales pick customers and both, purchases vendors and both.
-	PartyType string `bson:"p_type,omitempty" json:"partyType,omitempty"`
+	PartyType           string `bson:"p_type,omitempty" json:"partyType,omitempty"`
 	AESNo               string `bson:"aes_no,omitempty" json:"aesNo,omitempty"`
 	OpeningFineGoldMg   int64  `bson:"op_fg,omitempty" json:"openingFineGoldMg,omitempty"`
 	OpeningFineSilverMg int64  `bson:"op_fs,omitempty" json:"openingFineSilverMg,omitempty"`

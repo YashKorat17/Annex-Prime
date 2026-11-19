@@ -171,7 +171,9 @@ func (a *App) rackLines(ctx context.Context, tid, productID string, touchBps int
 			}
 		}
 	}
-	slices.SortFunc(lines, func(x, y rackLine) int { return cmp.Or(cmp.Compare(y.weightMg, x.weightMg), cmp.Compare(y.pieces, x.pieces)) })
+	slices.SortFunc(lines, func(x, y rackLine) int {
+		return cmp.Or(cmp.Compare(y.weightMg, x.weightMg), cmp.Compare(y.pieces, x.pieces))
+	})
 	return lines, total, nil
 }
 
@@ -350,7 +352,7 @@ func sumPayment(r *Record) error {
 			if p.AmountPaise == 0 || abs(p.AmountPaise) > maxMoney || !slices.Contains(payMethods, p.Method) {
 				return businessError("Each cash row needs an amount and a method")
 			}
-			p.FineMg, p.RatePaise, p.WeightMg, p.TouchBps = 0, 0, 0, 0
+			p.FineMg, p.RatePaise, p.RateKgPaise, p.WeightMg, p.TouchBps = 0, 0, 0, 0, 0
 			r.AmountPaise += p.AmountPaise
 			if !slices.Contains(methods, p.Method) {
 				methods = append(methods, p.Method)
@@ -365,19 +367,28 @@ func sumPayment(r *Record) error {
 				p.FineMg = halfAway(p.WeightMg*p.TouchBps, 10000)
 			}
 			if p.Mode == "cut" {
-				if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/abs(p.FineMg) {
-					return businessError("Each fine cut row needs a weight and a rate per gram")
+				// A rate a kg (metal weighed in kg) prices the row exactly; a rate a gram is the older and gram metals' way.
+				if p.RateKgPaise != 0 {
+					if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RateKgPaise < 1 || p.RateKgPaise > maxMoney*1000000/abs(p.FineMg) {
+						return businessError("Each fine cut row needs a weight and a rate per kg")
+					}
+					p.RatePaise, p.AmountPaise = halfAway(p.RateKgPaise, 1000), halfAway(p.FineMg*p.RateKgPaise, 1000000)
+				} else {
+					if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/abs(p.FineMg) {
+						return businessError("Each fine cut row needs a weight and a rate per gram")
+					}
+					p.AmountPaise = halfAway(p.FineMg*p.RatePaise, 1000)
 				}
-				p.Method, p.AmountPaise = "", halfAway(p.FineMg*p.RatePaise, 1000)
+				p.Method = ""
 				r.CutFineMg += p.FineMg
 				r.CutPaise += p.AmountPaise
-				rates = append(rates, p.RatePaise)
+				rates = append(rates, cmp.Or(p.RateKgPaise, p.RatePaise*1000))
 				break
 			}
 			if p.FineMg == 0 || abs(p.FineMg) > maxWeight {
 				return businessError("Each fine row needs a weight")
 			}
-			p.AmountPaise, p.Method, p.RatePaise = 0, "", 0
+			p.AmountPaise, p.Method, p.RatePaise, p.RateKgPaise = 0, "", 0, 0
 			r.FineMg += p.FineMg
 		default:
 			return businessError("Choose cash, fine or fine cut for each row")
@@ -390,9 +401,9 @@ func sumPayment(r *Record) error {
 		return e
 	}
 	r.Method = strings.Join(methods, ", ")
-	// The payment shows one rate when every fine cut uses it.
+	// The payment shows one rate (a gram's) when every fine cut uses it; rates are compared a kg.
 	if len(rates) > 0 && !slices.ContainsFunc(rates, func(v int64) bool { return v != rates[0] }) {
-		r.RatePaise = rates[0]
+		r.RatePaise = halfAway(rates[0], 1000)
 	}
 	return nil
 }

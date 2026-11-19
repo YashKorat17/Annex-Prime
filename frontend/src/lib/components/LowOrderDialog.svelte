@@ -9,7 +9,7 @@
  import Combobox from './Combobox.svelte';
  import { sendReorder, type ReorderItem, type ReorderSent } from '$lib/ai';
  import { lowPlace, suggestOrder, type LowRow } from '$lib/lowstock';
- import { grams, percent, rangeLabel, type ERPRecord, type Metal } from '$lib/types';
+ import { grams, percent, shownUnit, toUnit, fromUnit, unitStep, rangeLabel, type ERPRecord, type Metal } from '$lib/types';
  // An order from the Low stock tab: the ticked rows as the lines of one purchase order to the party chosen, a vendor or any customer.
  // Each line has the name the party knows the product by (blank: its own), the required weight, a comment for them and, for gold,
  // silver and every metal with touch, the touch range asked for: the row's range group's, else the touch AnnexOne AI suggests
@@ -18,15 +18,17 @@
  // done: the order made, so the tab can offer its slip.
  let {open=$bindable(),rows,items,records,metal,imitation,done}: {open:boolean;rows:LowRow[];items:Map<string,ReorderItem>;records:ERPRecord[];metal:Metal;imitation:boolean;done:(sent:ReorderSent[])=>void}=$props();
  type Num = number|null|undefined;
+ // Weights are typed in the metal's unit (Settings → Metals), g or kg.
+ const wUnit=shownUnit();
  type Draft = { key: string; productId: string; name: string; code: string; hint: string; places: string[]; label: string; note: string; from: Num; to: Num; weight: Num; pieces: Num };
  // The lines, one a product and touch range: two rows of one product asking the same range (a group and a group inside it) make
  // one line of the bigger weight, ordered for both rows.
  const start=untrack(()=>{const out:Draft[]=[];const votes=new Map<string,number>();
   for(const r of rows){const item=items.get(r.product.id);const s=suggestOrder(r,item,records,imitation);if(s.vendorId)votes.set(s.vendorId,(votes.get(s.vendorId)??0)+1);
    const key=`${r.product.id}:${s.fromBps}:${s.toBps}`;const at=out.find(x=>x.key===key);
-   if(at){at.weight=Math.max(Number(at.weight)||0,s.weightMg/1000);if(!at.places.includes(lowPlace(r.view)))at.places.push(lowPlace(r.view));at.hint+=` · also ${r.view?.path??'own minimum'}`;continue}
+   if(at){at.weight=Math.max(Number(at.weight)||0,toUnit(s.weightMg,wUnit));if(!at.places.includes(lowPlace(r.view)))at.places.push(lowPlace(r.view));at.hint+=` · also ${r.view?.path??'own minimum'}`;continue}
    const hint=[r.view?`${r.view.path}${r.range?` · ${rangeLabel(r.range)}`:''}`:'Own minimum',`short ${grams(s.shortMg)}`,s.aiMg?`AI ${grams(s.aiMg)}${item?.qtyBasis==='usual'?' (usual order)':''}`:'',s.toBps&&s.touchBps?`mostly ${percent(s.touchBps)}`:'',r.ordered.length?`${grams(r.orderedMg)} on order`:''].filter(Boolean).join(' · ');
-   out.push({key,productId:r.product.id,name:r.product.name,code:r.product.code,hint,places:[lowPlace(r.view)],label:'',note:'',from:s.fromBps?s.fromBps/100:undefined,to:s.toBps?s.toBps/100:undefined,weight:s.weightMg/1000,pieces:undefined})}
+   out.push({key,productId:r.product.id,name:r.product.name,code:r.product.code,hint,places:[lowPlace(r.view)],label:'',note:'',from:s.fromBps?s.fromBps/100:undefined,to:s.toBps?s.toBps/100:undefined,weight:toUnit(s.weightMg,wUnit),pieces:undefined})}
   return {lines:out,vendor:[...votes].sort((a,b)=>b[1]-a[1])[0]?.[0]??''}});
  let lines=$state(start.lines);
  let vendorId=$state(start.vendor);
@@ -45,7 +47,7 @@
    if(!imitation&&filled(l.to)&&!(Number(l.to)>=Number(l.from)&&Number(l.to)<=100)){error=`The touch range of ${l.name} runs from low to high, up to 100%; leave "to" blank for one touch.`;return}
   }
   busy=true;
-  try{const reply=await sendReorder(metal,[{vendorId,dueDate:dueDate||undefined,notes:notes.trim(),lines:lines.map(l=>({productId:l.productId,touchBps:imitation?0:Math.round(Number(l.from)*100),touchToBps:!imitation&&filled(l.to)?Math.round(Number(l.to)*100):undefined,weightMg:Math.round((Number(l.weight)||0)*1000),pieces:filled(l.pieces)?Math.round(Number(l.pieces)):undefined,label:l.label.trim()||undefined,note:l.note.trim()||undefined,lowFor:l.places}))}]);
+  try{const reply=await sendReorder(metal,[{vendorId,dueDate:dueDate||undefined,notes:notes.trim(),lines:lines.map(l=>({productId:l.productId,touchBps:imitation?0:Math.round(Number(l.from)*100),touchToBps:!imitation&&filled(l.to)?Math.round(Number(l.to)*100):undefined,weightMg:fromUnit(Number(l.weight)||0,wUnit),pieces:filled(l.pieces)?Math.round(Number(l.pieces)):undefined,label:l.label.trim()||undefined,note:l.note.trim()||undefined,lowFor:l.places}))}]);
    toast.success(reply.message);done(reply.data);open=false}
   catch(err){error=(err as Error).message}finally{busy=false}
  }
@@ -62,7 +64,7 @@
     <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${l.name}`} title="Remove this line" disabled={lines.length===1} onclick={()=>lines=lines.filter((_,k)=>k!==i)}><Trash2/></Button></div>
    <div class="grid gap-2 sm:grid-cols-4">
     <label class="field sm:col-span-2"><span class="label">Name for the vendor (blank: its own)</span><Input maxlength={120} placeholder={l.name} bind:value={l.label}/></label>
-    <label class="field"><span class="label">Required weight (g)</span><Input type="number" min="0" step="0.001" required={!imitation} bind:value={l.weight}/></label>
+    <label class="field"><span class="label">Required weight ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} required={!imitation} bind:value={l.weight}/></label>
     {#if imitation}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={l.pieces}/></label>
     {:else}<div class="field"><span class="label">Touch range (%)</span><div class="flex items-center gap-1"><Input type="number" min="0.01" max="100" step="0.01" required aria-label={`${l.name}: touch from (%)`} placeholder="From" bind:value={l.from}/><span aria-hidden="true">–</span><Input type="number" min="0.01" max="100" step="0.01" aria-label={`${l.name}: touch to (%), blank for one touch`} placeholder="To" bind:value={l.to}/></div></div>{/if}
     <label class="field sm:col-span-4"><span class="label">Comment for the vendor</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch, hallmark" bind:value={l.note}/></label>

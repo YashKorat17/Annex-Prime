@@ -67,6 +67,7 @@ var partyWords = map[string]string{"customers": "a customer", "employees": "an e
 type businessError string
 
 func (e businessError) Error() string { return string(e) }
+
 // partyTypes: who a customer record is to the business (Record.PartyType); blank is both.
 var partyTypes = []string{"", "customer", "vendor", "both"}
 

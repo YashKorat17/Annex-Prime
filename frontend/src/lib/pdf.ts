@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -346,11 +346,11 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       // A payment's rows (cash, fine, fine cut), then the total of each kind that has several rows, which stands out.
       const several = (mode: string) => partsOf(record).filter(p => p.mode === mode).length > 1;
       const verb = record.direction === 'paid' ? 'paid' : 'received';
-      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${weight(p.weightMg)} g x ${(p.touchBps / 100).toFixed(2)}% touch` : ''} (g)`, weight(p.fineMg)] : [`Fine cut: ${p.weightMg && p.touchBps ? `${weight(p.weightMg)} g x ${(p.touchBps / 100).toFixed(2)}% = ` : ''}${weight(p.fineMg)} g x ${amount(p.ratePaise)} / g (INR)`, amount(p.amountPaise)]);
+      const rows = partsOf(record).map(p => p.mode === 'cash' ? [`Cash ${verb} · ${safeText(p.method)} (INR)`, amount(p.amountPaise)] : p.mode === 'fine' ? [`Fine ${record.metal.toLowerCase()} ${verb}${p.weightMg && p.touchBps ? `: ${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% touch` : ''} (${unit})`, wu(p.fineMg)] : [`Fine cut: ${p.weightMg && p.touchBps ? `${wu(p.weightMg)} ${unit} x ${(p.touchBps / 100).toFixed(2)}% = ` : ''}${wu(p.fineMg)} ${unit} x ${unitRateText(cutKgPaise(p), unit)} / ${unit} (INR)`, amount(p.amountPaise)]);
       const totals = [
         ...(several('cash') ? [[`Total cash ${verb} (INR)`, amount(record.amountPaise)]] : []),
-        ...(several('fine') ? [[`Total fine ${record.metal.toLowerCase()} ${verb} (g)`, weight(record.fineMg)]] : []),
-        ...(several('cut') ? [[`Total fine cut: ${weight(record.cutFineMg)} g fine (INR)`, amount(record.cutPaise)]] : []),
+        ...(several('fine') ? [[`Total fine ${record.metal.toLowerCase()} ${verb} (${unit})`, wu(record.fineMg)]] : []),
+        ...(several('cut') ? [[`Total fine cut: ${wu(record.cutFineMg)} ${unit} fine (INR)`, amount(record.cutPaise)]] : []),
       ];
       const strong = new Set((totals.length ? totals : rows).map(row => row[0]));
       y = table({ startY: y + gap(9), head: [['PAYMENT DETAILS', '']], body: [...rows, ...totals,

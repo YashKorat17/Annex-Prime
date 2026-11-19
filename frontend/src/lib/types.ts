@@ -301,7 +301,8 @@ export const partyOption = (c: ERPRecord) => ({ value: c.id, label: c.name + (c.
 // One row of a payment: cash (amount and method), fine metal, or a fine cut that settles fine at a rate per gram (amount = fine × rate).
 // A fine or fine cut row may carry the metal's weight and touch (purity): its fine is then weight × touch, as on a bill line.
 // The form leaves them off at 100% purity, so the weight is the fine.
-export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; weightMg?: number; touchBps?: number }
+// A fine cut's rate is ratePaise a gram, or rateKgPaise a kg when its metal is weighed in kg (ratePaise then holds it a gram, rounded).
+export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; rateKgPaise?: number; weightMg?: number; touchBps?: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
 // One row of a cash counter: how many notes or coins of one value; "other" cash is one row of its amount.
 export interface NoteCount { valuePaise: number; count: number }
@@ -617,6 +618,8 @@ const unitRateNumber = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2
 // "₹150.00 / kg" or "₹0.15 / g": a gram's rate can be a fraction of a paisa, so up to 4 decimals show.
 export const unitRate = (paisePerKg: number, u: WeightUnit) => `${unitRateFormat.format(rateToUnit(paisePerKg, u))} / ${u}`;
 export const unitRateText = (paisePerKg: number, u: WeightUnit) => unitRateNumber.format(rateToUnit(paisePerKg, u));
+// A fine cut row's rate a kg, in paise: its own when typed a kg, else its gram's rate × 1000.
+export const cutKgPaise = (p: Pick<PayPart,'ratePaise'|'rateKgPaise'>) => p.rateKgPaise || p.ratePaise * 1000;
 // A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
 export const signedGrams = (mg: number) => `${mg > 0 ? '+' : mg < 0 ? '-' : ''}${grams(Math.abs(mg))}`;
 const percentFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
@@ -807,7 +810,7 @@ export const payModes: Record<PayPart['mode'],string> = { cash:'Cash', fine:'Fin
 // rounds as its plus does.
 export const halfAway = (n: number) => Math.sign(n) * Math.round(Math.abs(n));
 export const fineFrom = (weightMg: number, touchBps: number) => halfAway(weightMg * touchBps / 10000);
-export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${p.weightMg && p.touchBps ? `${grams(p.weightMg)} × ${percent(p.touchBps)} = ` : ''}${grams(p.fineMg)} × ${money(p.ratePaise)}/g = ${money(p.amountPaise)}`;
+export const partLabel = (p: PayPart, metal: string) => p.mode === 'cash' ? `${money(p.amountPaise)} · ${p.method}` : p.mode === 'fine' ? (p.weightMg && p.touchBps ? `${metal} ${grams(p.weightMg)} × ${percent(p.touchBps)} = ${grams(p.fineMg)} fine` : `${metal} ${grams(p.fineMg)}`) : `${p.weightMg && p.touchBps ? `${grams(p.weightMg)} × ${percent(p.touchBps)} = ` : ''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p), shownUnit())} = ${money(p.amountPaise)}`;
 export const partsOf = (r: ERPRecord) => r.parts?.length ? r.parts : legacyParts(r);
 // What was paid against a bill, by method, and the change handed back at the counter.
 export function billPaid(invoice: ERPRecord, records: ERPRecord[]) {

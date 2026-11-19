@@ -5,7 +5,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { familyIds, grams, groupAncestors, groupPath, groupRange, groupsInside, inRange, rangeLabel, stockChip, type ERPRecord, type Metal, type RangeGroup } from '$lib/types';
+ import { familyIds, grams, shownUnit, toUnit, fromUnit, unitStep, groupAncestors, groupPath, groupRange, groupsInside, inRange, rangeLabel, stockChip, type ERPRecord, type Metal, type RangeGroup } from '$lib/types';
  import { title, titleWords } from '$lib/validate';
  // One group: its name, the group it sits in, a touch range or none, the minimum for each product, and its products, each of which can
  // have its own minimum (blank: the group's). Without a range it takes the range of the group it sits in, else every touch: a plain
@@ -20,13 +20,15 @@
  let ranged=$state(!begin.imitation&&(first?first.maxTouchBps>0:!begin.parent));
  let from=$state<number|null|undefined>(first&&first.maxTouchBps?first.minTouchBps/100:undefined);
  let to=$state<number|null|undefined>(first&&first.maxTouchBps?first.maxTouchBps/100:undefined);
- let minStock=$state<number|null|undefined>(first?first.minStockMg/1000:undefined);
+ // Minimums are typed in the metal's unit (Settings → Metals), g or kg.
+ const wUnit=shownUnit();
+ let minStock=$state<number|null|undefined>(first?toUnit(first.minStockMg,wUnit):undefined);
  // A group inside this one is part of it: a product one of them holds stays there, shown here but not to tick (held below).
  const below=(()=>new Map(first?groupsInside(groups,first).flatMap(k=>(k.productIds??[]).map(id=>[id,k] as const)):[]))();
  const startIds=(first?.productIds??[]).filter(id=>!below.has(id));
  let ids=$state([...startIds]);
- // Each ticked product's own minimum in grams; blank follows the group's.
- let mins=$state<Record<string,number|null|undefined>>(Object.fromEntries(Object.entries(first?.productMins??{}).map(([id,mg])=>[id,mg/1000])));let query=$state('');let busy=$state(false);let error=$state('');let confirmDrop=$state(false);
+ // Each ticked product's own minimum in the metal's unit; blank follows the group's.
+ let mins=$state<Record<string,number|null|undefined>>(Object.fromEntries(Object.entries(first?.productMins??{}).map(([id,mg])=>[id,toUnit(mg,wUnit)])));let query=$state('');let busy=$state(false);let error=$state('');let confirmDrop=$state(false);
  const filled=(n:number|null|undefined)=>n!=null&&String(n)!=='';
  // Where it can go: the top, or any group of the metal but itself and the groups inside it.
  let places=$derived(groups.filter(g=>!first||(g.id!==first.id&&!groupAncestors(groups,g).some(a=>a.id===first.id))).map(g=>({id:g.id,path:groupPath(groups,g)})).sort((a,b)=>a.path.localeCompare(b.path)));
@@ -62,10 +64,10 @@
   e.preventDefault();error='';
   if(titleWords(name).length<2||name.includes('/')){error='Enter a name such as Chain or Chain 50–60, without /.';return}
   if(!valid){error='Enter a touch range from low to high within 0–100%, such as 50 to 60, or choose No range.';return}
-  const minimums=Object.fromEntries(ids.filter(id=>filled(mins[id])).map(id=>[id,Math.round(Number(mins[id])*1000)]));
+  const minimums=Object.fromEntries(ids.filter(id=>filled(mins[id])).map(id=>[id,fromUnit(Number(mins[id]),wUnit)]));
   if(Object.values(minimums).some(mg=>!(mg>=0))||Number(minStock||0)<0){error='Enter minimums of zero or more.';return}
   const r=ranged&&own?own:{minTouchBps:0,maxTouchBps:0};
-  void run(()=>store.saveRangeGroup({id:first?.id??'',name:titleWords(name),metal,parent:inside||undefined,...r,minStockMg:Math.round(Number(minStock||0)*1000),productIds:ids,productMins:minimums}));
+  void run(()=>store.saveRangeGroup({id:first?.id??'',name:titleWords(name),metal,parent:inside||undefined,...r,minStockMg:fromUnit(Number(minStock||0),wUnit),productIds:ids,productMins:minimums}));
  }
 </script>
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-2xl"><Dialog.Header><Dialog.Title>{first?`Edit ${first.name}`:'New group'}</Dialog.Title><Dialog.Description>Name it, put it inside another group if you like, give it a touch range or none, set the minimum for each product, and tick its products; a product can have its own minimum. Each product's stock at the touches the group counts, added together, is checked against its minimum, also stock bought or added later.</Dialog.Description></Dialog.Header>
@@ -80,7 +82,7 @@
    {#if ranged}<label class="field"><span class="label">Touch from (%)</span><Input type="number" required min="0" max="100" step="0.01" placeholder="e.g. 50" bind:value={from}/></label>
    <label class="field"><span class="label">Touch to (%)</span><Input type="number" required min="0.01" max="100" step="0.01" placeholder="e.g. 60" bind:value={to}/></label>{/if}
   </div>{:else}<p class="label">{metal} has no touch: a group counts every product's whole stock.</p>{/if}
-  <label class="field sm:max-w-64"><span class="label">Minimum for each product (g)</span><Input type="number" min="0" step="0.001" placeholder="0 = no alert" bind:value={minStock}/></label>
+  <label class="field sm:max-w-64"><span class="label">Minimum for each product ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0 = no alert" bind:value={minStock}/></label>
   <section class="grid gap-2">
    <div class="flex flex-wrap items-center gap-2"><div class="relative min-w-48 flex-1"><Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search products" placeholder="Search name, code or category…" bind:value={query} onkeydown={e=>{if(e.key==='Enter')e.preventDefault()}}/></div>
     <Button type="button" variant="outline" size="sm" disabled={!listed.length} onclick={()=>tickListed(true)}>Tick {query.trim()?'found':'all'}</Button><Button type="button" variant="ghost" size="sm" disabled={!ids.length} onclick={()=>tickListed(false)}>Untick {query.trim()?'found':'all'}</Button></div>
@@ -90,7 +92,7 @@
    <ul class="max-h-72 overflow-y-auto rounded-md border">{#each listed as x (x.id)}{@const lines=inside_(x)}{@const held_=below.get(x.id)}<li><label class={['flex items-start gap-2 border-b px-3 py-2',held_?'opacity-70':'hover:bg-muted']}><input class="mt-1" type="checkbox" disabled={!!held_} checked={!!held_||ids.includes(x.id)} onchange={e=>ids=e.currentTarget.checked?[...ids,x.id]:ids.filter(id=>id!==x.id)}/>
     <span class="min-w-0 flex-1"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.code}</span>{#if held_}<span class="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-900">In {groupPath(groups,held_)}</span>{:else if outside(x)}<span class="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">Not in {from_?.group.name}</span>{/if}
      <span class="mt-1 block">{#each lines as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">{ranged&&!valid?'Type the range to see its touches':'No stock it counts yet'}</span>{/each}</span></span>
-    <span class="grid shrink-0 justify-items-end gap-1"><span class="num text-xs">{grams(held(x))}</span>{#if ids.includes(x.id)}<Input class="h-7 w-28 text-xs" type="number" min="0" step="0.001" aria-label={`${x.name}: own minimum (g)`} title="Its own minimum in this group (g); blank uses the group's" placeholder={`Min ${plain(minStock,'0')} g`} bind:value={mins[x.id]}/>{/if}</span></label></li>{:else}<li class="label px-3 py-2">No products found.</li>{/each}</ul>
+    <span class="grid shrink-0 justify-items-end gap-1"><span class="num text-xs">{grams(held(x))}</span>{#if ids.includes(x.id)}<Input class="h-7 w-28 text-xs" type="number" min="0" step={unitStep(wUnit)} aria-label={`${x.name}: own minimum (${wUnit})`} title={`Its own minimum in this group (${wUnit}); blank uses the group's`} placeholder={`Min ${plain(minStock,'0')} ${wUnit}`} bind:value={mins[x.id]}/>{/if}</span></label></li>{:else}<li class="label px-3 py-2">No products found.</li>{/each}</ul>
    <span class="label tabular-nums">{ids.length} product{ids.length===1?'':'s'} ticked{ids.length?` · ${grams(total)} at ${range?`touch ${rangeLabel(range)}`:'every touch'}`:' · a group can hold only groups'}</span>
   </section>
   {#if error}<p class="text-destructive">{error}</p>{/if}
