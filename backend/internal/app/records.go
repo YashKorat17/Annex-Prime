@@ -896,6 +896,9 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 		}
+		if e := a.aesSource(ctx, tenant(c), &r); e != nil {
+			return e
+		}
 		if kind == "invoices" {
 			balance, e := a.postInvoice(ctx, c, r)
 			if e != nil {

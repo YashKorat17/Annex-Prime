@@ -3,6 +3,8 @@ package app
 import (
 	"testing"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // A business that began keeping its books here 13 days ago, selling one product most days: the forecast shows an
@@ -59,5 +61,20 @@ func TestYearOfIntermittentDemand(t *testing.T) {
 	}
 	if f := b.forecast("amount"); !f.Ready || f.Early {
 		t.Fatalf("a year of sales: ready %v early %v, want the full models", f.Ready, f.Early)
+	}
+}
+
+// An invoice converted from one received on AES is the seller's own bill in the buyer's books: saving it clears any
+// AES stamp instead of sending it back, and the bulk delivery to a customer leaves it out.
+func TestConvertedInvoiceStaysOffAES(t *testing.T) {
+	r := Record{Kind: "invoices", Status: "issued", AESFrom: "seller-bill", AESTo: "seller", AESAt: time.Now()}
+	if err := (&App{}).shareInvoice(t.Context(), "buyer", &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.AESTo != "" || !r.AESAt.IsZero() {
+		t.Fatalf("converted invoice still goes to %q", r.AESTo)
+	}
+	if f := aesOnly("invoices", bson.M{}); f["aes_from"] == nil {
+		t.Fatalf("delivery filter %v takes converted invoices too", f)
 	}
 }

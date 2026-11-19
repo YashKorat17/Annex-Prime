@@ -16,6 +16,7 @@
  //   2. your product for each of its lines, or none (the line is kept by name and no stock moves);
  //   3. the final figures as your books will work them out (your product's GST, your party's state), against the seller's.
  // Saving issues it as any invoice does (stock and the party's balance post), then marks the AES invoice added to your books.
+ // It is the seller's own bill in your books, so it is never sent back to them (or anyone) on AES.
  let {store,bill,open=$bindable(false)}:{store:WorkspaceStore;bill:AesInvoice;open?:boolean}=$props();
  const mirror:Record<string,string>={sales:'purchase',retail:'purchase',purchase:'sales',sales_return:'purchase_return',purchase_return:'sales_return'};
  const types=['purchase','sales','purchase_return','sales_return'];
@@ -69,7 +70,8 @@
    if(!party){error=`Choose your ${role} for ${bill.from.name}, or add them.`;return}if(!date){error='Choose the date.';return}}
   step++}
  async function convert(){busy=true;error='';try{
-   const r:ERPRecord={...blankRecord('invoices'),type,customerId:partyId,metal:bill.metal,date,dueDate:bill.dueDate&&bill.dueDate>=date?bill.dueDate:'',noTax,discountPaise:0,
+   // aesFrom: the seller's bill this is made from, so it never goes back to them on AES.
+   const r:ERPRecord={...blankRecord('invoices'),aesFrom:bill.id,type,customerId:partyId,metal:bill.metal,date,dueDate:bill.dueDate&&bill.dueDate>=date?bill.dueDate:'',noTax,discountPaise:0,
     lines:lines.map((l,i)=>({...l,productId:picks[i]===none?'':picks[i],rackId:'',rackName:''})),notes:[`From ${bill.from.name}, their ${bill.code}, on Annex Ecosystem.`,bill.notes].filter(Boolean).join('\n')};
    const saved=(await store.create('invoices',r)).data;
    await store.markAesAdded(bill,true).catch(()=>{});

@@ -86,12 +86,31 @@ func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company,
 // to it as a supplier (only orders of type purchase are ever stamped; see shareOrder and aesOnly).
 var aesKinds = []string{"invoices", "payments", "orders"}
 
-// aesOnly narrows a filter to what of a kind may reach another company: of orders, purchase orders alone.
+// aesOnly narrows a filter to what of a kind may reach another company: of orders, purchase orders alone, and
+// never an invoice converted from one received on AES (AESFrom).
 func aesOnly(kind string, filter bson.M) bson.M {
 	if kind == "orders" {
 		filter["type"] = "purchase"
 	}
+	filter["aes_from"] = bson.M{"$exists": false}
 	return filter
+}
+
+// aesSource checks the invoice a new one says it was converted from: one another company sent this one on AES,
+// still there. Anything else is cleared, so the mark cannot keep an ordinary invoice off AES.
+func (a *App) aesSource(ctx context.Context, tid string, r *Record) error {
+	if r.Kind != "invoices" || r.AESFrom == "" {
+		r.AESFrom = ""
+		return nil
+	}
+	n, err := a.col("invoices").CountDocuments(ctx, bson.M{"_id": r.AESFrom, "aes_to": tid, "is_delete": bson.M{"$ne": true}})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		r.AESFrom = ""
+	}
+	return nil
 }
 
 // orderType is an order's type: purchase (to a supplier), or blank for a customer's order.
@@ -117,7 +136,7 @@ func (a *App) shareOrder(ctx context.Context, tid string, r *Record) error {
 func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
 	r.AESAdded, r.AESRemind = nil, nil // changed: the company it reached checks its books again
 	var to Company
-	if r.Status != "draft" {
+	if r.Status != "draft" && r.AESFrom == "" {
 		party, e := a.getRecord(ctx, tid, "customers", r.CustomerID)
 		if e != nil {
 			return businessError("Select a customer from this company")
