@@ -29,11 +29,13 @@
  let imit=$derived(isImitation(settingsOf(company),metal));
  let owedHere=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(amountOf(c,metal),0),0));
  let fineDue=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
+ // A General business (no gold or silver) reads plain words: Sales, Stock, Customers owe.
+ let general=$derived(imit&&metal.toLowerCase()==='general');
  let stats=$derived([
-  {label:`${metal} sales`,value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0),0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
+  {label:general?'Sales':`${metal} sales`,value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0),0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
   {label:'Outstanding',value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0)-(x.paidPaise ?? 0),0)),sub:`${sales.filter(x=>(x.paidPaise ?? 0)<(x.amountPaise ?? 0)).length} invoices awaiting payment`,href:'/invoices'},
-  ...(imit?[{label:`${metal} stock`,value:qtyLabel(products.reduce((s,p)=>s+stockTotal(p),0),products.reduce((s,p)=>s+piecesOf(p.stocks ?? []),0)),sub:`${products.length} products`,href:'/products'},
-   {label:`Customers owe in ${metal.toLowerCase()}`,value:money(owedHere),sub:'Closing amount receivable from customers',href:'/customers'}]
+  ...(imit?[{label:general?'Stock':`${metal} stock`,value:qtyLabel(products.reduce((s,p)=>s+stockTotal(p),0),products.reduce((s,p)=>s+piecesOf(p.stocks ?? []),0)),sub:`${products.length} products`,href:'/products'},
+   {label:general?'Customers owe':`Customers owe in ${metal.toLowerCase()}`,value:money(owedHere),sub:'Closing amount receivable from customers',href:'/customers'}]
   :[{label:`Fine ${metal.toLowerCase()} in metal stock`,value:grams(metalStock(company,metal)),sub:`Products hold ${grams(products.reduce((s,p)=>s+stockTotal(p),0))} of ${metal.toLowerCase()}`,href:'/metal-stock'},
    {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'}]),
  ]);

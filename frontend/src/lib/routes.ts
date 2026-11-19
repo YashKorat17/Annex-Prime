@@ -15,7 +15,7 @@ import { pathKind, type Kind } from './types';
 
 export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms';
 export const sitePages: Record<string, SitePage> = { '/': 'home', '/plans': 'plans', '/downloads': 'downloads', '/privacy': 'privacy', '/terms': 'terms' };
-export const siteTitles: Record<SitePage, string> = { home: 'Jewellery and precious metals ERP', plans: 'Plans', downloads: 'Downloads', privacy: 'Privacy', terms: 'Terms' };
+export const siteTitles: Record<SitePage, string> = { home: 'Business ERP for gold, silver and general trade', plans: 'Plans', downloads: 'Downloads', privacy: 'Privacy', terms: 'Terms' };
 
 export type AuthMode = 'login' | 'register' | 'forgot';
 export const authPages: Record<string, AuthMode> = { '/login': 'login', '/register': 'register', '/forgot-password': 'forgot' };

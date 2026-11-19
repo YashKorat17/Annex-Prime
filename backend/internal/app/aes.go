@@ -450,16 +450,25 @@ func (a *App) listAES(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	sellers, parties := map[string]Company{}, map[string]Record{}
+	sellers, parties, books := map[string]Company{}, map[string]Record{}, map[string]Record{}
 	for _, s := range sellerRows {
 		sellers[s.ID] = sharedCompany(s)
 	}
 	for _, p := range partyRows {
 		parties[p.ID] = Record{ID: p.ID, Kind: p.Kind, Name: p.Name, BusinessName: p.BusinessName, Email: p.Email, Phones: p.Phones, Address: p.Address, City: p.City, State: p.State, GSTIN: p.GSTIN}
+		books[p.ID] = p
+	}
+	settled, err := a.aesPaid(ctx, bills, books)
+	if err != nil {
+		dbError(c, err)
+		return
 	}
 	rows := make([]aesInvoice, 0, len(bills))
 	for _, b := range bills {
 		shared := sharedCopy(b)
+		if s, ok := settled[b.ID]; ok {
+			shared.PaidPaise, shared.Status = s.PaidPaise, s.Status
+		}
 		if b.Kind == "payments" {
 			shared = sharedPayment(b)
 			shared.CustomerID, shared.CustomerName, shared.Balance, shared.AESAt = b.CustomerID, b.CustomerName, b.Balance, b.AESAt
@@ -473,6 +482,63 @@ func (a *App) listAES(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d invoices", len(rows)), "data": rows, "processes": processes, "limit": limit})
+}
+
+// aesPaid is what each received invoice shows as paid, and its status. The seller may take a payment without setting
+// it against an invoice (the link is optional), so the invoice itself would still read issued after the buyer paid all
+// of it. What the buyer still owes the seller in the invoice's metal (that party's closing amount, and fine) is held by
+// the newest of the seller's posted bills to it, and every older bill is paid: a bill shows paid once the party's
+// balance no longer reaches it. A bill never shows less paid than the seller set against it. books are the seller's
+// customers by ID, with their balances. It only reads.
+func (a *App) aesPaid(ctx context.Context, bills []Record, books map[string]Record) (map[string]Record, error) {
+	type group struct {
+		tid, party string
+		metal      Metal
+		sign       int64
+	}
+	groups := map[group]bool{}
+	for _, b := range bills {
+		sign := invoiceSign[typeOf(b.Type)]
+		if _, known := books[b.CustomerID]; b.Kind == "invoices" && known && (sign == 1 || sign == -1) {
+			groups[group{b.TenantID, b.CustomerID, b.Metal, sign}] = true
+		}
+	}
+	out := map[string]Record{}
+	for g := range groups {
+		party := books[g.party]
+		owed := party.closingAmount(g.metal)
+		if party.ClosingAmounts == nil {
+			owed = party.ClosingPaise // saved before amounts were kept per metal
+		}
+		owed, fine := max(g.sign*owed, 0), max(g.sign*party.closingFine(g.metal), 0)
+		rows, err := a.findRecords(ctx, "invoices", bson.M{"tid": g.tid, "cus_id": g.party, "c": metalBSON(g.metal), "status": bson.M{"$in": bson.A{"issued", "partial", "paid"}}, "is_delete": bson.M{"$ne": true}},
+			options.Find().SetSort(bson.D{{Key: "date", Value: -1}, {Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetProjection(bson.M{"type": 1, "amt": 1, "paid": 1, "status": 1, "lines.fine": 1}))
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if invoiceSign[typeOf(r.Type)] != g.sign {
+				continue
+			}
+			var billFine int64
+			for _, l := range r.Lines {
+				billFine += l.FineMg
+			}
+			openPaise := min(owed, max(r.AmountPaise, 0))
+			openFine := min(fine, max(billFine, 0))
+			owed, fine = owed-openPaise, fine-openFine
+			paid := max(r.PaidPaise, r.AmountPaise-openPaise)
+			status := r.Status
+			switch {
+			case r.Status == "paid" || (paid >= r.AmountPaise && openFine == 0):
+				status = "paid"
+			case paid > 0 || openFine < billFine:
+				status = "partial"
+			}
+			out[r.ID] = Record{PaidPaise: paid, Status: status}
+		}
+	}
+	return out, nil
 }
 
 // aesJob is one product process (step) another company on AnnexOne makes for this one, which is its customer on

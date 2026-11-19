@@ -13,7 +13,7 @@ export interface ModelScore { name: string; weight: number; error: number }
 // Mann-Kendall: Kendall's tau, the two-sided p-value and Sen's slope (a week, for weekly series).
 export interface TrendTest { tau: number; p: number; slope: number }
 export interface SalesForecast {
- ready: boolean; method: string; festival: boolean; days: DayValue[]; history: DayValue[]; next7: Range; next30: Range; next90: Range; last30: number;
+ ready: boolean; early?: boolean; method: string; festival: boolean; days: DayValue[]; history: DayValue[]; next7: Range; next30: Range; next90: Range; last30: number;
  change: number | null; accuracy: number | null; weekday: number[]; months: MonthValue[]; models: ModelScore[]; trend: TrendTest; trendShare: number;
 }
 

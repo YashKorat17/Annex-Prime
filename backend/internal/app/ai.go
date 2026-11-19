@@ -231,6 +231,7 @@ type aiMonth struct {
 // salesForecast is one measure's forecast to the end of the third month ahead.
 type salesForecast struct {
 	Ready    bool         `json:"ready"`
+	Early    bool         `json:"early"` // an average day only, from under two weeks of sales (see earlyForecast)
 	Method   string       `json:"method"`
 	Festival bool         `json:"festival"`
 	Days     []aiDay      `json:"days"`    // from today
@@ -318,8 +319,12 @@ func (b *aiBook) forecast(measure string) salesForecast {
 			out.Months = append(out.Months, aiMonth{Month: monthKey(k), Actual: ptr(actualBy[monthKey(k)])})
 		}
 	}
-	if n < 14 || !slices.ContainsFunc(y, func(v float64) bool { return v != 0 }) {
+	if !slices.ContainsFunc(y, func(v float64) bool { return v != 0 }) {
 		past()
+		return out
+	}
+	if n < 14 {
+		b.earlyForecast(&out, y, monthKey, actualBy)
 		return out
 	}
 	months := make([]int, n)
@@ -362,9 +367,7 @@ func (b *aiBook) forecast(measure string) salesForecast {
 	}
 	out.Ready, out.Festival, out.Accuracy, out.Models = true, out.factors != nil, ens.accuracy, ens.models
 	out.Next7, out.Next30, out.Next90 = total(7), total(30), total(90)
-	if out.Last30 > 0 {
-		out.Change = ptr((out.Next30.Value - out.Last30) / out.Last30)
-	}
+	out.Change = changeOn(out.Next30.Value, out.Last30, n)
 	for k := -12; k <= 3; k++ {
 		key := monthKey(k)
 		row := aiMonth{Month: key}
@@ -395,6 +398,63 @@ func (b *aiBook) forecast(measure string) salesForecast {
 		out.Method += ", with festival and wedding months"
 	}
 	return out
+}
+
+// changeOn is the next 30 days against the last 30 at the same pace a day: with fewer than 30 days of sales so far,
+// the last 30 hold only those days, and setting them against 30 days ahead would show growth that is not there.
+func changeOn(next30, last30 float64, n int) *float64 {
+	before := last30 / float64(max(1, min(n, 30))) * 30
+	if before <= 0 {
+		return nil
+	}
+	return ptr((next30 - before) / before)
+}
+
+// earlyForecast is the forecast from under two weeks of sales, too few for the models (Holt-Winters and the seasonal
+// naive need two weeks, the weekday pattern four): the average day so far held for the days ahead, its range from how
+// much the days varied, growing with the square root of the days added up. It shows from the first full day of sales,
+// marked early, and the models take over at two weeks.
+func (b *aiBook) earlyForecast(out *salesForecast, y []float64, monthKey func(int) string, actualBy map[string]float64) {
+	n := len(y)
+	level := math.Max(0, stMean(y))
+	sigma := level
+	if n > 1 {
+		sigma = math.Sqrt(stVar(y))
+	}
+	t0 := dayTime(b.today)
+	lastDay, _ := dayNumber(time.Date(t0.Year(), t0.Month()+4, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"))
+	forecastBy, countBy := map[string]float64{}, map[string]int{}
+	for h := 1; h <= lastDay-b.today; h++ {
+		date := dayString(b.today + h - 1)
+		out.Days = append(out.Days, aiDay{Date: date, Value: level, Low: math.Max(0, level-z80*sigma), High: level + z80*sigma})
+		forecastBy[date[:7]] += level
+		countBy[date[:7]]++
+	}
+	total := func(k int) aiRange {
+		k = min(k, len(out.Days))
+		v, spread := level*float64(k), z80*sigma*math.Sqrt(float64(k))
+		return aiRange{Value: v, Low: math.Max(0, v-spread), High: v + spread}
+	}
+	out.Ready, out.Early = true, true
+	out.Next7, out.Next30, out.Next90 = total(7), total(30), total(90)
+	out.Change = changeOn(out.Next30.Value, out.Last30, n)
+	for k := -12; k <= 3; k++ {
+		key := monthKey(k)
+		row := aiMonth{Month: key}
+		if k <= 0 {
+			row.Actual = ptr(actualBy[key])
+		}
+		if f, ok := forecastBy[key]; ok {
+			sold := 0.0
+			if row.Actual != nil {
+				sold = *row.Actual
+			}
+			spread := z80 * sigma * math.Sqrt(float64(countBy[key]))
+			row.Forecast, row.Low, row.High = ptr(sold+f), ptr(math.Max(sold, sold+f-spread)), ptr(sold+f+spread)
+		}
+		out.Months = append(out.Months, row)
+	}
+	out.Method = fmt.Sprintf("Early estimate: your average day over the %d day%s since your first bill. The forecasting models take over after 14 days of sales.", n, map[bool]string{true: "", false: "s"}[n == 1])
 }
 
 // seasonAhead is how much busier the next 30 days usually are than the average day (1 without 13 months of bills).
@@ -473,26 +533,43 @@ func openOrder(r Record) bool {
 	return r.ConvertedID == "" && slices.Contains([]string{"open", "in_progress", "ready"}, r.Status)
 }
 
+// dataStart is the first day the company has a bill or purchase of this metal: before it, no sale is no sign of no
+// demand, as the books were simply not kept here yet.
+func (b *aiBook) dataStart() int {
+	first := b.today
+	for _, list := range [][]Record{b.bills, b.purchases} {
+		for _, r := range list {
+			if d, ok := dayNumber(r.Date); ok && d < first {
+				first = d
+			}
+		}
+	}
+	return first
+}
+
+// demand reads each product's daily sales over its own history: from the first day it could have sold (the later of a
+// year ago, the company's first bill here, and the day the product was added or first sold) to yesterday, with today
+// added only once it has a sale (a day not over yet says nothing when it has none). Counting the days before a
+// business or a product began as days without sales made every product of a new business look like one that sells
+// once in months, and its demand close to nothing.
 func (b *aiBook) demand(season float64) []productDemand {
-	from := b.today - 364
-	sold, returned := map[string][]float64{}, map[string]float64{}
-	saleDays, lines, last := map[string]map[int]bool{}, map[string]int{}, map[string]string{}
+	yearAgo, start := b.today-364, b.dataStart()
+	sold, returned := map[string]map[int]float64{}, map[string]float64{}
+	saleDays, lines, last, firstSale := map[string]map[int]bool{}, map[string]int{}, map[string]string{}, map[string]int{}
 	for _, r := range b.bills {
 		s := saleSign(r)
 		d, ok := dayNumber(r.Date)
-		if !ok || d < from || d > b.today {
+		if !ok || d < yearAgo || d > b.today {
 			continue
 		}
 		for _, l := range r.Lines {
 			if l.ProductID == "" {
 				continue
 			}
-			row := sold[l.ProductID]
-			if row == nil {
-				row = make([]float64, 365)
-				sold[l.ProductID] = row
+			if sold[l.ProductID] == nil {
+				sold[l.ProductID] = map[int]float64{}
 			}
-			row[d-from] += s * float64(lineNet(l))
+			sold[l.ProductID][d] += s * float64(lineNet(l))
 			if s > 0 {
 				lines[l.ProductID]++
 				if saleDays[l.ProductID] == nil {
@@ -501,6 +578,9 @@ func (b *aiBook) demand(season float64) []productDemand {
 				saleDays[l.ProductID][d] = true
 				if r.Date > last[l.ProductID] {
 					last[l.ProductID] = r.Date
+				}
+				if f, seen := firstSale[l.ProductID]; !seen || d < f {
+					firstSale[l.ProductID] = d
 				}
 			} else {
 				returned[l.ProductID] += float64(lineNet(l))
@@ -528,18 +608,49 @@ func (b *aiBook) demand(season float64) []productDemand {
 	out := make([]productDemand, 0, len(b.products))
 	for _, p := range b.products {
 		d := productDemand{ID: p.ID, Name: p.Name, Code: p.Code, Group: b.groupOf[p.ID], Stock: stockOf(p), Committed: committed[p.ID], OnOrder: onOrder[p.ID], Waiting: waiting[p.ID], Returned: returned[p.ID], LastSold: last[p.ID], Sales: lines[p.ID], TrendP: 1}
-		y := sold[p.ID]
-		if y == nil {
+		days := sold[p.ID]
+		if days == nil {
 			out = append(out, d)
 			continue
 		}
-		for i := range y {
-			y[i] = math.Max(0, y[i])
+		within := func(n int) (s float64) {
+			for day, v := range days {
+				if day > b.today-n {
+					s += math.Max(0, v)
+				}
+			}
+			return s
 		}
-		d.Sold30, d.Sold90, d.Sold365 = stSum(y[335:]), stSum(y[275:]), stSum(y)
+		d.Sold30, d.Sold90, d.Sold365 = within(30), within(90), within(365)
+		// The product's own history: from the first day it could sell to yesterday, and today once it sold.
+		from := max(yearAgo, start)
+		if f, seen := firstSale[p.ID]; seen {
+			began := f
+			if c, ok := dayNumber(p.CreatedAt.In(istZone).Format("2006-01-02")); ok && !p.CreatedAt.IsZero() && c < began {
+				began = c
+			}
+			from = max(from, began)
+		}
+		end := b.today - 1
+		if days[b.today] > 0 {
+			end = b.today
+		}
+		if end < from {
+			out = append(out, d)
+			continue
+		}
+		y := make([]float64, end-from+1)
+		for i := range y {
+			y[i] = math.Max(0, days[from+i])
+		}
+		if !slices.ContainsFunc(y, func(v float64) bool { return v > 0 }) {
+			out = append(out, d)
+			continue
+		}
+		n := len(y)
 		d.Class, d.ADI, d.CV2 = demandClass(y)
 		since := 0
-		for i := len(y) - 1; i >= 0 && y[i] == 0; i-- {
+		for i := n - 1; i >= 0 && y[i] == 0; i-- {
 			since++
 		}
 		alive := 1.0
@@ -557,19 +668,23 @@ func (b *aiBook) demand(season float64) []productDemand {
 		case "lumpy":
 			d.Method, d.PerDay = "Teunter-Syntetos-Babai", tsb(y, 0.1, 0.1)
 		}
+		if n < 28 {
+			d.Method += fmt.Sprintf(", from %d days of sales", n)
+		}
 		d.PerDay *= season
-		// Trend: weekly net weight over the last 26 weeks; a new product sold only lately is "new".
-		weeks := make([]float64, 26)
-		for i := range weeks {
-			weeks[i] = stSum(y[183+7*i : 190+7*i])
+		// Trend: weekly net weight over the last 26 whole weeks it has (four at least); a product that began selling
+		// in the last 30 days, after the business had kept its books here for a while, is "new".
+		weeks := make([]float64, 0, 26)
+		for i := n - min(26, n/7)*7; i+7 <= n; i += 7 {
+			weeks = append(weeks, stSum(y[i:i+7]))
 		}
 		t := mannKendall(weeks)
 		d.TrendP, d.Slope = t.P, t.Slope
-		before := stSum(y[:335])
 		switch {
 		case d.Sales < 3:
-		case before == 0 && d.Sold30 > 0:
+		case from-start >= 30 && n <= 30 && d.Sold30 > 0:
 			d.Trend = "new"
+		case len(weeks) < 4:
 		case t.P < 0.1 && t.Slope > 0:
 			d.Trend, d.trendOn = "rising", true
 		case t.P < 0.1 && t.Slope < 0:
@@ -580,11 +695,11 @@ func (b *aiBook) demand(season float64) []productDemand {
 		for i := 1; i <= 30; i++ {
 			d.Next30 += d.at(i)
 		}
-		// The chance of a sale: weekly counts of sale days, a negative binomial when over-dispersed.
-		counts := make([]float64, 52)
+		// The chance of a sale: weekly counts of sale days over the weeks it has, a negative binomial when over-dispersed.
+		counts := make([]float64, min(52, max(1, (b.today-from+1+6)/7)))
 		for day := range saleDays[p.ID] {
-			if w := (b.today - day) / 7; w < 52 {
-				counts[51-w]++
+			if w := (b.today - day) / 7; w < len(counts) {
+				counts[len(counts)-1-w]++
 			}
 		}
 		scale := alive * season
@@ -597,7 +712,7 @@ func (b *aiBook) demand(season float64) []productDemand {
 			next := max(0, int(math.Round(d.ADI))-since)
 			d.NextIn = &next
 		}
-		d.Sigma = math.Sqrt(stVar(y[275:]))
+		d.Sigma = math.Sqrt(stVar(y[max(0, n-90):]))
 		d.Cover = d.lasting(float64(d.Stock - d.Committed))
 		out = append(out, d)
 	}

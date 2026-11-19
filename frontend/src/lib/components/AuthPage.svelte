@@ -28,10 +28,11 @@
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
- let biz=$state({company:'',slug:'',businessType:'Retailer',worksIn:'',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
+ let biz=$state({company:'',slug:'',businessType:'Retailer',worksIn:'general',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
  let slugEdited=$state(false);
  // What the business deals in: its one metal from the start (gold or silver), or General, neither: no touch or fine. More can be added in Settings.
- const worksIn=[['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles'],['general','General','Neither gold nor silver']] as const;
+ // General comes first and is chosen until the owner picks gold or silver.
+ const worksIn=[['general','General','Any goods, by weight or piece'],['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles']] as const;
  // Forgot password
  let reset=$state({email:'',otp:'',password:'',confirm:''});let codeSent=$state(false);
  const slugFrom=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,50);
@@ -59,10 +60,10 @@
  <aside class="hidden flex-col justify-between bg-black p-10 text-white lg:flex">
   <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexOne</span><span class="label ml-2 text-white/60">← Home</span></a>
   <div class="grid max-w-md gap-8">
-   <h1 class="text-4xl leading-tight font-semibold tracking-tight">Gold and silver business, weighed to the milligram.</h1>
+   <h1 class="text-4xl leading-tight font-semibold tracking-tight">Your whole business in one place, made for gold and silver.</h1>
    <ul class="grid gap-4 text-sm text-white/80">
-    <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Stock by touch, metal stock of fine gold and silver, low-stock alerts.</li>
-    <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Weight-based invoices, estimates, orders, payments and fine cuts.</li>
+    <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Invoices, estimates, orders, payments and stock for any trade, by weight or by piece.</li>
+    <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Gold and silver built in: stock by touch, fine metal, fine cuts and live rates.</li>
     <li class="flex gap-3"><Warehouse class="size-5 shrink-0"/>Racks with QR labels at your paper size; scan a product to stock a rack.</li>
     <li class="flex gap-3"><ShieldCheck class="size-5 shrink-0"/>Email-verified accounts, roles, daily backups and a full activity log.</li>
    </ul>

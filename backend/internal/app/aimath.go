@@ -726,11 +726,22 @@ func sesLevel(y []float64) float64 {
 // croston is Croston's method with the Syntetos-Boylan correction: sale size and the days between sales are
 // smoothed apart. since is how many days ago the last sale was.
 func croston(y []float64, alpha float64) (rate, interval float64, since int, ok bool) {
+	count := 0
+	for _, v := range y {
+		if v > 0 {
+			count++
+		}
+	}
+	if count == 0 {
+		return 0, 0, 0, false
+	}
+	// The average gap starts the smoothing: the days before the first sale say only when the history began.
 	size, gap := 0.0, 1
+	interval = float64(len(y)) / float64(count)
 	for _, v := range y {
 		if v > 0 {
 			if !ok {
-				size, interval, ok = v, float64(gap), true
+				size, ok = v, true
 			} else {
 				size += alpha * (v - size)
 				interval += alpha * (float64(gap) - interval)

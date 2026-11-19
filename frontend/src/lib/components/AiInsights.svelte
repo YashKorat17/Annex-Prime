@@ -52,7 +52,7 @@
 
  // The briefing: the few things worth knowing today, in words.
  let briefing=$derived.by(()=>{const out:{text:string;tab:Tab}[]=[];if(!ai)return out;const f=ai.forecast.amount;
-  if(f.ready){const c=f.change;out.push({tab:'forecast',text:`Expect about ${money(Math.round(f.next30.value))} of ${store.metal.toLowerCase()} sales in the next 30 days${c!==null?`, ${Math.abs(Math.round(c*100))}% ${c>=0?'more':'less'} than the last 30`:''}.`})}
+  if(f.ready){const c=f.change;out.push({tab:'forecast',text:`Expect about ${money(Math.round(f.next30.value))} of ${store.metal.toLowerCase()} sales in the next 30 days${c!==null?`, ${Math.abs(Math.round(c*100))}% ${c>=0?'more':'less'} than the pace of the last 30`:''}${f.early?' (an early estimate from your first days of sales)':''}.`})}
   if(f.ready&&f.trend.p<0.1)out.push({tab:'forecast',text:`Weekly sales are ${f.trend.slope>0?'rising':'falling'} by about ${Math.abs(Math.round(f.trendShare*100))}% of a usual week each week (${pValue(f.trend.p)}).`});
   const week=selling.filter(d=>d.prob7>=0.5);
   if(week.length)out.push({tab:'demand',text:`${week.length} product${week.length===1?' is':'s are'} likely to sell this week, led by ${week.slice(0,3).map(d=>d.name).join(', ')}.`});
@@ -140,10 +140,10 @@
  {:else if tab==='overview'&&ai&&forecast}
   <section class="rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Sparkles,'Today\'s briefing','What the models see in your bills, most useful first.')}</div>
-   <ul>{#each briefing as b,i (i)}<li class="border-b last:border-0"><button type="button" class="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted" onclick={()=>open(b.tab)}><span class="label tabular-nums">{i+1}</span><span class="flex-1">{b.text}</span><span class="label shrink-0">Open</span></button></li>{:else}<li>{@render empty('Not enough bills yet. Insights start once there are a couple of weeks of sales.')}</li>{/each}</ul>
+   <ul>{#each briefing as b,i (i)}<li class="border-b last:border-0"><button type="button" class="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted" onclick={()=>open(b.tab)}><span class="label tabular-nums">{i+1}</span><span class="flex-1">{b.text}</span><span class="label shrink-0">Open</span></button></li>{:else}<li>{@render empty('Not enough bills yet. Insights start after your first full day of sales.')}</li>{/each}</ul>
   </section>
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-   {@render tile('Next 30 days',ai.forecast.amount.ready?money(Math.round(ai.forecast.amount.next30.value)):'—',ai.forecast.amount.ready?`Likely ${money(Math.round(ai.forecast.amount.next30.low))} – ${money(Math.round(ai.forecast.amount.next30.high))}`:'Needs two weeks of sales')}
+   {@render tile('Next 30 days',ai.forecast.amount.ready?money(Math.round(ai.forecast.amount.next30.value)):'—',ai.forecast.amount.ready?`${ai.forecast.amount.early?'Early estimate · ':''}Likely ${money(Math.round(ai.forecast.amount.next30.low))} – ${money(Math.round(ai.forecast.amount.next30.high))}`:'Needs a full day of sales')}
    {@render tile('Likely to sell this week',String(selling.filter(d=>d.prob7>=0.5).length),'Products, 1 in 2 chance or better')}
    {@render tile('Due to buy',String(due.length),'Customers, next two weeks')}
    {@render tile('Forecast accuracy',ai.forecast.amount.accuracy!==null?pct(ai.forecast.amount.accuracy):'—',ai.forecast.amount.accuracy!==null?'On the last 4 weeks, held back':'Needs 12 weeks of sales')}
@@ -162,8 +162,9 @@
    <p class="label">{store.metal} sales from issued sales and retail bills, less returns{measure==='amount'?', with tax':measure==='fine'?', in fine':', in net weight'}. The range holds 8 in 10 likely outcomes.</p>
    {@render toggle(measures,measure,v=>measure=v as Measure,'Measure')}
   </div>
-  {#if !forecast.ready}<p class="rounded-lg border px-4 py-6 text-center">The forecast starts once there are two weeks of {store.metal.toLowerCase()} sales.</p>
+  {#if !forecast.ready}<p class="rounded-lg border px-4 py-6 text-center">The forecast starts after your first full day of {store.metal.toLowerCase()} sales.</p>
   {:else}
+   {#if forecast.early}<p class="rounded-lg border bg-muted px-4 py-3 text-sm">Early estimate from your first days of sales: your average day so far, held for the days ahead. The forecasting models, with weekdays and trend, take over after 14 days of sales.</p>{/if}
    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
     {@render tile('Next 7 days',show(forecast.next7.value),showRange(forecast.next7))}
     {@render tile('Next 30 days',show(forecast.next30.value),forecast.change!==null?`${forecast.change>=0?'+':''}${Math.round(forecast.change*100)}% on the last 30 days`:showRange(forecast.next30))}

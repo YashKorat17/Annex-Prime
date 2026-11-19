@@ -45,21 +45,39 @@
  let amount = $derived(fine * num(rate));
  const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
 
+ // Who it is for: any trade on General, and gold and silver with everything a jeweller needs on top. Every line is in the app today.
+ const trades: { key: string; title: string; lead: string; items: string[] }[] = [
+  { key: 'general', title: 'General trade', lead: 'Any goods, sold by piece or by weight.', items: [
+   'GST invoices, estimates, orders and payments',
+   'Stock by product and rack, with low stock alerts',
+   'Customer and vendor ledgers with statements',
+  ] },
+  { key: 'gold', title: 'Gold', lead: 'Jewellery and bullion, to the milligram.', items: [
+   'Stock at every touch, and bills worked out in fine',
+   'Payments in cash, fine gold or a fine cut at the day’s rate',
+   'Karigar work by weight, pieces or difference',
+  ] },
+  { key: 'silver', title: 'Silver', lead: 'Ornaments and articles, by gram or by kilo.', items: [
+   'Rates a kilo or a gram, as your trade quotes them',
+   'Fine silver balances for every customer and vendor',
+   'Metal stock book of fine silver in and out',
+  ] },
+ ];
  // What the workspace keeps, by the part of the business it serves. Every line here is something the app does today.
  const areas: { title: string; lead: string; items: string[] }[] = [
-  { title: 'The counter', lead: 'Bills by weight, in the way your customers settle them.', items: [
+  { title: 'The counter', lead: 'Bills the way your customers settle them.', items: [
    'Wholesale invoices, retail invoices with the payment taken on the bill, estimates and orders',
-   'Payments in cash, in fine metal, or as a fine cut at the day’s rate',
+   'Payments in cash, UPI or bank, and for gold and silver in fine metal or as a fine cut at the day’s rate',
    'GST worked out per line: CGST and SGST inside your state, IGST outside it',
-   'Each customer’s ledger in rupees and in fine gold and silver, with a statement to print or share',
+   'Each customer’s and vendor’s ledger, in rupees and in fine metal, with a statement to print or share',
   ] },
-  { title: 'The stock room', lead: 'Stock held the way metal is held: by weight and by touch.', items: [
-   'Products with their stock at each touch, and racks that show what sits on each tray',
+  { title: 'The stock room', lead: 'Stock by product, rack and, for metal, by touch.', items: [
+   'Products with their stock by weight or pieces, and racks that show what sits on each tray',
    'Range groups such as Chain 40–50%, nested inside each other, each with its own minimum',
    'A low stock list ranked by how soon each product runs out, and an order to your vendor from the same list',
-   'A metal stock book for gold, silver and the imitation metals you add, by weight and pieces',
+   'A metal stock book for gold, silver and any other metal you add',
   ] },
-  { title: 'The workshop', lead: 'Metal given out, work brought back, and what each karigar is owed.', items: [
+  { title: 'The workshop', lead: 'Material given out, work brought back, and what each worker is owed.', items: [
    'Works paid by net weight, by pieces, by both, or by the difference given and returned, from your own templates',
    'Processes such as wax, casting and setting, run as jobs for your customers',
    'Return dates learnt from past work, with a notice when a job runs late',
@@ -79,8 +97,9 @@
 <!-- Hero: what the business is, and the touchstone. -->
 <section class="mx-auto grid max-w-6xl items-center gap-12 px-4 pt-14 pb-20 sm:px-6 lg:grid-cols-[1.05fr_1fr] lg:pt-20 lg:pb-28">
  <div class="grid max-w-xl gap-6">
-  <h1 class="text-[2.6rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance sm:text-6xl">Gold and silver books, kept to the milligram.</h1>
-  <p class="max-w-[34rem] text-lg leading-relaxed text-pretty text-muted-foreground">AnnexOne keeps a jewellery business the way it is run: stock by weight and touch, bills worked out in fine, payments in cash or metal, and the workshop’s issue and return. On the counter PC, the owner’s phone and the printer at the back.</p>
+  <p class="text-sm font-medium tracking-wide text-muted-foreground uppercase">Billing, stock and accounts · made for gold and silver</p>
+  <h1 class="text-[2.6rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance sm:text-6xl">Your business books, kept right to the last gram.</h1>
+  <p class="max-w-[34rem] text-lg leading-relaxed text-pretty text-muted-foreground">AnnexOne runs any trade: GST invoices, stock, payments, ledgers and your team. Gold and silver businesses get everything a jeweller needs on top: stock by weight and touch, bills in fine, payments in cash or metal, and the workshop’s issue and return. On the counter PC, the owner’s phone and the printer at the back.</p>
   <div class="flex flex-wrap gap-3">
    <Button href="/register" size="lg" class="h-12 px-6 text-base">Create your company</Button>
    <Button href="/login" size="lg" variant="outline" class="h-12 px-6 text-base">Sign in</Button>
@@ -116,11 +135,26 @@
  </figure>
 </section>
 
+<!-- Who it is for: any trade, and gold and silver first. -->
+<section id="trades" class="scroll-mt-20 border-t">
+ <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+  <h2 class="max-w-2xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl">Choose what you trade in. The books follow.</h2>
+  <p class="mt-4 max-w-2xl text-muted-foreground">Pick General, Gold or Silver when you register. Gold and silver open with touch, fine and metal rates ready; add more metals later in Settings.</p>
+  <div class="mt-10 grid gap-4 md:grid-cols-3">
+   {#each trades as t (t.key)}<div class={['grid content-start gap-3 rounded-2xl border p-6',t.key!=='general'&&'bg-[#fafafa]']}>
+    <h3 class="flex items-center gap-2 text-xl font-semibold"><span class={['metal-dot',t.key]}></span>{t.title}</h3>
+    <p class="text-muted-foreground">{t.lead}</p>
+    <ul class="grid gap-2 text-[15px] leading-relaxed">{#each t.items as i}<li class="grid grid-cols-[0.75rem_1fr] gap-3"><span class="mt-[0.6em] size-1.5 rounded-full bg-black"></span><span>{i}</span></li>{/each}</ul>
+   </div>{/each}
+  </div>
+ </div>
+</section>
+
 <!-- What it keeps, by the part of the business. -->
 <section id="features" class="scroll-mt-20 border-t bg-[#fafafa]">
  <div class="mx-auto max-w-6xl px-4 py-20 sm:px-6">
   <h2 class="max-w-2xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl">One set of books for the counter, the stock room and the workshop.</h2>
-  <p class="mt-4 max-w-2xl text-muted-foreground">Gold, silver and any imitation metal you trade each keep their own customers’ balances, stock and work, and the header switches between them.</p>
+  <p class="mt-4 max-w-2xl text-muted-foreground">General goods, gold, silver and any other metal you trade each keep their own customers’ balances, stock and work, and the header switches between them.</p>
   <div class="mt-14 grid gap-12 md:grid-cols-3 md:gap-0 md:divide-x">
    {#each areas as a (a.title)}<div class="grid content-start gap-4 md:px-8 md:first:pl-0 md:last:pr-0">
     <h3 class="text-xl font-semibold">{a.title}</h3>
@@ -135,8 +169,9 @@
 <section id="fine" class="scroll-mt-20">
  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:grid-cols-[1fr_1.1fr] lg:items-center">
   <div class="grid max-w-md content-start gap-4">
+   <p class="text-sm font-medium tracking-wide text-muted-foreground uppercase">For gold and silver</p>
    <h2 class="text-3xl font-semibold tracking-tight sm:text-4xl">Work out the fine.</h2>
-   <p class="text-muted-foreground">Every line of an invoice, estimate or order does this sum: the net weight times touch plus wastage. Change the numbers to see it.</p>
+   <p class="text-muted-foreground">Every gold and silver line of an invoice, estimate or order does this sum: the net weight times touch plus wastage. Change the numbers to see it.</p>
    <p class="text-sm text-muted-foreground">Rates and GST come on top in the app, as your company sets them.</p>
   </div>
   <form class="grid gap-6 rounded-2xl border p-6 sm:p-8" onsubmit={e=>e.preventDefault()} aria-label="Fine calculator">
