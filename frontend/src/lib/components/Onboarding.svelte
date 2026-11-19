@@ -4,10 +4,10 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
- import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- // The first time someone comes in, two questions before the app: do they buy, sell or both on the AnnexOne Shop, and which categories they
- // need now. The answers stay on their account (the API's intro); the shop opens on those categories. "Later" asks again next visit.
+ // The first time someone opens the AnnexOne Shop (App.svelte shows this on /shop only), two questions: do they buy, sell or both there,
+ // and which categories they need now. The answers stay on their account (the API's intro); the shop opens on those categories. "Later"
+ // asks again the next time the shop opens after a reload.
  let {store}:{store:WorkspaceStore}=$props();
  const later='annexprime-intro-later';
  let skipped=$state(false);
@@ -18,13 +18,13 @@
  let listed=$derived(store.categories.filter(c=>c.toLowerCase().includes(find.trim().toLowerCase())));
  const toggle=(c:string)=>picked=picked.includes(c)?picked.filter(x=>x!==c):[...picked,c];
  function skip(){skipped=true;try{sessionStorage.setItem(later,'1')}catch{/* asks again on the next load */}}
- async function save(){if(!side)return;busy=true;try{const r=await store.saveIntro(side,picked);toast.success(r.message);if(side!=='seller'&&picked.length)go('/shop')}catch(e){toast.error((e as Error).message)}finally{busy=false}}
+ async function save(){if(!side)return;busy=true;try{const r=await store.saveIntro(side,picked);toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{busy=false}}
 </script>
 
 <Dialog.Root {open} onOpenChange={o=>{if(!o)skip()}}>
  <Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">
-  <Dialog.Header><Dialog.Title>{step===1?'Welcome to AnnexOne':'What do you need now?'}</Dialog.Title>
-   <Dialog.Description>{step===1?'Two quick questions, so AnnexOne opens on what matters to you.':side==='seller'?'Pick the categories you sell.':'Pick the categories you are looking for. The shop shows them first.'}</Dialog.Description></Dialog.Header>
+  <Dialog.Header><Dialog.Title>{step===1?'Welcome to the AnnexOne Shop':'What do you need now?'}</Dialog.Title>
+   <Dialog.Description>{step===1?'Two quick questions, so the shop opens on what matters to you.':side==='seller'?'Pick the categories you sell.':'Pick the categories you are looking for. The shop shows them first.'}</Dialog.Description></Dialog.Header>
   {#if step===1}
    <div class="grid gap-2" role="radiogroup" aria-label="What type of user are you">
     <p class="text-sm font-medium">What type of user are you?</p>

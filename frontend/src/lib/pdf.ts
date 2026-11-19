@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
+import { billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -286,9 +286,12 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
 
     // An imitation metal (Brass) has no touch or fine: its lines show pieces, and its balances only the amount.
     const imitation = isImitation(settingsOf(company), record.metal);
+    // Weight lines, fine and the labour rate by weight are in the metal's unit (Settings → Metals): g and ₹ a gram, or kg and ₹ a kg.
+    const unit = unitOf(settingsOf(company), record.metal);
+    const wu = (mg: number) => weightIn(mg, unit);
     // The party's balance (in the document's metal) and fine just before and after an issued invoice or a payment posted.
     const balanceTable = (r: ERPRecord, startY: number) => !r.balance || !show.has('balance') ? startY : table({ startY: startY + gap(5), head: [['PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
-      body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], ...(imitation ? [] : [[`Fine ${r.metal.toLowerCase()} (g)`, owedText(r.balance.beforeFineMg, weight), owedText(r.balance.afterFineMg, weight)]])],
+      body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], ...(imitation ? [] : [[`Fine ${r.metal.toLowerCase()} (${unit})`, owedText(r.balance.beforeFineMg, wu), owedText(r.balance.afterFineMg, wu)]])],
       columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
     if (record.kind === 'invoices' || record.kind === 'retail' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
@@ -302,11 +305,11 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
         ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
-        ['Weight (g)', 18, l => weight(l.weightMg)],
-        ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${weight(l.bagWeightMg)}` : '-'] as Column] : []),
-        ['Net (g)', 18, l => weight(l.netWeightMg || l.weightMg)],
-        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], ['Fine (g)', 18, l => weight(l.fineMg)]] as Column[]),
-        ['Rate', 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : `${amount(l.ratePaise)} / kg`], ['Amount (INR)', 20, l => amount(l.amountPaise)],
+        [`Weight (${unit})`, 18, l => wu(l.weightMg)],
+        ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${wu(l.bagWeightMg)}` : '-'] as Column] : []),
+        [`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)],
+        ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
+        [`Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
       y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: (record.lines || []).map(line => columns.map(c => c[2](line))),
@@ -316,7 +319,8 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       });
       const subtotal = (record.lines || []).reduce((sum, line) => sum + line.amountPaise, 0);
       const fine = Object.entries(fineByMetal(record.lines || [])).filter(([, mg]) => mg);
-      const totals = [...fine.map(([m, mg]) => [`Fine ${m.toLowerCase()} (g)`, weight(mg)]),
+      const fineUnit = (m: string) => style === 'full' ? unitOf(settingsOf(company), m) : 'g';
+      const totals = [...fine.map(([m, mg]) => [`Fine ${m.toLowerCase()} (${fineUnit(m)})`, weightIn(mg, fineUnit(m))]),
         ['Subtotal', amount(subtotal)], ...(record.discountPaise ? [['Discount', `- ${amount(record.discountPaise)}`]] : []), ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
       if (record.kind === 'invoices' || record.kind === 'retail') {
         const paid = record.kind === 'retail' ? retailPaid(record) : billPaid(record, records);

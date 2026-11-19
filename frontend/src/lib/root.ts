@@ -1,5 +1,5 @@
 import { api, type Reply } from './api';
-import type { Block, Company, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
+import type { Audit, Block, Company, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
 // The root console's calls (root.go). The API decides who opens it, never this page: only the root account, in the company it
 // registered, signed in on the master console, with its password confirmed on this session lately. A 428 asks for the password again.
 export const rootLocked = (e: unknown) => (e as { status?: number }).status === 428;
@@ -36,6 +36,8 @@ export interface UsageCompany { id: string; name: string; owner: string; users: 
 export interface Usage { days: number; since: string; users: UsageUser[]; companies: UsageCompany[] }
 export const rootUsage = async (days: number) => (await api<Reply<Usage>>(`/root/usage?days=${days}`)).data;
 export interface LogFile { day: string; size: number; updated: string }
+// Every company's activity log in one list, newest first (the master console's Usage → Activity); each entry names its company.
+export const rootActivity = (q: string, page: number, limit: number) => api<Reply<(Audit & { company?: string })[]> & { total: number }>(`/root/activity?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
 export const rootLogs = async () => (await api<Reply<{ files: LogFile[]; size: number }>>('/root/logs')).data;
 // All data: one company's own records of each kind, and its AnnexOne Shop listings and orders, read only (backend rootdata.go).
 export interface RootCompanyData { company: Company; counts: Record<string, number> }

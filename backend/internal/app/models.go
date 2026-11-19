@@ -17,6 +17,9 @@ type Company struct {
 	Slug         string `bson:"slug,omitempty" json:"slug"`
 	Currency     string `bson:"cur,omitempty" json:"currency"`
 	BusinessType string `bson:"b_type,omitempty" json:"businessType"`
+	// WorksIn: what the business deals in, chosen on registering: "gold", "silver" or "general" (neither: an imitation
+	// metal named General, with no touch or fine). It sets the company's first metals (worksInSettings); blank before v1.8.
+	WorksIn string `bson:"works_in,omitempty" json:"worksIn,omitempty"`
 	Email        string `bson:"email,omitempty" json:"email"`
 	Phone        string `bson:"phone,omitempty" json:"phone"`
 	Address      string `bson:"addr,omitempty" json:"address"`
@@ -565,6 +568,9 @@ type Record struct {
 	Username     string   `bson:"uname,omitempty" json:"username,omitempty"` // customers: their AnnexOne username; it or their GSTIN sends them their invoices (see aes.go)
 	// Customers: the company the seller confirmed holds their GSTIN rightly, and the one it turned down.
 	AESOk               string `bson:"aes_ok,omitempty" json:"aesOk,omitempty"`
+	// Customers: who they are to the business: "customer" (buys from it), "vendor" (sells to it) or "both"; blank is both,
+	// as for customers saved before. Sales pick customers and both, purchases vendors and both.
+	PartyType string `bson:"p_type,omitempty" json:"partyType,omitempty"`
 	AESNo               string `bson:"aes_no,omitempty" json:"aesNo,omitempty"`
 	OpeningFineGoldMg   int64  `bson:"op_fg,omitempty" json:"openingFineGoldMg,omitempty"`
 	OpeningFineSilverMg int64  `bson:"op_fs,omitempty" json:"openingFineSilverMg,omitempty"`
@@ -1011,6 +1017,10 @@ type Audit struct {
 	Before    map[string]any `bson:"before,omitempty" json:"-"`
 	After     map[string]any `bson:"after,omitempty" json:"-"`
 	Changes   []AuditChange  `bson:"changes,omitempty" json:"changes"`
+	// Master: made on the master console (master.go). The app's own activity log leaves these out; the master console lists them.
+	Master bool `bson:"mst,omitempty" json:"master,omitempty"`
+	// Company: the company's name, filled in for the master console's list of every company's activity; never stored.
+	Company string `bson:"-" json:"company,omitempty"`
 }
 
 // Backup is a zip of the whole database under BACKUP_DIR/database/<id>.zip (Whole), or, made before, of one

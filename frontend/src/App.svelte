@@ -157,8 +157,8 @@
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 <PrintOptionsDialog/>
-<!-- The first visit's questions: buyer, seller or both, and the categories needed now. -->
-{#if ready&&user}<Onboarding {store}/>{/if}
+<!-- The shop's first-visit questions: buyer, seller or both, and the categories needed now. Asked only on opening the AnnexOne Shop. -->
+{#if ready&&user&&view.page==='shop'}<Onboarding {store}/>{/if}
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
 {:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}

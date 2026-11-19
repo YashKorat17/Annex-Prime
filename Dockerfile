@@ -16,7 +16,7 @@ WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups /out/data/logs
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=api /out/annexprime /app/annexprime
@@ -25,7 +25,7 @@ COPY --from=api --chown=65532:65532 /out/data /data
 COPY --from=web /src/frontend/dist /app/dist
 # The API reads its version from VERSION beside it (WORKDIR /app).
 COPY VERSION /app/VERSION
-ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads DOWNLOAD_DIR=/data/downloads BACKUP_DIR=/data/backups COOKIE_SECURE=true
+ENV APP_ENV=production API_ADDR=0.0.0.0:8080 STATIC_DIR=/app/dist UPLOAD_DIR=/data/uploads DOWNLOAD_DIR=/data/downloads BACKUP_DIR=/data/backups LOG_DIR=/data/logs COOKIE_SECURE=true
 WORKDIR /app
 EXPOSE 8080
 USER nonroot

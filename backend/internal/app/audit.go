@@ -110,7 +110,7 @@ func (a *App) auditChange(ctx context.Context, c *gin.Context, action, entity, i
 		return err
 	}
 	u := actor(c)
-	event := Audit{ID: uuid.NewString(), TenantID: tenant(c), Actor: u.Name, ActorID: u.ID, ActorEmail: u.Email, ActorRole: u.Role, Action: action, Entity: entity, RecordID: id, Detail: detail, At: time.Now().UTC(), RequestID: c.Writer.Header().Get("X-Request-ID"), IP: c.ClientIP(), UserAgent: boundAuditText(c.Request.UserAgent(), 512), Method: c.Request.Method, Path: boundAuditText(c.Request.URL.Path, 1024), Before: old, After: next, Changes: auditChanges(old, next)}
+	event := Audit{ID: uuid.NewString(), TenantID: tenant(c), Actor: u.Name, ActorID: u.ID, ActorEmail: u.Email, ActorRole: u.Role, Action: action, Entity: entity, RecordID: id, Detail: detail, At: time.Now().UTC(), RequestID: c.Writer.Header().Get("X-Request-ID"), IP: c.ClientIP(), UserAgent: boundAuditText(c.Request.UserAgent(), 512), Method: c.Request.Method, Path: boundAuditText(c.Request.URL.Path, 1024), Before: old, After: next, Changes: auditChanges(old, next), Master: a.onMaster(c)}
 	return a.saveAudit(ctx, event)
 }
 func (a *App) listAudit(c *gin.Context) {
@@ -126,7 +126,9 @@ func (a *App) listAudit(c *gin.Context) {
 	if !good {
 		return
 	}
-	filter := bson.M{"tid": tenant(c)}
+	// The app's activity log is the company's own work in the app; what the root account does on the master console
+	// (every company's accounts, plans, data and backups) is listed there alone (rootActivity).
+	filter := bson.M{"tid": tenant(c), "$nor": masterEntries}
 	for key, field := range map[string]string{"actorId": "act_id", "entity": "entity", "recordId": "rec_id", "action": "action"} {
 		if value := c.Query(key); value != "" {
 			if len(value) > 100 {
@@ -172,13 +174,17 @@ func (a *App) listAudit(c *gin.Context) {
 	c.JSON(200, gin.H{"data": rows, "total": total, "page": page, "limit": limit})
 }
 
+// masterEntries matches what was done on the master console: marked so since v1.8, and before that known by the
+// root console's and backups' paths.
+var masterEntries = bson.A{bson.M{"mst": true}, bson.M{"path": bson.M{"$regex": "^/api/(root|backups)(/|$)"}}}
+
 // getAudit is one activity log entry in full, with the record before and after the change.
 func (a *App) getAudit(c *gin.Context) {
 	if !requireWrite(c, "team") {
 		return
 	}
 	var event Audit
-	if err := a.db.Collection("audit").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&event); err != nil {
+	if err := a.db.Collection("audit").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c), "$nor": masterEntries}).Decode(&event); err != nil {
 		dbError(c, err)
 		return
 	}

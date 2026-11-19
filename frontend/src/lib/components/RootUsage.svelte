@@ -5,14 +5,15 @@
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
- import { rootLogs, rootUsage, type LogFile, type Usage, type UsageUser } from '$lib/root';
+ import { rootActivity, rootLogs, rootUsage, type LogFile, type Usage, type UsageUser } from '$lib/root';
+ import type { Audit } from '$lib/types';
  import { bytes, dateLabel, whenLabel } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Usage (usage.go): every person's use of AnnexOne in the last days (sign-ins, activity-log entries, days used, devices signed in
  // now, last address), each company's records, uploads on disk and activity, and the activity logs the server keeps on disk, a file
  // a day, which deleting a company or restoring a backup never touches. Each download is in your own activity log.
  let {store,locked}:{store:WorkspaceStore;locked:(e:unknown)=>boolean}=$props();
- let days=$state(30);let q=$state('');let view=$state<'people'|'companies'|'logs'>('people');
+ let days=$state(30);let q=$state('');let view=$state<'people'|'companies'|'activity'|'logs'>('people');
  let usage=$state<Usage|null>(null);let logs=$state<{files:LogFile[];size:number}|null>(null);let loading=$state(true);
  async function load(){loading=true;try{[usage,logs]=await Promise.all([rootUsage(days),rootLogs()])}catch(e){if(!locked(e))toast.error((e as Error).message)}finally{loading=false}}
  $effect(()=>{void store.changes.root;untrack(()=>void load())});
@@ -22,6 +23,13 @@
  const used=(u:UsageUser)=>u.actions>0||!!u.lastSeen;
  let totals=$derived.by(()=>{const u=usage?.users??[],c=usage?.companies??[];return {people:u.length,used:u.filter(used).length,online:u.filter(x=>x.devices>0).length,signIns:u.reduce((s,x)=>s+x.signIns,0),actions:c.reduce((s,x)=>s+x.actions,0),records:c.reduce((s,x)=>s+x.records,0),storage:c.reduce((s,x)=>s+x.storage,0)}});
  const n=(v:number)=>v.toLocaleString('en-IN');
+ // Activity: every person's entries in every company's activity log, the master console's too, newest first; the search box finds a
+ // person, an action or a detail. The app's own activity log shows a company only its own work in the app.
+ const activitySize=50;
+ let activity=$state<(Audit&{company?:string})[]>([]);let activityTotal=$state(0);let activityPage=$state(1);let activityBusy=$state(false);
+ async function loadActivity(p=1){activityBusy=true;try{const r=await rootActivity(q.trim(),p,activitySize);activity=r.data??[];activityTotal=r.total??0;activityPage=p}catch(e){if(!locked(e))toast.error((e as Error).message)}finally{activityBusy=false}}
+ let activityTimer:ReturnType<typeof setTimeout>|undefined;
+ $effect(()=>{if(view!=='activity')return;void q;void store.changes.root;clearTimeout(activityTimer);activityTimer=setTimeout(()=>void untrack(()=>loadActivity(1)),250);return()=>clearTimeout(activityTimer)});
 </script>
 
 {#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
@@ -38,7 +46,7 @@
  <div class="flex flex-wrap items-center gap-2">
   <label class="relative min-w-60 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search usage</span><Input class="pl-8" bind:value={q} placeholder="Name, email, username, company or address"/></label>
   <select class="select w-44" aria-label="Period" bind:value={days} onchange={()=>void load()}><option value={1}>Last day</option><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={366}>Last year</option></select>
-  <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="View">{#each [['people','People'],['companies','Companies'],['logs','Kept logs']] as [v,l] (v)}<button type="button" role="radio" aria-checked={view===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',view===v?'bg-black text-white':'text-muted-foreground hover:text-black']} onclick={()=>view=v as typeof view}>{l}</button>{/each}</div>
+  <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="View">{#each [['people','People'],['companies','Companies'],['activity','Activity'],['logs','Kept logs']] as [v,l] (v)}<button type="button" role="radio" aria-checked={view===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',view===v?'bg-black text-white':'text-muted-foreground hover:text-black']} onclick={()=>view=v as typeof view}>{l}</button>{/each}</div>
  </div>
  <div class="overflow-x-auto rounded-lg border px-2">
   {#if !usage}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Usage could not be read.'}</p>
@@ -59,6 +67,16 @@
     <td class="whitespace-nowrap">{c.lastAt?whenLabel(c.lastAt):'—'}</td>
    </tr>{/each}
   </tbody></table>{:else}<p class="label px-2 py-8 text-center">No company matches.</p>{/if}
+  {:else if view==='activity'}{#if activity.length}<table class="data-table w-full"><thead><tr><th>Time</th><th>Person</th><th>Company</th><th>Action</th><th>Details</th></tr></thead><tbody>
+   {#each activity as a (a.id)}<tr>
+    <td class="whitespace-nowrap">{whenLabel(a.at)}</td>
+    <td><div class="font-medium">{a.actor||'—'}</div><div class="label">{a.actorEmail||a.actorRole||''}{a.ip?` · ${a.ip}`:''}</div></td>
+    <td>{a.company||'—'}{#if a.master}<Badge variant="outline" class="ml-1.5">Master</Badge>{/if}</td>
+    <td class="font-medium">{a.action}</td><td class="max-w-md"><div class="break-words">{a.detail}</div>{#if a.entity}<div class="label">{a.entity}</div>{/if}</td>
+   </tr>{/each}
+  </tbody></table>
+   <div class="flex items-center justify-between gap-2 px-2 py-2"><span class="label">{n(activityTotal)} entries · page {activityPage}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={activityBusy||activityPage===1} onclick={()=>loadActivity(activityPage-1)}>Previous</Button><Button variant="outline" size="sm" disabled={activityBusy||activityPage*activitySize>=activityTotal} onclick={()=>loadActivity(activityPage+1)}>Next</Button></div></div>
+  {:else}<p class="label px-2 py-8 text-center">{activityBusy?'Loading…':'No activity matches.'}</p>{/if}
   {:else}<p class="label max-w-3xl px-2 pt-3">Every company's activity log is also kept on the server's disk, a file a day (one JSON line per entry: who, which company, what, when, from which address and what changed). Deleting a company or an account, or restoring a backup, never removes them. Download a day to keep it elsewhere.</p>
    {#if logs?.files.length}<table class="data-table w-full"><thead><tr><th>Day</th><th class="num">Size</th><th>Last entry</th><th class="text-right">Download</th></tr></thead><tbody>
     {#each logs.files as f (f.day)}<tr>

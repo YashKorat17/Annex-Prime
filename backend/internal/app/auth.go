@@ -296,6 +296,7 @@ func (a *App) register(c *gin.Context) {
 		Company      string `json:"company"`
 		Slug         string `json:"slug"`
 		BusinessType string `json:"businessType"`
+		WorksIn      string `json:"worksIn"`
 		Phone        string `json:"phone"`
 		Address      string `json:"address"`
 		City         string `json:"city"`
@@ -317,9 +318,13 @@ func (a *App) register(c *gin.Context) {
 	company, msg := cleanCompany(Company{Name: in.Company, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
 	company.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
 	in.Name = titleWords(in.Name)
+	company.WorksIn = strings.ToLower(strings.TrimSpace(in.WorksIn))
+	company.Settings = worksInSettings(company.WorksIn)
 	switch {
 	case msg != "":
 		fail(c, 400, msg)
+	case company.Settings == nil:
+		fail(c, 400, "Choose what the business works in: gold, silver or general")
 	case len(company.Slug) < 3 || len(company.Slug) > 50 || !slugPattern.MatchString(company.Slug):
 		fail(c, 400, "Company ID must be 3–50 lowercase letters, numbers and single hyphens")
 	case len(in.Name) < 2 || len(in.Name) > 100:
@@ -363,6 +368,23 @@ func (a *App) taken(ctx context.Context, username, slug, gstin string) (string, 
 }
 
 var businessTypes = []string{"Retailer", "Wholesaler", "Manufacturer", "Refiner", "Trader", "Other"}
+
+// generalMetal is the one metal of a business that works in neither gold nor silver: imitation, so no touch or fine.
+const generalMetal = "General"
+
+// worksInSettings is a new company's settings from what it works in: that one metal only, with no metal switch;
+// nil for anything else.
+func worksInSettings(worksIn string) *Settings {
+	m := map[string]MetalSetting{
+		"gold":    {Name: "Gold", Type: "precious", Unit: "g", Decimals: 3},
+		"silver":  {Name: "Silver", Type: "precious", Unit: "g", Decimals: 3},
+		"general": {Name: generalMetal, Type: "imitation", Unit: "g", Decimals: 3},
+	}[worksIn]
+	if m.Name == "" {
+		return nil
+	}
+	return &Settings{Metal: Metal(m.Name), OneMetal: true, WeightDecimals: 3, LowStockMail: true, MailTo: []string{}, Metals: []MetalSetting{m}}
+}
 
 // cleanCompany tidies and checks the business details; the message says what to fix.
 func cleanCompany(in Company) (Company, string) {

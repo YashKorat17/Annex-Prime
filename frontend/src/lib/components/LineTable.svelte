@@ -1,9 +1,14 @@
 <script lang="ts">
  import type { Snippet } from 'svelte';
- import { bagRowsLabel, bagsLabel, grams, money, percent, retailLabour, retailRate, touchAsked, type Line } from '$lib/types';
+ import { money, percent, retailLabour, retailRate, shownUnit, touchAsked, unitRate, unitWeight, type Line, type WeightUnit } from '$lib/types';
  // A bill's lines as its kind of bill reads them (lineStyle). taxOf: a line's tax as the bill charges it; actions: buttons ending
  // each row; marked: the row being edited. The rack and stock purity show under the name, for the screen only.
- let {lines,style,taxOf=l=>l.taxPaise,actions,marked=-1}:{lines:Line[];style:'full'|'tax'|'retail';taxOf?:(l:Line,i:number)=>number;actions?:Snippet<[number]>;marked?:number}=$props();
+ // unit: the bill's metal's (Settings → Metals): weight lines show their weights in it and their rate per it; blank is the metal
+ // the app is in. Retail and With Tax lines are priced by the gram, so they show grams.
+ let {lines,style,taxOf=l=>l.taxPaise,actions,marked=-1,unit}:{lines:Line[];style:'full'|'tax'|'retail';taxOf?:(l:Line,i:number)=>number;actions?:Snippet<[number]>;marked?:number;unit?:WeightUnit}=$props();
+ let u=$derived(unit??shownUnit());
+ const w=(mg:number)=>unitWeight(mg,u);
+ const g=(mg:number)=>unitWeight(mg,'g');
  // An imitation metal's lines have no touch (0): they show pieces instead of touch, wastage and fine.
  let noTouch=$derived(lines.length>0&&lines.every(l=>!l.touchBps));
  const where=(l:Line)=>[l.rackName&&`rack ${l.rackName}`,style==='tax'?(l.touchBps?`stock at ${percent(l.touchBps)}`:l.pieces?`${l.pieces} pcs`:''):l.stockTouchBps?`stock at ${percent(l.stockTouchBps)}`:''].filter(Boolean).join(' · ');
@@ -17,9 +22,9 @@
 </tr></thead><tbody>
  {#each lines as l,i}{@const tax=taxOf(l,i)}<tr class={i===marked?'bg-muted':''}>
   <td>{l.label||l.description}{#if l.label}<div class="label">{l.description}</div>{/if}{#if l.note}<div class="label italic">{l.note}</div>{/if}{#if where(l)||style==='full'}<div class="label">{[style==='full'&&(l.hsn?`HSN ${l.hsn}`:l.metal),where(l)].filter(Boolean).join(' · ')}</div>{/if}</td>
-  {#if style==='tax'}<td class="tabular-nums">{l.hsn||'—'}</td><td class="num">{grams(l.netWeightMg)}</td><td class="num">{perGram(l.ratePaise)}</td><td class="num">{percent(l.taxBps)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ GST {money(tax)}</div>{/if}</td>
-  {:else if style==='retail'}<td class="num">{grams(l.netWeightMg)}</td><td class="num">{percent(l.touchBps)}</td><td class="num">{percent(l.wastageBps)}</td><td class="num">{perGram(retailRate(l))}</td><td class="num">{money(retailLabour(l))}<div class="label">{perGram(l.ratePaise)}</div></td><td class="num">{perGram(l.fineRatePaise)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ GST {money(tax)}</div>{/if}</td>
-  {:else}<td class="num">{grams(l.weightMg)}</td><td class="num">{bagsLabel(l)}{#if l.bags.length}<div class="label">{bagRowsLabel(l)}</div>{/if}</td><td class="num">{grams(l.netWeightMg)}</td>{#if noTouch}<td class="num">{l.pieces||'—'}</td>{:else}<td class="num">{touchAsked(l)} + {percent(l.wastageBps)}</td><td class="num">{grams(l.fineMg)}</td>{/if}<td class="num">{l.rateType==='piece'?`${l.pieces} pc × ${money(l.ratePaise)}`:`${money(l.ratePaise)}/kg`}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ tax {money(tax)} ({percent(l.taxBps)})</div>{/if}</td>{/if}
+  {#if style==='tax'}<td class="tabular-nums">{l.hsn||'—'}</td><td class="num">{g(l.netWeightMg)}</td><td class="num">{perGram(l.ratePaise)}</td><td class="num">{percent(l.taxBps)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ GST {money(tax)}</div>{/if}</td>
+  {:else if style==='retail'}<td class="num">{g(l.netWeightMg)}</td><td class="num">{percent(l.touchBps)}</td><td class="num">{percent(l.wastageBps)}</td><td class="num">{perGram(retailRate(l))}</td><td class="num">{money(retailLabour(l))}<div class="label">{perGram(l.ratePaise)}</div></td><td class="num">{perGram(l.fineRatePaise)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ GST {money(tax)}</div>{/if}</td>
+  {:else}<td class="num">{w(l.weightMg)}</td><td class="num">{l.bagCount?`${l.bagCount} bag${l.bagCount>1?'s':''} · ${w(l.bagWeightMg)}`:'—'}{#if l.bags.length}<div class="label">{l.bags.map(b=>`${b.count} × ${w(b.bagWeightMg)}`).join(' + ')}</div>{/if}</td><td class="num">{w(l.netWeightMg)}</td>{#if noTouch}<td class="num">{l.pieces||'—'}</td>{:else}<td class="num">{touchAsked(l)} + {percent(l.wastageBps)}</td><td class="num">{w(l.fineMg)}</td>{/if}<td class="num">{l.rateType==='piece'?`${l.pieces} pc × ${money(l.ratePaise)}`:unitRate(l.ratePaise,u)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ tax {money(tax)} ({percent(l.taxBps)})</div>{/if}</td>{/if}
   {#if actions}<td class="whitespace-nowrap">{@render actions(i)}</td>{/if}
  </tr>{/each}
 </tbody></table>

@@ -8,12 +8,13 @@
  import { dateLabel, kindLabels, money, type Kind } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // All data: every company on the server and what it keeps, read only. Pick a company (search by its name, owner, company ID or GSTIN),
- // then a kind: its customers, products, invoices and every other kind of record, and its AnnexOne Shop listings and orders. A row opens
+ // then a kind: its customers, products, invoices and every other kind of record, its AnnexOne Shop listings and orders, and its activity
+ // log: every person's entries in it. A row opens
  // to show everything it holds. Nothing here changes data (backend rootdata.go).
  let {store}:{store:WorkspaceStore}=$props();
  type Row=Record<string,any>;
  type Pick={id:string;name:string;slug:string;city:string;gstin:string;owner:string;email:string};
- const kinds:[string,string][]=[...(['customers','products','invoices','retail','estimates','orders','payments','expenses','racks','commodities','employees','works','wages'] as Kind[]).map(k=>[k,kindLabels[k].many] as [string,string]),['listings','Shop listings'],['shop-orders','Shop orders']];
+ const kinds:[string,string][]=[...(['customers','products','invoices','retail','estimates','orders','payments','expenses','racks','commodities','employees','works','wages'] as Kind[]).map(k=>[k,kindLabels[k].many] as [string,string]),['listings','Shop listings'],['shop-orders','Shop orders'],['activity','Activity log']];
  const size=50;
  let q=$state('');let companies=$state<Pick[]>([]);let more=$state(false);let offset=$state(0);let finding=$state(true);
  let chosen=$state<Pick|null>(null);let info=$state<RootCompanyData|null>(null);
@@ -34,6 +35,7 @@
  const pages=$derived(Math.max(1,Math.ceil(total/size)));
  const toggle=(id:string)=>open=open.includes(id)?open.filter(x=>x!==id):[...open,id];
  const searchable=$derived(kind!=='listings'&&kind!=='shop-orders');
+ const searchHint=$derived(kind==='activity'?'Search person, action, details, address…':'Search name, number, phone…');
  // The columns each kind shows; a row's every field is a click away.
  const amount=(p:unknown)=>typeof p==='number'&&p?money(p):'—';
  const text=(v:unknown)=>v===undefined||v===null||v===''?'—':String(v);
@@ -49,6 +51,7 @@
   case 'payments':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(r.date??'')],['Party',r=>text(r.customerName)],['Method',r=>text(r.method)],['Amount',r=>amount(r.amountPaise),true]];
   case 'works':case 'wages':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(r.date??'')],['Employee',r=>text(r.customerName)],['Status',r=>text(r.status)],['Amount',r=>amount(r.amountPaise),true]];
   case 'listings':return [['Title',r=>text(r.title)],['Category',r=>text([r.category,r.metal].filter(Boolean).join(' · '))],['Variants',r=>String((r.variants??[]).length)],['On the shop',r=>r.active?'Yes':'Paused'],['Orders',r=>String(r.stats?.orders??0)],['From',r=>amount(r.fromPaise),true]];
+  case 'activity':return [['Time',r=>r.at?new Date(String(r.at)).toLocaleString('en-IN'):'—'],['Person',r=>text([r.actor,r.actorEmail].filter(Boolean).join(' · '))],['Action',r=>text(r.action)+(r.master?' (master)':'')],['Details',r=>text(r.detail)],['Address',r=>text(r.ip)]];
   case 'shop-orders':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(String(r.createdAt??''))],['Listing',r=>text(r.title)],['Seller → buyer',r=>`${r.sellerName} → ${r.buyerName}`],['Status',r=>text(r.status)],['Total',r=>amount(r.totalPaise),true]];
   default:return docs}});
  const countOf=(k:string)=>info?.counts?.[k];
@@ -79,7 +82,7 @@
     {#each kinds as [k,label] (k)}<Button size="sm" variant={kind===k?'default':'outline'} class="shrink-0 rounded-full" onclick={()=>pickKind(k)}>{label}{#if countOf(k)!==undefined}<span class={['ml-1 tabular-nums',kind===k?'text-white/70':'text-muted-foreground']}>{countOf(k)}</span>{/if}</Button>{/each}
    </div>
    <div class="flex flex-wrap items-center gap-2">
-    {#if searchable}<label class="relative min-w-56 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search</span><Input class="pl-8" bind:value={find} oninput={searchRows} placeholder="Search name, number, phone…"/></label>{:else}<span class="flex-1"></span>{/if}
+    {#if searchable}<label class="relative min-w-56 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search</span><Input class="pl-8" bind:value={find} oninput={searchRows} placeholder={searchHint}/></label>{:else}<span class="flex-1"></span>{/if}
     <span class="label text-sm tabular-nums">{loading?'Loading…':`${total.toLocaleString('en-IN')} found`}</span>
    </div>
    <div class="overflow-x-auto rounded-xl border">

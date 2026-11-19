@@ -28,8 +28,10 @@
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
- let biz=$state({company:'',slug:'',businessType:'Retailer',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
+ let biz=$state({company:'',slug:'',businessType:'Retailer',worksIn:'',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
  let slugEdited=$state(false);
+ // What the business deals in: its one metal from the start (gold or silver), or General, neither: no touch or fine. More can be added in Settings.
+ const worksIn=[['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles'],['general','General','Neither gold nor silver']] as const;
  // Forgot password
  let reset=$state({email:'',otp:'',password:'',confirm:''});let codeSent=$state(false);
  const slugFrom=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,50);
@@ -39,7 +41,7 @@
  function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));
   void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/login','POST',{...f,keep:keepable&&keep}))}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
  function next(e:SubmitEvent){e.preventDefault();error='';
-  if(step===1){if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
+  if(step===1){if(!biz.worksIn){error='Choose what your business works in: gold, silver or general.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
   void run(async()=>{const {confirm:_,...details}=biz;await authenticate(await api<AuthResponse>('/auth/register','POST',{...details,company:titleWords(details.company),name:titleWords(details.name),city:titleWords(details.city),state:titleWords(details.state)}))})}
  async function sendCode(purpose:'register'|'reset',email:string,details={}){let sent=false;await run(async()=>{const r=await api<Reply>('/auth/otp','POST',{...details,email,purpose});notice=r.message;sent=true});return sent}
@@ -102,6 +104,10 @@
     <form class="grid gap-4" onsubmit={next}>
      {#if step===1}
       <label class="grid gap-1.5"><span class="label">Business name</span><Input bind:value={biz.company} oninput={title} required minlength={2} maxlength={100} autocomplete="organization"/></label>
+      <div class="grid gap-1.5" role="radiogroup" aria-label="Your business works in">
+       <span class="label">Your business works in</span>
+       <div class="grid grid-cols-3 gap-2">{#each worksIn as [value,label,hint] (value)}<button type="button" role="radio" aria-checked={biz.worksIn===value} class={['grid gap-0.5 rounded-lg border p-2.5 text-left transition hover:bg-muted',biz.worksIn===value&&'border-black ring-1 ring-black']} onclick={()=>{biz.worksIn=value;error=''}}><span class="flex items-center gap-1.5 font-medium"><span class={['metal-dot',value]}></span>{label}</span><span class="label text-xs leading-tight">{hint}</span></button>{/each}</div>
+      </div>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">Company ID (for sign-in links)</span><Input bind:value={biz.slug} oninput={()=>slugEdited=true} required pattern={patterns.slug} minlength={3} maxlength={50} autocapitalize="none" placeholder="annex-jewellers"/></label>
        <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" bind:value={biz.businessType}>{#each businessTypes as t}<option>{t}</option>{/each}</select></label>

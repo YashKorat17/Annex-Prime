@@ -95,6 +95,9 @@ func (a *App) masterCode(c *gin.Context, u User, code string) bool {
 			fail(c, ce.status, ce.msg)
 			return false
 		}
+		// No session yet: the entry is the root account's own, in the company it registered (auditChange reads both).
+		c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID, Master: true})
+		c.Set("user", u)
 		if err := a.auditChange(ctx, c, "master code sent", "users", u.ID, "A master console sign-in code was emailed for "+deviceName(c.Request.UserAgent()), nil, nil); err != nil {
 			log.Printf("activity log: %v", err)
 		}

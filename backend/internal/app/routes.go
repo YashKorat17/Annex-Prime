@@ -326,6 +326,7 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.GET("/usage", a.rootUsage)
 	root.GET("/logs", a.rootLogs)
 	root.GET("/logs/:day", a.rootLogFile)
+	root.GET("/activity", a.rootActivityAll)
 	root.GET("/blocks", a.listBlocks)
 	// {forGood: true} keeps a block until it is lifted; DELETE lifts it.
 	root.PATCH("/blocks/:id", a.keepBlock)

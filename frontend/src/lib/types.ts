@@ -36,7 +36,9 @@ export interface ERPRecord {
  // aesTo and aesName: the company an invoice reached.
  username: string;
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
- pays?: RetailPay[]; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string;
+ pays?: RetailPay[];
+ // Customers: who they are to the business; blank is both (saved before). Sales take customers and both, purchases vendors and both.
+ partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  // Customers: the fine they may owe you (credit) and you may hold for them (debit), by metal name; a metal without one has no limit.
  creditFineMg?: Record<string, number>; debitFineMg?: Record<string, number>;
@@ -568,9 +570,15 @@ export interface PinCompany { id: string; name: string; main: boolean }
 export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[] }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
 export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
-export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[] }
+export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean }
 export interface Workspace { records: ERPRecord[]; team: User[]; audit: Audit[] }
 export const businessTypes = ['Retailer','Wholesaler','Manufacturer','Refiner','Trader','Other'];
+// Who a customer record is to the business. Mirrors the API's partyTypes; the API keeps both as blank.
+export type PartyType = '' | 'customer' | 'vendor' | 'both';
+export const partyTypeLabels: Record<'customer'|'vendor'|'both', string> = { customer: 'Customer', vendor: 'Vendor', both: 'Both' };
+export const partyTypeOf = (r: Pick<ERPRecord,'partyType'>): 'customer'|'vendor'|'both' => r.partyType === 'customer' || r.partyType === 'vendor' ? r.partyType : 'both';
+// Whether a party is offered when a bill or payment needs a customer (sales, money received) or a vendor (purchases, money paid).
+export const plays = (r: Pick<ERPRecord,'partyType'>, role: 'customer'|'vendor') => { const t = partyTypeOf(r); return t === 'both' || t === role; };
 export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
 export const kinds: Kind[] = ['customers','products','racks','invoices','retail','estimates','payments','orders','expenses','commodities','employees','works','wages'];
 // Formatters are made once and reused: making one costs far more than formatting with it, and a long list, statement or PDF
@@ -585,6 +593,30 @@ export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { we
 const fixed = (n: number) => weightFormat.format(n);
 export const weightNumber = (mg: number) => fixed(mg / 1000);
 export const grams = (mg: number) => weightUnit === 'kg' ? `${fixed(mg / 1000000)} kg` : `${weightNumber(mg)} g`;
+// A bill's weight lines (weight, bags, net, fine) are typed and shown in their metal's unit (Settings → Metals: g or kg), and their
+// labour rate by weight is per that unit too: weight in g and ₹ a gram, or weight in kg and ₹ a kg. Records keep milligrams and the
+// rate in paise a kg whatever the unit. Retail and With Tax lines are priced by the gram and stay in grams.
+export type WeightUnit = 'g' | 'kg';
+// The unit of the metal the app is in now (setWeightFormat).
+export const shownUnit = (): WeightUnit => weightUnit;
+export const unitOf = (s: Settings, metal: string): WeightUnit => metalSetting(s, metal).unit === 'kg' ? 'kg' : 'g';
+export const mgPer = (u: WeightUnit) => u === 'kg' ? 1_000_000 : 1000;
+// A weight as a number in unit u, for an input, and a typed number back to milligrams.
+export const toUnit = (mg: number, u: WeightUnit) => mg / mgPer(u);
+export const fromUnit = (v: number | undefined, u: WeightUnit) => Math.round((v || 0) * mgPer(u));
+// A weight in unit u with the company's decimals, without the unit (a table names it in its head), and with it.
+export const weightIn = (mg: number, u: WeightUnit) => fixed(mg / mgPer(u));
+export const unitWeight = (mg: number, u: WeightUnit) => `${weightIn(mg, u)} ${u}`;
+// The smallest step an input in unit u takes: a milligram.
+export const unitStep = (u: WeightUnit) => u === 'kg' ? 0.000001 : 0.001;
+// Labour by weight: kept in paise a kg; in rupees per unit u for an input, and back.
+export const rateToUnit = (paisePerKg: number, u: WeightUnit) => paisePerKg / (u === 'kg' ? 100 : 100_000);
+export const rateFromUnit = (rupees: number | undefined, u: WeightUnit) => Math.round((rupees || 0) * (u === 'kg' ? 100 : 100_000));
+const unitRateFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const unitRateNumber = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+// "₹150.00 / kg" or "₹0.15 / g": a gram's rate can be a fraction of a paisa, so up to 4 decimals show.
+export const unitRate = (paisePerKg: number, u: WeightUnit) => `${unitRateFormat.format(rateToUnit(paisePerKg, u))} / ${u}`;
+export const unitRateText = (paisePerKg: number, u: WeightUnit) => unitRateNumber.format(rateToUnit(paisePerKg, u));
 // A stock check's difference (weighed − computer): +2.000 g means more metal than the computer shows.
 export const signedGrams = (mg: number) => `${mg > 0 ? '+' : mg < 0 ? '-' : ''}${grams(Math.abs(mg))}`;
 const percentFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });

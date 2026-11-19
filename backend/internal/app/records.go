@@ -67,6 +67,9 @@ var partyWords = map[string]string{"customers": "a customer", "employees": "an e
 type businessError string
 
 func (e businessError) Error() string { return string(e) }
+// partyTypes: who a customer record is to the business (Record.PartyType); blank is both.
+var partyTypes = []string{"", "customer", "vendor", "both"}
+
 func operationError(c *gin.Context, err error) {
 	var b businessError
 	if errors.As(err, &b) {
@@ -709,7 +712,12 @@ func (a *App) createRecord(c *gin.Context) {
 		r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock = "", nil, nil, false
 	}
 	if kind != "customers" {
-		r.Username, r.AESOk = "", ""
+		r.Username, r.AESOk, r.PartyType = "", "", ""
+	} else if !slices.Contains(partyTypes, r.PartyType) {
+		fail(c, 400, "Choose customer, vendor or both")
+		return
+	} else if r.PartyType == "both" {
+		r.PartyType = "" // blank is both, as for customers saved before
 	}
 	if kind == "invoices" {
 		r.Type = typeOf(r.Type)
