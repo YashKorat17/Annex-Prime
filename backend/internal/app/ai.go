@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -496,10 +497,11 @@ type productDemand struct {
 	Sold30    float64  `json:"sold30"`
 	Sold90    float64  `json:"sold90"`
 	Sold365   float64  `json:"sold365"`
-	Returned  float64  `json:"returned"`  // net mg returned in the last year
-	Committed int64    `json:"committed"` // open customer orders
-	OnOrder   int64    `json:"onOrder"`   // open purchase orders
-	Waiting   int64    `json:"waiting"`   // web orders not yet accepted
+	Returned  float64  `json:"returned"`         // net mg returned in the last year
+	Committed int64    `json:"committed"`        // open customer orders
+	OnOrder   int64    `json:"onOrder"`          // open purchase orders
+	Waiting   int64    `json:"waiting"`          // web orders not yet accepted
+	Rhythm    *rhythm  `json:"rhythm,omitempty"` // its weekly pattern by Berlekamp–Massey (aiengine.go), once 16 weeks exist
 	trendOn   bool
 }
 
@@ -737,6 +739,11 @@ type groupDemand struct {
 	Stock    int64   `json:"stock"`
 	Products int     `json:"products"`
 	Rising   int     `json:"rising"`
+	// The stock mix by Black–Litterman (groupMix, aiengine.go): the share of stock held now, the target share, and
+	// the net weight (mg) to add, negative to cut, for the same total stock. Absent before 8 weeks and 3 groups.
+	Hold   *float64 `json:"hold,omitempty"`
+	Target *float64 `json:"target,omitempty"`
+	Move   *float64 `json:"move,omitempty"`
 }
 
 func groupsOf(list []productDemand) []groupDemand {
@@ -799,6 +806,8 @@ type customerInsight struct {
 	Weight     float64         `json:"weight"`
 	Groups     []string        `json:"groups"`
 	Weekday    string          `json:"weekday"`
+	// Buy30 is the chance they buy in the next 30 days by gradient-boosted trees (buyChances, aiengine.go).
+	Buy30 *float64 `json:"buy30,omitempty"`
 }
 
 type productPair struct {
@@ -818,6 +827,8 @@ type customerReport struct {
 	Pairs      []productPair             `json:"pairs"`
 	Baskets    int                       `json:"baskets"`
 	Model      string                    `json:"model"`
+	BuyAUC     *float64                  `json:"buyAuc,omitempty"` // how well Buy30 ranked customers on held-out weeks
+	Pay        *payInsight               `json:"pay,omitempty"`    // how long credit bills take to be paid
 }
 
 var weekdayNames = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
@@ -1126,7 +1137,8 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 	return report
 }
 
-// GET /ai?metal= : the forecast in every measure, demand by product and group, and customers.
+// GET /ai?metal=&fresh=1 : the forecast in every measure, demand by product and group, customers, and what the
+// analytics engine adds to them (aiengine.go). Kept in Redis until the books change (liveCached, intel.go).
 func (a *App) aiInsights(c *gin.Context) {
 	if !requireRead(c, "invoices") || !requireRead(c, "products") {
 		return
@@ -1136,17 +1148,59 @@ func (a *App) aiInsights(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
-	b, err := a.aiLoad(c.Request.Context(), tenant(c), metal, imitation)
+	s, err := a.settingsFor(c.Request.Context(), tenant(c))
 	if err != nil {
 		dbError(c, err)
 		return
 	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
+	defer cancel()
+	raw, err := a.insightsFor(ctx, tenant(c), metal, imitation, metalUnit(s, metal), c.Query("fresh") == "1")
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "AI insights", raw)
+}
+
+func (a *App) insightsFor(ctx context.Context, tid string, metal Metal, imitation bool, unit string, fresh bool) (json.RawMessage, error) {
+	raw, _, err := liveCached(a, ctx, "ins", tid, metal, fresh, func(ver, today string) (json.RawMessage, error) {
+		d, err := a.intelLoad(ctx, tid, metal, imitation, unit)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(insightsOf(d, metal, imitation))
+	})
+	return raw, err
+}
+
+// insightsOf works out the AI page from the books.
+func insightsOf(d *intelData, metal Metal, imitation bool) gin.H {
+	b := d.b
 	forecast := map[string]salesForecast{"amount": b.forecast("amount"), "weight": b.forecast("weight")}
 	if !imitation {
 		forecast["fine"] = b.forecast("fine")
 	}
 	demand := b.demand(b.seasonAhead(forecast["weight"].factors))
-	ok(c, 200, "AI insights", gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "forecast": forecast, "demand": demand, "groups": groupsOf(demand), "customers": b.customerReport(1000)})
+	rhythms := d.rhythms()
+	for i := range demand {
+		if r, ok := rhythms[demand[i].ID]; ok {
+			demand[i].Rhythm = &r
+		}
+	}
+	groups := groupsOf(demand)
+	groupMix(groups, demand, d)
+	customers := b.customerReport(1000)
+	if chance, auc, ok := d.buyChances(); ok {
+		customers.BuyAUC = &auc
+		for i := range customers.List {
+			if p, ok := chance[customers.List[i].Key]; ok {
+				customers.List[i].Buy30 = &p
+			}
+		}
+	}
+	customers.Pay = d.payInsight()
+	return gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "forecast": forecast, "demand": demand, "groups": groups, "customers": customers, "engine": d.brief()}
 }
 
 // ---------- Reordering ----------
@@ -1288,9 +1342,10 @@ type reorderItem struct {
 	Vendor     *vendorPick   `json:"vendor"`
 	Vendors    []vendorPick  `json:"vendors"`
 	Purity     []purityShare `json:"purity"`
-	SalesMix   []purityShare `json:"salesMix"` // the touches customers buy, every one, by share (demand alone)
-	UsualQty   int64         `json:"usualQty"` // the usual size of a past order of it, 0: never ordered
-	QtyBasis   string        `json:"qtyBasis"` // demand, or usual: the usual order size, which demand takes
+	SalesMix   []purityShare `json:"salesMix"`          // the touches customers buy, every one, by share (demand alone)
+	UsualQty   int64         `json:"usualQty"`          // the usual size of a past order of it, 0: never ordered
+	QtyBasis   string        `json:"qtyBasis"`          // demand, or usual: the usual order size, which demand takes
+	Learned    *learnedRule  `json:"learned,omitempty"` // a rule learned by Q-learning, to compare (learnRules, aiengine.go)
 	Sale       *terms        `json:"-"`
 }
 
@@ -1700,6 +1755,7 @@ func (a *App) aiReorder(c *gin.Context) {
 		}
 		return cmp.Or(cmp.Compare(rank[x.Urgency], rank[y.Urgency]), cmp.Compare(ox, oy), cmp.Compare(x.Name, y.Name))
 	})
+	learnRules(items, newIntelData(b, nil, ""), service)
 	ok(c, 200, "Reorder plan", gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "service": service, "cover": cover, "lead": company, "defaultLead": defLead, "fineRatePaise": b.fineRate, "items": items})
 }
 

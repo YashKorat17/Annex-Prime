@@ -21,8 +21,11 @@
  const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);
 
  let ai=$state<Insights|null>(null);let loading=$state(false);let failed=$state('');
- async function load(){loading=true;failed='';try{ai=await loadInsights(store.metal)}catch(e){failed=(e as Error).message}finally{loading=false}}
+ async function load(fresh=false){loading=true;failed='';try{ai=await loadInsights(store.metal,fresh)}catch(e){failed=(e as Error).message}finally{loading=false}}
  onMount(()=>{void load()});
+ // The server works the page out again a little after the books change and says so (live area "intel"): reload, from its cache.
+ let seenIntel=store.changes.intel??0;
+ $effect(()=>{const n=store.changes.intel??0;if(n!==seenIntel){seenIntel=n;untrack(()=>void load())}});
 
  // The forecast in the measure chosen; fine only for a metal with touch.
  let measure=$state<Measure>('amount');
@@ -61,6 +64,13 @@
   if(due.length)out.push({tab:'customers',text:`${due.length} customer${due.length===1?' is':'s are'} due to buy again soon; ${atRisk.length} regular${atRisk.length===1?'':'s'} ${atRisk.length===1?'has':'have'} gone quiet.`});
   const best=f.weekday.indexOf(Math.max(...f.weekday));
   if(f.weekday.some(v=>v>0))out.push({tab:'forecast',text:`${weekdays[best]} is your busiest day of the week.`});
+  // From the analytics engine, each once its model runs.
+  const e=ai.engine;
+  if(e?.regime)out.push({tab:'models',text:`Sales are in a ${e.regime.state} spell, ${e.regime.runDays} day${e.regime.runDays===1?'':'s'} so far; tomorrow has a ${pct(e.regime.busyTomorrow)} chance of being busy.`});
+  if(e?.rate)out.push({tab:'models',text:`The fine rate today is about ${money(e.rate.now)} a gram (± ${money(Math.round(1.6449*e.rate.nowSd))}), ${money(e.rate.ahead)} in a week.`});
+  const pay=ai.customers.pay;
+  if(pay&&pay.openDue>0)out.push({tab:'customers',text:`Credit bills are paid in about ${Math.round(pay.median)} days; of ${money(pay.openDue)} owed, about ${money(pay.collect30)} should come in over the next 30 days.`});
+  for(const m of e?.matches??[])out.push({tab:'models',text:`${m.payment} from ${m.customer} (${m.by==='fine'?grams(m.fineMg??0)+' fine':money(m.paise??0)}) exactly pays ${m.invoices.join(' + ')}: link it to close them.`});
   return out});
 
  // The forecast chart: the last 26 weeks and the next 13, by week, so single big days do not hide the trend.
@@ -135,7 +145,10 @@
  const range8='the range that holds 8 in 10 likely outcomes';
  const meanings:Record<Tab,Meaning>={
   overview:[
-   ['Today\'s briefing','The few things worth knowing today, worked out from your bills. Click a line to open its tab.'],
+   ['Today\'s briefing','The few things worth knowing today, worked out from your bills. Click a line to open its tab. Lines on spells, the fine rate and payments come from the analytics engine once it has the data.'],
+   ['Quiet · normal · busy spell','The sales regime today by a hidden Markov model, how many days it has lasted, and the chance tomorrow is busy.'],
+   ['Fine rate today','Between the days a bill recorded it, by a Gaussian process; ± holds 9 in 10 outcomes.'],
+   ['Exactly pays','A payment received without a bill named whose amount equals a set of that customer\'s open invoices.'],
    ['Next 30 days','Sales with tax expected over the next 30 days. "Likely" is '+range8+'. "Early estimate": under two weeks of sales, so the average day so far is carried forward.'],
    ['Likely to sell this week','Products with at least a 1 in 2 chance of selling at least once in the next 7 days.'],
    ['Due to buy','Customers whose usual gap between visits says they should buy within the next two weeks, or are overdue.'],
@@ -149,7 +162,7 @@
    ['Weekly sales and forecast','Past weeks show what sold; coming weeks show the forecast and its likely range (8 in 10 outcomes).'],
    ['By month','This month is what sold so far plus the forecast for the rest; later months are forecast. Festival and wedding months raise it once 13 months of bills exist.'],
    ['By day of the week','Average sales a day on each weekday over the last six months.'],
-   ['The models','Each model\'s share of the forecast, larger for the one that erred least on the held-back weeks. "Off by" is its average error a day.'],
+   ['The models','Each model\'s share of the forecast, larger for the one that erred least on the held-back weeks. "Off by" is its average error a day. SARIMA and Kalman filter come from the analytics engine and join after 8 and 3 weeks of sales.'],
    ['Trend and p','In the briefing: weekly sales rising or falling, tested by Mann-Kendall. p is the chance such a trend is luck; below 0.1 it counts.'],
   ],
   demand:[
@@ -160,9 +173,11 @@
    ['Next sale','When the next sale is most likely, from the product\'s usual gap between sale days. "Last" is its last sale.'],
    ['Next 30 days','The weight it is expected to sell in 30 days.'],
    ['Pattern','Smooth: sells often in similar amounts. Erratic: often, in very different amounts. Now and then: rarely, similar amounts. Lumpy: rarely and uneven. Below it, the method that forecasts it. ADI (on hover) is the average days between sales, CV² how much amounts vary.'],
+   ['Regular rhythm','A product whose weekly pattern of selling and not selling is short and repeating (Berlekamp–Massey), with whether it should sell next week. Hover for the weeks and how often its calls came true. Needs 16 weeks.'],
    ['Sold 30 / 90 days','Weight sold in the last 30 days, and below it the last 90.'],
    ['Stock lasts','Days the stock lasts at the forecast pace. "Out of stock" when none is left.'],
    ['By product group','The same per group: products selling, expected weight in 30 days, stock, and how many of its products are rising.'],
+   ['Target stock','The share of stock this group should hold by Black–Litterman, blending what you hold now with the last 90 days\' sales, trusting the sales as far as the group\'s weeks allow. Below: the share now, and the weight to add or cut for the same total. Needs 8 weeks and 3 groups.'],
   ],
   reorder:[
    ['Order enough for','Days an order should last once it arrives (cover).'],
@@ -177,6 +192,7 @@
    ['4 · Purity','The touch mix to order, from what customers buy lately and what you ordered before.'],
    ['5 · Stock-out','The day stock, less open customer orders, runs out; "order by" is that day less the lead time.'],
    ['Order','The weight to order: demand over the lead time and cover days at the service level, less stock and what is already on order.'],
+   ['Learned','A weekly rule learned by Q-learning in a simulator of this product\'s own weekly sales at your service level: refill up to the first weight when stock is at or under the second. A second opinion beside the plan; hover for the textbook base-stock level. Needs 12 weeks.'],
    ['Overstocked','More than six months of stock at the present pace: money held in metal.'],
   ],
   customers:[
@@ -188,6 +204,10 @@
    ['Segment','From scores of 1–5 by fifths for how lately, how often and how much they buy: Champions buy often, lately and much; Lost have not come for long. Hover a segment for its meaning and what to do.'],
    ['Visits · Average visit','Days with a purchase, and the average spent (or fine bought) on such a day.'],
    ['Still buying','The chance the customer is still a customer (BG/NBD), from how often they bought and how long they have been away.'],
+   ['Buys in 30 days','The chance they buy in the next 30 days, by gradient-boosted trees trained on your own past weeks. Needs 120 days of history.'],
+   ['Buy prediction (AUC)','How well those chances ranked customers on the latest weeks, held back from training: 0.5 a coin toss, 1 perfect.'],
+   ['Paid in','The middle number of days credit bills take to be paid (Metropolis–Hastings), counting open bills as still waiting; with the share paid within 30 days. Needs 5 paid bills.'],
+   ['Coming in, 30 days','What the open bills should bring in over the next 30 days, from how long bills take.'],
    ['Due to buy again','"Every N days" is their usual gap; overdue customers come first.'],
    ['Bought together','Bills: how many bills had both groups. × chance (lift): how many times more often they share a bill than if unrelated. % of the time: of the bills with the first, the share that also had the second.'],
   ],
@@ -220,13 +240,13 @@
 <div class="grid gap-6">
  <div class="flex flex-wrap items-center justify-between gap-3">
   <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>AnnexOne AI works on your {store.metal.toLowerCase()} bills on your own server: forecasting models, demand classes, trend tests and customer models. It is a guide; check before you act.</p>
-  <Button variant="outline" size="sm" disabled={loading} onclick={load}><RefreshCw data-icon="inline-start" class={loading?'animate-spin':''}/>{loading?'Working…':'Work it out again'}</Button>
+  <Button variant="outline" size="sm" disabled={loading} onclick={()=>load(true)}><RefreshCw data-icon="inline-start" class={loading?'animate-spin':''}/>{loading?'Working…':'Work it out again'}</Button>
  </div>
  <div class="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1" role="tablist" aria-label="AI insights">
   {#each tabs as [t,label,Icon] (t)}<button type="button" role="tab" aria-selected={tab===t} class={['inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium',tab===t?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>open(t)}><Icon class="size-4"/>{label}</button>{/each}
  </div>
 
- {#if failed&&!ai&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The insights could not be worked out</p><p class="label">{failed}</p><Button variant="outline" onclick={load}>Try again</Button></div>
+ {#if failed&&!ai&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The insights could not be worked out</p><p class="label">{failed}</p><Button variant="outline" onclick={()=>load()}>Try again</Button></div>
  {:else if !ai&&tab!=='reorder'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">Working out the models on your bills…</p>
  {:else if tab==='overview'&&ai&&forecast}
   <section class="rounded-lg border">
@@ -241,10 +261,11 @@
   </div>
   <details class="rounded-lg border px-4 py-3"><summary class="cursor-pointer font-medium">How the models work</summary>
    <ul class="label mt-2 grid list-disc gap-1.5 pl-5">
-    <li><b>Sales forecast:</b> four models — damped Holt-Winters with a weekly pattern, the Theta method, a harmonic regression (trend, weekdays and yearly festival waves, ridge least squares) and a seasonal naive — each weighed by how well it foretold the last four weeks held back. Ranges come from those held-back errors, widened when one day's error runs into the next. Festival and wedding months join once 13 months of bills exist.</li>
-    <li><b>Demand:</b> each product is classed by how often and how evenly it sells (Syntetos-Boylan: smooth, erratic, now and then, lumpy) and smoothed by the method made for its class: exponential smoothing, Croston with the Syntetos-Boylan correction, or Teunter-Syntetos-Babai for demand that may be dying out. The chance of a sale is a negative binomial of weekly sale days; trends are Mann-Kendall tests with Sen's slope, and only a significant trend moves the forecast.</li>
-    <li><b>Reordering:</b> lead times from your own purchase orders, safety stock for demand and lead time both varying, the supplier with the best margin, and the purity mix customers buy.</li>
-    <li><b>Customers:</b> the BG/NBD model of who is still buying and how often, and the Gamma-Gamma model of how much, fitted by maximum likelihood to all your buyers; RFM scores in fifths name the segments. In amount or in fine.</li>
+    <li><b>Sales forecast:</b> six models — damped Holt-Winters with a weekly pattern, the Theta method, a harmonic regression (trend, weekdays and yearly festival waves, ridge least squares), a seasonal naive, SARIMA (its order picked by AIC) and a Kalman filter (local linear trend, damped) — each weighed by how well it foretold the last four weeks held back. Ranges come from those held-back errors, widened when one day's error runs into the next. Festival and wedding months join once 13 months of bills exist.</li>
+    <li><b>Demand:</b> each product is classed by how often and how evenly it sells (Syntetos-Boylan: smooth, erratic, now and then, lumpy) and smoothed by the method made for its class: exponential smoothing, Croston with the Syntetos-Boylan correction, or Teunter-Syntetos-Babai for demand that may be dying out. The chance of a sale is a negative binomial of weekly sale days; trends are Mann-Kendall tests with Sen's slope, and only a significant trend moves the forecast. Berlekamp–Massey finds products that sell on a regular weekly rhythm, and Black–Litterman blends the stock you hold with what sells into a target mix by group.</li>
+    <li><b>Reordering:</b> lead times from your own purchase orders, safety stock for demand and lead time both varying, the supplier with the best margin, and the purity mix customers buy. Q-learning learns each top product's weekly stock rule in a simulator of its own sales, shown beside the plan to compare.</li>
+    <li><b>Customers:</b> the BG/NBD model of who is still buying and how often, and the Gamma-Gamma model of how much, fitted by maximum likelihood to all your buyers; RFM scores in fifths name the segments. In amount or in fine. Gradient-boosted trees, trained on your own past weeks, give each customer's chance to buy in 30 days; Metropolis–Hastings gives how long credit bills take to be paid.</li>
+    <li><b>Also from the analytics engine (Models tab):</b> the sales regime (hidden Markov model), the fine rate between readings (Gaussian process) and payments that exactly pay open invoices (subset sum) join the briefing once each has the data it needs.</li>
    </ul>
   </details>
 
@@ -334,16 +355,16 @@
    <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Product</th><th class="num">This week</th><th class="num">This month</th><th>Next sale</th><th class="num">Next 30 days</th><th>Trend</th><th>Pattern</th><th class="num">Sold 30 / 90 days</th><th class="num pr-4">Stock lasts</th></tr></thead><tbody>
     {#each cap('selling',selling) as d (d.id)}<tr><td class="pl-4"><a href={`/products/${d.id}`} class="font-medium hover:underline">{d.name}</a><div class="label">{[d.code,d.group].filter(Boolean).join(' · ')}</div></td>
      <td class="num"><span class="inline-flex items-center gap-2"><span class="hidden h-1.5 w-12 overflow-hidden rounded-full bg-muted sm:block"><span class="block h-full bg-black" style:width={pct(d.prob7)}></span></span>{pct(d.prob7)}</span></td><td class="num">{pct(d.prob30)}</td><td>{nextSale(d)}<div class="label">{d.lastSold?`Last ${dateLabel(d.lastSold)}`:''}</div></td><td class="num">{grams(Math.round(d.next30))}</td><td>{@render trend(d.trend,d.trendP)}</td>
-     <td><span class="text-sm">{demandClasses[d.class]}</span><div class="label" title={`ADI ${d.adi.toFixed(2)} · CV² ${d.cv2.toFixed(2)}`}>{d.method}</div></td><td class="num">{grams(Math.round(d.sold30))}<div class="label">{grams(Math.round(d.sold90))}</div></td><td class={['num pr-4',d.cover!==null&&d.cover<15&&'font-semibold']}>{d.stock<=0?'Out of stock':lasts(d.cover)}</td></tr>
+     <td><span class="text-sm">{demandClasses[d.class]}</span><div class="label" title={`ADI ${d.adi.toFixed(2)} · CV² ${d.cv2.toFixed(2)}`}>{d.method}</div>{#if d.rhythm?.regular}<div class="label" title={`Weeks sold (1) and not (0): ${d.rhythm.pattern}. Linear complexity ${d.rhythm.complexity} over ${d.rhythm.weeks} weeks; right ${d.rhythm.hits} of the last ${d.rhythm.tested} weekly calls.`}>Regular rhythm · {d.rhythm.next?'sale':'no sale'} next week</div>{/if}</td><td class="num">{grams(Math.round(d.sold30))}<div class="label">{grams(Math.round(d.sold90))}</div></td><td class={['num pr-4',d.cover!==null&&d.cover<15&&'font-semibold']}>{d.stock<=0?'Out of stock':lasts(d.cover)}</td></tr>
     {:else}<tr><td colspan="9">{@render empty('No product sold in the last year.')}</td></tr>{/each}
    </tbody></table></div>
    {@render more('selling',selling.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(PackageSearch,'By product group','Expected sales in the next 30 days against stock.')}</div>
-   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Group</th><th class="num">Products selling</th><th class="num">Next 30 days</th><th class="num">Stock</th><th class="num pr-4">Rising</th></tr></thead><tbody>
-    {#each cap('groups',groups) as g (g.group)}<tr><td class="pl-4 font-medium">{g.group}</td><td class="num">{g.products}</td><td class="num">{grams(Math.round(g.next30))}</td><td class={['num',g.stock<g.next30&&'font-semibold text-destructive']}>{grams(g.stock)}</td><td class="num pr-4">{g.rising||'—'}</td></tr>
-    {:else}<tr><td colspan="5">{@render empty('No sales to group yet.')}</td></tr>{/each}
+   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Group</th><th class="num">Products selling</th><th class="num">Next 30 days</th><th class="num">Stock</th><th class="num">Rising</th><th class="num pr-4">Target stock</th></tr></thead><tbody>
+    {#each cap('groups',groups) as g (g.group)}<tr><td class="pl-4 font-medium">{g.group}</td><td class="num">{g.products}</td><td class="num">{grams(Math.round(g.next30))}</td><td class={['num',g.stock<g.next30&&'font-semibold text-destructive']}>{grams(g.stock)}</td><td class="num">{g.rising||'—'}</td><td class="num pr-4">{#if g.target!==undefined&&g.hold!==undefined}{pct(g.target)}<div class="label">now {pct(g.hold)}{g.move!==undefined&&Math.abs(g.move)>=1000?` · ${g.move>0?'add':'cut'} ${grams(Math.round(Math.abs(g.move)))}`:''}</div>{:else}—{/if}</td></tr>
+    {:else}<tr><td colspan="6">{@render empty('No sales to group yet.')}</td></tr>{/each}
    </tbody></table></div>
    {@render more('groups',groups.length)}
   </section>
@@ -384,7 +405,7 @@
        {:else}<span class="label">No purchase yet</span><div><a class="label underline" href="/orders/new?type=purchase">Make a purchase order</a></div>{/if}</td>
       <td>{#each r.purity as p (p.touchBps)}<div class="text-sm tabular-nums">{percent(p.touchBps)} <span class="label">{pct(p.share)}</span></div>{:else}<span class="label">—</span>{/each}</td>
       <td>{r.stockoutIn===null?'Not soon':`In ${lasts(r.stockoutIn).toLowerCase()}`}<div class="label">{r.orderIn===null?'':r.orderIn===0?'Order today':`Order by ${dateLabel(r.orderBy)}`}</div><div class="label">Position {grams(r.position)}{r.onOrder?` (${grams(r.onOrder)} on order)`:''}</div></td>
-      <td class="num pr-4 font-semibold">{orderQty(r)?grams(orderQty(r)):'—'}{#if !r.qty&&r.planQty}<div class="label font-normal">when due</div>{/if}{#if r.qtyBasis==='usual'}<div class="label font-normal">your usual order</div>{/if}<div class="label font-normal">Reorder at {grams(Math.round(r.point))}</div></td></tr>
+      <td class="num pr-4 font-semibold">{orderQty(r)?grams(orderQty(r)):'—'}{#if !r.qty&&r.planQty}<div class="label font-normal">when due</div>{/if}{#if r.qtyBasis==='usual'}<div class="label font-normal">your usual order</div>{/if}<div class="label font-normal">Reorder at {grams(Math.round(r.point))}</div>{#if r.learned}<div class="label font-normal" title={`Learned by Q-learning on this product's weekly sales; the base-stock rule's level is ${grams(r.learned.baseUpTo)}`}>Learned: up to {grams(r.learned.upTo)} at {grams(r.learned.at)}</div>{/if}</td></tr>
      {:else}<tr><td colspan={writable?8:7}>{@render empty('Nothing to buy: stock covers the coming weeks at the forecast pace.')}</td></tr>{/each}
     </tbody></table></div>
     {@render more('plan',plan.items.filter(r=>r.urgency!=='ok'&&r.urgency!=='over').length)}
@@ -450,6 +471,9 @@
    {@render tile('Come back',pct(people.repeatRate),'Bought on two days or more')}
    {@render tile('Usual gap',people.medianGap!==null?`${Math.round(people.medianGap)} days`:'—','Between visits, for those who return')}
    {@render tile('Next 12 months',value(people.list.reduce((s,c)=>s+c[side].value12,0)),'Expected from these buyers')}
+   {#if people.pay}{@render tile('Paid in',`${Math.round(people.pay.median)} days`,`Credit bills, the middle one · ${pct(people.pay.within30)} within 30 days`)}{/if}
+   {#if people.pay&&people.pay.openDue>0}{@render tile('Coming in, 30 days',money(people.pay.collect30),`Of ${money(people.pay.openDue)} owed on ${people.pay.open} open bill${people.pay.open===1?'':'s'}`)}{/if}
+   {#if people.buyAuc!==undefined}{@render tile('Buy prediction',`AUC ${people.buyAuc.toFixed(2)}`,'Ranking quality on weeks it did not learn from')}{/if}
   </div>
   {#if due.length}<section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Repeat,'Due to buy again','From each customer\'s usual gap between visits: overdue first, then the next two weeks.')}</div>
@@ -467,11 +491,11 @@
     {#each Object.entries(segments) as [s,info] (s)}{#if people.count[side][s as Segment]}<button type="button" class={['shrink-0 rounded-full border px-3 py-1 text-sm',segment===s?'bg-black text-white':'hover:bg-muted']} title={info.about} onclick={()=>segment=s as Segment}>{info.label} {people.count[side][s as Segment]}</button>{/if}{/each}
    </div>
    {#if segment}<p class="label border-b px-4 py-2">{segments[segment].about}. <b class="text-foreground">Next step:</b> {segments[segment].act}.</p>{/if}
-   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Customer</th><th>Segment</th><th>Last bought</th><th class="num">Visits</th><th class="num">{side==='fine'?'Fine bought':'Spent'}</th><th class="num">Average visit</th><th class="num">Still buying</th><th class="num">Next 12 months</th><th class="pr-4">Likes</th></tr></thead><tbody>
+   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Customer</th><th>Segment</th><th>Last bought</th><th class="num">Visits</th><th class="num">{side==='fine'?'Fine bought':'Spent'}</th><th class="num">Average visit</th><th class="num">Still buying</th><th class="num">Buys in 30 days</th><th class="num">Next 12 months</th><th class="pr-4">Likes</th></tr></thead><tbody>
     {#each cap('customers',customers) as c (c.key)}<tr><td class="pl-4">{#if c.id}<a href={`/customers/${c.id}`} class="font-medium hover:underline">{c.name}</a>{:else}<span class="font-medium">{c.name}</span>{/if}<div class="label">{c.phone}{c.id?'':c.phone?' · retail':'Retail'}</div></td>
      <td><span class="text-sm font-medium">{segments[c[side].segment].label}</span><div class="label">R{c.r} F{c.f} M{c[side].m}</div></td><td>{ago(c.recency)}<div class="label">{c.weekday?`Often on ${c.weekday}s`:''}</div></td><td class="num">{c.visits}</td><td class="num">{value(c[side].spend)}</td><td class="num">{value(c[side].avgBill)}</td>
-     <td class={['num',c.alive<0.4&&'font-semibold']}>{pct(c.alive)}</td><td class="num">{value(c[side].value12)}<div class="label">{c.expected12.toFixed(1)} visits</div></td><td class="pr-4">{c.groups.join(', ')||'—'}</td></tr>
-    {:else}<tr><td colspan="9">{@render empty('No customer matches.')}</td></tr>{/each}
+     <td class={['num',c.alive<0.4&&'font-semibold']}>{pct(c.alive)}</td><td class="num">{c.buy30!==undefined?pct(c.buy30):'—'}</td><td class="num">{value(c[side].value12)}<div class="label">{c.expected12.toFixed(1)} visits</div></td><td class="pr-4">{c.groups.join(', ')||'—'}</td></tr>
+    {:else}<tr><td colspan="10">{@render empty('No customer matches.')}</td></tr>{/each}
    </tbody></table></div>
    {@render more('customers',customers.length)}
    {#if people.total>people.list.length}<p class="label border-t px-4 py-2">The {people.list.length.toLocaleString('en-IN')} buyers worth most in the next 12 months are listed; the counts cover all {people.total.toLocaleString('en-IN')}.</p>{/if}

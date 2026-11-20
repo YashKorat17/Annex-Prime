@@ -1,15 +1,17 @@
 package app
 
 import (
+	"annexprime/backend/internal/quant"
 	"math"
 	"slices"
 )
 
 // The mathematics behind AnnexOne AI (ai.go). Every model is a published, explainable one, worked out on the
 // server from the company's own bills; nothing is sent anywhere.
-//   - Sales forecasting: an ensemble of four models, each weighed by how well it foretold the last four weeks
+//   - Sales forecasting: an ensemble of six models, each weighed by how well it foretold the last four weeks
 //     held back: damped Holt-Winters (weekly season), the Theta method (Assimakopoulos and Nikolopoulos),
-//     harmonic regression (trend, weekdays and yearly Fourier terms, ridge least squares) and a seasonal naive.
+//     harmonic regression (trend, weekdays and yearly Fourier terms, ridge least squares), a seasonal naive,
+//     and from the analytics engine SARIMA (order by AIC) and a Kalman filter (local linear trend, damped).
 //     Ranges use the held-back errors, widened for their autocorrelation.
 //   - Product demand: each product's daily demand is classed by ADI and CV² (Syntetos-Boylan) and smoothed by
 //     the method made for its class: simple exponential smoothing, Croston with the Syntetos-Boylan correction,
@@ -535,7 +537,39 @@ func runModels(plain, raw []float64, w0, doy0, H int) (names []string, paths [][
 	if len(plain) >= 14 {
 		names, paths, sigmas = append(names, "Seasonal naive"), append(paths, seasonalNaive(plain, w0, H)), append(sigmas, 0)
 	}
+	// From the analytics engine (package quant): SARIMA picked by AIC, and a Kalman filter's level and slope.
+	if len(plain) >= 56 {
+		if f, err := quant.Arima(plain, 7, H); err == nil {
+			p := make([]float64, H)
+			for h := range H {
+				p[h] = math.Max(0, f.Forecast[h])
+			}
+			names, paths, sigmas = append(names, "SARIMA"), append(paths, p), append(sigmas, f.Sigma)
+		}
+	}
+	if len(plain) >= 21 {
+		names, paths, sigmas = append(names, "Kalman filter"), append(paths, kalmanPath(plain, w0, H)), append(sigmas, 0)
+	}
 	return
+}
+
+// kalmanPath forecasts with the local linear trend model fitted by its own likelihood on the series freed of the
+// weekday pattern, then puts the pattern back. Its slope is damped (2% a day), so a trend read from a few weeks
+// does not run on unchecked over a quarter.
+func kalmanPath(y []float64, w0, H int) []float64 {
+	idx := weekdayIndex(y, w0) // each weekday's difference from the average day
+	adj := make([]float64, len(y))
+	for i, v := range y {
+		adj[i] = v - idx[(w0+i)%7]
+	}
+	k := quant.Kalman(adj, 1, true)
+	out := make([]float64, H)
+	reach := 0.0
+	for h := range H {
+		reach += math.Pow(0.98, float64(h+1))
+		out[h] = math.Max(0, k.Level+k.Slope*reach+idx[(w0+len(y)+h)%7])
+	}
+	return out
 }
 
 // forecastEnsemble weighs the models by their held-back error (the last 28 days, once 12 weeks exist) and

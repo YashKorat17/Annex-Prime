@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -32,6 +33,7 @@ func syntheticBook(days int) (*aiBook, []Record) {
 		}
 		b.products = append(b.products, p)
 		b.byProduct[p.ID] = p
+		b.groupOf[p.ID] = p.Group // Products → Range groups
 	}
 	pace := make([]float64, 60)
 	for c := range 60 {
@@ -200,10 +202,91 @@ func TestIntelCacheFollowsChanges(t *testing.T) {
 	if keys, _ := a.redis.Keys(ctx, a.intelKey("rep", "*")).Result(); len(keys) != 1 {
 		t.Fatalf("one report a company and metal, found %v", keys)
 	}
-	if ms, _ := a.redis.SMembers(ctx, a.intelKey("metals", "t1")).Result(); len(ms) != 1 || ms[0] != "Silver" {
+	if ms, _ := a.redis.SMembers(ctx, a.intelKey("metals:rep", "t1")).Result(); len(ms) != 1 || ms[0] != "Silver" {
 		t.Fatalf("metals looked at: %v", ms)
 	}
 	if !intelQuiet["intel"] || intelQuiet["records"] {
 		t.Fatal("the engine's own announcement must not change the version, and records must")
+	}
+}
+
+// The AI page's own tabs carry the engine's models once the books allow: SARIMA and the Kalman filter in the
+// forecast blend, rhythms in demand, the stock mix on groups, the chance to buy and days to pay on customers, and
+// the regime, fine rate and payment matches in the briefing. Young books carry none of them and nothing breaks.
+func TestInsightsCarryTheEngine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("fits every model")
+	}
+	b, pays := syntheticBook(730)
+	start := time.Now()
+	h := insightsOf(newIntelData(b, pays, "g"), "Silver", false)
+	t.Logf("insights in %v", time.Since(start))
+	f := h["forecast"].(map[string]salesForecast)["amount"]
+	names := map[string]float64{}
+	for _, m := range f.Models {
+		names[m.Name] = m.Weight
+	}
+	t.Logf("ensemble weights %v", names)
+	if _, ok := names["SARIMA"]; !ok {
+		t.Error("SARIMA is not in the forecast blend")
+	}
+	if _, ok := names["Kalman filter"]; !ok {
+		t.Error("the Kalman filter is not in the forecast blend")
+	}
+	rhythmic := 0
+	for _, d := range h["demand"].([]productDemand) {
+		if d.Rhythm != nil {
+			rhythmic++
+		}
+	}
+	if rhythmic == 0 {
+		t.Error("no product has a rhythm")
+	}
+	var shares float64
+	for _, g := range h["groups"].([]groupDemand) {
+		if g.Target == nil {
+			t.Errorf("group %s has no target mix", g.Group)
+			continue
+		}
+		shares += *g.Target
+	}
+	if math.Abs(shares-1) > 0.01 {
+		t.Errorf("target shares add to %v", shares)
+	}
+	c := h["customers"].(customerReport)
+	scored := 0
+	for _, x := range c.List {
+		if x.Buy30 != nil {
+			scored++
+		}
+	}
+	if c.BuyAUC == nil || scored == 0 || c.Pay == nil || c.Pay.Median < 15 || c.Pay.Median > 25 {
+		t.Errorf("customers: auc %v scored %d pay %+v", c.BuyAUC, scored, c.Pay)
+	}
+	e := h["engine"].(engineBrief)
+	if e.Regime == nil || e.Rate == nil || len(e.Matches) != 2 {
+		t.Errorf("briefing: %+v", e)
+	}
+	if _, err := json.Marshal(h); err != nil {
+		t.Fatal(err)
+	}
+	young, ypays := syntheticBook(5)
+	y := insightsOf(newIntelData(young, ypays, "g"), "Silver", false)
+	if y["customers"].(customerReport).BuyAUC != nil || y["engine"].(engineBrief).Regime != nil {
+		t.Error("young books show models that need more data")
+	}
+	items := []reorderItem{}
+	for _, d := range h["demand"].([]productDemand) {
+		items = append(items, reorderItem{productDemand: d})
+	}
+	learnRules(items, newIntelData(b, nil, ""), 95)
+	learned := 0
+	for _, it := range items {
+		if it.Learned != nil {
+			learned++
+		}
+	}
+	if learned == 0 {
+		t.Error("no reorder rule learned")
 	}
 }

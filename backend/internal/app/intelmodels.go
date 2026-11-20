@@ -723,58 +723,26 @@ var intelSpecs = []intelSpec{
 			return needs(have("days of history", d.days(), 120), have("labelled snapshots", float64(len(x)), 150), have("snapshots that bought", pos, 15), have("snapshots that did not", float64(len(y))-pos, 15))
 		},
 		run: func(d *intelData) (string, []intelFact, any, error) {
-			x, y, cuts := d.snapshots()
-			split := cuts[len(cuts)*3/4]
-			var xtr, xte [][]float64
-			var ytr, yte []float64
-			for i := range x {
-				if x[i][len(x[i])-1] < float64(split) {
-					xtr, ytr = append(xtr, x[i][:len(x[i])-1]), append(ytr, y[i])
-				} else {
-					xte, yte = append(xte, x[i][:len(x[i])-1]), append(yte, y[i])
-				}
-			}
-			auc := 0.5
-			if len(xtr) > 20 && len(xte) > 5 {
-				m := quant.FitGBDT(xtr, ytr, 60, 3, 0.15)
-				sc := make([]float64, len(xte))
-				for i := range xte {
-					sc[i] = m.Prob(xte[i])
-				}
-				auc = quant.AUC(sc, yte)
-			}
-			all := make([][]float64, len(x))
-			for i := range x {
-				all[i] = x[i][:len(x[i])-1]
-			}
-			m := quant.FitGBDT(all, y, 60, 3, 0.15)
+			chance, auc, _ := d.buyChances()
 			type pick struct {
 				name string
 				p    float64
 			}
 			var picks []pick
-			for _, p := range d.parties {
-				if f, ok := partyFeatures(p.days, p.amounts, d.end); ok {
-					picks = append(picks, pick{p.name, m.Prob(f)})
-				}
+			for k, p := range chance {
+				picks = append(picks, pick{d.parties[k].name, p})
 			}
-			slices.SortFunc(picks, func(a, b pick) int { return cmp.Compare(b.p, a.p) })
+			slices.SortFunc(picks, func(a, b pick) int { return cmp.Or(cmp.Compare(b.p, a.p), strings.Compare(a.name, b.name)) })
 			var top []map[string]any
 			var names []string
 			for _, p := range picks[:min(10, len(picks))] {
-				top = append(top, map[string]any{"name": p.name, "chance": quant.Round(p.p, 3)})
+				top = append(top, map[string]any{"name": p.name, "chance": p.p})
 				names = append(names, fmt.Sprintf("%s (%s)", p.name, pctText(p.p)))
 			}
-			feat := []string{"days since last bill", "bills in a year", "bills in 90 days", "change in 90-day bills", "log of average bill", "days a customer", "usual gap", "days since last over usual gap"}
-			best := 0
-			for i, g := range m.Gain {
-				if g > m.Gain[best] {
-					best = i
-				}
-			}
-			facts := []intelFact{{"Test AUC (later dates)", num(auc, 3)}, {"Base rate", pctText(quant.Mean(y))}, {"Strongest signal", feat[best]}}
-			s := fmt.Sprintf("Ranks customers with AUC %s on dates it was not trained on (0.5 is a coin toss). Most likely to buy in 30 days: %s.", num(auc, 2), strings.Join(names[:min(3, len(names))], ", "))
-			return s, facts, map[string]any{"auc": quant.Round(auc, 4), "snapshots": len(x), "top": top, "gain": m.Gain, "features": feat}, nil
+			_, y, _ := d.snapshots()
+			facts := []intelFact{{"Test AUC (later dates)", num(auc, 3)}, {"Base rate", pctText(quant.Mean(y))}, {"Customers scored", strconv.Itoa(len(chance))}}
+			s := fmt.Sprintf("Ranks customers with AUC %s on dates it was not trained on (0.5 is a coin toss). Most likely to buy in 30 days: %s. Each customer's chance shows on the Customers tab.", num(auc, 2), strings.Join(names[:min(3, len(names))], ", "))
+			return s, facts, map[string]any{"auc": auc, "snapshots": len(y), "top": top}, nil
 		},
 	},
 	{
@@ -1271,55 +1239,14 @@ var intelSpecs = []intelSpec{
 			return needs(have("unlinked payments with 2+ open invoices", ready, 1))
 		},
 		run: func(d *intelData) (string, []intelFact, any, error) {
-			var out []map[string]any
+			out, tried := d.paymentMatches()
 			var facts []intelFact
-			tried := 0
-			for _, p := range d.receipts {
-				open := d.openBills[p.CustomerID]
-				pd, _ := dayNumber(p.Date)
-				var cands []Record
-				for _, r := range open {
-					if rd, ok := dayNumber(r.Date); ok && rd <= pd {
-						cands = append(cands, r)
-					}
+			for _, m := range out {
+				what := inr(float64(m.Paise) / 100)
+				if m.By == "fine" {
+					what = d.wt(float64(m.FineMg)/1000) + " fine"
 				}
-				if len(cands) < 2 {
-					continue
-				}
-				slices.SortFunc(cands, func(a, b Record) int { return strings.Compare(b.Date, a.Date) })
-				cands = cands[:min(30, len(cands))]
-				tried++
-				var values []int64
-				target, tol, kind := p.AmountPaise, int64(100), "amount"
-				if target <= 0 {
-					target, tol, kind = p.FineMg, 5, "fine"
-				}
-				for _, r := range cands {
-					if kind == "amount" {
-						values = append(values, r.AmountPaise-r.PaidPaise)
-					} else {
-						var f int64
-						for _, l := range r.Lines {
-							f += lineFineMg(l)
-						}
-						values = append(values, f)
-					}
-				}
-				idx, ok := quant.SubsetSum(values, target, tol)
-				if !ok {
-					continue
-				}
-				var codes []string
-				for _, i := range idx {
-					codes = append(codes, cands[i].Code)
-				}
-				name := d.b.customers[p.CustomerID].Name
-				out = append(out, map[string]any{"payment": p.Code, "paymentId": p.ID, "customer": name, "invoices": codes, "by": kind})
-				what := inr(float64(p.AmountPaise) / 100)
-				if kind == "fine" {
-					what = d.wt(float64(p.FineMg)/1000) + " fine"
-				}
-				facts = append(facts, intelFact{p.Code + " · " + name, what + " = " + strings.Join(codes, " + ")})
+				facts = append(facts, intelFact{m.Payment + " · " + m.Customer, what + " = " + strings.Join(m.Invoices, " + ")})
 			}
 			if len(out) == 0 {
 				return fmt.Sprintf("Checked %d unlinked payment%s against every combination of open invoices: none adds up exactly.", tried, map[bool]string{true: "", false: "s"}[tried == 1]), nil, out, nil

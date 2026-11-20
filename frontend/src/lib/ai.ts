@@ -24,8 +24,14 @@ export interface Demand {
  id: string; name: string; code: string; group: string; stock: number; perDay: number; next30: number; prob7: number; prob30: number; nextIn: number | null;
  lastSold: string; sales: number; trend: Trend; trendP: number; slope: number; class: DemandClass; method: string; adi: number; cv2: number; sigma: number;
  cover: number | null; sold30: number; sold90: number; sold365: number; returned: number; committed: number; onOrder: number; waiting: number;
+ rhythm?: Rhythm;
 }
-export interface GroupDemand { group: string; next30: number; stock: number; products: number; rising: number }
+// The analytics engine's models on the AI page's own tabs (backend aiengine.go); each is absent until its model runs.
+// rhythm: a product's weekly sold / not-sold pattern by Berlekamp–Massey (regular: complexity a quarter of the weeks or
+// less; next: a sale expected next week; hits of tested: its week-by-week calls that came true).
+export interface Rhythm { regular: boolean; complexity: number; weeks: number; next: boolean; hits: number; tested: number; pattern: string }
+// hold, target: the group's share of stock now and by Black–Litterman; move: mg to add (negative: cut) for the same total.
+export interface GroupDemand { group: string; next30: number; stock: number; products: number; rising: number; hold?: number; target?: number; move?: number }
 
 export type Segment = 'champions' | 'loyal' | 'promising' | 'new' | 'attention' | 'atRisk' | 'cantLose' | 'hibernating' | 'oneTime' | 'lost';
 export const segments: Record<Segment, { label: string; about: string; act: string }> = {
@@ -46,15 +52,29 @@ export interface CustomerInsight {
  key: string; id?: string; name: string; phone: string; visits: number; first: string; last: string; recency: number; gap: number | null; nextDate: string;
  due: '' | 'overdue' | 'soon'; alive: number; churn: number; expected12: number; r: number; f: number; amount: CustomerMeasure; fine: CustomerMeasure;
  weight: number; groups: string[]; weekday: string;
+ buy30?: number; // the chance they buy in the next 30 days (gradient-boosted trees)
 }
 export interface Pair { a: string; b: string; bills: number; lift: number; confidence: number }
 export interface CustomerReport {
  list: CustomerInsight[]; total: number; repeatRate: number; medianGap: number | null; count: Record<'amount' | 'fine', Partial<Record<Segment, number>>>;
  pairs: Pair[]; baskets: number; model: string;
+ buyAuc?: number; // how well buy30 ranked customers on held-out weeks (0.5 a coin toss, 1 perfect)
+ pay?: PayInsight;
+}
+// How long credit bills take to be paid (Metropolis–Hastings): median days with its 90% credible range, the share paid
+// within 30 days, and what open bills owe and should bring in over 30 days (paise).
+export interface PayInsight { median: number; low: number; high: number; within30: number; paid: number; open: number; openDue: number; collect30: number }
+export interface PaymentMatch { payment: string; paymentId: string; customer: string; customerId: string; invoices: string[]; by: 'amount' | 'fine'; paise?: number; fineMg?: number }
+// regime: the sales regime today (hidden Markov model); rate: the fine rate today and in 7 days, paise a gram (Gaussian
+// process); matches: payments that exactly pay a set of open invoices.
+export interface EngineBrief {
+ regime?: { state: 'quiet' | 'normal' | 'busy'; runDays: number; busyTomorrow: number; states: number };
+ rate?: { now: number; nowSd: number; ahead: number; aheadSd: number };
+ matches?: PaymentMatch[];
 }
 export interface Insights {
  metal: Metal; imitation: boolean; today: string; forecast: { amount: SalesForecast; weight: SalesForecast; fine?: SalesForecast };
- demand: Demand[]; groups: GroupDemand[]; customers: CustomerReport;
+ demand: Demand[]; groups: GroupDemand[]; customers: CustomerReport; engine?: EngineBrief;
 }
 
 // Reordering, step by step: demand and trend, lead time, the supplier with the best margin, the purity mix, when stock runs out.
@@ -75,7 +95,12 @@ export interface ReorderItem extends Demand {
  position: number; lead: LeadStats; daily: number; safety: number; point: number; upTo: number; qty: number; planQty: number; orderIn: number | null;
  orderBy: string; stockoutIn: number | null; urgency: Urgency; vendor: VendorPick | null; vendors: VendorPick[] | null; purity: PurityShare[];
  salesMix: PurityShare[] | null; usualQty: number; qtyBasis: 'demand' | 'usual';
+ learned?: LearnedRule;
 }
+// A weekly stock rule learned by Q-learning in a simulator of the product's own weekly sales, at the plan's service level:
+// order up to upTo (mg) when stock is at or under at; fill: the share of demand it served; better: it cost no more than the
+// base-stock rule (baseUpTo).
+export interface LearnedRule { upTo: number; at: number; fill: number; better: boolean; baseUpTo: number }
 export interface ReorderPlan { metal: Metal; imitation: boolean; today: string; service: number; cover: number; lead: LeadStats; defaultLead: number; fineRatePaise: number; items: ReorderItem[] }
 export interface ReorderOptions { lead: number; cover: number; service: number }
 export interface ReorderSent { id: string; code: string; vendor: string; onAes: boolean; aesName: string; lines: number }
@@ -84,7 +109,7 @@ export interface ReorderSent { id: string; code: string; vendor: string; onAes: 
 export interface PurchaseOrder { vendorId: string; dueDate?: string; notes?: string; lines: { productId: string; touchBps: number; touchToBps?: number; weightMg: number; pieces?: number; label?: string; note?: string; lowFor?: string[] }[] }
 
 export const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-export const loadInsights = async (metal: Metal) => (await api<Reply<Insights>>(`/ai?metal=${encodeURIComponent(metal)}`)).data;
+export const loadInsights = async (metal: Metal, fresh = false) => (await api<Reply<Insights>>(`/ai?metal=${encodeURIComponent(metal)}${fresh ? '&fresh=1' : ''}`)).data;
 // every: list every product, those without demand too (the low stock tab).
 export const loadReorder = async (metal: Metal, o: ReorderOptions, every = false) => (await api<Reply<ReorderPlan>>(`/ai/reorder?metal=${encodeURIComponent(metal)}&lead=${o.lead}&cover=${o.cover}&service=${o.service}${every ? '&all=1' : ''}`)).data;
 export const sendReorder = (metal: Metal, orders: PurchaseOrder[]) => api<Reply<ReorderSent[]>>('/ai/reorder', 'POST', { metal, orders });
