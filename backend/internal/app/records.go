@@ -677,7 +677,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.Pays = nil // a retail bill's payments come only through payRetail
 	r.Balance = nil
 	r.IGST, r.BookMg = false, 0
-	r.AESTo, r.AESName, r.AESAt = "", "", time.Time{}
+	r.AESTo, r.AESName, r.AESAt, r.AESConv = "", "", time.Time{}, ""
 	r.IsSettle, r.SettleID, r.SettledDocs = false, "", 0
 	r.ClosingPaise, r.ClosingFineGoldMg, r.ClosingFineSilverMg, r.ClosingFine, r.ClosingAmounts = 0, 0, 0, nil, nil
 	r.Username, r.AESNo = strings.ToLower(strings.TrimSpace(r.Username)), ""
@@ -846,6 +846,7 @@ func (a *App) createRecord(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	seller := "" // the company whose AES invoice this one was converted from
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		extra = nil // a retried transaction starts again
 		if e := a.validImages(ctx, tenant(c), r.Images); e != nil {
@@ -977,6 +978,10 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.saveRecord(ctx, r); e != nil {
 			return e
 		}
+		var e error
+		if seller, e = a.aesConverted(ctx, tenant(c), r, true); e != nil {
+			return e
+		}
 		// An affiliate partner's commission on it is their own work entry (affiliate.go).
 		more, e := a.syncCommission(ctx, c, r, true)
 		if e != nil {
@@ -992,6 +997,7 @@ func (a *App) createRecord(c *gin.Context) {
 	a.indexRecords(append(extra, r)...)
 	a.spawn("invoice notice", func() { a.shareNotice("", r) })
 	a.spawn("customer check", func() { a.askCustomer(r) })
+	a.changed(seller, "records", "")
 	message := singular[kind] + " " + r.Code + " saved"
 	if kind == "invoices" {
 		message += ". Stock and the party balance are posted."
@@ -1491,7 +1497,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 	}
 	var deleted Record
 	var extra []Record
-	message := ""
+	message, seller := "", ""
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		extra, message = nil, ""
 		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
@@ -1598,6 +1604,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 			return e
 		}
 		deleted = r
+		if seller, e = a.aesConverted(ctx, tenant(c), r, false); e != nil {
+			return e
+		}
 		// Its affiliate partner's commission goes with it (or, settled, is taken back by a new entry).
 		if r.Kind == "works" || r.Kind == "retail" || (r.Kind == "invoices" && before.Status != "draft") {
 			more, e := a.syncCommission(ctx, c, r, false)
@@ -1614,6 +1623,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 	}
 	a.indexRecords(append(extra, deleted)...)
 	a.spawn("invoice notice", func() { a.shareNotice(deleted.AESTo, deleted) })
+	a.changed(seller, "records", "")
 	ok(c, 200, singular[kind]+" "+deleted.Code+" deleted"+message, nil)
 }
 func (a *App) issueInvoice(c *gin.Context) {
@@ -1713,7 +1723,7 @@ func (a *App) convertToInvoice(c *gin.Context) {
 			billType = "purchase"
 		}
 		result.Kind, result.Type, result.Status, result.Name, result.Comments, result.CustomerName = "invoices", billType, "issued", "", nil, customer.Name
-		result.AESAdded, result.AESRemind = nil, nil
+		result.AESAdded, result.AESRemind, result.AESConv = nil, nil, ""
 		result.Code = "INV-" + strings.ToUpper(result.ID[:8])
 		result.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
 		result.UpdatedAt = result.CreatedAt

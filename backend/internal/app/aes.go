@@ -113,6 +113,27 @@ func (a *App) aesSource(ctx context.Context, tid string, r *Record) error {
 	return nil
 }
 
+// aesConverted marks the invoice a bill was converted from (aesSource) as in this company's books under the bill's
+// code, so the seller's Sent tab shows it; on false (the bill deleted) it takes the mark off, if it still names this
+// bill. It says whose invoice it was, for their pages to hear of it.
+func (a *App) aesConverted(ctx context.Context, tid string, r Record, on bool) (string, error) {
+	if r.Kind != "invoices" || r.AESFrom == "" {
+		return "", nil
+	}
+	filter := bson.M{"_id": r.AESFrom, "aes_to": tid, "is_delete": bson.M{"$ne": true}}
+	change := bson.M{"$set": bson.M{"aes_cv": r.Code, "aes_add": time.Now().UTC().Truncate(time.Millisecond)}, "$unset": bson.M{"aes_rem": ""}}
+	if !on {
+		filter["aes_cv"] = r.Code
+		change = bson.M{"$unset": bson.M{"aes_cv": "", "aes_add": ""}}
+	}
+	var from Record
+	err := a.col("invoices").FindOneAndUpdate(ctx, filter, change, options.FindOneAndUpdate().SetProjection(bson.M{"tid": 1})).Decode(&from)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return "", nil
+	}
+	return from.TenantID, err
+}
+
 // orderType is an order's type: purchase (to a supplier), or blank for a customer's order.
 func orderType(t string) string {
 	if t == "purchase" {
@@ -150,7 +171,7 @@ func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
 		}
 	}
 	if to.ID != r.AESTo {
-		r.AESAt = time.Time{}
+		r.AESAt, r.AESConv = time.Time{}, ""
 		if to.ID != "" {
 			r.AESAt = time.Now().UTC().Truncate(time.Millisecond)
 		}
@@ -225,7 +246,7 @@ func (a *App) deliver(ctx context.Context, tid string, customers []string, to Co
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	var sent int64
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}, "$unset": bson.M{"aes_add": "", "aes_rem": ""}})
+		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}, "$unset": bson.M{"aes_add": "", "aes_rem": "", "aes_cv": ""}})
 		if err != nil {
 			return sent, err
 		}
@@ -246,7 +267,7 @@ func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to C
 		return found, sent, 0, err
 	}
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": ""}})
+		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": "", "aes_cv": ""}})
 		if err != nil {
 			return Company{}, 0, taken, err
 		}
@@ -734,25 +755,26 @@ func (a *App) markAdded(c *gin.Context) {
 		badBody(c, "Invalid answer", err)
 		return
 	}
-	change := bson.M{"$unset": bson.M{"aes_add": ""}}
+	change := bson.M{"$unset": bson.M{"aes_add": "", "aes_cv": ""}}
 	message := "Marked as not in your books yet"
 	if in.Added {
 		change, message = bson.M{"$set": bson.M{"aes_add": time.Now().UTC().Truncate(time.Millisecond)}}, "Marked as added to your books"
 	}
-	var matched int64
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, change)
+		var from Record
+		err := a.col(kind).FindOneAndUpdate(c.Request.Context(), bson.M{"_id": c.Param("id"), "aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, change, options.FindOneAndUpdate().SetProjection(bson.M{"tid": 1})).Decode(&from)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			continue
+		}
 		if err != nil {
 			dbError(c, err)
 			return
 		}
-		matched += res.MatchedCount
-	}
-	if matched == 0 {
-		fail(c, 404, "This was withdrawn by the business that sent it")
+		a.changed(from.TenantID, "records", "") // the seller's Sent tab
+		ok(c, 200, message, nil)
 		return
 	}
-	ok(c, 200, message, nil)
+	fail(c, 404, "This was withdrawn by the business that sent it")
 }
 
 // aesRemindAfter is how long a received invoice or payment may wait before the company is reminded that it is

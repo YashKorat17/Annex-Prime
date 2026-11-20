@@ -74,7 +74,7 @@
    const r:ERPRecord={...blankRecord('invoices'),aesFrom:bill.id,type,customerId:partyId,metal:bill.metal,date,dueDate:bill.dueDate&&bill.dueDate>=date?bill.dueDate:'',noTax,discountPaise:0,
     lines:lines.map((l,i)=>({...l,productId:picks[i]===none?'':picks[i],rackId:'',rackName:''})),notes:[`From ${bill.from.name}, their ${bill.code}, on Annex Ecosystem.`,bill.notes].filter(Boolean).join('\n')};
    const saved=(await store.create('invoices',r)).data;
-   await store.markAesAdded(bill,true).catch(()=>{});
+   await store.loadAes().catch(()=>{}); // the server marked theirs as converted into this bill
    toast.success(`${saved.code} saved from ${bill.code}: stock and the party balance are posted, and it is marked added to your books.`);
    open=false;if(store.metal!==bill.metal)store.setMetal(bill.metal);go(`/invoices/${saved.id}`)}catch(e){error=(e as Error).message}finally{busy=false}}
  const titles=['Bill type and party','Your products','Final figures'];

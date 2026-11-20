@@ -38,7 +38,7 @@ export interface ERPRecord {
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
  pays?: RetailPay[];
  // Customers: who they are to the business; blank is both (saved before). Sales take customers and both, purchases vendors and both.
- partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string; aesFrom?: string;
+ partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string; aesConverted?: string; aesFrom?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  // Customers: the fine they may owe you (credit) and you may hold for them (debit), by metal name; a metal without one has no limit.
  creditFineMg?: Record<string, number>; debitFineMg?: Record<string, number>;

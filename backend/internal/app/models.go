@@ -722,6 +722,9 @@ type Record struct {
 	// (see remindAES). Every save by the seller clears both, as the copy in the books may need changing.
 	AESAdded  *time.Time `bson:"aes_add,omitempty" json:"aesAdded,omitzero"`
 	AESRemind *time.Time `bson:"aes_rem,omitempty" json:"-"`
+	// The code of the bill the company it reached converted it into (Convert into my books, see aesConverted), shown
+	// on the seller's Sent tab. That bill's deletion, "not in my books" or the invoice going elsewhere takes it off.
+	AESConv string `bson:"aes_cv,omitempty" json:"aesConverted,omitempty"`
 	// Invoices: the invoice another company sent this one on AES that it was converted from (Convert into my books).
 	// Set only when it is made (see aesSource) and kept through edits. It is the seller's own bill in this company's
 	// books, so it never goes back to that seller, or to anyone, on AES (shareInvoice, deliver).

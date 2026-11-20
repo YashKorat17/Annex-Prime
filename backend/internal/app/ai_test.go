@@ -77,4 +77,15 @@ func TestConvertedInvoiceStaysOffAES(t *testing.T) {
 	if f := aesOnly("invoices", bson.M{}); f["aes_from"] == nil {
 		t.Fatalf("delivery filter %v takes converted invoices too", f)
 	}
+	// A sent invoice the buyer converted keeps the mark through the seller's edits, and loses it on leaving the buyer.
+	sent := Record{Kind: "invoices", Status: "draft", AESTo: "buyer", AESConv: "INV-1"}
+	if err := (&App{}).shareInvoice(t.Context(), "seller", &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.AESTo != "" || sent.AESConv != "" {
+		t.Fatalf("invoice taken back from the buyer still says converted to %q", sent.AESConv)
+	}
+	if tid, err := (&App{}).aesConverted(t.Context(), "buyer", Record{Kind: "invoices", Code: "INV-2"}, true); tid != "" || err != nil {
+		t.Fatalf("a bill not converted from AES marked %q (%v)", tid, err)
+	}
 }
