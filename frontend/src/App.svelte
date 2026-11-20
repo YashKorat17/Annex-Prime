@@ -107,8 +107,11 @@
  // A little after signing in, the PDF code and its fonts load in the background, so the first PDF or print does not wait for them.
  $effect(()=>{if(!user)return;const t=setTimeout(()=>{void import('$lib/pdf').then(p=>p.warmPDF()).catch(()=>{/* the first PDF loads it instead */})},2500);return()=>clearTimeout(t)});
  onMount(()=>{
-  onSignedOut(()=>{if(store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}});
+  onSignedOut(()=>{if(store.user)void store.sessionLost().then(kept=>{if(!kept&&store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}})});
   start();
+  // Back to a tab showing the sign-in page: another tab may have signed in meanwhile.
+  const back=()=>{if(document.visibilityState==='visible'&&ready&&!startError)void store.resume()};
+  document.addEventListener('visibilitychange',back);
   const key=(e:KeyboardEvent)=>{
    if(!store.user)return;
    if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();searchOpen=true;return}
@@ -127,7 +130,7 @@
   // Nothing loads on focus, on the tab coming into view or on a hover (a browser's tab preview shows the page without a
   // click): live updates keep the lists current, and a dropped stream reloads once when it comes back.
   addEventListener('keydown',key);
-  return()=>removeEventListener('keydown',key);
+  return()=>{removeEventListener('keydown',key);document.removeEventListener('visibilitychange',back)};
  });
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});

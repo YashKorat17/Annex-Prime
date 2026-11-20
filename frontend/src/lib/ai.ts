@@ -97,3 +97,14 @@ export interface WorkDue { id: string; days: number; dueDate: string; late: numb
 export interface TemplateDue { templateId: string; start: number; learned: number; days: number; usualGrams: number; perTenGrams: number }
 export interface WorkDueReport { today: string; works: WorkDue[]; templates: TemplateDue[] }
 export const loadWorkDue = async () => (await api<Reply<WorkDueReport>>('/ai/works')).data;
+
+// The analytics engine (backend intel.go, intelmodels.go, package quant): every model of the business's list, matched to the
+// data it fits. Each runs once the books hold what it needs (its gate), waits with how far along they are, or says why it never
+// applies. Reports are worked out live and kept in Redis until the books change; a changed book is worked out again in the
+// background and the page is told (live area "intel"). fresh works it out again now. Results are in rupees and grams.
+export type ModelStatus = 'active' | 'waiting' | 'never' | 'failed';
+export interface ModelFact { label: string; value: string }
+export interface AnalyticsModel { id: string; name: string; covers: string[]; reads?: string; answers?: string; status: ModelStatus; need?: string[]; progress: number; summary?: string; facts?: ModelFact[]; result?: unknown; ms: number }
+export interface ModelsProfile { historyDays: number; saleDays: number; bills: number; weeks: number; products: number; productsSold: number; customers: number; rateReadings: number; rateSpanDays: number; paidBills: number; openBills: number; unlinkedPayments: number; stockGrams: number; stockFineGrams: number; firstDay?: string }
+export interface ModelsReport { metal: Metal; today: string; version: string; computedAt: string; ms: number; cached: boolean; profile: ModelsProfile; counts: { active: number; waiting: number; never: number; failed: number }; models: AnalyticsModel[] }
+export const loadModels = async (metal: Metal, fresh = false) => (await api<Reply<ModelsReport>>(`/ai/models?metal=${encodeURIComponent(metal)}${fresh ? '&fresh=1' : ''}`)).data;

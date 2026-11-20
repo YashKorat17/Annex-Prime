@@ -169,6 +169,24 @@ export class WorkspaceStore {
   catch { this.printingDevices = []; }
  }
  signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
+ // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
+ // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
+ // failing at once ask once. Resolves true when this tab is still signed in.
+ private checking: Promise<boolean> | null = null;
+ sessionLost(): Promise<boolean> {
+  return this.checking ??= (async () => {
+   try {
+    const auth = await api<AuthResponse>('/auth/me');
+    // The other tab signed in to another company: start afresh in it, as a switch does.
+    if (auth.company.id !== this.company.id) { location.assign('/'); return true; }
+    await this.authenticate(auth);
+    return true;
+   } catch (e) { return (e as { status?: number }).status !== 401; }
+  })().finally(() => { this.checking = null; });
+ }
+ // A tab showing the sign-in page when the person comes back to it: signed in meanwhile in another tab, it opens too.
+ async resume() { if (!this.user && !this.checking) await this.init().catch(() => { /* the sign-in page stays */ }); }
  async logout() { try { await api('/auth/logout', 'POST'); } finally { this.signedOut(); } }
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.

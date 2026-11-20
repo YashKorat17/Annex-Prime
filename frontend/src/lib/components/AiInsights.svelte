@@ -1,18 +1,18 @@
 <script lang="ts">
- import { onMount } from 'svelte';
- import { BrainCircuit, CalendarClock, Copy, FileDown, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
+ import { onMount, untrack } from 'svelte';
+ import { Ban, BrainCircuit, CalendarClock, CircleCheck, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import { route, go } from '$lib/router.svelte';
- import { demandClasses, loadInsights, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency } from '$lib/ai';
+ import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
  import { canWrite, dateLabel, grams, money, percent, today } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
  let {store}:{store:WorkspaceStore}=$props();
- const tabs=[['overview','Overview',Sparkles],['demand','Demand',TrendingUp],['reorder','Reordering',ShoppingCart],['forecast','Sales forecast',CalendarClock],['customers','Customers',Users]] as const;
+ const tabs=[['overview','Overview',Sparkles],['demand','Demand',TrendingUp],['reorder','Reordering',ShoppingCart],['forecast','Sales forecast',CalendarClock],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
  type Tab=(typeof tabs)[number][0];
  let tab=$derived<Tab>((tabs.find(t=>t[0]===route.query.get('tab'))?.[0])??'overview');
  const open=(t:Tab)=>go(`/ai${t==='overview'?'':`?tab=${t}`}`,true);
@@ -116,6 +116,96 @@
   const csv=rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\r\n');
   const a=Object.assign(document.createElement('a'),{href:URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv'})),download:`reorder-${store.metal.toLowerCase()}-${today()}.csv`});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
  async function copyList(){try{await navigator.clipboard.writeText(toOrder.map(r=>`${r.name}${r.code?` (${r.code})`:''}: ${grams(r.qty)}${r.purity.length?` — ${r.purity.map(p=>`${percent(p.touchBps)} ${grams(p.weightMg)}`).join(', ')}`:''}${vendorOf(r)?` from ${vendorOf(r)!.name}`:''}`).join('\n'));toast.success('Order list copied')}catch{toast.error('Could not copy')}}
+
+ // The analytics engine (Models tab): loads when the tab opens, and again when the server says it worked out a new report
+ // for changed books (live area "intel") or everything changed (a restore). fresh works it out again now.
+ let models=$state<ModelsReport|null>(null);let modelsBusy=$state(false);let modelsError=$state('');let modelsOpened=$state(false);
+ async function loadEngine(fresh=false){modelsBusy=true;modelsError='';try{models=await loadModels(store.metal,fresh)}catch(e){modelsError=(e as Error).message}finally{modelsBusy=false}}
+ $effect(()=>{if(tab==='models'&&!modelsOpened){modelsOpened=true;untrack(()=>void loadEngine())}});
+ $effect(()=>{void store.changes.intel;void store.changes.all;if(untrack(()=>modelsOpened))untrack(()=>void loadEngine())});
+ let running=$derived((models?.models??[]).filter(m=>m.status==='active'||m.status==='failed'));
+ let waitingModels=$derived((models?.models??[]).filter(m=>m.status==='waiting').sort((a,b)=>b.progress-a.progress));
+ let neverModels=$derived((models?.models??[]).filter(m=>m.status==='never'));
+ let profileTiles=$derived<[string,string][]>(models?[['Days of history',String(models.profile.historyDays)],['Days with a sale',String(models.profile.saleDays)],['Bills',String(models.profile.bills)],['Customers who bought',String(models.profile.customers)],['Fine-rate readings',String(models.profile.rateReadings)],['Paid bills timed',String(models.profile.paidBills)]]:[]);
+ const computedWords=(r:ModelsReport)=>`${r.cached?'From the cache, worked out':'Worked out'} ${new Date(r.computedAt).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})} in ${(r.ms/1000).toFixed(1)} s`;
+ const covers=(m:AnalyticsModel)=>m.covers.join(' · ');
+
+ // What the numbers mean: a closed section at the foot of every tab, one line for each number the tab shows.
+ type Meaning=[string,string][];
+ const range8='the range that holds 8 in 10 likely outcomes';
+ const meanings:Record<Tab,Meaning>={
+  overview:[
+   ['Today\'s briefing','The few things worth knowing today, worked out from your bills. Click a line to open its tab.'],
+   ['Next 30 days','Sales with tax expected over the next 30 days. "Likely" is '+range8+'. "Early estimate": under two weeks of sales, so the average day so far is carried forward.'],
+   ['Likely to sell this week','Products with at least a 1 in 2 chance of selling at least once in the next 7 days.'],
+   ['Due to buy','Customers whose usual gap between visits says they should buy within the next two weeks, or are overdue.'],
+   ['Forecast accuracy','How close the forecast came on the last 4 weeks when they were hidden from it: 100% less the average error as a share of sales. Shown after 12 weeks of sales.'],
+  ],
+  forecast:[
+   ['Amount · Weight · Fine','What is forecast: bill amounts with tax, net weight, or fine (the pure metal, from touch and wastage).'],
+   ['Next 7 / 30 / 90 days','The forecast total for those days, with '+range8+'.'],
+   ['% on the last 30 days','The next 30 days against the pace of the last 30: +10% means 10% more.'],
+   ['Accuracy','How close the forecast came on the last 4 weeks held back from it (100% less the average error). Needs 12 weeks of sales.'],
+   ['Weekly sales and forecast','Past weeks show what sold; coming weeks show the forecast and its likely range (8 in 10 outcomes).'],
+   ['By month','This month is what sold so far plus the forecast for the rest; later months are forecast. Festival and wedding months raise it once 13 months of bills exist.'],
+   ['By day of the week','Average sales a day on each weekday over the last six months.'],
+   ['The models','Each model\'s share of the forecast, larger for the one that erred least on the held-back weeks. "Off by" is its average error a day.'],
+   ['Trend and p','In the briefing: weekly sales rising or falling, tested by Mann-Kendall. p is the chance such a trend is luck; below 0.1 it counts.'],
+  ],
+  demand:[
+   ['Likely to sell this week','Products with at least a 1 in 2 chance of a sale in the next 7 days.'],
+   ['Expected next 30 days','Net weight all products are expected to sell in 30 days, trend included.'],
+   ['Rising · Falling','Products whose weekly sales trend is real, not luck (Mann-Kendall), or that started selling lately ("New demand").'],
+   ['This week · This month','The chance of at least one sale within 7 days and within 30 days.'],
+   ['Next sale','When the next sale is most likely, from the product\'s usual gap between sale days. "Last" is its last sale.'],
+   ['Next 30 days','The weight it is expected to sell in 30 days.'],
+   ['Pattern','Smooth: sells often in similar amounts. Erratic: often, in very different amounts. Now and then: rarely, similar amounts. Lumpy: rarely and uneven. Below it, the method that forecasts it. ADI (on hover) is the average days between sales, CV² how much amounts vary.'],
+   ['Sold 30 / 90 days','Weight sold in the last 30 days, and below it the last 90.'],
+   ['Stock lasts','Days the stock lasts at the forecast pace. "Out of stock" when none is left.'],
+   ['By product group','The same per group: products selling, expected weight in 30 days, stock, and how many of its products are rising.'],
+  ],
+  reorder:[
+   ['Order enough for','Days an order should last once it arrives (cover).'],
+   ['Never run out on','The service level: on how many days in 10, 20 or 100 stock should not run out before the order arrives. Higher holds more safety stock.'],
+   ['Order now','Stock would run out before a new order could arrive.'],
+   ['Order soon','Stock is at or below the reorder point: demand during the lead time plus safety stock.'],
+   ['Planned','The day to order falls within the next 30 days.'],
+   ['Lead time','Days from a purchase order to its arrival, from your own past orders; ± is how much it varies. Your default until an order has arrived.'],
+   ['1 · Demand','What the product sells a day at the forecast pace, and its trend.'],
+   ['2 · Lead time','The chosen supplier\'s days to deliver.'],
+   ['3 · Supplier','Who to order from: who you usually order from, else the best margin (₹ a gram between their price and yours). AES: they get the order on AnnexOne.'],
+   ['4 · Purity','The touch mix to order, from what customers buy lately and what you ordered before.'],
+   ['5 · Stock-out','The day stock, less open customer orders, runs out; "order by" is that day less the lead time.'],
+   ['Order','The weight to order: demand over the lead time and cover days at the service level, less stock and what is already on order.'],
+   ['Overstocked','More than six months of stock at the present pace: money held in metal.'],
+  ],
+  customers:[
+   ['Amount · Fine','Customers valued by what they spent, or by the fine they bought.'],
+   ['Buyers','Account customers and retail buyers known by phone who bought.'],
+   ['Come back','The share who bought on two days or more.'],
+   ['Usual gap','The middle number of days between visits, for those who return.'],
+   ['Next 12 months','What these buyers are expected to bring in over 12 months (BG/NBD for how often, Gamma-Gamma for how much).'],
+   ['Segment','From scores of 1–5 by fifths for how lately, how often and how much they buy: Champions buy often, lately and much; Lost have not come for long. Hover a segment for its meaning and what to do.'],
+   ['Visits · Average visit','Days with a purchase, and the average spent (or fine bought) on such a day.'],
+   ['Still buying','The chance the customer is still a customer (BG/NBD), from how often they bought and how long they have been away.'],
+   ['Due to buy again','"Every N days" is their usual gap; overdue customers come first.'],
+   ['Bought together','Bills: how many bills had both groups. × chance (lift): how many times more often they share a bill than if unrelated. % of the time: of the bills with the first, the share that also had the second.'],
+  ],
+  models:[
+   ['Running · Waiting · Never apply','Running models had the data they need. Waiting ones switch on by themselves once your books reach it. Never-apply ones need a structure business books do not have.'],
+   ['Days of history','From your first bill or purchase of this metal to yesterday, up to two years.'],
+   ['Fine-rate readings','Days a retail bill or a fine cut recorded the fine rate.'],
+   ['Paid bills timed','Credit bills with a known payment date (counter sales paid the same day are left out).'],
+   ['Progress bar','How far your books are towards what the model needs, by its least-met need.'],
+   ['Intervals (80%, 90%, 95%)','The range that holds that share of likely outcomes.'],
+   ['p-value','The chance a pattern is luck: below 0.05 it is taken as real.'],
+   ['Skill over last week\'s repeat','How much smaller the model\'s error was than repeating the same weekday of last week, on the last 28 days it never saw. Below 0: worse.'],
+   ['AUC','How well customers are ranked by chance to buy: 0.5 is a coin toss, 1 perfect.'],
+   ['VaR (95%)','A loss exceeded only 1 time in 20; expected shortfall is the average loss beyond it.'],
+   ['R̂','Below about 1.05 the sampler\'s two chains agree, so its answer can be trusted.'],
+   ['ms · cache','Time each model took. "From the cache": kept in Redis and worked out again when your books change.'],
+  ],
+ };
  const steps=['Demand and trend: what each product sells, its class, and whether the trend is real (Mann-Kendall).','Lead time: how long your purchase orders took to arrive, by supplier.','Supplier: who you usually order it from (your past purchase orders), else who sold it to you for the best margin; one on AnnexOne gets the order on AES.','Purity and quantity: the touches customers buy lately blended with the touches you ordered before; your usual order size when demand takes it.','Stock-out: when stock less open orders runs out at the forecast pace, and the day to order before it.','Send: the ticked lines go as purchase orders, one for each supplier.'];
 </script>
 
@@ -123,6 +213,7 @@
 {#snippet more(key:string,total:number)}{#if total>few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</button>{/if}{/snippet}
 {#snippet tile(label:string,value:string,sub:string)}<div class="rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
+{#snippet meaning(t:Tab)}<details class="rounded-lg border px-4 py-3"><summary class="cursor-pointer font-medium">What the numbers mean</summary><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></details>{/snippet}
 {#snippet empty(text:string)}<p class="label px-4 py-3">{text}</p>{/snippet}
 {#snippet toggle(list:[string,string][],current:string,pick:(v:string)=>void,label:string)}<div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label={label}>{#each list as [v,text] (v)}<button type="button" role="radio" aria-checked={current===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',current===v?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>pick(v)}>{text}</button>{/each}</div>{/snippet}
 
@@ -135,8 +226,8 @@
   {#each tabs as [t,label,Icon] (t)}<button type="button" role="tab" aria-selected={tab===t} class={['inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium',tab===t?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>open(t)}><Icon class="size-4"/>{label}</button>{/each}
  </div>
 
- {#if failed&&!ai}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The insights could not be worked out</p><p class="label">{failed}</p><Button variant="outline" onclick={load}>Try again</Button></div>
- {:else if !ai&&tab!=='reorder'}<p class="label rounded-lg border px-4 py-10 text-center">Working out the models on your bills…</p>
+ {#if failed&&!ai&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The insights could not be worked out</p><p class="label">{failed}</p><Button variant="outline" onclick={load}>Try again</Button></div>
+ {:else if !ai&&tab!=='reorder'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">Working out the models on your bills…</p>
  {:else if tab==='overview'&&ai&&forecast}
   <section class="rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Sparkles,'Today\'s briefing','What the models see in your bills, most useful first.')}</div>
@@ -157,6 +248,7 @@
    </ul>
   </details>
 
+  {@render meaning('overview')}
  {:else if tab==='forecast'&&ai&&forecast}
   <div class="flex flex-wrap items-center justify-between gap-3">
    <p class="label">{store.metal} sales from issued sales and retail bills, less returns{measure==='amount'?', with tax':measure==='fine'?', in fine':', in net weight'}. The range holds 8 in 10 likely outcomes.</p>
@@ -229,6 +321,7 @@
    <p class="label">Model: {forecast.method}.</p>
   {/if}
 
+  {@render meaning('forecast')}
  {:else if tab==='demand'&&ai}
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
    {@render tile('Likely to sell this week',String(selling.filter(d=>d.prob7>=0.5).length),'Products, 1 in 2 chance or better')}
@@ -255,6 +348,7 @@
    {@render more('groups',groups.length)}
   </section>
 
+  {@render meaning('demand')}
  {:else if tab==='reorder'}
   <section class="rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(ShoppingCart,'How the reorder is worked out','Six steps, for each product that sells.')}</div>
@@ -302,6 +396,50 @@
    </section>{/if}
   {/if}
 
+  {@render meaning('reorder')}
+ {:else if tab==='models'}
+  <section class="grid gap-4">
+   <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="max-w-3xl">{@render head(FlaskConical,'Analytics engine','Every model on your list, matched to the books it fits. A model runs once your books hold what it needs, waits until then (showing how far along they are), and a few never apply. Worked out on your server and kept until your books change; then worked out again by itself.')}</div>
+    <Button variant="outline" size="sm" disabled={modelsBusy} onclick={()=>loadEngine(true)}><RefreshCw data-icon="inline-start" class={modelsBusy?'animate-spin':''}/>{modelsBusy?'Working…':'Work out now'}</Button>
+   </div>
+   {#if modelsError&&!models}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The models could not be worked out</p><p class="label">{modelsError}</p><Button variant="outline" onclick={()=>loadEngine()}>Try again</Button></div>
+   {:else if !models}<p class="label rounded-lg border px-4 py-10 text-center">Working out every model on your books…</p>
+   {:else}
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">{#each profileTiles as [label,value] (label)}{@render tile(label,value,'')}{/each}</div>
+    <p class="label">{models.counts.active} running · {models.counts.waiting} waiting for data · {models.counts.never} never apply{models.counts.failed?` · ${models.counts.failed} failed`:''} — {computedWords(models)}</p>
+    <div class="grid gap-3 lg:grid-cols-2">
+     {#each running as m (m.id)}
+      <article class="min-w-0 rounded-lg border">
+       <div class="flex items-start gap-2.5 border-b px-4 py-3">{#if m.status==='failed'}<Ban class="mt-0.5 size-4 shrink-0 text-destructive"/>{:else}<CircleCheck class="mt-0.5 size-4 shrink-0"/>{/if}<div class="min-w-0"><h3 class="font-semibold">{m.name}</h3><p class="label">{covers(m)}</p></div><span class="label ml-auto shrink-0 tabular-nums">{m.ms} ms</span></div>
+       <div class="grid gap-3 px-4 py-3">
+        <p class={m.status==='failed'?'text-destructive':''}>{m.status==='failed'?`Could not run: ${m.summary}`:m.summary}</p>
+        {#if m.facts?.length}<dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">{#each m.facts as f,i (i)}<div class="flex min-w-0 justify-between gap-3 border-b py-1 sm:block sm:border-0"><dt class="label">{f.label}</dt><dd class="font-medium tabular-nums sm:truncate" title={f.value}>{f.value}</dd></div>{/each}</dl>{/if}
+        <p class="label"><span class="font-medium text-foreground">Reads</span> {m.reads}. <span class="font-medium text-foreground">Answers</span> {m.answers}</p>
+        {#if m.result!==undefined}<details><summary class="label cursor-pointer hover:text-black">Show the numbers</summary><pre class="mt-2 max-h-72 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(m.result,null,1)}</pre></details>{/if}
+       </div>
+      </article>
+     {:else}<p class="label rounded-lg border px-4 py-6 text-center lg:col-span-2">No model has enough of your books yet. The list below shows what each one is waiting for.</p>{/each}
+    </div>
+    {#if waitingModels.length}
+     <section class="min-w-0 rounded-lg border">
+      <div class="border-b px-4 py-3">{@render head(Hourglass,'Waiting for data','Each switches on by itself the first time your books reach what it needs.')}</div>
+      <ul>{#each waitingModels as m (m.id)}<li class="grid gap-1.5 border-b px-4 py-3 last:border-0 sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_8rem] sm:items-center sm:gap-4">
+       <span class="min-w-0"><span class="block font-medium">{m.name}</span><span class="label block truncate" title={m.answers}>{m.answers}</span></span>
+       <span class="label min-w-0">{(m.need??[]).join(' · ')}</span>
+       <span class="flex items-center gap-2"><span class="block h-2 flex-1 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${Math.round(m.progress*100)}%`}></span></span><span class="label w-9 text-right tabular-nums">{Math.round(m.progress*100)}%</span></span>
+      </li>{/each}</ul>
+     </section>
+    {/if}
+    {#if neverModels.length}
+     <section class="min-w-0 rounded-lg border">
+      <div class="border-b px-4 py-3">{@render head(Ban,'Never apply to these books','Methods from the list that need a structure business books do not have.')}</div>
+      <ul>{#each neverModels as m (m.id)}<li class="border-b px-4 py-3 last:border-0"><span class="font-medium">{m.name}</span><p class="label mt-0.5">{m.summary}</p></li>{/each}</ul>
+     </section>
+    {/if}
+   {/if}
+  </section>
+  {@render meaning('models')}
  {:else if tab==='customers'&&ai&&people}
   <div class="flex flex-wrap items-center justify-between gap-3">
    <p class="label">{people.model}. {side==='fine'?'Spend in the fine they bought.':'Spend in rupees, with tax.'}</p>
@@ -343,6 +481,7 @@
    <ul>{#each people.pairs as p (p.a+p.b)}<li class="flex items-center justify-between gap-3 border-b px-4 py-2.5 last:border-0"><span class="min-w-0"><span class="font-medium">{p.a}</span> <span class="label">with</span> <span class="font-medium">{p.b}</span></span><span class="label text-right tabular-nums">{p.bills} bills · {p.lift.toFixed(1)}× chance · {pct(p.confidence)} of the time</span></li>
    {:else}<li>{@render empty(people.baskets<20?'Needs more bills with several product groups.':'No two groups sell together more than chance.')}</li>{/each}</ul>
   </section>
+  {@render meaning('customers')}
  {/if}
 </div>
 

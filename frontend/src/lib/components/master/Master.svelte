@@ -22,7 +22,7 @@
  const pages=[['console','Root console',Crown],['data','All data',Database],['backups','Backups',DatabaseBackup]] as const;
  let page=$derived(route.path==='/backups'?'backups':route.path==='/data'?'data':'console');
  function start(){startError='';ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
- onMount(()=>{onSignedOut(()=>{if(store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}});start();document.title='AnnexOne Master'});
+ onMount(()=>{onSignedOut(()=>{if(store.user)void store.sessionLost().then(kept=>{if(!kept&&store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}})});start();document.title='AnnexOne Master'});
  type Login=AuthResponse&{codeNeeded?:boolean;digits?:number};
  async function signIn(e:SubmitEvent){e.preventDefault();error='';busy=true;
   try{const auth=await api<Login>('/auth/login','POST',{login,password,...(step==='code'?{code:code.trim()}:{})});

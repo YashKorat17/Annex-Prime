@@ -220,6 +220,8 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	ai := api.Group("/ai", a.rateLimit("ai", 30, time.Minute))
 	ai.GET("", a.aiInsights)
 	ai.GET("/reorder", a.aiReorder)
+	// The analytics engine (intel.go): every model, gated by the data it needs, cached in Redis until the books change.
+	ai.GET("/models", a.aiModels)
 	ai.POST("/reorder", a.rateLimit("ai-send", 20, 10*time.Minute), a.aiSendReorder)
 	// Unfinished works' expected days, learned from the company's finished works (workdue.go).
 	ai.GET("/works", a.aiWorks)

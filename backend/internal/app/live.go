@@ -122,6 +122,9 @@ func (a *App) changed(tid, area, tab string) {
 	if tid == "" {
 		return
 	}
+	if !intelQuiet[area] {
+		a.intelTouched(tid) // the analytics engine's reports are of the old books now (intel.go)
+	}
 	payload, _ := json.Marshal(map[string]string{"area": area, "tab": tab})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
