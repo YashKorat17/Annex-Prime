@@ -397,7 +397,7 @@ export const kindFeatures: Record<string,string> = { invoices:'invoices', retail
 export const pageFeatures: Record<string,string> = { '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/shop':'shop', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Printing', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
@@ -481,7 +481,7 @@ export interface Device { id: string; name: string; ip: string; signedInAt: stri
 export interface PinPlace { id: string; name: string; main: boolean; pin?: DevicePin }
 export interface Devices { devices: Device[]; mainSet: boolean; thisIsMain: boolean; email: string; canPin: boolean; companies: PinPlace[] }
 
-// Printing (AnnexOne Printing, the desktop app beside the printers; backend printing.go, printer.go, printvars.go)
+// Printing (AnnexOne Desktop, the desktop app beside the printers; backend printing.go, printer.go, printvars.go)
 export interface PrinterInfo {
   name: string;
   isDefault: boolean;
@@ -511,7 +511,7 @@ export interface DeviceInput {
   timestamp: string;
 }
 
-// Print always opens this browser's print dialog. Instant Print sends the document to AnnexOne Printing on the company's printing
+// Print always opens this browser's print dialog. Instant Print sends the document to AnnexOne Desktop on the company's printing
 // computer, which prints it at once: the very PDF this app builds, or for products their tag or barcode label. Each kind has its
 // computer and printer (Settings → Printing & I/O Devices); blank: the default computer and its default printer.
 export type PrintDoc = 'invoice' | 'payment' | 'statement' | 'label';
@@ -521,10 +521,10 @@ export const printDocs: PrintDoc[] = ['invoice', 'payment', 'statement', 'label'
 export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => Object.fromEntries(printDocs.map(d => [d, { deviceId: c?.printRoutes?.[d]?.deviceId ?? '', printer: c?.printRoutes?.[d]?.printer ?? '' }])) as PrintRoutes;
 // The kind a record instant-prints as: payments, statements (customers, employees), labels (products, racks), else a document.
 export const printDocOf = (kind: string): PrintDoc => kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : kind === 'products' || kind === 'racks' ? 'label' : 'invoice';
-// The two label layouts (the API's built-ins) a product prints with on AnnexOne Printing.
+// The two label layouts (the API's built-ins) a product prints with on AnnexOne Desktop.
 export const productLabels = { tag: 'preset-product-50x25', barcode: 'preset-product-barcode-50x25' } as const;
 
-// A computer running AnnexOne Printing. userName signed it in at signedInAt; connected: it still holds its printer
+// A computer running AnnexOne Desktop. userName signed it in at signedInAt; connected: it still holds its printer
 // token (signed out: false); online: its live stream is open now.
 export interface PrintingDevice {
   id: string;

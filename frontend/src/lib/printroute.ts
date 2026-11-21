@@ -6,7 +6,7 @@ import { hasFeature, printDocOf, printRoutesOf, productLabels, type Company, typ
 
 export interface Printable { document: jsPDF; filename: string }
 
-/** Returns true if AnnexOne Printing application is configured/ready:
+/** Returns true if AnnexOne Desktop application is configured/ready:
  * plan must include 'printing', and either a device route is set or a printing device is connected. */
 export function isPrintingAppSet(company: Company | null | undefined, devices?: PrintingDevice[] | null): boolean {
   if (!hasFeature('printing')) return false;
@@ -54,7 +54,7 @@ export function pageOf(doc: jsPDF) {
   return { width: Math.min(w, h), height: Math.max(w, h), orientation: w > h ? 'landscape' : 'portrait', margins };
 }
 
-/** Instant Print: AnnexOne Printing prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
+/** Instant Print: AnnexOne Desktop prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
  * 99); the answer says where it went. */
 export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies = 1): Promise<string> {
   const [{ submitPrintJob }, { document }] = await Promise.all([import('./api.ts'), build()]);

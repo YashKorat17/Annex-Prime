@@ -117,7 +117,7 @@ export async function thumbImage(file: Blob): Promise<Blob> {
  throw new Error('The small copy of this photo could not be made. Try a smaller photo.');
 }
 
-// AnnexOne Printing Desktop App
+// AnnexOne Desktop Desktop App
 export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/devices');
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');

@@ -406,7 +406,7 @@ export async function printRecordPDF(record: ERPRecord, company: Company, record
   await printDocument(() => buildRecordPDF(record, company, records, metal));
 }
 
-/** Instant Print: the same PDF (a rack: its label, at the rack label size) printed at once on AnnexOne Printing; the answer says where.
+/** Instant Print: the same PDF (a rack: its label, at the rack label size) printed at once on AnnexOne Desktop; the answer says where.
  * options: a customer's or employee's statement as the Instant Print window chose it. */
 export async function instantPrintRecord(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', rackLabel?: LabelSize, options?: PrintOptions): Promise<string> {
   if (options && record.kind === 'customers') return instantCustomerStatement(record, company, records, {}, metal, options);
@@ -415,7 +415,7 @@ export async function instantPrintRecord(record: ERPRecord, company: Company, re
 }
 
 /** Instant Print of a statement as the Instant Print window chose it (none: the statements' sheet in Settings → Printing, once):
- * the PDF is drawn on that sheet, twice side by side when two a page, and AnnexOne Printing prints it that many times. */
+ * the PDF is drawn on that sheet, twice side by side when two a page, and AnnexOne Desktop prints it that many times. */
 function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company) => Promise<Printable>) {
   const sheet = options ? withPrintOptions(company, options) : company;
   return instantPrint(sheet, party, () => build(sheet), title, options?.copies ?? 1);
@@ -426,7 +426,7 @@ export async function printCustomerStatement(customer: ERPRecord, company: Compa
   await printDocument(() => buildCustomerStatementPDF(customer, company, records, range, metal));
 }
 
-/** A customer's statement for a period, printed at once on AnnexOne Printing. */
+/** A customer's statement for a period, printed at once on AnnexOne Desktop. */
 export async function instantCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
   return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, sheet => buildCustomerStatementPDF(customer, sheet, records, range, metal));
 }
@@ -624,7 +624,7 @@ export async function buildSettlementPDF(s: Settlement, party: ERPRecord, docs: 
   return party.kind === 'employees' ? buildEmployeeStatementPDF(opened, company, docs, {}, demo, fonts, s) : buildCustomerStatementPDF(opened, company, [opened, ...docs], {}, metal, demo, fonts, s);
 }
 
-/** A settled statement printed at once on AnnexOne Printing, as the Instant Print window chose it. */
+/** A settled statement printed at once on AnnexOne Desktop, as the Instant Print window chose it. */
 export async function instantSettlement(s: Settlement, party: ERPRecord, docs: ERPRecord[], company: Company, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
   return instantStatement(company, party, s.code, options, sheet => buildSettlementPDF(s, party, docs, sheet, metal));
 }

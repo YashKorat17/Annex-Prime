@@ -210,7 +210,7 @@
   <div class="grid gap-8 sm:grid-cols-3 sm:gap-6">
    <div class="grid content-start gap-2"><h3 class="font-semibold">Counter PC</h3><p class="text-sm text-white/70">Keyboard shortcuts for billing: F2 for a product, F4 for the customer, Alt+S to save.</p></div>
    <div class="grid content-start gap-2"><h3 class="font-semibold">Phone and tablet</h3><p class="text-sm text-white/70">Add it to the home screen, sign in with a 6-digit M-Pin, and scan rack and product QR codes with the camera.</p></div>
-   <div class="grid content-start gap-2"><h3 class="font-semibold">AnnexOne Printing</h3><p class="text-sm text-white/70">A Windows app that prints bills, statements and tags as they are sent, and reads a weighing scale on a COM port.</p><a href="/downloads" class="mt-1 text-sm font-medium text-[#e6c56c] underline underline-offset-4">Download for Windows</a></div>
+   <div class="grid content-start gap-2"><h3 class="font-semibold">AnnexOne Desktop</h3><p class="text-sm text-white/70">AnnexOne as a Windows app: it prints bills, statements and tags as they are sent, and reads a weighing scale on a COM port.</p><a href="/downloads" class="mt-1 text-sm font-medium text-[#e6c56c] underline underline-offset-4">Download for Windows</a></div>
   </div>
  </div>
 </section>

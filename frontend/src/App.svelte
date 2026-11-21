@@ -1,7 +1,7 @@
 <script lang="ts">
  import { onMount, tick, untrack } from 'svelte';
  import { MediaQuery } from 'svelte/reactivity';
- import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, Settings as SettingsIcon } from '@lucide/svelte';
+ import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, MonitorCog, Settings as SettingsIcon } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Toaster } from '$lib/components/ui/sonner';
@@ -11,6 +11,7 @@
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
+ import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { title as titleCase } from '$lib/validate';
@@ -113,6 +114,8 @@
   const back=()=>{if(document.visibilityState==='visible'&&ready&&!startError)void store.resume()};
   document.addEventListener('visibilitychange',back);
   const key=(e:KeyboardEvent)=>{
+   // In AnnexOne Desktop, Ctrl+, opens the app's own Settings window, signed in here or not.
+   if(desktop&&e.ctrlKey&&!e.altKey&&e.key===','){e.preventDefault();desktop.settings();return}
    if(!store.user)return;
    if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();searchOpen=true;return}
    const typing=(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]');
@@ -149,7 +152,7 @@
  async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error((e as Error).message)}go('/login')}
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  const shortcuts:[string,[string,string][]][]=[
-  ['Anywhere',[['Ctrl+K','Search'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
+  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
   ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+R','Add or remove'],['Alt+S','Save']]],
@@ -191,6 +194,7 @@
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
      <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
+     {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={e=>{(e.currentTarget.closest('details') as HTMLDetailsElement).open=false;keysOpen=true}}><Keyboard class="size-4"/>Keyboard shortcuts<kbd class="label ml-auto">?</kbd></button>
      <button class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left hover:bg-muted" onclick={logout}><LogOut class="size-4"/>Log out</button>
     </div>
@@ -244,7 +248,7 @@
  <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexOne</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/plans" class="hover:text-black">Plans</a><a href="/downloads" class="hover:text-black">AnnexOne Printing</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/plans" class="hover:text-black">Plans</a><a href="/downloads" class="hover:text-black">AnnexOne Desktop</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
   </div>
  </footer>
 </div>

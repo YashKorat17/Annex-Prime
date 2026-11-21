@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// AnnexOne Printing signs in once (POST /api/printer/login) with the email or username and password of the
+// AnnexOne Desktop signs in once (POST /api/printer/login) with the email or username and password of the
 // company's owner, an admin or a manager, and gets a printer token of its own: "apt_" and 64 hex characters. Only
 // /api/printer/* takes it (printerAuth): the session check of every other API (authenticate) takes the browser's
 // 64-character session tokens and nothing else, so the printer token opens no other API, and a browser session
@@ -39,7 +39,7 @@ const (
 	printerPending     = 24 * time.Hour // how long a job waits for its computer to come online
 )
 
-// printerRoles may sign AnnexOne Printing in: it changes the company's layouts and receives its print jobs.
+// printerRoles may sign AnnexOne Desktop in: it changes the company's layouts and receives its print jobs.
 var printerRoles = []string{"owner", "admin", "manager"}
 
 // installID is the app's own ID for its install on one computer, so signing in again there keeps its record.
@@ -88,7 +88,7 @@ func (a *App) printerLogin(c *gin.Context) {
 		return
 	}
 	if !installID.MatchString(in.ClientID) {
-		fail(c, 400, "Update AnnexOne Printing: this copy sent no install ID")
+		fail(c, 400, "Update AnnexOne Desktop: this copy sent no install ID")
 		return
 	}
 	ctx := c.Request.Context()
@@ -113,24 +113,24 @@ func (a *App) printerLogin(c *gin.Context) {
 	_ = a.redis.Del(ctx, fails).Err()
 	switch {
 	case !slices.Contains(printerRoles, u.Role):
-		fail(c, 403, "Only the owner, an admin or a manager can sign in AnnexOne Printing")
+		fail(c, 403, "Only the owner, an admin or a manager can sign in AnnexOne Desktop")
 		return
 	case u.DeleteAt != nil || company.DeleteAt != nil:
 		fail(c, 423, "This account is locked while it is being deleted. Sign in on the web to keep it.")
 		return
 	}
-	// The plan (plans.go) must open AnnexOne Printing; entitled checks it again on every call after this.
+	// The plan (plans.go) must open AnnexOne Desktop; entitled checks it again on every call after this.
 	access, err := a.accessFor(ctx, company.ID)
 	if err != nil {
 		fail(c, 503, "Could not check your plan; try again in a moment")
 		return
 	}
 	if access.Free || strings.EqualFold(access.Plan, "free") {
-		fail(c, 402, "Free plan accounts cannot use AnnexPrime Printing Application (AnnexOne Printing). Please upgrade to a paid plan.")
+		fail(c, 402, "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan.")
 		return
 	}
 	if !access.has("printing") {
-		fail(c, 402, "Your plan does not include AnnexOne Printing, or the account is suspended. Ask AnnexOne to change your plan.")
+		fail(c, 402, "Your plan does not include AnnexOne Desktop, or the account is suspended. Ask AnnexOne to change your plan.")
 		return
 	}
 	token, now := printerTokenPrefix+randomToken(), time.Now().UTC()
@@ -156,7 +156,7 @@ func (a *App) printerLogin(c *gin.Context) {
 			dev.IsDefault = true
 		}
 	}
-	if err = a.auditChange(ctx, c, "connected printer", "printing_devices", dev.ID, u.Name+" signed in AnnexOne Printing on "+dev.Name, nil,
+	if err = a.auditChange(ctx, c, "connected printer", "printing_devices", dev.ID, u.Name+" signed in AnnexOne Desktop on "+dev.Name, nil,
 		map[string]any{"name": dev.Name, "hostname": dev.Hostname, "version": dev.Version}); err != nil {
 		_, _ = devices.UpdateOne(ctx, bson.M{"_id": dev.ID}, bson.M{"$unset": bson.M{"tok_h": ""}})
 		dbError(c, err)
@@ -184,14 +184,14 @@ func (a *App) printerAuth(c *gin.Context) {
 		token = strings.TrimSpace(auth[7:])
 	}
 	if !strings.HasPrefix(token, printerTokenPrefix) || len(token) != len(printerTokenPrefix)+64 {
-		fail(c, 401, "Sign in to AnnexOne Printing")
+		fail(c, 401, "Sign in to AnnexOne Desktop")
 		return
 	}
 	ctx := c.Request.Context()
 	devices := a.db.Collection("printing_devices")
 	var dev PrintingDevice
 	if err := devices.FindOne(ctx, bson.M{"tok_h": printerTokenHash(token)}).Decode(&dev); err != nil {
-		fail(c, 401, "This computer was signed out of AnnexOne Printing. Sign in again.")
+		fail(c, 401, "This computer was signed out of AnnexOne Desktop. Sign in again.")
 		return
 	}
 	u, err := a.activeUser(ctx, dev.UserID, dev.TenantID)
@@ -212,7 +212,7 @@ func (a *App) printerAuth(c *gin.Context) {
 
 func printerOf(c *gin.Context) PrintingDevice { return c.MustGet("printer").(PrintingDevice) }
 
-// endPrinters signs out every computer a person signed in to AnnexOne Printing, when all their sessions end (a
+// endPrinters signs out every computer a person signed in to AnnexOne Desktop, when all their sessions end (a
 // password reset, leaving the team, deleting the account).
 func (a *App) endPrinters(ctx context.Context, userID string) error {
 	var list []PrintingDevice
@@ -306,7 +306,7 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 		return
 	}
 	if targetAccess.Free || strings.EqualFold(targetAccess.Plan, "free") || !targetAccess.has("printing") {
-		fail(c, 402, "Free plan accounts cannot use AnnexPrime Printing Application (AnnexOne Printing). Please upgrade to a paid plan.")
+		fail(c, 402, "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan.")
 		return
 	}
 
@@ -387,7 +387,7 @@ func (a *App) printerLogout(c *gin.Context) {
 	}
 	_, _ = a.toPrinter(ctx, dev.TenantID, dev.ID, "revoked", gin.H{"message": "Signed out"})
 	_ = a.redis.Del(ctx, a.printDeviceKey(dev.TenantID, dev.ID)).Err()
-	if err := a.auditChange(ctx, c, "disconnected printer", "printing_devices", dev.ID, actor(c).Name+" signed out AnnexOne Printing on "+dev.Name, nil, nil); err != nil {
+	if err := a.auditChange(ctx, c, "disconnected printer", "printing_devices", dev.ID, actor(c).Name+" signed out AnnexOne Desktop on "+dev.Name, nil, nil); err != nil {
 		log.Printf("printing: audit of signing out %s failed: %v", dev.ID, err)
 	}
 	a.changed(dev.TenantID, "printing", "")

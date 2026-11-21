@@ -1,5 +1,6 @@
 // Path routing with the History API: /customers, /customers/new, /customers/<id>, /customers/<id>/edit. What each path shows
 // is in routes.ts; this moves between them. hash: a place on the page (/#features), scrolled to once the page has drawn.
+import { desktop } from './desktop';
 export const route = $state({ path: location.pathname, query: new URLSearchParams(location.search), hash: location.hash });
 function sync() { route.path = location.pathname; route.query = new URLSearchParams(location.search); route.hash = location.hash; }
 // Scrolls to the element the hash names, after the page under it has drawn (a frame, then one more for slow pages).
@@ -10,6 +11,8 @@ function toHash(hash: string, smooth: boolean) {
 }
 export function go(to: string, replace = false) {
  const url = new URL(to, location.href);
+ // In AnnexOne Desktop, /desktop opens the app's own Settings window (desktop.ts); this page stays as it is.
+ if (desktop && /^\/desktop(\/|$)/.test(url.pathname)) { desktop.settings(url.pathname.slice(9)); return; }
  const samePage = url.pathname === location.pathname && url.search === location.search;
  if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', url.pathname + url.search + url.hash);
  sync();

@@ -361,7 +361,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
-  {@render top('Printing','Invoices, payments and other documents (estimates, orders, vouchers) and their PDFs follow these settings, for everyone in the business. Statements have their own sheet under Statements: portrait unless changed there. Changes save by themselves. Preview shows a sample invoice. AnnexOne Printing shows and changes the same settings, except the statements’ sheet.')}
+  {@render top('Printing','Invoices, payments and other documents (estimates, orders, vouchers) and their PDFs follow these settings, for everyone in the business. Statements have their own sheet under Statements: portrait unless changed there. Changes save by themselves. Preview shows a sample invoice. AnnexOne Desktop shows and changes the same settings, except the statements’ sheet.')}
   <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
    <section class={card}>
     {@render head('Invoices and payments: paper and layout','The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Estimates, orders and vouchers follow it too; statements do not.')}
@@ -424,7 +424,7 @@
 
  {#if hasFeature('printing')}
  <Tabs.Content value="io" class="grid min-w-0 gap-4">
-  {@render top('Printing & I/O Devices','The computers running AnnexOne Printing beside your printers, where Instant Print sends each kind of document, and the weighing scales and scanners on those computers’ COM ports.')}
+  {@render top('Printing & I/O Devices','The computers running AnnexOne Desktop beside your printers, where Instant Print sends each kind of document, and the weighing scales and scanners on those computers’ COM ports.')}
   <PrintRoutesCard {store} {canEdit} />
   <PrintingDevices {store} {canEdit} />
  </Tabs.Content>

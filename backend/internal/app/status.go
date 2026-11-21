@@ -16,7 +16,7 @@ import (
 
 // The status page: GET /api/status, open to anyone, says whether the API's services answer and how busy the computer it
 // runs on is. A browser gets an HTML page that refreshes itself every 10 seconds; a request that asks for JSON (Accept:
-// application/json, or ?format=json) gets the same report as JSON, which AnnexOne Printing (finding the server) and
+// application/json, or ?format=json) gets the same report as JSON, which AnnexOne Desktop (finding the server) and
 // scripts/Production.ps1 read. It answers 200 while MongoDB and Redis do and 503 when either does not; Qdrant only
 // speeds search up (MongoDB answers without it), so it never turns the status down.
 //

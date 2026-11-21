@@ -19,7 +19,7 @@ type Config struct {
 	// LogDir keeps a copy of every activity-log entry of every company, one JSON line each, a file per day
 	// (usage.go). Deleting a company or restoring a backup never touches it.
 	LogDir string
-	// DownloadDir holds the installers the Downloads page offers (AnnexOne Printing's .msi; scripts/Build-PrinterMsi.ps1).
+	// DownloadDir holds the installers the Downloads page offers (AnnexOne Desktop's .msi; scripts/Build-PrinterMsi.ps1).
 	DownloadDir string
 	// Production: the built frontend to serve, and the HTTPS certificate when the API terminates TLS itself.
 	StaticDir, TLSCert, TLSKey string

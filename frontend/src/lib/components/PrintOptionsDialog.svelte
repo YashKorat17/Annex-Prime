@@ -20,7 +20,7 @@
 
 <Dialog.Root bind:open={() => !!printAsk.current, v => { if (!v) answerPrintOptions(null); }}>
  <Dialog.Content class="sm:max-w-lg" onOpenAutoFocus={e => { e.preventDefault(); printButton?.focus(); }}>
-  <Dialog.Header><Dialog.Title>Instant Print{printAsk.current ? ` · ${printAsk.current.title}` : ''}</Dialog.Title><Dialog.Description>AnnexOne Printing prints it at once. It opens on the statements' page and text size from Settings → Printing → Statements; a change here is for this print only. Enter prints.</Dialog.Description></Dialog.Header>
+  <Dialog.Header><Dialog.Title>Instant Print{printAsk.current ? ` · ${printAsk.current.title}` : ''}</Dialog.Title><Dialog.Description>AnnexOne Desktop prints it at once. It opens on the statements' page and text size from Settings → Printing → Statements; a change here is for this print only. Enter prints.</Dialog.Description></Dialog.Header>
   <form class="grid gap-4" onsubmit={submit}>
    <div class="grid gap-4 sm:grid-cols-2">
     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={o.pageSize}>{#each pageSizes as s (s)}<option value={s}>{s} ({sizes[s]})</option>{/each}</select></label>

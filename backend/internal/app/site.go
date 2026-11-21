@@ -20,7 +20,7 @@ import (
 
 // The public site's data: what the web app's /plans and /downloads pages show anyone, signed in or not. The plans are
 // the ones root made in the root console (root.go → Plans) and left on; the downloads are the installers in
-// DOWNLOAD_DIR (AnnexOne Printing's .msi, which scripts/Build-PrinterMsi.ps1 puts there). Nothing here reads a session;
+// DOWNLOAD_DIR (AnnexOne Desktop's .msi, which scripts/Build-PrinterMsi.ps1 puts there). Nothing here reads a session;
 // the public rate limit covers both.
 
 // sitePlan is a plan as the Plans page shows it: no counts, no dates, nothing about who is on it.
@@ -215,7 +215,7 @@ func (a *App) uploadDownload(c *gin.Context) {
 			fail(c, 413, "The installer file is too large (maximum 1 GB)")
 			return
 		}
-		fail(c, 400, "Choose an AnnexOne Printing installer file (.msi or .exe)")
+		fail(c, 400, "Choose an AnnexOne Desktop installer file (.msi or .exe)")
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(header.Filename))
@@ -242,7 +242,7 @@ func (a *App) uploadDownload(c *gin.Context) {
 		}
 	}
 
-	name := fmt.Sprintf("AnnexOne-Printing-%s-x64%s", version, ext)
+	name := fmt.Sprintf("AnnexOne-Desktop-%s-x64%s", version, ext)
 	if err := os.MkdirAll(a.cfg.DownloadDir, 0o755); err != nil {
 		fail(c, 500, "The downloads folder could not be prepared")
 		return
@@ -284,7 +284,7 @@ func (a *App) uploadDownload(c *gin.Context) {
 
 	d := siteDownload{
 		File:    name,
-		App:     "AnnexOne Printing",
+		App:     "AnnexOne Desktop",
 		Version: version,
 		Kind:    strings.TrimPrefix(ext, "."),
 		Size:    size,
@@ -297,7 +297,7 @@ func (a *App) uploadDownload(c *gin.Context) {
 		"file": name, "version": version, "size": size, "sha256": sum,
 	})
 
-	ok(c, 200, fmt.Sprintf("AnnexOne Printing %s uploaded successfully", version), d)
+	ok(c, 200, fmt.Sprintf("AnnexOne Desktop %s uploaded successfully", version), d)
 }
 
 // deleteDownload: DELETE /api/downloads/:file (root only), removes an installer from DOWNLOAD_DIR.

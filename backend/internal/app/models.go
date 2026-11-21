@@ -229,7 +229,7 @@ type StatementPrint struct {
 	TextSize    string `bson:"txt,omitempty" json:"textSize,omitempty"`
 }
 
-// PrintRoutes says where Instant Print sends each kind of document: AnnexOne Printing on the company's printing
+// PrintRoutes says where Instant Print sends each kind of document: AnnexOne Desktop on the company's printing
 // computer prints it at once. Print always opens the browser's print dialog. Documents go as the very PDF the web app
 // builds; product tags and barcodes print with the two built-in label layouts (printing.go).
 type PrintRoutes struct {

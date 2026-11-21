@@ -631,7 +631,7 @@
     onInstant={()=>triggerSaveWith('instant')}
     onPdf={()=>triggerSaveWith('pdf')}
     instantEnabled={instantReady}
-    instantDisabledReason="Printing Application not set"
+    instantDisabledReason="AnnexOne Desktop not set up"
     busy={busy||uploading}
     label="Print"
    />

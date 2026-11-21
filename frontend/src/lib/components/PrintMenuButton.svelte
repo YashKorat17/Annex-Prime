@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Menu button for Invoice and Payment pages: Print, Instant Print and Save PDF options with shortcut keys.
-	// If AnnexOne/AnnexPrime Printing Application is not set, Instant Print is off.
+	// If AnnexOne Desktop is not set up (no computer signed in for printing), Instant Print is off.
 	import { Printer, Zap, FileDown, ChevronDown } from '@lucide/svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '$lib/components/ui/button';
@@ -11,7 +11,7 @@
 		onInstant,
 		onPdf,
 		instantEnabled = false,
-		instantDisabledReason = 'Printing Application not set',
+		instantDisabledReason = 'AnnexOne Desktop not set up',
 		busy = false,
 		pdfBusy = false,
 		instantBusy = false,
@@ -110,7 +110,7 @@
 		<DropdownMenu.Item
 			onSelect={handleInstant}
 			disabled={busy || instantBusy || !instantEnabled}
-			title={!instantEnabled ? instantDisabledReason : 'Print at once on AnnexOne Printing'}
+			title={!instantEnabled ? instantDisabledReason : 'Print at once on AnnexOne Desktop'}
 			class="flex items-center justify-between gap-3 py-2 {instantEnabled ? '' : 'opacity-60 cursor-not-allowed'}"
 		>
 			<div class="flex items-center gap-2">

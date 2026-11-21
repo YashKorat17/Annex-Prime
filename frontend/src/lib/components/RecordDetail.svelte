@@ -112,7 +112,7 @@
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
  // Print is always this browser's print dialog.
  async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
- // Instant Print: AnnexOne Printing on the printing computer prints at once: the same PDF (a rack: its label), or a product's tag or
+ // Instant Print: AnnexOne Desktop on the printing computer prints at once: the same PDF (a rack: its label), or a product's tag or
  // barcode (the two built-in labels, filled by the API from the product).
  let instantBusy=$state(false);
  let instant=$derived(printsPDF(r)||['customers','employees','racks'].includes(r.kind));
@@ -390,7 +390,7 @@
   {#if r.kind==='racks'}
    <!-- A rack prints and exports only as its label, at the size in Settings. -->
    <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print label</Button>
-   <Button onclick={()=>instantNow()} disabled={instantBusy} title="Print the label at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
+   <Button onclick={()=>instantNow()} disabled={instantBusy} title="Print the label at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
    {#if r.kind==='invoices'||r.kind==='retail'||r.kind==='payments'}
@@ -399,15 +399,15 @@
      onInstant={()=>instantNow()}
      onPdf={downloadPDF}
      instantEnabled={instantReady}
-     instantDisabledReason="Printing Application not set"
+     instantDisabledReason="AnnexOne Desktop not set up"
      busy={busy}
      pdfBusy={pdfBusy}
      instantBusy={instantBusy}
     />
    {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
-    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy} title="Print at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
+    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
+    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy} title="Print at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
     <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {/if}
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}

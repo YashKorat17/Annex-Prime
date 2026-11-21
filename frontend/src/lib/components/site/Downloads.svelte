@@ -7,7 +7,7 @@
  import { deleteDownload, megabytes, siteDownloads, uploadDownload, type SiteDownload } from '$lib/sitedata';
  import { rootLocked } from '$lib/root';
  import { go } from '$lib/router.svelte';
- // AnnexOne Printing for Windows: the installers this server holds (GET /api/public/downloads, DOWNLOAD_DIR), the newest
+ // AnnexOne Desktop for Windows: the installers this server holds (GET /api/public/downloads, DOWNLOAD_DIR), the newest
  // first, each with its size and SHA-256 to check the file, and how to set it up. root: the server's root account, able
  // to upload a new version or delete one.
  let { root = false }: { root?: boolean } = $props();
@@ -43,7 +43,7 @@
   uploadProgress = 0;
   try {
    const res = await uploadDownload(uploadFile, uploadVersion, p => uploadProgress = p);
-   toast.success(`AnnexOne Printing ${res.version} uploaded successfully`);
+   toast.success(`AnnexOne Desktop ${res.version} uploaded successfully`);
    showUpload = false;
    uploadFile = null;
    uploadVersion = '';
@@ -74,7 +74,7 @@
 
  const steps: [string, string][] = [
   ['Install it', 'Run the .msi on the Windows PC your printers and weighing scale are plugged into. Closing its window leaves it running in the tray, so jobs keep printing.'],
-  ['Connect it', `Open AnnexOne Printing and type this server’s address, ${server}. Sign in once as the owner, an admin or a manager; the PC stays signed in until it is removed.`],
+  ['Connect it', `Open AnnexOne Desktop: AnnexOne opens in its window. If this server is not one.anxme.in, set ${server} under the app’s Settings → General → Server. Then sign the PC in for printing once, in Settings → Connection, as the owner, an admin or a manager; it stays signed in until it is removed.`],
   ['Choose the printers', 'In AnnexOne, open Settings → Printing & I/O Devices and pick this PC and a printer for invoices, payments, statements and labels.'],
   ['Print', 'Instant Print on a bill, statement or product now prints there at once, without a print dialog. The queue in the app shows each job.'],
  ];
@@ -83,8 +83,8 @@
 <div class="grid gap-14">
  <div class="flex flex-wrap items-start justify-between gap-4">
   <div class="grid max-w-2xl gap-3">
-   <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">AnnexOne Printing</h1>
-   <p class="text-muted-foreground">A Windows app for the PC beside your printers. It prints the bills, statements and tags AnnexOne sends it, straight to the right printer, and reads a weighing scale on a COM port into your forms.</p>
+   <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">AnnexOne Desktop</h1>
+   <p class="text-muted-foreground">AnnexOne as a Windows app, for the PC beside your printers. It opens AnnexOne in its own window, prints the bills, statements and tags AnnexOne sends it straight to the right printer, and reads a weighing scale on a COM port into your forms.</p>
   </div>
   {#if root}
    <Button variant="outline" size="sm" onclick={() => showUpload = true}><Upload data-icon="inline-start"/>Upload new version</Button>
@@ -94,7 +94,7 @@
  <section aria-labelledby="installer" class="grid gap-6 rounded-2xl bg-black p-6 text-white sm:p-10 lg:grid-cols-[1.3fr_1fr] lg:items-center">
   <div class="grid gap-3">
    <div class="flex items-center gap-3">
-    <h2 id="installer" class="text-2xl font-semibold tracking-tight">{latest ? `${latest.app} ${latest.version}` : 'AnnexOne Printing for Windows'}</h2>
+    <h2 id="installer" class="text-2xl font-semibold tracking-tight">{latest ? `${latest.app} ${latest.version}` : 'AnnexOne Desktop for Windows'}</h2>
     {#if root && latest}
      <button type="button" class="rounded p-1 text-white/50 hover:bg-white/10 hover:text-red-400" aria-label="Delete this installer" title="Delete this version" onclick={() => remove(latest.file)}><Trash2 class="size-4"/></button>
     {/if}
@@ -117,7 +117,7 @@
     </div>
     <span class="text-sm text-white/60">{megabytes(latest.size)}, Windows 64-bit</span>
    {:else if root}
-    <p class="max-w-xs text-white/80">The installer is not on this server yet. Upload the AnnexOne Printing installer (.msi or .exe) to make it available for download.</p>
+    <p class="max-w-xs text-white/80">The installer is not on this server yet. Upload the AnnexOne Desktop installer (.msi or .exe) to make it available for download.</p>
     <Button size="lg" class="h-12 bg-[#e6c56c] px-6 text-base text-black hover:bg-[#d9b55a]" onclick={() => showUpload = true}><Upload data-icon="inline-start"/>Upload installer</Button>
    {:else}
     <p class="max-w-xs text-white/80">The installer is not on this server yet. Ask whoever runs your AnnexOne server.</p>
@@ -129,10 +129,10 @@
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
    <div class="grid w-full max-w-md gap-4 rounded-xl border bg-background p-6 shadow-xl">
     <div class="flex items-center justify-between">
-     <h3 class="text-lg font-semibold">Upload AnnexOne Printing</h3>
+     <h3 class="text-lg font-semibold">Upload AnnexOne Desktop</h3>
      <button type="button" class="rounded p-1 text-muted-foreground hover:bg-muted" onclick={() => showUpload = false} aria-label="Close dialog"><X class="size-4"/></button>
     </div>
-    <p class="text-sm text-muted-foreground">Upload an AnnexOne Printing installer (.msi or .exe). It will be published for download on this server with its version and SHA-256 hash.</p>
+    <p class="text-sm text-muted-foreground">Upload an AnnexOne Desktop installer (.msi or .exe). It will be published for download on this server with its version and SHA-256 hash.</p>
     <form class="grid gap-4" onsubmit={handleUpload}>
      <label class="field">
       <span class="label">Installer file (.msi or .exe)</span>
@@ -161,7 +161,7 @@
  <section aria-labelledby="check" class="grid gap-3 border-t pt-10">
   <h2 id="check" class="text-xl font-semibold">Check the file</h2>
   <p class="max-w-2xl text-muted-foreground">Before running it, you can make sure the file is the one this server offers: in PowerShell, in the folder you saved it to, run the line below and compare the hash with the SHA-256 above.</p>
-  <div class="flex max-w-2xl items-center gap-2 rounded-lg border bg-muted px-3 py-2"><code class="min-w-0 flex-1 overflow-x-auto text-sm whitespace-nowrap">Get-FileHash ".\{latest?.file ?? 'AnnexOne-Printing.msi'}" -Algorithm SHA256</code><button type="button" class="shrink-0 rounded p-1 hover:bg-white" aria-label="Copy the command" onclick={()=>copy(`Get-FileHash ".\\${latest?.file ?? 'AnnexOne-Printing.msi'}" -Algorithm SHA256`,'Command')}><Copy class="size-4"/></button></div>
+  <div class="flex max-w-2xl items-center gap-2 rounded-lg border bg-muted px-3 py-2"><code class="min-w-0 flex-1 overflow-x-auto text-sm whitespace-nowrap">Get-FileHash ".\{latest?.file ?? 'AnnexOne-Desktop.msi'}" -Algorithm SHA256</code><button type="button" class="shrink-0 rounded p-1 hover:bg-white" aria-label="Copy the command" onclick={()=>copy(`Get-FileHash ".\\${latest?.file ?? 'AnnexOne-Desktop.msi'}" -Algorithm SHA256`,'Command')}><Copy class="size-4"/></button></div>
  </section>
 
  {#if earlier.length}<section aria-labelledby="earlier" class="grid gap-3 border-t pt-10">

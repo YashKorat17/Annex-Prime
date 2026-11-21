@@ -10,7 +10,7 @@ export interface SitePlan { id: string; name: string; about: string; pricePaise:
 export interface SitePlans { plans: SitePlan[]; features: Feature[]; maxCompanies: number; open: boolean }
 export const sitePlans = async () => (await api<Reply<SitePlans>>('/public/plans')).data;
 
-// One installer: AnnexOne Printing's .msi, newest version first.
+// One installer: AnnexOne Desktop's .msi, newest version first.
 export interface SiteDownload { file: string; app: string; version: string; kind: 'msi' | 'exe'; size: number; sha256: string; updatedAt: string; url: string }
 export const siteDownloads = async () => (await api<Reply<SiteDownload[]>>('/public/downloads')).data;
 

@@ -51,7 +51,7 @@
  let fine=$derived(fineLabel(bill?.lines??[]));
  let subtotal=$derived(bill?.lines.reduce((s,l)=>s+l.amountPaise,0)??0);
  // Right-click a bill (long-press on a phone). One received is drawn as its seller printed it; Instant Print sends that PDF to
- // AnnexOne Printing. One sent is your own record, with its own menu.
+ // AnnexOne Desktop. One sent is your own record, with its own menu.
  async function receivedPDF(r:AesInvoice,how:'print'|'instant'|'pdf'){try{const pdf=await import('$lib/pdf');if(how==='pdf')await pdf.exportRecordPDF(r,r.from,[r.party],store.metal);else if(how==='print')await pdf.printRecordPDF(r,r.from,[r.party],store.metal);else{const {instantPrint}=await import('$lib/printroute');toast.success(await instantPrint(store.company,r,()=>pdf.buildRecordPDF(r,r.from,[r.party],store.metal)))}}catch(e){toast.error((e as Error).message)}}
  // Convert: a received invoice becomes one of this company's own, step by step (AesConvert).
  let converting=$state<AesInvoice|null>(null);let convertOpen=$state(false);

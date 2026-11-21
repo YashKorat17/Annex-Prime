@@ -60,7 +60,7 @@
   uploadProgress = 0;
   try {
    const res = await uploadDownload(uploadFile, uploadVersion, p => uploadProgress = p);
-   toast.success(`AnnexOne Printing ${res.version} uploaded successfully`);
+   toast.success(`AnnexOne Desktop ${res.version} uploaded successfully`);
    showForm = false;
    uploadFile = null;
    uploadVersion = '';
@@ -88,7 +88,7 @@
 <div class="grid gap-4">
  <div class="flex flex-wrap items-center justify-between gap-3">
   <div>
-   <h3 class="text-lg font-semibold">AnnexOne Printing Applications</h3>
+   <h3 class="text-lg font-semibold">AnnexOne Desktop Applications</h3>
    <p class="label">Upload and manage Windows installer releases (.msi and .exe). Installers are published to /downloads for users to download.</p>
   </div>
   <Button size="sm" onclick={() => showForm = !showForm}>
@@ -167,7 +167,7 @@
    </table>
   {:else}
    <div class="py-10 text-center">
-    <p class="label">{loading ? 'Loading installers…' : 'No AnnexOne Printing installer has been uploaded yet.'}</p>
+    <p class="label">{loading ? 'Loading installers…' : 'No AnnexOne Desktop installer has been uploaded yet.'}</p>
     {#if !loading}
      <Button variant="outline" size="sm" class="mt-3" onclick={() => showForm = true}>
       <Upload data-icon="inline-start"/>Upload first version

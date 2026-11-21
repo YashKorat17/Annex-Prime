@@ -54,7 +54,7 @@ var featureList = []Feature{
 	{"care", "Customer care", "Online", "Reports from customers and the safety report"},
 	{"ai", "AI insights", "Insights", "Forecasts, reorders and customer scores"},
 	{"scanner", "Phone scanner", "Insights", "Scanning products with a phone"},
-	{"printing", "AnnexOne Printing", "Workspace", "Instant print to the desktop app, its printers, scales and ports"},
+	{"printing", "AnnexOne Desktop", "Workspace", "Instant print to the desktop app, its printers, scales and ports"},
 	{"team", "Team members", "Workspace", "People besides the owner who sign in"},
 	{"firms", "More companies", "Workspace", "Registering more companies on one account"},
 }
@@ -370,7 +370,7 @@ func (a *App) entitled(c *gin.Context) {
 	}
 	if f := featureOf(c); !x.has(f) {
 		if (f == "printing" || strings.HasPrefix(route, "/api/printer/")) && (x.Free || strings.EqualFold(x.Plan, "free")) {
-			fail(c, 402, "Free plan accounts cannot use AnnexPrime Printing Application (AnnexOne Printing). Please upgrade to a paid plan.")
+			fail(c, 402, "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan.")
 			return
 		}
 		fail(c, 402, "Your plan ("+x.Plan+") does not include "+featureLabel(f)+". Ask AnnexOne to change your plan.")

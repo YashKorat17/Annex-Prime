@@ -29,7 +29,7 @@ import (
 //	rateLimit      requests a minute per person (signed in) or address (auth.go)
 //	riskCheck      scores every sign-in, code and M-Pin try first (risk.go)
 //	authenticate   a browser session: the person and their company (auth.go)
-//	printerAuth    an AnnexOne Printing token: its computer and company (printer.go)
+//	printerAuth    an AnnexOne Desktop token: its computer and company (printer.go)
 //	entitled       the account's plan opens the route's feature, and root has not suspended it (plans.go)
 //	rootOnly       the root console: the root account, signed in on master, in its registered company (root.go)
 //	rootUnlocked   and the account's password confirmed on this session lately (root.go)
@@ -108,7 +108,7 @@ func (a *App) requestGuard(c *gin.Context) {
 		_ = rc.SetWriteDeadline(time.Time{})
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-	// AnnexOne Printing's API takes its token in the Authorization header, never a cookie, so another site's page
+	// AnnexOne Desktop's API takes its token in the Authorization header, never a cookie, so another site's page
 	// cannot send it; the desktop app's requests carry no browser origin.
 	if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !strings.HasPrefix(p, "/api/printer/") && !a.allowedOrigin(c) {
 		a.strike(c, strikeOrigin, "a change sent from another site's page")

@@ -47,7 +47,7 @@
    'An account that is misused can be suspended. Its data is kept, and its owner can still sign in to read why and report a problem.',
   ]],
   ['The printing app', [
-   'AnnexOne Printing runs on your PC with your permission, prints what your company sends it and reads the ports you choose. Uninstall it from Windows Settings at any time.',
+   'AnnexOne Desktop runs on your PC with your permission, prints what your company sends it and reads the ports you choose. Uninstall it from Windows Settings at any time.',
   ]],
   ['Questions', [
    'Signed in, report a problem from Customer care; the answer shows there and by email.',

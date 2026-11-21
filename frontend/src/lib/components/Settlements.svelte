@@ -23,7 +23,7 @@
  const statement=(s:Settlement)=>step(async()=>{const {exportSettlementPDF}=await import('$lib/pdf');const {party:who,docs}=await store.settled(s.id);await exportSettlementPDF(s,who,docs,store.company,store.metal)});
  const docPDF=(x:ERPRecord)=>step(async()=>{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(x,store.company,[opened!.party,...opened!.docs],store.metal)});
  // Right-click a settlement (long-press on a phone): Open, Print, Instant Print, PDF, Undo. Print: this browser's dialog; Instant Print:
- // AnnexOne Printing prints the same statement at once. A closed document's row prints that document.
+ // AnnexOne Desktop prints the same statement at once. A closed document's row prints that document.
  const settledPDF=async(s:Settlement)=>{const [{buildSettlementPDF},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);return {who,build:()=>buildSettlementPDF(s,who,docs,store.company,store.metal)}};
  // Instant Print asks the page in the Instant Print window first (Enter keeps what printed last); closing it prints nothing.
  const printSettled=async(s:Settlement,instant=false)=>{
