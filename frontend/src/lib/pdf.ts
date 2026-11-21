@@ -139,112 +139,124 @@ interface Pen { doc: jsPDF; table: (options: UserOptions) => number; top: number
 
 /** Draws one copy of a document per entry of `copies` (Original, Duplicate…) at the company's page size, portrait or
  * landscape as the print settings say. Two copies a sheet always turn the sheet landscape and put them side by side (two A5
- * on an A4), with a cut line. */
+ * on an A4), with a cut line, while each copy fits on its half: a copy that runs past it (a bill with too many lines) prints
+ * the whole document one a page, portrait. A copy that runs just past its page (onto a second) is drawn again with tighter
+ * rows, which keeps it on one page when they fill it; when even those do not, it prints as first drawn. */
 async function render(company: Company, title: string, reference: string, status: string, demo: boolean, fonts: PDFFonts | undefined, copies: string[], body: (pen: Pen) => void) {
   const settings = printOf(company);
   const show = new Set(settings.show);
   const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
-  const per = settings.perPage === 2 ? 2 : 1;
-  const [W, H] = landscapeOf(settings) ? [ph, pw] : [pw, ph];
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
   const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
-  const doc = withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), face);
-  doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexOne' });
-  // Each copy's frame; type and spacing shrink with it, and rows tighten on frames narrower than A4.
-  const fw = W / per;
-  const s = Math.min(1, Math.max(0.78, fw / 210));
-  const c = fw < 200 ? 0.6 : 1;
-  // Margins and text size from the print settings; the accent colours the title, the rule under the header and the table heads.
-  const m = fw * (({ narrow: 0.05, wide: 0.1 } as Record<string, number>)[settings.margin ?? ''] ?? 0.075);
-  const width = fw - 2 * m;
-  const size = textScale(settings.textSize);
-  const f = (pt: number) => pt * s * size;
-  const accent = printAccents[settings.accent ?? '']?.rgb ?? printAccents[''].rgb;
-  const tint: Color = settings.accent ? accent.map(v => Math.round(v + (255 - v) * 0.9)) as [number, number, number] : 242;
-  const gap = (mm: number) => mm * s * c;
-  const w = (mm: number) => mm * width / 176;
-  const lineMm = (pt: number, factor: number) => pt * 0.3528 * factor;
-  const details = [show.has('businessType') ? company.businessType : '',
-    show.has('companyAddress') ? [company.address, [company.city, company.state].filter(Boolean).join(', ') + (company.pincode ? ` - ${company.pincode}` : '')].filter(x => x?.trim()).join(', ') : '',
-    [show.has('companyPhone') && company.phone ? `Phone ${company.phone}` : '', show.has('companyEmail') ? company.email : ''].filter(Boolean).join('  ·  '),
-    [show.has('companyGstin') && company.gstin ? `GSTIN ${company.gstin}` : '', show.has('companyPan') && company.pan ? `PAN ${company.pan}` : ''].filter(Boolean).join('  ·  ')].filter(Boolean).map(safeText);
+  if (settings.perPage === 2) { const two = draw(2, ph, pw, false, true); if (two) return two.doc; }
+  const [W1, H1] = settings.perPage !== 2 && landscapeOf(settings) ? [ph, pw] : [pw, ph];
+  const loose = draw(1, W1, H1, false, false)!;
+  return (loose.pages === 2 && draw(1, W1, H1, true, true)?.doc) || loose.doc;
 
-  let fx = 0, copy = '', pages = new Set<number>();
-  const left = () => fx + m, right = () => fx + fw - m;
-  // The logo sits at the top left, up to 20 mm high and 34 mm wide (for A4), and the business name and details beside it.
-  const logoSize = (() => { if (!logo) return [0, 0]; const h = 20 * s, wd = Math.min(34 * s, h * logo.width / logo.height); return [wd, wd * logo.height / logo.width]; })();
-  const textLeft = () => left() + (logoSize[0] ? logoSize[0] + 4 * s : 0);
-  const textWidth = width * 0.6 - (logoSize[0] ? logoSize[0] + 4 * s : 0);
-  // The header's height depends on the business details shown, not on the page, so it is measured once.
-  doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
-  const nameLines: string[] = doc.splitTextToSize(safeText(company.name), textWidth);
-  doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
-  const detailLines: string[] = (details ?? []).flatMap(d => doc.splitTextToSize(d, textWidth));
-  const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s, logoSize[1]);
-  const pad = m * 0.75;
-  const contentTop = pad + headerHeight + 7 * s;
-  const footerLine = H - m * 0.9;
+  /** The document on a W × H sheet, per copies to a sheet, with tight rows or not, and the most pages one copy takes; with
+   * fit, null as soon as a copy runs onto a second page. */
+  function draw(per: 1 | 2, W: number, H: number, tight: boolean, fit: boolean): { doc: jsPDF; pages: number } | null {
+    const doc = withFonts(new jsPDF({ unit: 'mm', format: [W, H], orientation: W > H ? 'landscape' : 'portrait', compress: true, putOnlyUsedFonts: true }), face);
+    doc.setProperties({ title: safeText(`${title} ${reference}`), subject: safeText(company.name), author: safeText(company.name), creator: 'AnnexOne' });
+    // Each copy's frame; type and spacing shrink with it, and rows tighten on frames narrower than A4.
+    const fw = W / per;
+    const s = Math.min(1, Math.max(0.78, fw / 210));
+    const c = tight || fw < 200 ? 0.6 : 1;
+    // Margins and text size from the print settings; the accent colours the title, the rule under the header and the table heads.
+    const m = fw * (({ narrow: 0.05, wide: 0.1 } as Record<string, number>)[settings.margin ?? ''] ?? 0.075);
+    const width = fw - 2 * m;
+    const size = textScale(settings.textSize);
+    const f = (pt: number) => pt * s * size;
+    const accent = printAccents[settings.accent ?? '']?.rgb ?? printAccents[''].rgb;
+    const tint: Color = settings.accent ? accent.map(v => Math.round(v + (255 - v) * 0.9)) as [number, number, number] : 242;
+    const gap = (mm: number) => mm * s * c;
+    const w = (mm: number) => mm * width / 176;
+    const lineMm = (pt: number, factor: number) => pt * 0.3528 * factor;
+    const details = [show.has('businessType') ? company.businessType : '',
+      show.has('companyAddress') ? [company.address, [company.city, company.state].filter(Boolean).join(', ') + (company.pincode ? ` - ${company.pincode}` : '')].filter(x => x?.trim()).join(', ') : '',
+      [show.has('companyPhone') && company.phone ? `Phone ${company.phone}` : '', show.has('companyEmail') ? company.email : ''].filter(Boolean).join('  ·  '),
+      [show.has('companyGstin') && company.gstin ? `GSTIN ${company.gstin}` : '', show.has('companyPan') && company.pan ? `PAN ${company.pan}` : ''].filter(Boolean).join('  ·  ')].filter(Boolean).map(safeText);
 
-  const header = () => {
-    pages.add(doc.getCurrentPageInfo().pageNumber);
-    const y = pad + lineMm(f(15), 0.8);
-    if (logo) doc.addImage(logo.data, 'JPEG', left(), pad, logoSize[0], logoSize[1], logo.alias);
-    doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
-    doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
-    doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
-    if (detailLines.length) doc.text(detailLines, textLeft(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
-    doc.setTextColor(...accent); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
-    doc.text(safeText(title), right(), y, { align: 'right' });
-    doc.setFont('Inter', 'normal'); doc.setFontSize(f(8)); doc.setTextColor(90);
-    doc.text(doc.splitTextToSize(safeText(reference), width * 0.35), right(), y + 5.5 * s, { align: 'right', lineHeightFactor: 1.25 });
-    if (copy) { doc.setFont('Inter', 'bold'); doc.setTextColor(23); doc.text(safeText(copy.toUpperCase()), right(), y + 11 * s, { align: 'right' }); doc.setFont('Inter', 'normal'); doc.setTextColor(90); }
-    doc.setFontSize(f(7.5));
-    doc.text(safeText(status.replaceAll('_', ' ').toUpperCase()), right(), y + (copy ? 15.5 : 11) * s, { align: 'right' });
-    doc.setDrawColor(...accent); doc.setLineWidth(settings.accent ? .6 : .4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
-  };
-  const table = (options: UserOptions) => {
-    autoTable(doc, {
-      theme: 'plain', rowPageBreak: 'avoid', showHead: 'everyPage', willDrawPage: header, ...options,
-      margin: { left: left(), right: W - right(), top: contentTop, bottom: H - footerLine + 4, ...(options.margin as object) },
-      styles: { font: 'Inter', fontStyle: 'normal', fontSize: f(9), textColor: 45, cellPadding: { top: gap(3.2), right: 2.5 * s, bottom: gap(3.2), left: 2.5 * s }, overflow: 'linebreak', lineColor: 225, lineWidth: { bottom: .15 }, valign: 'top', ...options.styles },
-      headStyles: { fillColor: tint, textColor: settings.accent ? accent : 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
-    });
-    return (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
-  };
-  // "For <business>", the signature (or a blank line to sign on) and its label, kept together at the right.
-  const signature = (y: number) => !show.has('signature') ? y : table({ startY: y + gap(8), pageBreak: 'avoid', tableWidth: w(70), margin: { left: right() - w(70) },
-    body: [[`For ${safeText(company.name)}`], [''], [safeText(settings.signLabel || 'Authorised Signatory')]],
-    styles: { halign: 'center', fontSize: f(8.5), cellPadding: 1.5 * s, lineWidth: 0 },
-    didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = 15 * s; if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; },
-    didDrawCell: ({ row, cell }) => {
-      if (row.index !== 1 || !sign) return;
-      const h = cell.height - 2, wd = Math.min(cell.width - 4, h * sign.width / sign.height);
-      doc.addImage(sign.data, 'JPEG', cell.x + (cell.width - wd) / 2, cell.y + 1, wd, wd * sign.height / sign.width, sign.alias);
-    } });
+    let fx = 0, copy = '', pages = new Set<number>();
+    const left = () => fx + m, right = () => fx + fw - m;
+    // The logo sits at the top left, up to 20 mm high and 34 mm wide (for A4), and the business name and details beside it.
+    const logoSize = (() => { if (!logo) return [0, 0]; const h = 20 * s, wd = Math.min(34 * s, h * logo.width / logo.height); return [wd, wd * logo.height / logo.width]; })();
+    const textLeft = () => left() + (logoSize[0] ? logoSize[0] + 4 * s : 0);
+    const textWidth = width * 0.6 - (logoSize[0] ? logoSize[0] + 4 * s : 0);
+    // The header's height depends on the business details shown, not on the page, so it is measured once.
+    doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
+    const nameLines: string[] = doc.splitTextToSize(safeText(company.name), textWidth);
+    doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
+    const detailLines: string[] = (details ?? []).flatMap(d => doc.splitTextToSize(d, textWidth));
+    const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s, logoSize[1]);
+    const pad = m * 0.75;
+    const contentTop = pad + headerHeight + 7 * s;
+    const footerLine = H - m * 0.9;
 
-  let slot = 0, startPage = 1;
-  for (const [i, name] of copies.entries()) {
-    // Two a sheet: the next copy takes the right half unless the last one ran onto another page.
-    if (i > 0) {
-      if (slot < per - 1 && doc.getNumberOfPages() === startPage) slot++;
-      else { doc.addPage([W, H], W > H ? 'landscape' : 'portrait'); slot = 0; }
+    const header = () => {
+      pages.add(doc.getCurrentPageInfo().pageNumber);
+      const y = pad + lineMm(f(15), 0.8);
+      if (logo) doc.addImage(logo.data, 'JPEG', left(), pad, logoSize[0], logoSize[1], logo.alias);
+      doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
+      doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
+      doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);
+      if (detailLines.length) doc.text(detailLines, textLeft(), y + lineMm(f(15), 1.15) * (nameLines.length - 1) + 1.5 + lineMm(f(7.8), 1.25), { lineHeightFactor: 1.35 });
+      doc.setTextColor(...accent); doc.setFont('Inter', 'bold'); doc.setFontSize(f(10.5));
+      doc.text(safeText(title), right(), y, { align: 'right' });
+      doc.setFont('Inter', 'normal'); doc.setFontSize(f(8)); doc.setTextColor(90);
+      doc.text(doc.splitTextToSize(safeText(reference), width * 0.35), right(), y + 5.5 * s, { align: 'right', lineHeightFactor: 1.25 });
+      if (copy) { doc.setFont('Inter', 'bold'); doc.setTextColor(23); doc.text(safeText(copy.toUpperCase()), right(), y + 11 * s, { align: 'right' }); doc.setFont('Inter', 'normal'); doc.setTextColor(90); }
+      doc.setFontSize(f(7.5));
+      doc.text(safeText(status.replaceAll('_', ' ').toUpperCase()), right(), y + (copy ? 15.5 : 11) * s, { align: 'right' });
+      doc.setDrawColor(...accent); doc.setLineWidth(settings.accent ? .6 : .4); doc.line(left(), pad + headerHeight + 2.5 * s, right(), pad + headerHeight + 2.5 * s);
+    };
+    const table = (options: UserOptions) => {
+      autoTable(doc, {
+        theme: 'plain', rowPageBreak: 'avoid', showHead: 'everyPage', willDrawPage: header, ...options,
+        margin: { left: left(), right: W - right(), top: contentTop, bottom: H - footerLine + 4, ...(options.margin as object) },
+        styles: { font: 'Inter', fontStyle: 'normal', fontSize: f(9), textColor: 45, cellPadding: { top: gap(3.2), right: 2.5 * s, bottom: gap(3.2), left: 2.5 * s }, overflow: 'linebreak', lineColor: 225, lineWidth: { bottom: .15 }, valign: 'top', ...options.styles },
+        headStyles: { fillColor: tint, textColor: settings.accent ? accent : 25, font: 'Inter', fontStyle: 'bold', fontSize: f(8.3), lineWidth: { top: .2, bottom: .2 }, lineColor: 210, ...options.headStyles },
+      });
+      return (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+    };
+    // "For <business>", the signature (or a blank line to sign on) and its label, kept together at the right.
+    const signature = (y: number) => !show.has('signature') ? y : table({ startY: y + gap(8), pageBreak: 'avoid', tableWidth: w(70), margin: { left: right() - w(70) },
+      body: [[`For ${safeText(company.name)}`], [''], [safeText(settings.signLabel || 'Authorised Signatory')]],
+      styles: { halign: 'center', fontSize: f(8.5), cellPadding: 1.5 * s, lineWidth: 0 },
+      didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = 15 * s; if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; },
+      didDrawCell: ({ row, cell }) => {
+        if (row.index !== 1 || !sign) return;
+        const h = cell.height - 2, wd = Math.min(cell.width - 4, h * sign.width / sign.height);
+        doc.addImage(sign.data, 'JPEG', cell.x + (cell.width - wd) / 2, cell.y + 1, wd, wd * sign.height / sign.width, sign.alias);
+      } });
+
+    let slot = 0, startPage = 1, most = 1;
+    for (const [i, name] of copies.entries()) {
+      // Two a sheet: the next copy takes the right half unless the last one ran onto another page.
+      if (i > 0) {
+        if (slot < per - 1 && doc.getNumberOfPages() === startPage) slot++;
+        else { doc.addPage([W, H], W > H ? 'landscape' : 'portrait'); slot = 0; }
+      }
+      startPage = doc.getNumberOfPages();
+      doc.setPage(startPage);
+      fx = slot * fw; copy = name; pages = new Set();
+      if (slot > 0) { doc.setDrawColor(150); doc.setLineWidth(.2); doc.setLineDashPattern([2, 2], 0); doc.line(fx, 4, fx, H - 4); doc.setLineDashPattern([], 0); }
+      body({ doc, table, top: contentTop, left: left(), width, f, gap, w, sign: signature });
+      // Too long for its page: the caller draws it another way.
+      if (fit && pages.size > 1) return null;
+      most = Math.max(most, pages.size);
+      // Each copy's footer numbers its own pages.
+      const own = [...pages].sort((a, b) => a - b);
+      for (const [k, page] of own.entries()) {
+        doc.setPage(page); doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.5)); doc.setTextColor(110);
+        doc.setDrawColor(225); doc.setLineWidth(.15); doc.line(left(), footerLine, right(), footerLine);
+        doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : [settings.footer ? safeText(settings.footer) : '', `Generated ${date(businessToday())} - Amounts in INR`].filter(Boolean).join('  ·  '), left(), footerLine + 5 * s, { maxWidth: width * 0.75 });
+        doc.text([copy, own.length > 1 ? `${k + 1} / ${own.length}` : ''].filter(Boolean).join('  ·  '), right(), footerLine + 5 * s, { align: 'right' });
+      }
+      doc.setPage(doc.getNumberOfPages());
     }
-    startPage = doc.getNumberOfPages();
-    doc.setPage(startPage);
-    fx = slot * fw; copy = name; pages = new Set();
-    if (slot > 0) { doc.setDrawColor(150); doc.setLineWidth(.2); doc.setLineDashPattern([2, 2], 0); doc.line(fx, 4, fx, H - 4); doc.setLineDashPattern([], 0); }
-    body({ doc, table, top: contentTop, left: left(), width, f, gap, w, sign: signature });
-    // Each copy's footer numbers its own pages.
-    const own = [...pages].sort((a, b) => a - b);
-    for (const [k, page] of own.entries()) {
-      doc.setPage(page); doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.5)); doc.setTextColor(110);
-      doc.setDrawColor(225); doc.setLineWidth(.15); doc.line(left(), footerLine, right(), footerLine);
-      doc.text(demo ? 'SAMPLE DATA - DEMONSTRATION ONLY' : [settings.footer ? safeText(settings.footer) : '', `Generated ${date(businessToday())} - Amounts in INR`].filter(Boolean).join('  ·  '), left(), footerLine + 5 * s, { maxWidth: width * 0.75 });
-      doc.text([copy, own.length > 1 ? `${k + 1} / ${own.length}` : ''].filter(Boolean).join('  ·  '), right(), footerLine + 5 * s, { align: 'right' });
-    }
-    doc.setPage(doc.getNumberOfPages());
+    return { doc, pages: most };
   }
-  return doc;
 }
 
 // The party's details, each shown or left out by the print settings.

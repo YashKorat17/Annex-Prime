@@ -13,6 +13,7 @@
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
+ import StockShortages from './StockShortages.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { listenDeviceInput, searchRecords } from '$lib/api';
  import { instantOff } from '$lib/printroute';
@@ -22,6 +23,7 @@
  import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
+ import { stockShortages } from '$lib/stockcheck';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
@@ -226,7 +228,14 @@
  // The range groups a bill line's stock goes to (or comes from): the product's whose range holds the stock touch.
  let lineRanges=$derived(product&&lineStock&&(kind==='invoices'||kind==='retail')?rangesAt(company,product.id,recordMetal,lineStock).map(g=>g.name):[]);
  let stockNote=$derived.by(()=>{if(!product&&lineDescription)return `${lineDescription} is not in your products: stock is not touched.`;if(product&&imit&&!stockIn&&draft){const held=product.stocks[0];return draft.netWeightMg>(held?.weightMg??0)||draft.pieces>(held?.pieces??0)?`Only ${qtyLabel(held?.weightMg??0,held?.pieces??0)} in stock.`:''}
-  if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
+  if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;if(draft&&draft.netWeightMg>held)return `Only ${grams(held)} in stock at ${percent(lineStock)}.`;
+  // The rack the line comes off must hold it too.
+  const rack=takesRack&&lineRack?racks.find(r=>r.id===lineRack):undefined;const onIt=rack?.rackItems.find(i=>i.productId===product.id&&i.touchBps===lineStock)?.weightMg??0;return rack&&rackQtyOf(rack,imit)!=='piece'&&draft&&draft.netWeightMg>onIt?`Rack ${rack.name} holds only ${grams(onIt)} of it at ${percent(lineStock)}.`:''});
+ // A bill that takes stock out, line by line, against the product's stock and the line's rack (stockcheck.ts): what is short warns
+ // and can be filled from the form. An issued invoice or a retail bill being edited gives its own stock back first, as the API does.
+ const posted=untrack(()=>start.id&&(kind==='retail'||(kind==='invoices'&&start.status!=='draft'))?{type:start.type,lines:start.lines}:undefined);
+ let shortages=$derived(kind==='invoices'||kind==='retail'?stockShortages(lines,records,kind==='retail'?'retail':invType,imit,posted):[]);
+ let shortLines=$derived(new Set(shortages.flatMap(s=>s.lines)).size);
  // Price checks by who the party is (pricecheck.ts): a sale to a customer below what the product was bought at, a purchase
  // from a vendor above what it sells at, or a rate far from this party's last. They warn, line by line; the bill can still be saved.
  let priceChecked=$derived((kind==='invoices'||kind==='orders'||kind==='estimates')&&!isRetail&&(invType==='sales'||invType==='purchase'));
@@ -641,6 +650,7 @@
   {/if}
   {#if formError}<p class="text-destructive w-full" role="alert">{formError}</p>{/if}
   {#if limitNote}<p class="border-destructive text-destructive w-full rounded-md border px-3 py-2 font-medium" role="alert">{limitNote}</p>{/if}
+  {#if shortLines}<p class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900" role="alert"><TriangleAlert class="size-4 shrink-0"/>Not enough stock for {shortLines} line{shortLines===1?'':'s'}. <a class="underline" href="#stock-short" onclick={e=>{e.preventDefault();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'})}}>Add it under Lines</a> or change {shortLines===1?'that line':'those lines'}.</p>{/if}
   {#if partyWarn||linePrices.length}<div class="w-full rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert"><p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 shrink-0"/>Check the prices before saving</p><ul class="mt-1 grid list-disc gap-0.5 pl-5">{#if partyWarn}<li>{partyWarn}</li>{/if}{#each linePrices as t, i (i)}<li>{t}</li>{/each}</ul></div>{/if}
  </div>
  {#if kind==='customers'}
@@ -964,6 +974,7 @@
     </section>
     <section class="form-card">{@render head(Layers,`Lines (${lines.length})`)}
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
+     {#if shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
     </section>
     <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
