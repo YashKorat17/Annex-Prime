@@ -314,6 +314,7 @@ var routeFeatures = []struct {
 	exact                  bool
 }{
 	{"", "/api/reminders", "reminders", false},
+	{"", "/api/planner", "reminders", false},
 	{"", "/api/aes", "aes", false},
 	{"", "/api/links", "links", false},
 	{"", "/api/web-orders", "links", false},

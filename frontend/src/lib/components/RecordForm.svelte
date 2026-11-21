@@ -15,7 +15,7 @@
  import LineTable from './LineTable.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { listenDeviceInput, searchRecords } from '$lib/api';
- import { isPrintingAppSet } from '$lib/printroute';
+ import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
@@ -147,7 +147,8 @@
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
  // Invoices (not retail bills, which go on to take their payment) and payments can print as soon as they are saved.
  let printable=$derived((kind==='invoices'&&!isRetail)||kind==='payments');
- let instantReady=$derived(isPrintingAppSet(company, store?.printingDevices));
+ let instantReason=$derived(instantOff(store?.printingDevices));
+ let instantReady=$derived(!instantReason);
  let pendingAfterSave=$state<AfterSave|undefined>(undefined);
  function triggerSaveWith(after:AfterSave){pendingAfterSave=after;formEl?.requestSubmit()}
  let scaleInput=$state<DeviceInput|null>(null);
@@ -524,6 +525,8 @@
   for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','ratePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
   for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
+  // An order with a delivery date can keep a reminder of it in Annex Reminder; without a date there is nothing to remind of.
+  if(kind==='orders'&&hasFeature('reminders'))r.remind=f.get('remind')==='on'&&!!s('dueDate');
   // A metal the company added keeps its opening fine by name; the other metals' stay as they were.
   if(f.has('openingFine'))r.openingFine={...start.openingFine,[recordMetal]:scaled('openingFine',mgPer(wUnit))};
   // A customer's opening amount is kept per metal: this one is the metal the form is in; the others stay.
@@ -631,7 +634,7 @@
     onInstant={()=>triggerSaveWith('instant')}
     onPdf={()=>triggerSaveWith('pdf')}
     instantEnabled={instantReady}
-    instantDisabledReason="Printing Application not set"
+    instantDisabledReason={instantReason}
     busy={busy||uploading}
     label="Print"
    />
@@ -888,7 +891,8 @@
       </div>
       {#if customer}<button type="button" class="label justify-self-start underline" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</button>{/if}
      {:else if customer}{@render partyFacts(customer)}{/if}
-     <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}</div>
+     <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}
+      {#if kind==='orders'&&hasFeature('reminders')}<label class="flex items-start gap-2 self-end pb-2 text-sm"><input type="checkbox" name="remind" class="mt-0.5 size-4" checked={!!start.remind}/><span><span class="font-medium">Remind me on the delivery date</span><span class="label block">Annex Reminder keeps it in step with this order and closes it once the order is completed, invoiced or cancelled.</span></span></label>{/if}</div>
     </section>
     <!-- Enter inside line entry must not submit the whole document. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

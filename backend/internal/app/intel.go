@@ -79,7 +79,7 @@ func (a *App) intelKey(parts ...string) string {
 }
 
 // intelQuiet are the live areas that change nothing the models read.
-var intelQuiet = map[string]bool{"intel": true, "devices": true, "printing": true, "notices": true, "problems": true, "root": true, "team": true, "access": true, "backups": true, "signed-out": true, "shop": true}
+var intelQuiet = map[string]bool{"intel": true, "devices": true, "printing": true, "planner": true, "reminders": true, "notices": true, "problems": true, "root": true, "team": true, "access": true, "backups": true, "signed-out": true, "shop": true}
 
 // intelTouched marks a company's books changed: a new data version, then the background work once it is quiet.
 func (a *App) intelTouched(tid string) {

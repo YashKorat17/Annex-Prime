@@ -22,7 +22,7 @@
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
- import { instantLabel, isPrintingAppSet } from '$lib/printroute';
+ import { instantLabel, instantOff } from '$lib/printroute';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { go, route } from '$lib/router.svelte';
@@ -116,7 +116,8 @@
  // barcode (the two built-in labels, filled by the API from the product).
  let instantBusy=$state(false);
  let instant=$derived(printsPDF(r)||['customers','employees','racks'].includes(r.kind));
- let instantReady=$derived(isPrintingAppSet(company, store.printingDevices));
+ let instantReason=$derived(instantOff(store.printingDevices));
+ let instantReady=$derived(!instantReason);
  // A customer's or employee's statement asks its page in the Instant Print window first; closing it prints nothing.
  async function instantNow(label?:'tag'|'barcode'){
   const options=!label&&(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`):undefined;
@@ -333,6 +334,7 @@
  {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
   <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
+   {#if r.kind==='orders'&&r.remind&&r.dueDate}<div><dt>Reminder</dt><dd><a class="hover:underline" href="/reminders">Annex Reminder, due {dateLabel(r.dueDate)}</a></dd></div>{/if}
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {percent(r.affiliateBps??0)} = {money(Math.abs(r.affiliatePaise??0))}{(r.affiliatePaise??0)<0?' taken back':''}</dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)}/></div>
@@ -390,7 +392,7 @@
   {#if r.kind==='racks'}
    <!-- A rack prints and exports only as its label, at the size in Settings. -->
    <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print label</Button>
-   <Button onclick={()=>instantNow()} disabled={instantBusy} title="Print the label at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
+   <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the label at once on the computer running AnnexOne Printing'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
    {#if r.kind==='invoices'||r.kind==='retail'||r.kind==='payments'}
@@ -399,15 +401,15 @@
      onInstant={()=>instantNow()}
      onPdf={downloadPDF}
      instantEnabled={instantReady}
-     instantDisabledReason="Printing Application not set"
+     instantDisabledReason={instantReason}
      busy={busy}
      pdfBusy={pdfBusy}
      instantBusy={instantBusy}
     />
    {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
-    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy} title="Print at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
+    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy||!instantReady} title={instantReason||'Print the 50 × 25 mm tag at once on the computer running AnnexOne Printing'}><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy||!instantReady} title={instantReason||'Print the 50 × 25 mm barcode at once on the computer running AnnexOne Printing'}><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
+    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Printing'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
     <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {/if}
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
@@ -422,7 +424,7 @@
    {#if (r.kind==='invoices'||r.kind==='retail')&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}
-   {#if r.kind==='orders'&&r.status==='ready'&&r.lines.length}<Button disabled={busy} onclick={()=>run('convert')}>Invoice this order<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='orders'&&['open','in_progress','ready'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice: stock in, owed to the supplier; the order is completed':'Makes a sales invoice: stock out, the customer owes it; the order is completed'} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
    {#if r.kind==='products'}<Button variant="outline" onclick={()=>stockOpen=!stockOpen}><PackagePlus data-icon="inline-start"/>Adjust stock</Button>{/if}
    {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}

@@ -685,6 +685,7 @@ func (a *App) createRecord(c *gin.Context) {
 	r.EmployeeCosts = nil // saved only by saveEmployeeCosts
 	r.Processes = nil     // changed only through process.go
 	r.ReminderID = ""     // set only by a payment marked on a reminder
+	r.Remind = r.Remind && kind == "orders"
 	if kind != "works" {
 		r.ProcessID, r.ProcessProduct = "", ""
 	}
@@ -1324,6 +1325,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			if kind == "orders" {
 				r.Type = orderType(in.Type)
+				r.Remind = in.Remind
 			}
 			r.Name, r.CustomerID, r.CustomerName, r.Lines, r.Date, r.DueDate, r.Notes = in.Name, customer.ID, customer.Name, in.Lines, in.Date, in.DueDate, in.Notes
 			if e = a.priceLines(ctx, tenant(c), &r); e != nil {
@@ -1525,9 +1527,19 @@ func (a *App) archiveRecord(c *gin.Context) {
 			if e = a.unpostInvoice(ctx, c, r); e != nil {
 				return e
 			}
-			// The estimate or order it came from can be invoiced again.
+			// The estimate or order it came from can be invoiced again; the order's reminder opens again.
+			orders, e := a.findRecords(ctx, "orders", bson.M{"tid": tenant(c), "conv_id": r.ID})
+			if e != nil {
+				return e
+			}
 			for source, status := range map[string]string{"estimates": "draft", "orders": "ready"} {
 				if _, e = a.col(source).UpdateOne(ctx, bson.M{"tid": tenant(c), "conv_id": r.ID}, bson.M{"$set": bson.M{"status": status}, "$unset": bson.M{"conv_id": ""}}); e != nil {
+					return e
+				}
+			}
+			for _, o := range orders {
+				o.Status, o.ConvertedID = "ready", ""
+				if e = a.syncOrderReminder(ctx, o); e != nil {
 					return e
 				}
 			}
@@ -1601,6 +1613,10 @@ func (a *App) archiveRecord(c *gin.Context) {
 		r.UpdatedAt = now
 		_, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"is_delete": true, "d_at": now, "d_by": actor(c).ID, "u_at": now}})
 		if e != nil {
+			return e
+		}
+		// A deleted order's reminder goes with it.
+		if e = a.syncOrderReminder(ctx, r); e != nil {
 			return e
 		}
 		deleted = r
@@ -1687,12 +1703,12 @@ func (a *App) dropEmptyStock(ctx context.Context, tid, id string) error {
 	return err
 }
 
-// convertToInvoice turns a draft estimate, or an order that is ready, into a sales invoice, issued
-// like every saved invoice: its stock and the customer balance post at once.
+// convertToInvoice turns a draft estimate, or an order still open (open, in progress or ready), into an invoice,
+// issued like every saved invoice: its stock and the party balance post at once. The order is completed by it.
 func (a *App) convertToInvoice(c *gin.Context) {
 	kind := c.Param("kind")
-	from := map[string]string{"estimates": "draft", "orders": "ready"}[kind]
-	if from == "" {
+	from := map[string][]string{"estimates": {"draft"}, "orders": {"open", "in_progress", "ready"}}[kind]
+	if from == nil {
 		fail(c, 404, "Unsupported action")
 		return
 	}
@@ -1705,8 +1721,8 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		if e != nil {
 			return e
 		}
-		if r.Status != from || r.ConvertedID != "" {
-			return businessError(map[string]string{"estimates": "Only a draft estimate can be converted", "orders": "Mark the order ready before invoicing it"}[kind])
+		if !slices.Contains(from, r.Status) || r.ConvertedID != "" {
+			return businessError(map[string]string{"estimates": "Only a draft estimate can be converted", "orders": "Only an open, in-progress or ready order can be invoiced; this one is " + strings.ReplaceAll(r.Status, "_", " ")}[kind])
 		}
 		if len(r.Lines) == 0 {
 			return businessError("Add product lines before invoicing")
@@ -1746,6 +1762,10 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		after.ConvertedID = result.ID
 		after.UpdatedAt = result.CreatedAt
 		if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": result.ID, "u_at": result.CreatedAt}}); e != nil {
+			return e
+		}
+		// Invoiced, the order is done: its reminder closes.
+		if e = a.syncOrderReminder(ctx, after); e != nil {
 			return e
 		}
 		if e = a.auditChange(ctx, c, "created invoices", "invoices", result.ID, result.Code+" · from "+r.Code, nil, result); e != nil {

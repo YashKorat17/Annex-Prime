@@ -48,6 +48,9 @@ import (
 //     two M-Pins share a hash. A server key changed since an M-Pin was saved retires it (kid).
 //   - Tries. Each try is counted before it is checked; five wrong in a row remove that M-Pin from the device. One unused
 //     for 90 days expires. Weak M-Pins (runs, repeats, the most guessed) are refused.
+//   - Age. Every M-Pin expires 60 days after it was set (pinMaxAge), used or not, so it is changed at least every 60
+//     days; a change must pick new digits, not the ones it has. Settings → Devices shows each one's expiry date and
+//     warns in its last week; the sign-in page says when this device's M-Pins expired.
 //   - Record. Adding, changing and removing one, and each removed after wrong tries, is in the activity log; adding or
 //     changing one emails the account.
 // A device keeps the M-Pins of one account. They go when the device is signed out from another device, on a password
@@ -56,6 +59,7 @@ import (
 const (
 	maxPinTries = 5
 	pinIdle     = 90 * 24 * time.Hour
+	pinMaxAge   = 60 * 24 * time.Hour // an M-Pin is changed at least this often
 	pinVersion  = 2
 	pinNonceTTL = 90 * time.Second
 )
@@ -91,9 +95,22 @@ func (p MPin) lastUse() time.Time {
 	return p.At
 }
 
-// pinLive: an M-Pin that still opens: hashed under this server key and used within pinIdle.
+// pinAged: an M-Pin set more than pinMaxAge ago, which has to be changed.
+func (p MPin) pinAged() bool { return time.Since(p.At) > pinMaxAge }
+
+// expiresAt: when an M-Pin stops opening, if it is not changed first: 60 days after it was set, or sooner when it
+// goes unused for pinIdle.
+func (p MPin) expiresAt() time.Time {
+	age, idle := p.At.Add(pinMaxAge), p.lastUse().Add(pinIdle)
+	if idle.Before(age) {
+		return idle
+	}
+	return age
+}
+
+// pinLive: an M-Pin that still opens: hashed under this server key, set within pinMaxAge and used within pinIdle.
 func (a *App) pinLive(p MPin) bool {
-	return p.Version == pinVersion && p.KeyID == a.pinSecretID && time.Since(p.lastUse()) <= pinIdle
+	return p.Version == pinVersion && p.KeyID == a.pinSecretID && !p.pinAged() && time.Since(p.lastUse()) <= pinIdle
 }
 
 // loadPinSecret reads the server key M-Pins are hashed under: MPIN_KEY (64 hex characters, in .env and never in the
@@ -303,6 +320,11 @@ func (a *App) pinCheck(c *gin.Context, device, company, purpose string, in PinTr
 		return p, false
 	}
 	if !a.pinLive(p) {
+		if p.pinAged() {
+			a.dropPin(c, p, "The M-Pin on "+deviceName(p.Agent)+" expired 60 days after it was set")
+			fail(c, 410, "This M-Pin expired: M-Pins are changed every 60 days. Sign in with the password, then set a new M-Pin under Settings → Devices.")
+			return p, false
+		}
 		a.dropPin(c, p, "The M-Pin on "+deviceName(p.Agent)+" expired")
 		fail(c, 410, "This M-Pin has expired. Use the password, then add the M-Pin again under Settings → Devices.")
 		return p, false
@@ -338,14 +360,15 @@ func (a *App) pinCheck(c *gin.Context, device, company, purpose string, in PinTr
 }
 
 // devicePinList reads the live M-Pins a device keeps, the newest used first, and removes those that no longer open.
-func (a *App) devicePinList(ctx context.Context, device string) ([]MPin, error) {
+// aged: one removed was past pinMaxAge, so the sign-in page can say why it is gone.
+func (a *App) devicePinList(ctx context.Context, device string) (pins []MPin, aged bool, err error) {
 	cur, err := a.db.Collection("mpins").Find(ctx, bson.M{"dev": device}, options.Find().SetProjection(bson.M{"hash": 0, "salt": 0}))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var all []MPin
 	if err = cur.All(ctx, &all); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out, dead := []MPin{}, []string{}
 	for _, p := range all {
@@ -353,13 +376,14 @@ func (a *App) devicePinList(ctx context.Context, device string) ([]MPin, error) 
 			out = append(out, p)
 		} else {
 			dead = append(dead, p.ID)
+			aged = aged || (p.Version == pinVersion && p.KeyID == a.pinSecretID && p.pinAged())
 		}
 	}
 	if len(dead) > 0 {
 		_, _ = a.db.Collection("mpins").DeleteMany(ctx, bson.M{"_id": bson.M{"$in": dead}})
 	}
 	slices.SortFunc(out, func(x, y MPin) int { return y.lastUse().Compare(x.lastUse()) })
-	return out, nil
+	return out, aged, nil
 }
 
 // devicePins: the companies of a person's account this device has a live M-Pin for.
@@ -368,7 +392,7 @@ func (a *App) devicePins(ctx context.Context, userID, device string) map[string]
 	if device == "" {
 		return out
 	}
-	pins, err := a.devicePinList(ctx, device)
+	pins, _, err := a.devicePinList(ctx, device)
 	if err != nil {
 		return out
 	}
@@ -382,21 +406,23 @@ func (a *App) devicePins(ctx context.Context, userID, device string) map[string]
 
 // PinCompany is one company the sign-in page of a device offers: it has an M-Pin on this device.
 type PinCompany struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Main bool   `json:"main"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Main      bool      `json:"main"`
+	ExpiresAt time.Time `json:"expiresAt"` // when its M-Pin expires unless changed first
 }
 
 // pinStatus: GET /auth/mpin, whether this device keeps M-Pins, whose, and the companies they open, the one the account
 // worked in last first, then the account's order.
 func (a *App) pinStatus(c *gin.Context) {
 	ctx, device := c.Request.Context(), deviceOf(c)
-	none := func() { ok(c, 200, "No M-Pin on this device", gin.H{"set": false}) }
+	aged := false
+	none := func() { ok(c, 200, "No M-Pin on this device", gin.H{"set": false, "expired": aged}) }
 	if device == "" {
 		none()
 		return
 	}
-	pins, err := a.devicePinList(ctx, device)
+	pins, aged, err := a.devicePinList(ctx, device)
 	if err != nil || len(pins) == 0 {
 		none()
 		return
@@ -413,8 +439,8 @@ func (a *App) pinStatus(c *gin.Context) {
 	}
 	list := []PinCompany{}
 	for _, f := range companies {
-		if slices.ContainsFunc(pins, func(p MPin) bool { return p.UserID == u.ID && p.TenantID == f.ID }) {
-			list = append(list, PinCompany{ID: f.ID, Name: f.Name, Main: f.ID == u.TenantID})
+		if i := slices.IndexFunc(pins, func(p MPin) bool { return p.UserID == u.ID && p.TenantID == f.ID }); i >= 0 {
+			list = append(list, PinCompany{ID: f.ID, Name: f.Name, Main: f.ID == u.TenantID, ExpiresAt: pins[i].expiresAt()})
 		}
 	}
 	// The one worked in last moves to the front; it is read before Delete clears the slot it leaves.
@@ -426,7 +452,7 @@ func (a *App) pinStatus(c *gin.Context) {
 		none()
 		return
 	}
-	ok(c, 200, "This device has M-Pins", gin.H{"set": true, "name": u.Name, "companies": list})
+	ok(c, 200, "This device has M-Pins", gin.H{"set": true, "name": u.Name, "companies": list, "expired": aged})
 }
 
 // pinLogin: POST /auth/mpin {company, mpin, nonce, sig, keep}, signs in on this device to one company with the M-Pin
@@ -576,7 +602,12 @@ func (a *App) setPin(c *gin.Context) {
 			return
 		}
 		var old MPin
-		had := a.db.Collection("mpins").FindOne(ctx, bson.M{"_id": pinKey(device, f.ID), "uid": u.ID, "key": in.Key}, options.FindOne().SetProjection(bson.M{"_id": 1})).Decode(&old) == nil
+		had := a.db.Collection("mpins").FindOne(ctx, bson.M{"_id": pinKey(device, f.ID), "uid": u.ID, "key": in.Key}).Decode(&old) == nil
+		// A change picks new digits: the M-Pin changed every 60 days is not the same one again.
+		if had && a.pinLive(old) && subtle.ConstantTimeCompare(a.pinHash(device, f.ID, in.Pin, old.Salt), old.Hash) == 1 {
+			fail(c, 400, "Choose a new M-Pin: that is the M-Pin "+f.Name+" has now on this device")
+			return
+		}
 		list = append(list, saved{pin: MPin{ID: pinKey(device, f.ID), Device: device, Ref: uuid.NewString(), UserID: u.ID, TenantID: f.ID, Key: in.Key, Hash: a.pinHash(device, f.ID, in.Pin, salt), Salt: salt, KeyID: a.pinSecretID, Version: pinVersion, Agent: agent, IP: c.ClientIP(), At: now}, had: had, name: f.Name})
 		names = append(names, f.Name)
 	}

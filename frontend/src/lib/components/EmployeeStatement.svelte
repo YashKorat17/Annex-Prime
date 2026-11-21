@@ -6,6 +6,7 @@
  import * as Alert from '$lib/components/ui/alert';
  import { buildEmployeeStatement } from '$lib/statement';
  import { askPrintOptions } from '$lib/printoptions.svelte';
+ import { instantOff } from '$lib/printroute';
  import { dateLabel, today, grams, money, owed, workDetail, type Company, type ERPRecord } from '$lib/types';
  // An employee's account for a period: the balances, their work added up template by template, and every work and work payment with
  // the running balance. A work's line gives its figures in one line, without its products (on the work's own page). Works credit the
@@ -37,7 +38,7 @@
 <section class="grid gap-5 pt-1" aria-label={`Statement for ${employee.name}`}>
  <div class="flex flex-wrap items-center justify-between gap-3">
   <div><h3 class="text-xl font-semibold">Employee statement</h3><p class="label">{employee.name} · {employee.code}</p></div>
-  <div class="flex gap-2"><Button variant="outline" onclick={() => make('print')} disabled={!!busy || !result.statement}><Printer data-icon="inline-start"/>{busy === 'print' ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => make('instant')} disabled={!!busy || !result.statement} title="Print at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>{busy === 'instant' ? 'Sending…' : 'Instant Print'}</Button><Button variant="outline" onclick={() => make('pdf')} disabled={!!busy || !result.statement}><Download data-icon="inline-start"/>{busy === 'pdf' ? 'Preparing…' : 'Statement PDF'}</Button></div>
+  <div class="flex gap-2"><Button variant="outline" onclick={() => make('print')} disabled={!!busy || !result.statement}><Printer data-icon="inline-start"/>{busy === 'print' ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => make('instant')} disabled={!!busy || !result.statement || !!instantOff()} title={instantOff() || 'Print at once on the computer running AnnexOne Printing'}><Zap data-icon="inline-start"/>{busy === 'instant' ? 'Sending…' : 'Instant Print'}</Button><Button variant="outline" onclick={() => make('pdf')} disabled={!!busy || !result.statement}><Download data-icon="inline-start"/>{busy === 'pdf' ? 'Preparing…' : 'Statement PDF'}</Button></div>
  </div>
  <div class="grid grid-cols-2 gap-4">
   <label class="grid gap-1.5"><span class="text-sm font-medium">From</span><Input type="date" bind:value={from} max={to || undefined}/><span class="label">Leave blank for everything since the last settlement.</span></label>

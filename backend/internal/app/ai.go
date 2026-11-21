@@ -1,6 +1,7 @@
 package app
 
 import (
+	"annexprime/backend/internal/algorithms"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -19,7 +20,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// AnnexOne AI, worked out on the server from the company's own bills of one metal (the models are in aimath.go):
+// AnnexOne AI, worked out on the server from the company's own bills of one metal (the models are in internal/algorithms/aimath.go):
 //   - GET  /ai?metal=           sales forecast (amount, net weight and fine), product demand and customers;
 //   - GET  /ai/reorder?metal=   the reorder plan, step by step: demand and trend, lead time from past purchase
 //     orders, the supplier with the best margin, the purity mix to buy, when stock runs out and when to order;
@@ -231,23 +232,23 @@ type aiMonth struct {
 
 // salesForecast is one measure's forecast to the end of the third month ahead.
 type salesForecast struct {
-	Ready    bool         `json:"ready"`
-	Early    bool         `json:"early"` // an average day only, from under two weeks of sales (see earlyForecast)
-	Method   string       `json:"method"`
-	Festival bool         `json:"festival"`
-	Days     []aiDay      `json:"days"`    // from today
-	History  []aiDay      `json:"history"` // the last 26 weeks, to yesterday
-	Next7    aiRange      `json:"next7"`
-	Next30   aiRange      `json:"next30"`
-	Next90   aiRange      `json:"next90"`
-	Last30   float64      `json:"last30"`
-	Change   *float64     `json:"change"`
-	Accuracy *float64     `json:"accuracy"`
-	Weekday  []float64    `json:"weekday"` // average a day, Monday first, the last six months
-	Months   []aiMonth    `json:"months"`
-	Models   []ModelScore `json:"models"`
-	Trend    TrendTest    `json:"trend"`      // weekly sales, the last 26 weeks; slope a week
-	Share    float64      `json:"trendShare"` // the slope as a share of an average week
+	Ready    bool                    `json:"ready"`
+	Early    bool                    `json:"early"` // an average day only, from under two weeks of sales (see earlyForecast)
+	Method   string                  `json:"method"`
+	Festival bool                    `json:"festival"`
+	Days     []aiDay                 `json:"days"`    // from today
+	History  []aiDay                 `json:"history"` // the last 26 weeks, to yesterday
+	Next7    aiRange                 `json:"next7"`
+	Next30   aiRange                 `json:"next30"`
+	Next90   aiRange                 `json:"next90"`
+	Last30   float64                 `json:"last30"`
+	Change   *float64                `json:"change"`
+	Accuracy *float64                `json:"accuracy"`
+	Weekday  []float64               `json:"weekday"` // average a day, Monday first, the last six months
+	Months   []aiMonth               `json:"months"`
+	Models   []algorithms.ModelScore `json:"models"`
+	Trend    algorithms.TrendTest    `json:"trend"`      // weekly sales, the last 26 weeks; slope a week
+	Share    float64                 `json:"trendShare"` // the slope as a share of an average week
 	factors  []float64
 }
 
@@ -278,7 +279,7 @@ func (b *aiBook) forecast(measure string) salesForecast {
 		return time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
 	}
 	thisMonth := monthKey(0)
-	out := salesForecast{Days: []aiDay{}, History: []aiDay{}, Weekday: make([]float64, 7), Months: []aiMonth{}, Models: []ModelScore{}, Trend: TrendTest{P: 1}}
+	out := salesForecast{Days: []aiDay{}, History: []aiDay{}, Weekday: make([]float64, 7), Months: []aiMonth{}, Models: []algorithms.ModelScore{}, Trend: algorithms.TrendTest{P: 1}}
 	actualBy := map[string]float64{thisMonth: todaySoFar}
 	var y []float64
 	from := end
@@ -304,14 +305,14 @@ func (b *aiBook) forecast(measure string) salesForecast {
 			out.Weekday[w] /= seen[w]
 		}
 	}
-	out.Last30 = stSum(y[max(0, n-30):])
+	out.Last30 = algorithms.Sum(y[max(0, n-30):])
 	if n >= 28 {
 		weeks := make([]float64, 0, 26)
 		for i := n - (min(n, 182)/7)*7; i+7 <= n; i += 7 {
-			weeks = append(weeks, stSum(y[i:i+7]))
+			weeks = append(weeks, algorithms.Sum(y[i:i+7]))
 		}
-		out.Trend = mannKendall(weeks)
-		if avg := stMean(weeks); avg > 0 {
+		out.Trend = algorithms.MannKendall(weeks)
+		if avg := algorithms.Mean(weeks); avg > 0 {
 			out.Share = out.Trend.Slope / avg
 		}
 	}
@@ -332,7 +333,7 @@ func (b *aiBook) forecast(measure string) salesForecast {
 	for i := range months {
 		months[i] = monthOfDay(from + i)
 	}
-	out.factors = monthFactors(months, y)
+	out.factors = algorithms.MonthFactors(months, y)
 	factor := func(i int) float64 {
 		if out.factors == nil {
 			return 1
@@ -342,13 +343,13 @@ func (b *aiBook) forecast(measure string) salesForecast {
 	// To the end of the third month ahead.
 	lastDay, _ := dayNumber(time.Date(t0.Year(), t0.Month()+4, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"))
 	H := lastDay - 1 - b.today + 1
-	ens := forecastEnsemble(y, weekdayOfDay(from), dayTime(from).YearDay()-1, H, factor)
+	ens := algorithms.ForecastEnsemble(y, weekdayOfDay(from), dayTime(from).YearDay()-1, H, factor)
 	forecastBy := map[string]float64{}
 	countBy := map[string]int{}
 	for h := 1; h <= H; h++ {
 		f := factor(n + h - 1)
-		v := math.Max(0, ens.path[h-1]*f)
-		spread := z80 * ens.sigma * f
+		v := math.Max(0, ens.Path[h-1]*f)
+		spread := z80 * ens.Sigma * f
 		date := dayString(b.today + h - 1)
 		out.Days = append(out.Days, aiDay{Date: date, Value: v, Low: math.Max(0, v-spread), High: v + spread})
 		forecastBy[date[:7]] += v
@@ -363,10 +364,10 @@ func (b *aiBook) forecast(measure string) salesForecast {
 		for h := 1; h <= k; h++ {
 			fs += factor(n + h - 1)
 		}
-		spread := z80 * sumSpread(ens.sigma, ens.rho, k) * fs / math.Max(1, float64(k))
+		spread := z80 * algorithms.SumSpread(ens.Sigma, ens.Rho, k) * fs / math.Max(1, float64(k))
 		return aiRange{Value: v, Low: math.Max(0, v-spread), High: v + spread}
 	}
-	out.Ready, out.Festival, out.Accuracy, out.Models = true, out.factors != nil, ens.accuracy, ens.models
+	out.Ready, out.Festival, out.Accuracy, out.Models = true, out.factors != nil, ens.Accuracy, ens.Models
 	out.Next7, out.Next30, out.Next90 = total(7), total(30), total(90)
 	out.Change = changeOn(out.Next30.Value, out.Last30, n)
 	for k := -12; k <= 3; k++ {
@@ -380,7 +381,7 @@ func (b *aiBook) forecast(measure string) salesForecast {
 			if out.factors != nil {
 				mf = out.factors[int(time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Month())-1]
 			}
-			spread := z80 * sumSpread(ens.sigma, ens.rho, countBy[key]) * mf
+			spread := z80 * algorithms.SumSpread(ens.Sigma, ens.Rho, countBy[key]) * mf
 			sold := 0.0
 			if row.Actual != nil {
 				sold = *row.Actual
@@ -390,8 +391,8 @@ func (b *aiBook) forecast(measure string) salesForecast {
 		}
 		out.Months = append(out.Months, row)
 	}
-	parts := make([]string, 0, len(ens.models))
-	for _, m := range ens.models {
+	parts := make([]string, 0, len(ens.Models))
+	for _, m := range ens.Models {
 		parts = append(parts, fmt.Sprintf("%s %d%%", m.Name, int(math.Round(m.Weight*100))))
 	}
 	out.Method = "Ensemble of " + strings.Join(parts, ", ")
@@ -417,10 +418,10 @@ func changeOn(next30, last30 float64, n int) *float64 {
 // marked early, and the models take over at two weeks.
 func (b *aiBook) earlyForecast(out *salesForecast, y []float64, monthKey func(int) string, actualBy map[string]float64) {
 	n := len(y)
-	level := math.Max(0, stMean(y))
+	level := math.Max(0, algorithms.Mean(y))
 	sigma := level
 	if n > 1 {
-		sigma = math.Sqrt(stVar(y))
+		sigma = math.Sqrt(algorithms.Var(y))
 	}
 	t0 := dayTime(b.today)
 	lastDay, _ := dayNumber(time.Date(t0.Year(), t0.Month()+4, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"))
@@ -650,7 +651,7 @@ func (b *aiBook) demand(season float64) []productDemand {
 			continue
 		}
 		n := len(y)
-		d.Class, d.ADI, d.CV2 = demandClass(y)
+		d.Class, d.ADI, d.CV2 = algorithms.DemandClass(y)
 		since := 0
 		for i := n - 1; i >= 0 && y[i] == 0; i-- {
 			since++
@@ -658,9 +659,9 @@ func (b *aiBook) demand(season float64) []productDemand {
 		alive := 1.0
 		switch d.Class {
 		case "smooth", "erratic":
-			d.Method, d.PerDay = "Exponential smoothing", sesLevel(y)
+			d.Method, d.PerDay = "Exponential smoothing", algorithms.SESLevel(y)
 		case "intermittent":
-			rate, interval, gap, _ := croston(y, 0.15)
+			rate, interval, gap, _ := algorithms.Croston(y, 0.15)
 			d.Method, d.PerDay = "Croston (SBA)", rate
 			// Demand that stopped long ago fades: past twice its usual gap, by the gaps it overstays.
 			if float64(gap) > 2*interval {
@@ -668,7 +669,7 @@ func (b *aiBook) demand(season float64) []productDemand {
 			}
 			d.PerDay *= alive
 		case "lumpy":
-			d.Method, d.PerDay = "Teunter-Syntetos-Babai", tsb(y, 0.1, 0.1)
+			d.Method, d.PerDay = "Teunter-Syntetos-Babai", algorithms.TSB(y, 0.1, 0.1)
 		}
 		if n < 28 {
 			d.Method += fmt.Sprintf(", from %d days of sales", n)
@@ -678,9 +679,9 @@ func (b *aiBook) demand(season float64) []productDemand {
 		// in the last 30 days, after the business had kept its books here for a while, is "new".
 		weeks := make([]float64, 0, 26)
 		for i := n - min(26, n/7)*7; i+7 <= n; i += 7 {
-			weeks = append(weeks, stSum(y[i:i+7]))
+			weeks = append(weeks, algorithms.Sum(y[i:i+7]))
 		}
-		t := mannKendall(weeks)
+		t := algorithms.MannKendall(weeks)
 		d.TrendP, d.Slope = t.P, t.Slope
 		switch {
 		case d.Sales < 3:
@@ -708,18 +709,18 @@ func (b *aiBook) demand(season float64) []productDemand {
 		if d.PerDay > 0 {
 			scale *= d.Next30 / (d.PerDay * 30)
 		}
-		d.Prob7 = 1 - noSaleChance(counts, scale, 1)
-		d.Prob30 = 1 - noSaleChance(counts, scale, 30.0/7)
+		d.Prob7 = 1 - algorithms.NoSaleChance(counts, scale, 1)
+		d.Prob30 = 1 - algorithms.NoSaleChance(counts, scale, 30.0/7)
 		if alive >= 0.05 && d.ADI > 0 {
 			next := max(0, int(math.Round(d.ADI))-since)
 			d.NextIn = &next
 		}
-		d.Sigma = math.Sqrt(stVar(y[max(0, n-90):]))
+		d.Sigma = math.Sqrt(algorithms.Var(y[max(0, n-90):]))
 		d.Cover = d.lasting(float64(d.Stock - d.Committed))
 		out = append(out, d)
 	}
 	slices.SortFunc(out, func(x, y productDemand) int {
-		return cmp.Or(cmpFloat(y.Prob7, x.Prob7), cmpFloat(y.Next30, x.Next30), cmp.Compare(x.Name, y.Name))
+		return cmp.Or(algorithms.CmpFloat(y.Prob7, x.Prob7), algorithms.CmpFloat(y.Next30, x.Next30), cmp.Compare(x.Name, y.Name))
 	})
 	return out
 }
@@ -769,7 +770,7 @@ func groupsOf(list []productDemand) []groupDemand {
 	for _, g := range by {
 		out = append(out, *g)
 	}
-	slices.SortFunc(out, func(x, y groupDemand) int { return cmpFloat(y.Next30, x.Next30) })
+	slices.SortFunc(out, func(x, y groupDemand) int { return algorithms.CmpFloat(y.Next30, x.Next30) })
 	return out
 }
 
@@ -1003,14 +1004,14 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 			repeaters++
 		}
 	}
-	var model bgnbd
+	var model algorithms.BGNBD
 	modelled := false
 	if len(rows) >= 30 && repeaters >= 5 {
 		x, tx, T, w := []float64{}, []float64{}, []float64{}, []float64{}
 		for t, n := range groups {
 			x, tx, T, w = append(x, t.x), append(tx, t.tx), append(T, t.T), append(w, n)
 		}
-		model, modelled = fitBGNBD(x, tx, T, w)
+		model, modelled = algorithms.FitBGNBD(x, tx, T, w)
 	}
 	// Gamma-Gamma over repeat buyers' average visit, in amount and in fine.
 	var ggN, ggM, ggNF, ggF []float64
@@ -1023,13 +1024,15 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 			ggNF, ggF = append(ggNF, v), append(ggF, a.billedFine/v)
 		}
 	}
-	ggAmount, okAmount := fitGammaGamma(ggN, ggM)
-	ggFine, okFine := fitGammaGamma(ggNF, ggF)
+	ggAmount, okAmount := algorithms.FitGammaGamma(ggN, ggM)
+	ggFine, okFine := algorithms.FitGammaGamma(ggNF, ggF)
 	report.Model = "RFM fifths"
 	if modelled {
-		report.Model = fmt.Sprintf("BG/NBD (r %.2f, α %.1f, a %.2f, b %.2f)", model.r, model.alpha, model.a, model.b)
+		r, alpha, ba, bb := model.Params()
+		report.Model = fmt.Sprintf("BG/NBD (r %.2f, α %.1f, a %.2f, b %.2f)", r, alpha, ba, bb)
 		if okAmount {
-			report.Model += fmt.Sprintf(" with Gamma-Gamma spend (p %.2f, q %.2f)", ggAmount.p, ggAmount.q)
+			gp, gq, _ := ggAmount.Params()
+			report.Model += fmt.Sprintf(" with Gamma-Gamma spend (p %.2f, q %.2f)", gp, gq)
 		}
 	}
 	var gapsOfRepeat []float64
@@ -1055,15 +1058,15 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 		avg, avgFine := a.billed/float64(visits), a.billedFine/float64(visits)
 		spendA, spendF := avg, avgFine
 		if okAmount && visits >= 2 && a.billed > 0 {
-			spendA = ggAmount.spend(float64(visits), avg)
+			spendA = ggAmount.Spend(float64(visits), avg)
 		}
 		if okFine && visits >= 2 && a.billedFine > 0 {
-			spendF = ggFine.spend(float64(visits), avgFine)
+			spendF = ggFine.Spend(float64(visits), avgFine)
 		}
 		if modelled {
 			x, tx, T := float64(visits-1), float64(lastDay-ds[0])/7, float64(b.today-ds[0])/7
-			c.Alive = model.alive(x, tx, T)
-			c.Expected12 = model.expected(x, tx, T, 52)
+			c.Alive = model.Alive(x, tx, T)
+			c.Expected12 = model.Expected(x, tx, T, 52)
 		} else {
 			// Without enough buyers for the model: past the usual gap a customer is less and less likely to return.
 			if gap > 0 {
@@ -1090,7 +1093,7 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 		for k, v := range a.groups {
 			gs = append(gs, kv{k, v})
 		}
-		slices.SortFunc(gs, func(x, y kv) int { return cmpFloat(y.v, x.v) })
+		slices.SortFunc(gs, func(x, y kv) int { return algorithms.CmpFloat(y.v, x.v) })
 		for _, g := range gs[:min(2, len(gs))] {
 			c.Groups = append(c.Groups, g.k)
 		}
@@ -1100,11 +1103,11 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 		}
 		list = append(list, c)
 	}
-	slices.SortFunc(list, func(x, y customerInsight) int { return cmpFloat(y.Amount.Value12, x.Amount.Value12) })
+	slices.SortFunc(list, func(x, y customerInsight) int { return algorithms.CmpFloat(y.Amount.Value12, x.Amount.Value12) })
 	report.List = list[:min(len(list), maxRows)]
 	report.RepeatRate = float64(len(gapsOfRepeat)) / float64(len(rows))
 	if len(gapsOfRepeat) > 0 {
-		report.MedianGap = ptr(stMedian(gapsOfRepeat))
+		report.MedianGap = ptr(algorithms.Median(gapsOfRepeat))
 	}
 	// Bought together: product groups on the same bill more often than chance (lift 1.2+, on 3 bills or more).
 	report.Baskets = len(baskets)
@@ -1131,7 +1134,7 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 		}
 	}
 	slices.SortFunc(report.Pairs, func(x, y productPair) int {
-		return cmpFloat(y.Lift*math.Log(1+float64(y.Bills)), x.Lift*math.Log(1+float64(x.Bills)))
+		return algorithms.CmpFloat(y.Lift*math.Log(1+float64(y.Bills)), x.Lift*math.Log(1+float64(x.Bills)))
 	})
 	report.Pairs = report.Pairs[:min(8, len(report.Pairs))]
 	return report
@@ -1215,7 +1218,7 @@ type leadStats struct {
 }
 
 func statsOf(leads []float64, source string) leadStats {
-	return leadStats{Days: stMean(leads), Sigma: math.Sqrt(stVar(leads)), P90: stQuantile(leads, 0.9), N: len(leads), Source: source}
+	return leadStats{Days: algorithms.Mean(leads), Sigma: math.Sqrt(algorithms.Var(leads)), P90: algorithms.Quantile(leads, 0.9), N: len(leads), Source: source}
 }
 
 // leadTimes are the days from each purchase order to its arrival: the purchase invoice it became or, for one
@@ -1515,7 +1518,7 @@ func (a *App) aiReorder(c *gin.Context) {
 			return 0
 		}
 		sorted := slices.Clone(list)
-		slices.SortFunc(sorted, func(x, y lot) int { return cmpFloat(x.qty, y.qty) })
+		slices.SortFunc(sorted, func(x, y lot) int { return algorithms.CmpFloat(x.qty, y.qty) })
 		total := 0.0
 		for _, l := range sorted {
 			total += l.w
@@ -1609,7 +1612,7 @@ func (a *App) aiReorder(c *gin.Context) {
 		}
 		// The party it is usually ordered from comes first (most ordered, weighted to the latest), then the best margin.
 		slices.SortFunc(it.Vendors, func(x, y vendorPick) int {
-			return cmp.Or(cmpFloat(y.habit, x.habit), cmpFloat(y.score, x.score), cmpFloat(x.Lead.Days, y.Lead.Days), cmp.Compare(x.Name, y.Name))
+			return cmp.Or(algorithms.CmpFloat(y.habit, x.habit), algorithms.CmpFloat(y.score, x.score), algorithms.CmpFloat(x.Lead.Days, y.Lead.Days), cmp.Compare(x.Name, y.Name))
 		})
 		it.Vendors = it.Vendors[:min(3, len(it.Vendors))]
 		for i := range it.Vendors {
@@ -1697,7 +1700,7 @@ func (a *App) aiReorder(c *gin.Context) {
 		for t, v := range sold {
 			it.SalesMix = append(it.SalesMix, purityShare{TouchBps: t, Share: roundTo(v, 3)})
 		}
-		slices.SortFunc(it.SalesMix, func(x, y purityShare) int { return cmpFloat(y.Share, x.Share) })
+		slices.SortFunc(it.SalesMix, func(x, y purityShare) int { return algorithms.CmpFloat(y.Share, x.Share) })
 		soldPart, pastPart := 1.0, 1.0
 		if len(sold) > 0 && len(past) > 0 {
 			soldPart, pastPart = 0.6, 0.4
@@ -1718,7 +1721,7 @@ func (a *App) aiReorder(c *gin.Context) {
 			for t, v := range blend {
 				list = append(list, tv{t, v})
 			}
-			slices.SortFunc(list, func(x, y tv) int { return cmpFloat(y.v, x.v) })
+			slices.SortFunc(list, func(x, y tv) int { return algorithms.CmpFloat(y.v, x.v) })
 			kept, sum := []tv{}, 0.0
 			for _, x := range list {
 				if sum >= 0.9 || len(kept) >= 4 {
@@ -1781,6 +1784,7 @@ type reorderSend struct {
 		VendorID string `json:"vendorId"`
 		DueDate  string `json:"dueDate"`
 		Notes    string `json:"notes"`
+		Remind   bool   `json:"remind"` // remind on the due date in Annex Reminder
 		Lines    []struct {
 			ProductID  string   `json:"productId"`
 			TouchBps   int64    `json:"touchBps"`
@@ -1881,7 +1885,7 @@ func (a *App) aiSendReorder(c *gin.Context) {
 				}
 			}
 		}
-		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, DueDate: o.DueDate, Notes: cmp.Or(strings.TrimSpace(o.Notes), "Reorder planned by AnnexOne AI")}
+		r := Record{ID: uuid.NewString(), TenantID: tid, Kind: "orders", Type: "purchase", Metal: in.Metal, CustomerID: o.VendorID, Status: "open", Date: today, DueDate: o.DueDate, Remind: o.Remind && o.DueDate != "", Notes: cmp.Or(strings.TrimSpace(o.Notes), "Reorder planned by AnnexOne AI")}
 		r.Code = kinds["orders"] + "-" + strings.ToUpper(r.ID[:8])
 		for _, l := range o.Lines {
 			p := products[l.ProductID]

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { instantOff } from '$lib/printroute';
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
  import { ArrowLeft, Check, Eye, FileDown, FileInput, Printer, Search, X, Zap } from '@lucide/svelte';
@@ -56,7 +57,7 @@
  // Convert: a received invoice becomes one of this company's own, step by step (AesConvert).
  let converting=$state<AesInvoice|null>(null);let convertOpen=$state(false);
  const convert=(r:AesInvoice)=>{converting=r;convertOpen=true};
- const receivedMenu=(r:AesInvoice)=>[{label:'View',icon:Eye,href:`/aes/${r.id}`},writable&&r.kind==='invoices'&&{label:'Convert into my books',icon:FileInput,run:()=>convert(r)},{label:'Print',icon:Printer,run:()=>receivedPDF(r,'print'),separator:true},{label:'Instant Print',icon:Zap,run:()=>receivedPDF(r,'instant')},{label:'Download PDF',icon:FileDown,run:()=>receivedPDF(r,'pdf')},writable&&{label:r.aesAdded?'Not in my books yet':'Added to my books',icon:r.aesAdded?X:Check,separator:true,disabled:marking===r.id,run:()=>mark(r,!r.aesAdded)}];
+ const receivedMenu=(r:AesInvoice)=>[{label:'View',icon:Eye,href:`/aes/${r.id}`},writable&&r.kind==='invoices'&&{label:'Convert into my books',icon:FileInput,run:()=>convert(r)},{label:'Print',icon:Printer,run:()=>receivedPDF(r,'print'),separator:true},{label:'Instant Print',icon:Zap,run:()=>receivedPDF(r,'instant'),disabled:instantOff()||false},{label:'Download PDF',icon:FileDown,run:()=>receivedPDF(r,'pdf')},writable&&{label:r.aesAdded?'Not in my books yet':'Added to my books',icon:r.aesAdded?X:Check,separator:true,disabled:marking===r.id,run:()=>mark(r,!r.aesAdded)}];
  const sentMenu=(r:ERPRecord)=>recordMenu(r,{company:store.company,records:store.records,metal:store.metal,writable});
  const place=(r:AesInvoice)=>[r.from.city,r.from.state].filter(Boolean).join(', ');
  // A received bill prints as the seller's own, with the seller's print settings and this company as its customer.

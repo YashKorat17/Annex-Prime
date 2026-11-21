@@ -1,4 +1,4 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing, Crown, BadgeIndianRupee, ShoppingBasket } from '@lucide/svelte';
+import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, ShoppingBasket } from '@lucide/svelte';
 import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
@@ -20,14 +20,15 @@ export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }, { href: '/shop', label: 'AnnexOne Shop', icon: ShoppingBasket }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
 ]);
-// More apps: AI insights, Statistics, Scanner, Orders, Racks, Annex Reminder, all of Work, Online, Team, Backups and the Activity log.
+// More apps: AI insights, Statistics, Scanner, Orders, Racks, Annex Reminder, Planner, all of Work, Online, Team, Backups and the Activity log.
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
   { title: 'Insights', items: [{ href: '/ai', label: 'AI insights', icon: Sparkles, about: 'What will sell, what to buy, what looks wrong' }, { href: '/statistics', label: 'Statistics', icon: ChartColumn, about: 'Sales, stock and forecasts' }, { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
   { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }] },
   { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }] },
-  { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills and payments due' }] },
+  { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills, orders and milestones due' }] },
+  { title: 'Planning', items: [{ href: '/planner', label: 'Planner', icon: CalendarRange, about: 'Plans with milestones and due dates, reminded in Annex Reminder' }] },
   { title: 'Work', items: [{ href: '/employees', label: 'Employees', icon: HardHat, about: 'Workers, affiliate partners and their balances' }, { href: '/works', label: 'Works', icon: Hammer, about: 'Work given out and its templates' }, { href: '/wages', label: 'Work payments', icon: HandCoins, about: 'Money paid to workers' }] },
   { title: 'Online', items: [...(canWrite(user.role, 'links') || canWrite(user.role, 'orders') ? [{ href: '/links', label: 'Links', icon: Link2, about: 'Shopping and customer links' }] : []), { href: '/care', label: 'Customer care', icon: LifeBuoy, about: canWrite(user.role, 'customers') && hasFeature('care') ? 'Reports from your customers, and problems to AnnexOne' : 'Report a problem to AnnexOne' }] },
   { title: 'Workspace', items: [{ href: '/downloads', label: 'AnnexOne Printing', icon: Printer, about: 'The Windows app for instant printing and scales: download and set up' }, { href: '/plans', label: 'Plans', icon: BadgeIndianRupee, about: 'What each plan opens, and your own' }, ...(admin ? [{ href: '/team', label: 'Team', icon: ShieldCheck, about: 'Who can sign in and what they do' }, { href: '/activity', label: 'Activity log', icon: History, about: 'Every change, by whom and when' }] : [])] },

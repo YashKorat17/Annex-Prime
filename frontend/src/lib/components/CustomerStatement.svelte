@@ -8,6 +8,7 @@
   import * as Alert from '$lib/components/ui/alert';
   import { buildCustomerStatement, statementParts, statementMoney } from '$lib/statement';
   import { askPrintOptions } from '$lib/printoptions.svelte';
+  import { instantOff } from '$lib/printroute';
   import { dateLabel, today, grams, owed, isImitation, settingsOf, type Company, type ERPRecord, type Metal } from '$lib/types';
 
   // Amounts and fine are those of the metal the app works in; another metal's bills never show here. An imitation metal has no fine.
@@ -50,7 +51,7 @@
 </script>
 
 <section class="customer-statement" aria-label={`Statement for ${customer.name}`}>
-  <div class="statement-heading"><div><h3>Customer statement</h3><p>{customer.name} · {customer.code}</p></div><div class="flex gap-2">{#if !demo}<Button variant="outline" onclick={() => printIt()} disabled={printing || !result.statement}><Printer data-icon="inline-start"/>{printing ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => printIt(true)} disabled={printing || !result.statement} title="Print at once on the computer running AnnexOne Printing"><Zap data-icon="inline-start"/>Instant Print</Button>{/if}<Button variant="outline" onclick={download} disabled={busy || !result.statement}><Download data-icon="inline-start"/>{busy ? 'Preparing…' : 'Statement PDF'}</Button></div></div>
+  <div class="statement-heading"><div><h3>Customer statement</h3><p>{customer.name} · {customer.code}</p></div><div class="flex gap-2">{#if !demo}<Button variant="outline" onclick={() => printIt()} disabled={printing || !result.statement}><Printer data-icon="inline-start"/>{printing ? 'Preparing…' : 'Print'}</Button><Button variant="outline" onclick={() => printIt(true)} disabled={printing || !result.statement || !!instantOff()} title={instantOff() || 'Print at once on the computer running AnnexOne Printing'}><Zap data-icon="inline-start"/>Instant Print</Button>{/if}<Button variant="outline" onclick={download} disabled={busy || !result.statement}><Download data-icon="inline-start"/>{busy ? 'Preparing…' : 'Statement PDF'}</Button></div></div>
   <Field.FieldGroup class="statement-date-fields"><Field.Field><Field.FieldLabel for="statement-from">From</Field.FieldLabel><Input id="statement-from" type="date" bind:value={from} max={to || undefined}/><Field.FieldDescription>Leave blank for all history.</Field.FieldDescription></Field.Field><Field.Field><Field.FieldLabel for="statement-to">To</Field.FieldLabel><Input id="statement-to" type="date" bind:value={to} min={from || undefined}/></Field.Field></Field.FieldGroup>
   {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
   {#if result.statement}

@@ -100,7 +100,11 @@ func indexModels() map[string][]mongo.IndexModel {
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		// Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
 		// reminders that email (mail) due within the next days.
-		"reminders": {{Keys: key("due", 1, "_id", 1)}, {Keys: one("due"), Options: options.Index().SetPartialFilterExpression(bson.M{"mail": true})}},
+		// An order or a plan's milestone finds the one reminder it keeps (remindlinks.go).
+		"reminders": {{Keys: key("due", 1, "_id", 1)}, {Keys: one("due"), Options: options.Index().SetPartialFilterExpression(bson.M{"mail": true})},
+			{Keys: key("src_k", 1, "src_id", 1), Options: unique().SetPartialFilterExpression(bson.M{"src_k": bson.M{"$gt": ""}})}},
+		// The planner lists a company's planners, the latest changed first.
+		"planners": {{Keys: key("u_at", -1)}},
 		// AnnexOne Printing (printer.go): a printer token opens its computer by the token's hash; signing in again on
 		// a computer finds it by the app's install ID; a password reset finds a person's computers by uid. Settings lists
 		// a company's computers by name; a job goes to the default one, else the one seen last.

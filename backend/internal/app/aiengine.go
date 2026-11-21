@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"annexprime/backend/internal/quant"
+	"annexprime/backend/internal/algorithms/quant"
 )
 
 // The analytics engine's models feeding the AI page's own tabs (ai.go). Each uses the same gate as its entry on the
 // Models tab (intelmodels.go), so a tab shows a model's numbers exactly when the Models tab says it is running:
-//   - Sales forecast: SARIMA and a Kalman filter join the ensemble (runModels, aimath.go);
+//   - Sales forecast: SARIMA and a Kalman filter join the ensemble (RunModels, algorithms/aimath.go);
 //   - Demand: each product's weekly rhythm by Berlekamp–Massey, and the groups' target stock mix by Black–Litterman;
 //   - Reordering: a stock rule learned by Q-learning beside the plan's order-up-to level;
 //   - Customers: each customer's chance to buy in 30 days by gradient-boosted trees, and the time bills take to be paid

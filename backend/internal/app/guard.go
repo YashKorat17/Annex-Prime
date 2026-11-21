@@ -204,6 +204,7 @@ var (
 	ownRecord    = owner{param: "id"}
 	ownSettle    = owner{param: "id", coll: "settlements"}
 	ownReminder  = owner{param: "id", coll: "reminders"}
+	ownPlanner   = owner{param: "id", coll: "planners"}
 	ownLink      = owner{param: "id", coll: "links"}
 	ownWebOrder  = owner{param: "id", coll: "web_orders"}
 	ownTicket    = owner{param: "id", coll: "tickets"}

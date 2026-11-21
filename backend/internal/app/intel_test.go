@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"annexprime/backend/internal/quant"
+	"annexprime/backend/internal/algorithms/quant"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"

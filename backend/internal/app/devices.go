@@ -91,6 +91,7 @@ type DevicePin struct {
 	CompanyID string    `json:"companyId"`
 	At        time.Time `json:"savedAt"`
 	Used      time.Time `json:"usedAt"`
+	Expires   time.Time `json:"expiresAt"` // 60 days after it was saved, or sooner when it goes unused (mpin.go)
 }
 
 // PinPlace is one company of the account and the M-Pin this device keeps for it, if any (Settings → Devices).
@@ -150,7 +151,7 @@ func (a *App) listDevices(c *gin.Context) {
 		names[f.ID] = f.Name
 	}
 	pinOf := func(p MPin) DevicePin {
-		return DevicePin{ID: p.Ref, Company: cmp.Or(names[p.TenantID], "A removed company"), CompanyID: p.TenantID, At: p.At, Used: p.Used}
+		return DevicePin{ID: p.Ref, Company: cmp.Or(names[p.TenantID], "A removed company"), CompanyID: p.TenantID, At: p.At, Used: p.Used, Expires: p.expiresAt()}
 	}
 	listOf := func(device string) []DevicePin {
 		out := []DevicePin{}

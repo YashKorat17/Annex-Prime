@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"annexprime/backend/internal/quant"
+	"annexprime/backend/internal/algorithms/quant"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"

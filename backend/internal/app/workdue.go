@@ -1,6 +1,7 @@
 package app
 
 import (
+	"annexprime/backend/internal/algorithms"
 	"context"
 	"fmt"
 	"log"
@@ -51,7 +52,7 @@ func fitDue(start float64, grams, days []float64) dueFit {
 	if f.n == 0 {
 		return f
 	}
-	f.medianG, f.maxDays = stMedian(grams), slices.Max(days)
+	f.medianG, f.maxDays = algorithms.Median(grams), slices.Max(days)
 	if f.n >= 3 {
 		slopes := make([]float64, 0, f.n*(f.n-1)/2)
 		for i := range grams {
@@ -62,14 +63,14 @@ func fitDue(start float64, grams, days []float64) dueFit {
 			}
 		}
 		if len(slopes) > 0 {
-			f.b = math.Max(0, stMedian(slopes))
+			f.b = math.Max(0, algorithms.Median(slopes))
 		}
 	}
 	rest := make([]float64, f.n)
 	for i := range days {
 		rest[i] = days[i] - f.b*grams[i]
 	}
-	f.a = stMedian(rest)
+	f.a = algorithms.Median(rest)
 	return f
 }
 
@@ -81,7 +82,7 @@ func (f dueFit) days(grams float64) float64 {
 	if grams <= 0 {
 		grams = f.medianG
 	}
-	line := stClamp(f.a+f.b*grams, 0, 2*f.maxDays+f.start)
+	line := algorithms.Clamp(f.a+f.b*grams, 0, 2*f.maxDays+f.start)
 	return (dueTrust*f.start + float64(f.n)*line) / (dueTrust + float64(f.n))
 }
 
@@ -179,7 +180,7 @@ func (a *App) dueLoad(ctx context.Context, tid string) (*dueBook, error) {
 		}
 	}
 	for id, sum := range logs {
-		b.pace[id] = stClamp(math.Exp(sum/(float64(b.paceN[id])+dueTrust)), 0.5, 2)
+		b.pace[id] = algorithms.Clamp(math.Exp(sum/(float64(b.paceN[id])+dueTrust)), 0.5, 2)
 	}
 	return b, nil
 }
