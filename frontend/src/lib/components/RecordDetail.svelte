@@ -11,6 +11,8 @@
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
+ import StockShortages from './StockShortages.svelte';
+ import { stockShortages } from '$lib/stockcheck';
  import PayDialog from './PayDialog.svelte';
  import WorkTable from './WorkTable.svelte';
  import PaySlips from './PaySlips.svelte';
@@ -107,6 +109,11 @@
  // The label encodes the record's QR code value, so any scanner or the search box finds it.
  $effect(()=>{if(r.kind==='products'||r.kind==='racks')QRCode.toDataURL(r.qrCode||r.code,{width:240,margin:2,color:{dark:'#000000',light:'#ffffff'}}).then(url=>qr=url)});
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
+ // A draft invoice is issued here: what its lines would take that is not there shows first (stockcheck.ts), to fill or to
+ // edit the bill. Once shown, Issue invoice sends it, and the API decides.
+ let issueAsk=$state(false);
+ let issueShort=$derived(r.kind==='invoices'&&r.status==='draft'?stockShortages(r.lines,records,r.type||'sales',imit):[]);
+ function issue(){if(issueShort.length&&!issueAsk){issueAsk=true;return}void run('issue')}
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
@@ -420,7 +427,7 @@
   {#if writable}
    {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
     {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=toUnit(r.rackItems[0].weightMg,wUnit);shiftPieces=r.rackItems[0].pieces||undefined;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
-   {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('issue')}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={issue}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if (r.kind==='invoices'||r.kind==='retail')&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}
@@ -432,6 +439,7 @@
   {/if}
  </div>
  {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
+ {#if issueAsk&&issueShort.length}<div class="no-print grid gap-2"><StockShortages shortages={issueShort} unit={wUnit} imitation={imit} code={r.code} {store} editLabel="Edit invoice" onedit={()=>go(`/${kindPath(r.kind)}/${r.id}/edit`)}/><Button class="justify-self-start" variant="ghost" size="sm" onclick={()=>issueAsk=false}>Not now</Button></div>{/if}
  {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{r.kind==='works'||r.kind==='wages'?' The employee’s balance moves back.':''}{r.kind==='works'&&r.removeStock?' Its products’ weight goes back into stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
   <div class="flex flex-wrap items-center gap-2 sm:col-span-3" role="radiogroup" aria-label="Add to or remove from stock">{#each [{out:false,text:'Add to stock'},{out:true,text:'Remove from stock'}] as o (o.text)}<label class="choice"><input type="radio" class="sr-only" name="adj-dir" checked={adjOut===o.out} onchange={()=>adjOut=o.out}/>{o.text}</label>{/each}<span class="label">A minus number removes too.</span></div>

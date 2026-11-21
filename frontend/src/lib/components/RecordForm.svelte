@@ -228,14 +228,17 @@
  // The range groups a bill line's stock goes to (or comes from): the product's whose range holds the stock touch.
  let lineRanges=$derived(product&&lineStock&&(kind==='invoices'||kind==='retail')?rangesAt(company,product.id,recordMetal,lineStock).map(g=>g.name):[]);
  let stockNote=$derived.by(()=>{if(!product&&lineDescription)return `${lineDescription} is not in your products: stock is not touched.`;if(product&&imit&&!stockIn&&draft){const held=product.stocks[0];return draft.netWeightMg>(held?.weightMg??0)||draft.pieces>(held?.pieces??0)?`Only ${qtyLabel(held?.weightMg??0,held?.pieces??0)} in stock.`:''}
-  if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;if(draft&&draft.netWeightMg>held)return `Only ${grams(held)} in stock at ${percent(lineStock)}.`;
-  // The rack the line comes off must hold it too.
-  const rack=takesRack&&lineRack?racks.find(r=>r.id===lineRack):undefined;const onIt=rack?.rackItems.find(i=>i.productId===product.id&&i.touchBps===lineStock)?.weightMg??0;return rack&&rackQtyOf(rack,imit)!=='piece'&&draft&&draft.netWeightMg>onIt?`Rack ${rack.name} holds only ${grams(onIt)} of it at ${percent(lineStock)}.`:''});
+  if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
  // A bill that takes stock out, line by line, against the product's stock and the line's rack (stockcheck.ts): what is short warns
- // and can be filled from the form. An issued invoice or a retail bill being edited gives its own stock back first, as the API does.
+ // and can be filled from the form, once saving issues the bill (issuing), not while it is drawn up. An issued invoice or a retail
+ // bill being edited gives its own stock back first, as the API does.
  const posted=untrack(()=>start.id&&(kind==='retail'||(kind==='invoices'&&start.status!=='draft'))?{type:start.type,lines:start.lines}:undefined);
  let shortages=$derived(kind==='invoices'||kind==='retail'?stockShortages(lines,records,kind==='retail'?'retail':invType,imit,posted):[]);
- let shortLines=$derived(new Set(shortages.flatMap(s=>s.lines)).size);
+ let issuing=$state(false);
+ const shortError='Not enough stock to issue this bill. Add it under Lines, or change those lines.';
+ // Once everything is filled, the save's warning goes with the panel.
+ $effect(()=>{if(!shortages.length&&untrack(()=>formError)===shortError)formError=''});
+ let shortLines=$derived(issuing?new Set(shortages.flatMap(s=>s.lines)).size:0);
  // Price checks by who the party is (pricecheck.ts): a sale to a customer below what the product was bought at, a purchase
  // from a vendor above what it sells at, or a rate far from this party's last. They warn, line by line; the bill can still be saved.
  let priceChecked=$derived((kind==='invoices'||kind==='orders'||kind==='estimates')&&!isRetail&&(invType==='sales'||invType==='purchase'));
@@ -599,6 +602,9 @@
   }
   if(Object.values(r).some(v=>typeof v==='number'&&!Number.isSafeInteger(v))){formError='Check the numbers you entered.';return}
   if(kind==='works'&&!(await askPrices(r)))return;
+  // Saving issues the bill: what is short shows now and stops this save. Saving again sends it, and the API decides.
+  if(shortages.length&&!issuing){issuing=true;formError=shortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
+  issuing=true;
   try{
    if(kind==='invoices'&&isRetail&&!customerId){
     // Someone who has bought before, same name and phone, is not a new customer.
@@ -974,7 +980,7 @@
     </section>
     <section class="form-card">{@render head(Layers,`Lines (${lines.length})`)}
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
-     {#if shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
+     {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
     </section>
     <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>

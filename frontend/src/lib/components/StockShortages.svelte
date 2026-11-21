@@ -10,8 +10,9 @@
  // line's rack holds of it. Each shortfall can be filled from here, by what is short unless changed: the product's stock is added
  // to (Adjust stock, with the bill as the reason), or the rack is filled, from stock on no rack when there is enough of it (the
  // product's stock stays), else as new stock that goes on the rack and into the product's stock. The workspace then reloads and
- // the warning follows. Edit line opens the line to change it instead (less weight, another touch or rack).
- let {shortages,unit,imitation,code,store,onedit}:{shortages:Shortage[];unit:WeightUnit;imitation:boolean;code:string;store?:WorkspaceStore;onedit:(line:number)=>void}=$props();
+ // the warning follows. Edit line opens the line to change it instead (less weight, another touch or rack); editLabel names it
+ // where it opens the whole bill (a draft's page).
+ let {shortages,unit,imitation,code,store,onedit,editLabel='Edit line'}:{shortages:Shortage[];unit:WeightUnit;imitation:boolean;code:string;store?:WorkspaceStore;onedit:(line:number)=>void;editLabel?:string}=$props();
  let role=$derived(store?.user?.role??'');
  let busy=$state('');
  // What to add, per shortfall, as typed; blank is what is short.
@@ -35,7 +36,7 @@
  }
 </script>
 <div id="stock-short" class="grid gap-2 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" role="alert">
- <p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 shrink-0"/>Not enough stock: saving this bill is refused until it is there</p>
+ <p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 shrink-0"/>Not enough stock: this bill cannot be issued until it is there</p>
  <ul class="grid gap-2">{#each shortages as s (s.key)}{@const a=amount(s)}<li class="grid gap-1.5 border-t border-amber-600/30 pt-2">
   <p><span class="font-medium">{lineWords(s)}:</span> {#if s.rack}Rack <strong>{s.rack.name}</strong> holds {qty(s.haveMg,s.havePcs)} of {s.product.name}{at(s)}; the bill takes {qty(s.needMg,s.needPcs)} from it.{:else}<strong>{s.product.name}</strong>{at(s)}: the bill takes {qty(s.needMg,s.needPcs)}, stock holds {qty(s.haveMg,s.havePcs)}.{/if} <strong>{qty(s.shortMg,s.shortPcs)} short.</strong>
    {#if s.rack&&(s.freeMg||s.freePcs)}<span class="block text-xs opacity-80">{qty(s.freeMg,s.freePcs)} of it is in stock on no rack.</span>{/if}</p>
@@ -43,9 +44,9 @@
    <label class="flex items-center gap-1.5"><span class="sr-only">Weight to add ({unit})</span><Input class="h-8 w-32 bg-background" type="number" min="0" step={unitStep(unit)} inputmode="decimal" value={typed[s.key]?.w??toUnit(s.shortMg,unit)} oninput={e=>typed[s.key]={...typed[s.key],w:e.currentTarget.valueAsNumber}}/><span class="text-xs">{unit}</span></label>
    {#if imitation}<label class="flex items-center gap-1.5"><span class="sr-only">Pieces to add</span><Input class="h-8 w-24 bg-background" type="number" min="0" step="1" inputmode="numeric" value={typed[s.key]?.p??s.shortPcs} oninput={e=>typed[s.key]={...typed[s.key],p:e.currentTarget.valueAsNumber}}/><span class="text-xs">pcs</span></label>{/if}
    <Button type="button" size="sm" disabled={!!busy} onclick={()=>fill(s)}><PackagePlus data-icon="inline-start"/>{busy===s.key?'Saving…':s.rack?(fromStock(s)?`Place on ${s.rack.name} from stock`:`Add to ${s.rack.name} and stock`):'Add to stock'}</Button>
-   <Button type="button" size="sm" variant="ghost" onclick={()=>onedit(s.lines[0])}><Pencil data-icon="inline-start"/>Edit line</Button>
+   <Button type="button" size="sm" variant="ghost" onclick={()=>onedit(s.lines[0])}><Pencil data-icon="inline-start"/>{editLabel}</Button>
   </div>
   <p class="text-xs opacity-80">{s.rack?(fromStock(s)?`Places ${qty(a.mg,a.pcs)} of the stock in hand on rack ${s.rack.name}; the product's stock stays as it is.`:`Adds ${qty(a.mg,a.pcs)} to rack ${s.rack.name} and to the product's stock${at(s)}.`):`Adds ${qty(a.mg,a.pcs)} to the product's stock${at(s)}, with this invoice as the reason.`}</p>
-  {:else}<div class="flex flex-wrap items-center gap-2"><span class="text-xs">{store?'Your role cannot change stock or racks: change the line, or ask an owner or manager.':'Change the line, or add the stock on the product.'}</span><Button type="button" size="sm" variant="ghost" onclick={()=>onedit(s.lines[0])}><Pencil data-icon="inline-start"/>Edit line</Button></div>{/if}
+  {:else}<div class="flex flex-wrap items-center gap-2"><span class="text-xs">{store?'Your role cannot change stock or racks: change the line, or ask an owner or manager.':'Change the line, or add the stock on the product.'}</span><Button type="button" size="sm" variant="ghost" onclick={()=>onedit(s.lines[0])}><Pencil data-icon="inline-start"/>{editLabel}</Button></div>{/if}
  </li>{/each}</ul>
 </div>
