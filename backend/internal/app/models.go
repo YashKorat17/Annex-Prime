@@ -705,15 +705,17 @@ type Record struct {
 	CutPaise    int64       `bson:"cut_amt,omitempty" json:"cutPaise,omitempty"`
 	Comments    []Comment   `bson:"cmts,omitempty" json:"comments,omitempty"`
 	// Retail bills: the payments taken on the bill itself, at the counter or later (see retail.go).
-	Pays        []RetailPay   `bson:"pays,omitempty" json:"pays,omitempty"`
-	ConvertedID string        `bson:"conv_id,omitempty" json:"convertedId,omitempty"`
-	Method      string        `bson:"method,omitempty" json:"method,omitempty"`
-	Status      string        `bson:"status,omitempty" json:"status,omitempty"`
-	Date        string        `bson:"date,omitempty" json:"date,omitempty"`
-	DueDate     string        `bson:"due,omitempty" json:"dueDate,omitempty"`
-	Notes       string        `bson:"notes,omitempty" json:"notes,omitempty"`
-	Lines       []Line        `bson:"lines,omitempty" json:"lines,omitempty"`
-	Balance     *PartyBalance `bson:"bal,omitempty" json:"balance,omitempty"` // issued invoices and payments
+	Pays        []RetailPay `bson:"pays,omitempty" json:"pays,omitempty"`
+	ConvertedID string      `bson:"conv_id,omitempty" json:"convertedId,omitempty"`
+	Method      string      `bson:"method,omitempty" json:"method,omitempty"`
+	Status      string      `bson:"status,omitempty" json:"status,omitempty"`
+	Date        string      `bson:"date,omitempty" json:"date,omitempty"`
+	DueDate     string      `bson:"due,omitempty" json:"dueDate,omitempty"`
+	// Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (remindlinks.go).
+	Remind  bool          `bson:"remind,omitempty" json:"remind,omitempty"`
+	Notes   string        `bson:"notes,omitempty" json:"notes,omitempty"`
+	Lines   []Line        `bson:"lines,omitempty" json:"lines,omitempty"`
+	Balance *PartyBalance `bson:"bal,omitempty" json:"balance,omitempty"` // issued invoices and payments
 	// Invoices: the company on AnnexOne this one reached, its name, and when it first did (see aes.go).
 	AESTo   string    `bson:"aes_to,omitempty" json:"aesTo,omitempty"`
 	AESName string    `bson:"-" json:"aesName,omitempty"` // read by withNames from aes_to, never stored

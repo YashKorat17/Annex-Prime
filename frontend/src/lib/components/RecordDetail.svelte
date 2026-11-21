@@ -11,6 +11,8 @@
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
+ import StockShortages from './StockShortages.svelte';
+ import { stockShortages } from '$lib/stockcheck';
  import PayDialog from './PayDialog.svelte';
  import WorkTable from './WorkTable.svelte';
  import PaySlips from './PaySlips.svelte';
@@ -22,7 +24,7 @@
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
- import { instantLabel, isPrintingAppSet } from '$lib/printroute';
+ import { instantLabel, instantOff } from '$lib/printroute';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { go, route } from '$lib/router.svelte';
@@ -107,6 +109,11 @@
  // The label encodes the record's QR code value, so any scanner or the search box finds it.
  $effect(()=>{if(r.kind==='products'||r.kind==='racks')QRCode.toDataURL(r.qrCode||r.code,{width:240,margin:2,color:{dark:'#000000',light:'#ffffff'}}).then(url=>qr=url)});
  const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
+ // A draft invoice is issued here: what its lines would take that is not there shows first (stockcheck.ts), to fill or to
+ // edit the bill. Once shown, Issue invoice sends it, and the API decides.
+ let issueAsk=$state(false);
+ let issueShort=$derived(r.kind==='invoices'&&r.status==='draft'?stockShortages(r.lines,records,r.type||'sales',imit):[]);
+ function issue(){if(issueShort.length&&!issueAsk){issueAsk=true;return}void run('issue')}
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
@@ -116,7 +123,8 @@
  // barcode (the two built-in labels, filled by the API from the product).
  let instantBusy=$state(false);
  let instant=$derived(printsPDF(r)||['customers','employees','racks'].includes(r.kind));
- let instantReady=$derived(isPrintingAppSet(company, store.printingDevices));
+ let instantReason=$derived(instantOff(store.printingDevices));
+ let instantReady=$derived(!instantReason);
  // A customer's or employee's statement asks its page in the Instant Print window first; closing it prints nothing.
  async function instantNow(label?:'tag'|'barcode'){
   const options=!label&&(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`):undefined;
@@ -333,6 +341,7 @@
  {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
   <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
+   {#if r.kind==='orders'&&r.remind&&r.dueDate}<div><dt>Reminder</dt><dd><a class="hover:underline" href="/reminders">Annex Reminder, due {dateLabel(r.dueDate)}</a></dd></div>{/if}
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {percent(r.affiliateBps??0)} = {money(Math.abs(r.affiliatePaise??0))}{(r.affiliatePaise??0)<0?' taken back':''}</dd></div>{/if}</dl>
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)}/></div>
@@ -390,7 +399,7 @@
   {#if r.kind==='racks'}
    <!-- A rack prints and exports only as its label, at the size in Settings. -->
    <Button variant="outline" onclick={()=>printRackSheets([r],records).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Print label</Button>
-   <Button onclick={()=>instantNow()} disabled={instantBusy} title="Print the label at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
+   <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the label at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
    {#if r.kind==='invoices'||r.kind==='retail'||r.kind==='payments'}
@@ -399,15 +408,15 @@
      onInstant={()=>instantNow()}
      onPdf={downloadPDF}
      instantEnabled={instantReady}
-     instantDisabledReason="AnnexOne Desktop not set up"
+     instantDisabledReason={instantReason}
      busy={busy}
      pdfBusy={pdfBusy}
      instantBusy={instantBusy}
     />
    {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy} title="Print the 50 × 25 mm barcode at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
-    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy} title="Print at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
+    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy||!instantReady} title={instantReason||'Print the 50 × 25 mm tag at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy||!instantReady} title={instantReason||'Print the 50 × 25 mm barcode at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
+    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
     <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {/if}
    {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
@@ -418,11 +427,11 @@
   {#if writable}
    {#if r.kind==='racks'}<Button onclick={()=>{addOpen=!addOpen;pickId='';scanDone='';scanQueue=[]}}><PackagePlus data-icon="inline-start"/>{addOpen?'Close':'Add stock'}</Button>
     {#if r.rackItems.length}<Button variant="outline" href={`/racks/${r.id}/edit`}><Scale data-icon="inline-start"/>Update stock</Button><Button variant="outline" onclick={()=>{shiftOpen=!shiftOpen;shiftLine=0;shiftWeight=toUnit(r.rackItems[0].weightMg,wUnit);shiftPieces=r.rackItems[0].pieces||undefined;shiftTo=''}}><ArrowRightLeft data-icon="inline-start"/>{shiftOpen?'Close shift':'Shift stock'}</Button>{/if}{/if}
-   {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('issue')}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='invoices'&&r.status==='draft'}<Button disabled={busy} onclick={issue}>Issue invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if (r.kind==='invoices'||r.kind==='retail')&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}
-   {#if r.kind==='orders'&&r.status==='ready'&&r.lines.length}<Button disabled={busy} onclick={()=>run('convert')}>Invoice this order<ArrowRight data-icon="inline-end"/></Button>{/if}
+   {#if r.kind==='orders'&&['open','in_progress','ready'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice: stock in, owed to the supplier; the order is completed':'Makes a sales invoice: stock out, the customer owes it; the order is completed'} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
    {#if r.kind==='products'}<Button variant="outline" onclick={()=>stockOpen=!stockOpen}><PackagePlus data-icon="inline-start"/>Adjust stock</Button>{/if}
    {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
@@ -430,6 +439,7 @@
   {/if}
  </div>
  {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
+ {#if issueAsk&&issueShort.length}<div class="no-print grid gap-2"><StockShortages shortages={issueShort} unit={wUnit} imitation={imit} code={r.code} {store} editLabel="Edit invoice" onedit={()=>go(`/${kindPath(r.kind)}/${r.id}/edit`)}/><Button class="justify-self-start" variant="ghost" size="sm" onclick={()=>issueAsk=false}>Not now</Button></div>{/if}
  {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{r.kind==='works'||r.kind==='wages'?' The employee’s balance moves back.':''}{r.kind==='works'&&r.removeStock?' Its products’ weight goes back into stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
   <div class="flex flex-wrap items-center gap-2 sm:col-span-3" role="radiogroup" aria-label="Add to or remove from stock">{#each [{out:false,text:'Add to stock'},{out:true,text:'Remove from stock'}] as o (o.text)}<label class="choice"><input type="radio" class="sr-only" name="adj-dir" checked={adjOut===o.out} onchange={()=>adjOut=o.out}/>{o.text}</label>{/each}<span class="label">A minus number removes too.</span></div>

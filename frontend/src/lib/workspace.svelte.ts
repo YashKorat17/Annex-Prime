@@ -1,6 +1,7 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, thumbImage, tabId, getPrintingDevices, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { printing } from './printready.svelte';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -35,6 +36,8 @@ export class WorkspaceStore {
  tickets = $state<Ticket[]>([]);
  // Annex Reminder: payments to remember, soonest first; loaded at sign-in for those who see finance (Overview shows the due ones).
  reminders = $state<Reminder[]>([]);
+ // Planner: the company's planners, the latest changed first; loaded when the page opens. Milestones keep reminders above.
+ planners = $state<Planner[]>([]);
  user = $state<User | null>(null);
  // The root account of the whole server (ROOT_EMAIL): it alone sees backups, which hold the entire database, and the root console.
  root = $state(false);
@@ -133,7 +136,9 @@ export class WorkspaceStore {
   if (is('care', 'notices')) opened('tickets', () => this.loadTickets());
   if (is('aes', 'notices')) opened('aes', () => this.loadAes());
   if (is('devices')) opened('devices', () => this.loadDevices());
-  if (is('reminders')) opened('reminders', () => this.loadReminders());
+  // An order's or a milestone's reminder changes with it; a reminder marked done ticks its milestone.
+  if (is('reminders', 'records', 'planner')) opened('reminders', () => this.loadReminders());
+  if (is('planner', 'reminders')) opened('planners', () => this.loadPlanners());
   if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
   if (is('printing')) quiet(this.loadPrintingDevices());
  }
@@ -164,11 +169,11 @@ export class WorkspaceStore {
   } while (this.again);
  }
  async loadPrintingDevices() {
-  if (!hasFeature('printing')) { this.printingDevices = []; return; }
-  try { const reply = await getPrintingDevices(); this.printingDevices = reply.data ?? []; }
-  catch { this.printingDevices = []; }
+  if (!hasFeature('printing')) { this.printingDevices = printing.devices = []; return; }
+  try { const reply = await getPrintingDevices(); this.printingDevices = printing.devices = reply.data ?? []; }
+  catch { this.printingDevices = printing.devices = []; }
  }
- signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -329,6 +334,12 @@ export class WorkspaceStore {
  undoReminder(r: Reminder) { return this.withReminders(api<Reply<Reminder>>(`/reminders/${r.id}/paid`, 'POST', { undo: true })); }
  // Email now: to the reminder's own addresses, else Settings → Notifications, whether or not it emails by itself.
  emailReminder(r: Reminder) { return this.withReminders(api<Reply>(`/reminders/${r.id}/email`, 'POST')); }
+ // Planner: saving a planner writes its milestones' reminders too, so both reload.
+ async loadPlanners() { this.opened.add('planners'); this.planners = (await api<Reply<Planner[]>>('/planner')).data ?? []; }
+ private async withPlanners<T>(call: Promise<Reply<T>>) { const reply = await call; await this.loadPlanners(); if (this.opened.has('reminders')) quiet(this.loadReminders()); return reply; }
+ savePlanner(input: PlannerInput, id = '') { return this.withPlanners(api<Reply<Planner>>(`/planner${id ? `/${id}` : ''}`, id ? 'PATCH' : 'POST', input)); }
+ deletePlanner(p: Planner) { return this.withPlanners(api<Reply>(`/planner/${p.id}`, 'DELETE')); }
+ tickMilestone(p: Planner, milestoneId: string, done: boolean) { return this.withPlanners(api<Reply<Planner>>(`/planner/${p.id}/milestones/${milestoneId}`, 'POST', { done })); }
  // Problem reports to AnnexOne (problems.go): the Report a problem button on Customer care, and their answers.
  async loadProblems() { this.opened.add('problems'); this.problems = (await api<Reply<Problem[]>>('/problems?limit=200')).data; }
  async reportProblem(input: { topic: string; text: string; page?: string; version?: string }) { const reply = await api<Reply<Problem>>('/problems', 'POST', input); quiet(this.loadProblems()); return reply; }

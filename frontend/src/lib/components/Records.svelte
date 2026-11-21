@@ -1,10 +1,10 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
- import { route } from '$lib/router.svelte';
+ import { route, go } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -95,7 +95,10 @@
  function openGroup(group:string,ids:string[],parent=''){groupStart={group,parent,ids};groupOpen=true}
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
  // Right-click a row (long-press on a phone) for all it can do: View, Edit, Print, Instant Print, its PDF, Delete (rowmenu.ts).
- const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x});
+ // An order still open converts to its invoice from its row too (a purchase order to a purchase invoice), then opens it.
+ async function convertOrder(r:ERPRecord){try{const reply=await store.action(r,'convert');toast.success(reply.message);const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}catch(e){toast.error((e as Error).message)}}
+ const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready'].includes(r.status)&&!r.convertedId;
+ const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:[]);
 </script>
 {#snippet card(r:ERPRecord,i:number)}
  <article class="record-card" data-menu={i}>

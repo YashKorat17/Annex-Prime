@@ -170,8 +170,11 @@ func (a *App) saveRecord(ctx context.Context, r Record) error {
 	if len(unset) > 0 {
 		update["$unset"] = unset
 	}
-	_, err = a.col(r.Kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": r.TenantID}, update, options.UpdateOne().SetUpsert(true))
-	return err
+	if _, err = a.col(r.Kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": r.TenantID}, update, options.UpdateOne().SetUpsert(true)); err != nil {
+		return err
+	}
+	// An order keeps its reminder in step with it: its due date, party and whether it is still open.
+	return a.syncOrderReminder(ctx, r)
 }
 
 // setFields is an update that sets the fields holding a value and removes the empty ones, as saveRecord does.

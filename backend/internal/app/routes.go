@@ -231,8 +231,17 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	api.GET("/categories", a.listCategories)
 }
 
-// reminderRoutes: Annex Reminder (reminders.go).
+// reminderRoutes: Annex Reminder (reminders.go) and the Planner (planner.go), whose milestones keep reminders.
 func (a *App) reminderRoutes(api *gin.RouterGroup) {
+	planner := api.Group("/planner")
+	planner.GET("", a.listPlanners)
+	planner.POST("", a.savePlanner)
+	plan := planner.Group("/:id", a.ownData(ownPlanner))
+	plan.PATCH("", a.savePlanner)
+	plan.DELETE("", a.deletePlanner)
+	// {done} ticks a milestone done, or open again.
+	plan.POST("/milestones/:mid", a.doneMilestone)
+
 	reminders := api.Group("/reminders")
 	reminders.GET("", a.listReminders)
 	reminders.POST("", a.saveReminder)
@@ -317,10 +326,10 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.PUT("/accounts/:id/subscription", a.giveSubscription)
 	root.DELETE("/accounts/:id/subscription", a.endSubscription)
 	root.POST("/accounts/:id/suspend", a.suspendAccount)
-	root.GET("/plans", a.listPlans)
-	root.POST("/plans", a.savePlan)
-	root.PATCH("/plans/:id", a.savePlan)
-	root.DELETE("/plans/:id", a.deletePlan)
+	root.GET("/plans", a.listPlanners)
+	root.POST("/plans", a.savePlanner)
+	root.PATCH("/plans/:id", a.savePlanner)
+	root.DELETE("/plans/:id", a.deletePlanner)
 	root.GET("/problems", a.rootProblems)
 	// {status} moves a report along; {text} answers it.
 	root.PATCH("/problems/:id", byPart(a.setProblemStatus, part{key: "text", handle: a.answerProblem}))

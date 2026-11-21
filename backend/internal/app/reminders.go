@@ -26,11 +26,15 @@ import (
 // reminder (Record.ReminderID), unless the person unticks it; taking the payment back takes that expense off too.
 // Reminders post nothing to any party's balance: a payment to a supplier or for an employee's work is still entered
 // under Payments or Work payments.
+// Some reminders follow another record (SrcKind, SrcID; syncReminder): an order with a due date that asks to be
+// reminded, and a milestone of a planner (planner.go). The record keeps the reminder's name, date and person in step and
+// closes it when the order is done or the milestone ticked; marking such a reminder done files no expense and ticks the
+// milestone too, and deleting it turns the record's reminding off.
 // A reminder can also email: when it starts reminding, on its due day and once when it is overdue (mailReminders),
 // and at once with Email now. They are finance, so they follow the expenses permission: staff and viewers see none.
 
 var (
-	reminderTypes   = []string{"salary", "bill", "purchase", "rent", "loan", "tax", "utility", "other"}
+	reminderTypes   = []string{"salary", "bill", "purchase", "rent", "loan", "tax", "utility", "other", "order", "milestone"}
 	reminderRepeats = []string{"once", "daily", "weekly", "biweekly", "monthly", "bimonthly", "quarterly", "halfyearly", "yearly", "custom"}
 	reminderUnits   = []string{"day", "week", "month", "year"}
 )
@@ -76,9 +80,13 @@ type Reminder struct {
 	MailedAt    *time.Time     `bson:"ml_at,omitempty" json:"mailedAt,omitempty"`
 	Done        bool           `bson:"done,omitempty" json:"done"`
 	Paid        []ReminderPaid `bson:"paid,omitempty" json:"paid,omitempty"`
-	CreatedAt   time.Time      `bson:"c_at" json:"-"`
-	CreatedBy   string         `bson:"c_by,omitempty" json:"-"`
-	UpdatedAt   time.Time      `bson:"u_at" json:"-"`
+	// SrcKind and SrcID: the record this reminder follows, "orders" and the order's ID or "planners" and
+	// "<planner ID>:<milestone ID>"; blank for a reminder of its own.
+	SrcKind   string    `bson:"src_k,omitempty" json:"sourceKind,omitempty"`
+	SrcID     string    `bson:"src_id,omitempty" json:"sourceId,omitempty"`
+	CreatedAt time.Time `bson:"c_at" json:"-"`
+	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
+	UpdatedAt time.Time `bson:"u_at" json:"-"`
 }
 
 // ReminderPaid is one time a reminder was marked paid: the due date it settled, when it was paid, how much and by whom.
@@ -93,7 +101,7 @@ type ReminderPaid struct {
 }
 
 // reminderTypeNames name a reminder's type, as the expense of its payment is filed.
-var reminderTypeNames = map[string]string{"salary": "Salary", "bill": "Vendor Bill", "purchase": "Purchase Payment", "rent": "Rent", "loan": "Loan / EMI", "tax": "Tax / GST", "utility": "Electricity & Utilities", "other": "Other"}
+var reminderTypeNames = map[string]string{"salary": "Salary", "bill": "Vendor Bill", "purchase": "Purchase Payment", "rent": "Rent", "loan": "Loan / EMI", "tax": "Tax / GST", "utility": "Electricity & Utilities", "other": "Other", "order": "Order", "milestone": "Milestone"}
 
 type reminderInput struct {
 	Title       string   `json:"title"`
@@ -296,22 +304,36 @@ func (a *App) saveReminder(c *gin.Context) {
 			return e
 		}
 		saved = before
-		saved.Title, saved.Type, saved.AmountPaise, saved.Repeat, saved.Every, saved.Unit, saved.Until, saved.Times = in.Title, in.Type, in.AmountPaise, in.Repeat, in.Every, in.Unit, in.Until, in.Times
-		saved.PartyKind, saved.PartyID, saved.Notes, saved.RemindDays, saved.Mail, saved.MailTo, saved.UpdatedAt = in.PartyKind, in.PartyID, in.Notes, in.RemindDays, in.Mail, in.MailTo, now
-		if in.DueDate != before.DueDate {
-			saved.DueDate, saved.Day = in.DueDate, day.Day()
-		}
-		if in.Done != nil {
-			saved.Done = *in.Done
+		if before.SrcKind != "" {
+			// Its order or planner keeps the name, type, date, repeat and person: only when to remind and the emails change here.
+			saved.Notes, saved.RemindDays, saved.Mail, saved.MailTo, saved.UpdatedAt = in.Notes, in.RemindDays, in.Mail, in.MailTo, now
+		} else {
+			saved.Title, saved.Type, saved.AmountPaise, saved.Repeat, saved.Every, saved.Unit, saved.Until, saved.Times = in.Title, in.Type, in.AmountPaise, in.Repeat, in.Every, in.Unit, in.Until, in.Times
+			saved.PartyKind, saved.PartyID, saved.Notes, saved.RemindDays, saved.Mail, saved.MailTo, saved.UpdatedAt = in.PartyKind, in.PartyID, in.Notes, in.RemindDays, in.Mail, in.MailTo, now
+			if in.DueDate != before.DueDate {
+				saved.DueDate, saved.Day = in.DueDate, day.Day()
+			}
+			if in.Done != nil {
+				saved.Done = *in.Done
+			}
 		}
 		if _, e = a.db.Collection("reminders").ReplaceOne(ctx, bson.M{"_id": id, "tid": tenant(c)}, saved); e != nil {
 			return e
+		}
+		// A milestone keeps the days before it reminds itself: changed here, they are written back to it.
+		if saved.SrcKind == "planners" && saved.RemindDays != before.RemindDays {
+			if e = a.milestoneDays(ctx, tenant(c), saved.SrcID, saved.RemindDays); e != nil {
+				return e
+			}
 		}
 		return a.auditChange(ctx, c, "updated reminder", "reminders", saved.ID, saved.Title, before, saved)
 	})
 	if err != nil {
 		operationError(c, err)
 		return
+	}
+	if saved.SrcKind == "planners" {
+		a.changed(tenant(c), "planner", "")
 	}
 	ok(c, map[bool]int{true: 201, false: 200}[id == ""], "Reminder "+saved.Title+" saved", saved)
 }
@@ -330,11 +352,21 @@ func (a *App) deleteReminder(c *gin.Context) {
 		if _, e = a.db.Collection("reminders").DeleteOne(ctx, bson.M{"_id": gone.ID, "tid": tenant(c)}); e != nil {
 			return e
 		}
+		// The order or milestone it followed stops reminding, so it does not come back on the next save.
+		if e = a.unlinkReminder(ctx, tenant(c), gone); e != nil {
+			return e
+		}
 		return a.auditChange(ctx, c, "deleted reminder", "reminders", gone.ID, gone.Title, gone, nil)
 	})
 	if err != nil {
 		operationError(c, err)
 		return
+	}
+	switch gone.SrcKind {
+	case "orders":
+		a.changed(tenant(c), "records", "")
+	case "planners":
+		a.changed(tenant(c), "planner", "")
 	}
 	ok(c, 200, "Reminder "+gone.Title+" deleted", nil)
 }
@@ -407,7 +439,7 @@ func (a *App) payReminder(c *gin.Context) {
 				return businessError("This reminder is closed; open it again to mark it paid")
 			}
 			paid := ReminderPaid{DueDate: before.DueDate, Date: in.Date, AmountPaise: in.AmountPaise, Note: in.Note, By: actor(c).Name}
-			if (in.Expense == nil || *in.Expense) && in.AmountPaise > 0 {
+			if (in.Expense == nil || *in.Expense) && in.AmountPaise > 0 && before.SrcKind == "" {
 				if expense, e = a.reminderExpense(ctx, c, before, paid, in.Method, in.Metal); e != nil {
 					return e
 				}
@@ -421,6 +453,9 @@ func (a *App) payReminder(c *gin.Context) {
 			saved.Count = max(before.Count, len(before.Paid)) + 1
 			next := nextDue(before)
 			switch {
+			case before.SrcKind != "":
+				saved.Done = true
+				message = saved.Title + " done and closed"
 			case before.Repeat == "once":
 				saved.Done = true
 				message = saved.Title + " paid and closed"
@@ -438,11 +473,20 @@ func (a *App) payReminder(c *gin.Context) {
 		if _, e = a.db.Collection("reminders").ReplaceOne(ctx, bson.M{"_id": saved.ID, "tid": tenant(c)}, saved); e != nil {
 			return e
 		}
+		// A milestone's reminder done ticks the milestone; taken back, it is open again.
+		if saved.SrcKind == "planners" {
+			if e = a.tickMilestone(ctx, tenant(c), saved.SrcID, saved.Done, in.Date); e != nil {
+				return e
+			}
+		}
 		return a.auditChange(ctx, c, action, "reminders", saved.ID, saved.Title, before, saved)
 	})
 	if err != nil {
 		operationError(c, err)
 		return
+	}
+	if saved.SrcKind == "planners" {
+		a.changed(tenant(c), "planner", "")
 	}
 	if expense != nil {
 		a.indexRecords(*expense)

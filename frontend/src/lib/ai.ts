@@ -105,8 +105,8 @@ export interface ReorderPlan { metal: Metal; imitation: boolean; today: string; 
 export interface ReorderOptions { lead: number; cover: number; service: number }
 export interface ReorderSent { id: string; code: string; vendor: string; onAes: boolean; aesName: string; lines: number }
 // A purchase order to make: to a supplier or any customer, with an optional due date and notes; each line may carry the name the
-// party knows the product by (label) and a comment for them (note).
-export interface PurchaseOrder { vendorId: string; dueDate?: string; notes?: string; lines: { productId: string; touchBps: number; touchToBps?: number; weightMg: number; pieces?: number; label?: string; note?: string; lowFor?: string[] }[] }
+// party knows the product by (label) and a comment for them (note). remind: Annex Reminder reminds of it on its due date.
+export interface PurchaseOrder { vendorId: string; dueDate?: string; notes?: string; remind?: boolean; lines: { productId: string; touchBps: number; touchToBps?: number; weightMg: number; pieces?: number; label?: string; note?: string; lowFor?: string[] }[] }
 
 export const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 export const loadInsights = async (metal: Metal, fresh = false) => (await api<Reply<Insights>>(`/ai?metal=${encodeURIComponent(metal)}${fresh ? '&fresh=1' : ''}`)).data;

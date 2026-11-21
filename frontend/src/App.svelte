@@ -44,6 +44,7 @@
  import ProcessPage from '$lib/components/ProcessPage.svelte';
  import AppsPage from '$lib/components/AppsPage.svelte';
  import RemindersPage from '$lib/components/RemindersPage.svelte';
+ import PlannerPage from '$lib/components/PlannerPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
  import Onboarding from '$lib/components/Onboarding.svelte';
@@ -236,6 +237,7 @@
   {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>
   {:else if view.page==='process'}{#key `${view.product}/${view.customer}`}<ProcessPage {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}
   {:else if view.page==='apps'}<AppsPage {user}/>
+  {:else if view.page==='planner'}<PlannerPage {store} writable={canWrite(user.role,'planner')}/>
   {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}<RemindersPage {store} writable={canWrite(user.role,'expenses')}/>{:else}<p>Your role does not allow this.</p>{/if}
   <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend master.go); this address has neither. -->
   {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>

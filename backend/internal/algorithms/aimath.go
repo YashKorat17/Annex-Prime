@@ -1,12 +1,13 @@
-package app
+package algorithms
 
 import (
-	"annexprime/backend/internal/quant"
+	"annexprime/backend/internal/algorithms/quant"
 	"math"
 	"slices"
 )
 
-// The mathematics behind AnnexOne AI (ai.go). Every model is a published, explainable one, worked out on the
+// The mathematics behind AnnexOne AI (internal/app/ai.go); package quant beside it is the analytics engine's
+// (internal/app/intelmodels.go). Every model is a published, explainable one, worked out on the
 // server from the company's own bills; nothing is sent anywhere.
 //   - Sales forecasting: an ensemble of six models, each weighed by how well it foretold the last four weeks
 //     held back: damped Holt-Winters (weekly season), the Theta method (Assimakopoulos and Nikolopoulos),
@@ -23,34 +24,34 @@ import (
 
 // ---------- Basic statistics ----------
 
-func stSum(xs []float64) float64 {
+func Sum(xs []float64) float64 {
 	s := 0.0
 	for _, x := range xs {
 		s += x
 	}
 	return s
 }
-func stMean(xs []float64) float64 {
+func Mean(xs []float64) float64 {
 	if len(xs) == 0 {
 		return 0
 	}
-	return stSum(xs) / float64(len(xs))
+	return Sum(xs) / float64(len(xs))
 }
 
-// stVar is the sample variance.
-func stVar(xs []float64) float64 {
+// Var is the sample variance.
+func Var(xs []float64) float64 {
 	if len(xs) < 2 {
 		return 0
 	}
-	m, s := stMean(xs), 0.0
+	m, s := Mean(xs), 0.0
 	for _, x := range xs {
 		s += (x - m) * (x - m)
 	}
 	return s / float64(len(xs)-1)
 }
 
-// stQuantile interpolates between the nearest ranks.
-func stQuantile(xs []float64, q float64) float64 {
+// Quantile interpolates between the nearest ranks.
+func Quantile(xs []float64, q float64) float64 {
 	if len(xs) == 0 {
 		return 0
 	}
@@ -60,8 +61,8 @@ func stQuantile(xs []float64, q float64) float64 {
 	lo, hi := int(math.Floor(pos)), int(math.Ceil(pos))
 	return s[lo] + (s[hi]-s[lo])*(pos-float64(lo))
 }
-func stMedian(xs []float64) float64 { return stQuantile(xs, 0.5) }
-func stClamp(v, lo, hi float64) float64 {
+func Median(xs []float64) float64 { return Quantile(xs, 0.5) }
+func Clamp(v, lo, hi float64) float64 {
 	return math.Min(hi, math.Max(lo, v))
 }
 func normCDF(z float64) float64 { return 0.5 * math.Erfc(-z/math.Sqrt2) }
@@ -79,7 +80,7 @@ func lag1(xs []float64) float64 {
 	if len(xs) < 3 {
 		return 0
 	}
-	m, num, den := stMean(xs), 0.0, 0.0
+	m, num, den := Mean(xs), 0.0, 0.0
 	for i, x := range xs {
 		den += (x - m) * (x - m)
 		if i > 0 {
@@ -102,7 +103,7 @@ type TrendTest struct {
 	Slope float64 `json:"slope"`
 }
 
-func mannKendall(x []float64) TrendTest {
+func MannKendall(x []float64) TrendTest {
 	n := len(x)
 	if n < 4 {
 		return TrendTest{P: 1}
@@ -138,7 +139,7 @@ func mannKendall(x []float64) TrendTest {
 			z = float64(s+1) / math.Sqrt(varS)
 		}
 	}
-	return TrendTest{Tau: float64(s) / (0.5 * float64(n*(n-1))), P: 2 * (1 - normCDF(math.Abs(z))), Slope: stMedian(slopes)}
+	return TrendTest{Tau: float64(s) / (0.5 * float64(n*(n-1))), P: 2 * (1 - normCDF(math.Abs(z))), Slope: Median(slopes)}
 }
 
 // ---------- Nelder-Mead ----------
@@ -236,14 +237,14 @@ type hwFit struct {
 func hwPass(y []float64, m int, seasonal bool, alpha, beta, gamma, phi float64) (float64, hwFit) {
 	n := len(y)
 	start := min(n, 2*m)
-	level := stMean(y[:start])
+	level := Mean(y[:start])
 	trend, sse, count := 0.0, 0.0, 0
 	season := make([]float64, m)
 	if seasonal {
 		cycles := min(n, 4*m) / m
 		for c := 0; c < cycles; c++ {
 			part := y[c*m : c*m+m]
-			mean := stMean(part)
+			mean := Mean(part)
 			for j, v := range part {
 				season[j] += (v - mean) / float64(cycles)
 			}
@@ -317,7 +318,7 @@ func weekdayIndex(y []float64, w0 int) [7]float64 {
 	var idx [7]float64
 	var cnt [7]float64
 	from := max(0, len(y)-182)
-	mean := stMean(y[from:])
+	mean := Mean(y[from:])
 	for t := from; t < len(y); t++ {
 		w := (w0 + t) % 7
 		idx[w] += y[t] - mean
@@ -342,7 +343,7 @@ func thetaForecast(y []float64, w0, H int) ([]float64, float64) {
 		ds[t] = y[t] - idx[(w0+t)%7]
 	}
 	// Least-squares slope of the adjusted series.
-	tm, ym := float64(n-1)/2, stMean(ds)
+	tm, ym := float64(n-1)/2, Mean(ds)
 	num, den := 0.0, 0.0
 	for t, v := range ds {
 		num += (float64(t) - tm) * (v - ym)
@@ -507,18 +508,18 @@ type ModelScore struct {
 	Error  float64 `json:"error"` // mean absolute error a day on the held-back days, in the measure's units
 }
 
-// ensemble is what the forecast models together say of the H days after the series.
-type ensemble struct {
-	path     []float64 // daily forecast, before month factors
-	sigma    float64   // the spread of a day's error
-	rho      float64   // how much one day's error carries into the next
-	accuracy *float64  // 1 − the held-back weeks' total error as a share of their sales
-	models   []ModelScore
+// Ensemble is what the forecast models together say of the H days after the series.
+type Ensemble struct {
+	Path     []float64 // daily forecast, before month factors
+	Sigma    float64   // the spread of a day's error
+	Rho      float64   // how much one day's error carries into the next
+	Accuracy *float64  // 1 − the held-back weeks' total error as a share of their sales
+	Models   []ModelScore
 }
 
-// runModels forecasts H days from plain (already freed of month factors) with every model the series is long
+// RunModels forecasts H days from plain (already freed of month factors) with every model the series is long
 // enough for. raw is the series with its month factors, which the harmonic regression models itself.
-func runModels(plain, raw []float64, w0, doy0, H int) (names []string, paths [][]float64, sigmas []float64) {
+func RunModels(plain, raw []float64, w0, doy0, H int) (names []string, paths [][]float64, sigmas []float64) {
 	hw := holtWinters(plain)
 	p := make([]float64, H)
 	for h := 1; h <= H; h++ {
@@ -572,10 +573,10 @@ func kalmanPath(y []float64, w0, H int) []float64 {
 	return out
 }
 
-// forecastEnsemble weighs the models by their held-back error (the last 28 days, once 12 weeks exist) and
+// ForecastEnsemble weighs the models by their held-back error (the last 28 days, once 12 weeks exist) and
 // combines their forecasts. factor(i) is the month factor of day i of the series (i ≥ n: days ahead); the
 // harmonic regression's path already carries it, so it is divided out to combine with the others.
-func forecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) ensemble {
+func ForecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) Ensemble {
 	n := len(y)
 	plain := make([]float64, n)
 	for i, v := range y {
@@ -584,10 +585,10 @@ func forecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) en
 	const hold = 28
 	weights := map[string]float64{}
 	errs := map[string]float64{}
-	var out ensemble
+	var out Ensemble
 	if n >= 84 {
 		cut := n - hold
-		names, paths, _ := runModels(plain[:cut], y[:cut], w0, doy0, hold)
+		names, paths, _ := RunModels(plain[:cut], y[:cut], w0, doy0, hold)
 		total := 0.0
 		for k, name := range names {
 			mae := 0.0
@@ -623,31 +624,31 @@ func forecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) en
 			guess += v
 			real += y[cut+i]
 		}
-		out.sigma = math.Sqrt(stMean(func() []float64 {
+		out.Sigma = math.Sqrt(Mean(func() []float64 {
 			sq := make([]float64, hold)
 			for i, r := range resid {
 				sq[i] = r * r
 			}
 			return sq
 		}()))
-		out.rho = stClamp(lag1(resid), -0.5, 0.9)
+		out.Rho = Clamp(lag1(resid), -0.5, 0.9)
 		if real > 0 {
-			acc := stClamp(1-math.Abs(guess-real)/real, 0, 1)
-			out.accuracy = &acc
+			acc := Clamp(1-math.Abs(guess-real)/real, 0, 1)
+			out.Accuracy = &acc
 		}
 	}
-	names, paths, sigmas := runModels(plain, y, w0, doy0, H)
+	names, paths, sigmas := RunModels(plain, y, w0, doy0, H)
 	if len(weights) == 0 {
 		for _, name := range names {
 			weights[name] = 1 / float64(len(names))
 		}
-		out.sigma = sigmas[0]
+		out.Sigma = sigmas[0]
 	}
 	sumW := 0.0
 	for _, name := range names {
 		sumW += weights[name]
 	}
-	out.path = make([]float64, H)
+	out.Path = make([]float64, H)
 	for k, name := range names {
 		w := weights[name] / sumW
 		for h := 0; h < H; h++ {
@@ -655,15 +656,15 @@ func forecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) en
 			if name == "Harmonic regression" {
 				v /= factor(n + h)
 			}
-			out.path[h] += w * v
+			out.Path[h] += w * v
 		}
-		out.models = append(out.models, ModelScore{Name: name, Weight: w, Error: errs[name]})
+		out.Models = append(out.Models, ModelScore{Name: name, Weight: w, Error: errs[name]})
 	}
-	slices.SortFunc(out.models, func(a, b ModelScore) int { return cmpFloat(b.Weight, a.Weight) })
+	slices.SortFunc(out.Models, func(a, b ModelScore) int { return CmpFloat(b.Weight, a.Weight) })
 	return out
 }
 
-func cmpFloat(a, b float64) int {
+func CmpFloat(a, b float64) int {
 	switch {
 	case a < b:
 		return -1
@@ -673,14 +674,14 @@ func cmpFloat(a, b float64) int {
 	return 0
 }
 
-// sumSpread is the spread of n days' total: σ√n, widened by (1+ρ)/(1−ρ) when errors run on from day to day.
-func sumSpread(sigma, rho float64, n int) float64 {
+// SumSpread is the spread of n days' total: σ√n, widened by (1+ρ)/(1−ρ) when errors run on from day to day.
+func SumSpread(sigma, rho float64, n int) float64 {
 	return sigma * math.Sqrt(float64(n)*(1+rho)/(1-rho))
 }
 
-// monthFactors: each calendar month's average day against the whole series', from 13+ months of days. A month
+// MonthFactors: each calendar month's average day against the whole series', from 13+ months of days. A month
 // seen on few days leans back towards 1, and none goes beyond a fifth or five times the average.
-func monthFactors(months []int, y []float64) []float64 {
+func MonthFactors(months []int, y []float64) []float64 {
 	if len(y) < 395 {
 		return nil
 	}
@@ -689,7 +690,7 @@ func monthFactors(months []int, y []float64) []float64 {
 		total[mo] += y[i]
 		count[mo]++
 	}
-	avg := stMean(y)
+	avg := Mean(y)
 	if avg <= 0 {
 		return nil
 	}
@@ -697,7 +698,7 @@ func monthFactors(months []int, y []float64) []float64 {
 	for i := range out {
 		out[i] = 1
 		if count[i] > 0 {
-			raw := stClamp(total[i]/count[i]/avg, 0.2, 5)
+			raw := Clamp(total[i]/count[i]/avg, 0.2, 5)
 			out[i] = 1 + (raw-1)*math.Min(1, count[i]/60)
 		}
 	}
@@ -713,7 +714,7 @@ const (
 	cv2Cut = 0.49
 )
 
-func demandClass(y []float64) (class string, adi, cv2 float64) {
+func DemandClass(y []float64) (class string, adi, cv2 float64) {
 	var sizes []float64
 	for _, v := range y {
 		if v > 0 {
@@ -724,8 +725,8 @@ func demandClass(y []float64) (class string, adi, cv2 float64) {
 		return "", 0, 0
 	}
 	adi = float64(len(y)) / float64(len(sizes))
-	if m := stMean(sizes); m > 0 && len(sizes) > 1 {
-		cv2 = stVar(sizes) / (m * m)
+	if m := Mean(sizes); m > 0 && len(sizes) > 1 {
+		cv2 = Var(sizes) / (m * m)
 	}
 	switch {
 	case adi < adiCut && cv2 < cv2Cut:
@@ -740,11 +741,11 @@ func demandClass(y []float64) (class string, adi, cv2 float64) {
 	return
 }
 
-// sesLevel is simple exponential smoothing's last level, the smoothing picked by the smallest one-step error.
-func sesLevel(y []float64) float64 {
-	best, least := stMean(y), math.Inf(1)
+// SESLevel is simple exponential smoothing's last level, the smoothing picked by the smallest one-step error.
+func SESLevel(y []float64) float64 {
+	best, least := Mean(y), math.Inf(1)
 	for _, alpha := range []float64{0.02, 0.05, 0.1, 0.2, 0.3} {
-		level, sse := stMean(y[:min(len(y), 14)]), 0.0
+		level, sse := Mean(y[:min(len(y), 14)]), 0.0
 		for _, v := range y {
 			e := v - level
 			sse += e * e
@@ -757,9 +758,9 @@ func sesLevel(y []float64) float64 {
 	return math.Max(0, best)
 }
 
-// croston is Croston's method with the Syntetos-Boylan correction: sale size and the days between sales are
+// Croston is Croston's method with the Syntetos-Boylan correction: sale size and the days between sales are
 // smoothed apart. since is how many days ago the last sale was.
-func croston(y []float64, alpha float64) (rate, interval float64, since int, ok bool) {
+func Croston(y []float64, alpha float64) (rate, interval float64, since int, ok bool) {
 	count := 0
 	for _, v := range y {
 		if v > 0 {
@@ -792,9 +793,9 @@ func croston(y []float64, alpha float64) (rate, interval float64, since int, ok 
 	return (1 - alpha/2) * size / interval, interval, gap - 1, true
 }
 
-// tsb is the Teunter-Syntetos-Babai method: the chance of a sale on a day is smoothed every day, so demand that
+// TSB is the Teunter-Syntetos-Babai method: the chance of a sale on a day is smoothed every day, so demand that
 // is dying out fades instead of holding its last rate as Croston's does.
-func tsb(y []float64, alphaP, alphaZ float64) float64 {
+func TSB(y []float64, alphaP, alphaZ float64) float64 {
 	var sizes []float64
 	for _, v := range y {
 		if v > 0 {
@@ -804,7 +805,7 @@ func tsb(y []float64, alphaP, alphaZ float64) float64 {
 	if len(sizes) == 0 {
 		return 0
 	}
-	p, z := float64(len(sizes))/float64(len(y)), stMean(sizes)
+	p, z := float64(len(sizes))/float64(len(y)), Mean(sizes)
 	for _, v := range y {
 		if v > 0 {
 			p += alphaP * (1 - p)
@@ -816,10 +817,10 @@ func tsb(y []float64, alphaP, alphaZ float64) float64 {
 	return p * z
 }
 
-// noSaleChance is the chance of no sale in k weeks, from weekly counts of sale days: a negative binomial fitted
+// NoSaleChance is the chance of no sale in k weeks, from weekly counts of sale days: a negative binomial fitted
 // by moments when the counts vary more than a Poisson's, a Poisson otherwise; mu scales the expected count.
-func noSaleChance(weekly []float64, scale, k float64) float64 {
-	mu, v := stMean(weekly)*scale, stVar(weekly)*scale*scale
+func NoSaleChance(weekly []float64, scale, k float64) float64 {
+	mu, v := Mean(weekly)*scale, Var(weekly)*scale*scale
 	if mu <= 0 {
 		return 1
 	}
@@ -832,13 +833,16 @@ func noSaleChance(weekly []float64, scale, k float64) float64 {
 
 // ---------- Customers: BG/NBD and Gamma-Gamma ----------
 
-// bgnbd holds the BG/NBD parameters: purchase rates are gamma(r, α) across customers, and the chance of
+// BGNBD holds the BG/NBD parameters: purchase rates are gamma(r, α) across customers, and the chance of
 // dropping out after a purchase is beta(a, b).
-type bgnbd struct{ r, alpha, a, b float64 }
+type BGNBD struct{ r, alpha, a, b float64 }
+
+// Params are the fitted r, α, a and b.
+func (p BGNBD) Params() (r, alpha, a, b float64) { return p.r, p.alpha, p.a, p.b }
 
 // bgnbdLL is the model's log-likelihood of each customer's repeat purchases x, the time of the last one tx and
 // their age T (weeks since their first purchase); w is how many customers share those three numbers.
-func bgnbdLL(p bgnbd, x, tx, T, w []float64) float64 {
+func bgnbdLL(p BGNBD, x, tx, T, w []float64) float64 {
 	ll := 0.0
 	base := -lgamma(p.r) + p.r*math.Log(p.alpha) + lgamma(p.a+p.b) - lgamma(p.b)
 	for i := range x {
@@ -854,16 +858,16 @@ func bgnbdLL(p bgnbd, x, tx, T, w []float64) float64 {
 	return ll
 }
 
-// fitBGNBD fits the model by maximum likelihood (Nelder-Mead on the parameters' logarithms).
-func fitBGNBD(x, tx, T, w []float64) (bgnbd, bool) {
-	from := []float64{0, math.Log(math.Max(1, stMean(T)/2)), 0, 0}
+// FitBGNBD fits the model by maximum likelihood (Nelder-Mead on the parameters' logarithms).
+func FitBGNBD(x, tx, T, w []float64) (BGNBD, bool) {
+	from := []float64{0, math.Log(math.Max(1, Mean(T)/2)), 0, 0}
 	neg := func(v []float64) float64 {
 		for _, k := range v {
 			if k < -12 || k > 12 {
 				return math.Inf(1)
 			}
 		}
-		ll := bgnbdLL(bgnbd{math.Exp(v[0]), math.Exp(v[1]), math.Exp(v[2]), math.Exp(v[3])}, x, tx, T, w)
+		ll := bgnbdLL(BGNBD{math.Exp(v[0]), math.Exp(v[1]), math.Exp(v[2]), math.Exp(v[3])}, x, tx, T, w)
 		if math.IsNaN(ll) {
 			return math.Inf(1)
 		}
@@ -872,13 +876,13 @@ func fitBGNBD(x, tx, T, w []float64) (bgnbd, bool) {
 	best, val := nelderMead(neg, from, 0.5, 2000)
 	best, val = nelderMead(neg, best, 0.1, 2000) // a restart leaves a false stop behind
 	if math.IsInf(val, 0) || math.IsNaN(val) {
-		return bgnbd{}, false
+		return BGNBD{}, false
 	}
-	return bgnbd{math.Exp(best[0]), math.Exp(best[1]), math.Exp(best[2]), math.Exp(best[3])}, true
+	return BGNBD{math.Exp(best[0]), math.Exp(best[1]), math.Exp(best[2]), math.Exp(best[3])}, true
 }
 
 // alive is the chance a customer with x repeat purchases, the last at tx, aged T, still buys.
-func (p bgnbd) alive(x, tx, T float64) float64 {
+func (p BGNBD) Alive(x, tx, T float64) float64 {
 	if x == 0 {
 		return 1
 	}
@@ -887,9 +891,9 @@ func (p bgnbd) alive(x, tx, T float64) float64 {
 
 // expected is how many purchases the customer is expected to make in the next t weeks. The closed form needs
 // a > 1; otherwise their rate's posterior mean times the chance they still buy stands in.
-func (p bgnbd) expected(x, tx, T, t float64) float64 {
+func (p BGNBD) Expected(x, tx, T, t float64) float64 {
 	if p.a <= 1 {
-		return p.alive(x, tx, T) * t * (p.r + x) / (p.alpha + T)
+		return p.Alive(x, tx, T) * t * (p.r + x) / (p.alpha + T)
 	}
 	z := t / (p.alpha + T + t)
 	head := (p.a + p.b + x - 1) / (p.a - 1)
@@ -900,7 +904,7 @@ func (p bgnbd) expected(x, tx, T, t float64) float64 {
 	}
 	v := head * body / den
 	if math.IsNaN(v) || v < 0 {
-		return p.alive(x, tx, T) * t * (p.r + x) / (p.alpha + T)
+		return p.Alive(x, tx, T) * t * (p.r + x) / (p.alpha + T)
 	}
 	return v
 }
@@ -919,15 +923,18 @@ func hyp2f1(a, b, c, z float64) float64 {
 	return s
 }
 
-// gammaGamma holds the Gamma-Gamma parameters of how much customers spend a visit.
-type gammaGamma struct{ p, q, g float64 }
+// GammaGamma holds the Gamma-Gamma parameters of how much customers spend a visit.
+type GammaGamma struct{ p, q, g float64 }
 
-// fitGammaGamma fits the model to repeat buyers' visit counts n and average spend m (both > 0), by maximum
+// Params are the fitted p, q and γ.
+func (gg GammaGamma) Params() (p, q, g float64) { return gg.p, gg.q, gg.g }
+
+// FitGammaGamma fits the model to repeat buyers' visit counts n and average spend m (both > 0), by maximum
 // likelihood. Spends are scaled to their median for the fit, and g scaled back.
-func fitGammaGamma(n, m []float64) (gammaGamma, bool) {
-	scale := stMedian(m)
+func FitGammaGamma(n, m []float64) (GammaGamma, bool) {
+	scale := Median(m)
 	if scale <= 0 || len(n) < 10 {
-		return gammaGamma{}, false
+		return GammaGamma{}, false
 	}
 	ms := make([]float64, len(m))
 	for i := range m {
@@ -953,13 +960,13 @@ func fitGammaGamma(n, m []float64) (gammaGamma, bool) {
 	best, val := nelderMead(neg, []float64{0, 1, 0}, 0.5, 2000)
 	best, val = nelderMead(neg, best, 0.1, 2000)
 	if math.IsInf(val, 0) || math.IsNaN(val) || math.Exp(best[1]) <= 1 {
-		return gammaGamma{}, false
+		return GammaGamma{}, false
 	}
-	return gammaGamma{math.Exp(best[0]), math.Exp(best[1]), math.Exp(best[2]) * scale}, true
+	return GammaGamma{math.Exp(best[0]), math.Exp(best[1]), math.Exp(best[2]) * scale}, true
 }
 
 // spend is a customer's expected spend a visit, from n visits averaging m: their own average shrunk towards
 // everyone's by how little they have shown.
-func (gg gammaGamma) spend(n, m float64) float64 {
+func (gg GammaGamma) Spend(n, m float64) float64 {
 	return (gg.g + m*n) * gg.p / (gg.p*n + gg.q - 1)
 }

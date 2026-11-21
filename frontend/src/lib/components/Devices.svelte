@@ -20,6 +20,9 @@
  let canRemove=$derived(!d?.mainSet||d.thisIsMain);
  onMount(()=>{store.loadDevices().catch(e=>error=(e as Error).message)});
  const when=(at?:string)=>at&&!at.startsWith('0001')?new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(at)):'—';
+ // An M-Pin expires 60 days after it was set (sooner when unused for 90): the days it has left, and its last week is a warning.
+ const daysLeft=(at?:string)=>at&&!at.startsWith('0001')?Math.ceil((Date.parse(at)-Date.now())/86400000):null;
+ const expiryText=(at?:string)=>{const n=daysLeft(at);if(n===null)return '';const day=new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric'}).format(new Date(at!));return n<=0?`expires today (${day})`:n===1?`expires tomorrow (${day})`:`expires in ${n} days (${day})`};
  async function act(name:string,call:()=>Promise<{message:string}>){busy=name;error='';try{toast.success((await call()).message);return true}catch(e){error=(e as Error).message;return false}finally{busy=''}}
  const remove=(x:Device)=>x.current?logout():act(x.id,()=>store.removeDevice(x.id));
  function removePin(id:string){void act(`pin-${id}`,()=>store.removePin(id))}
@@ -44,14 +47,14 @@
 {#if d}
  <section class="mb-6 grid gap-3 rounded-lg border p-3 sm:p-4">
   <div><h3 class="flex items-center gap-2 font-medium"><KeyRound class="size-4"/>M-Pins on this device</h3>
-   <p class="label mt-1">Add each company this device needs, with a 6-digit M-Pin of its own. This device then signs in to it with that M-Pin instead of the password, and every switch to it asks for the M-Pin; companies you leave out are not offered here. It works on this device only and is tied to this browser’s own key. Adding or changing one takes only your account’s password. Five wrong tries remove it; one unused for 90 days expires; your email hears of each one saved.</p></div>
+   <p class="label mt-1">Add each company this device needs, with a 6-digit M-Pin of its own. This device then signs in to it with that M-Pin instead of the password, and every switch to it asks for the M-Pin; companies you leave out are not offered here. It works on this device only and is tied to this browser’s own key. Adding or changing one takes only your account’s password. Five wrong tries remove it; each expires 60 days after it is set (or after 90 days unused), so change it before then with new digits; your email hears of each one saved.</p></div>
   {#if !keyReady()}<p class="text-destructive">This browser cannot keep a device key here: open the app over HTTPS to use M-Pins.</p>
   {:else if !d.canPin}<p class="label">Sign out and in again on this device to add M-Pins here.</p>
   {:else}
    <ul class="grid gap-2">{#each places as p (p.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2">
     <Building2 class="text-muted-foreground size-5 shrink-0"/>
     <div class="min-w-48 flex-1"><div class="truncate font-medium">{p.name}{p.main?' · registered first':''}</div>
-     <div class="label">{#if p.pin}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{:else}Not on this device{p.main?': it opens with your account’s password':''}{/if}</div></div>
+     <div class="label">{#if p.pin}{@const left=daysLeft(p.pin.expiresAt)}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{#if left!==null} · <span class={left<=7?'font-medium text-amber-700':''}>{expiryText(p.pin.expiresAt)}{left<=7?': change it now':''}</span>{/if}{:else}Not on this device{p.main?': it opens with your account’s password':''}{/if}</div></div>
     <div class="flex flex-wrap gap-1.5">
      <Button size="sm" variant={p.pin?'ghost':'outline'} disabled={!!busy} onclick={()=>openForm([p.id])}>{#if p.pin}<KeyRound data-icon="inline-start"/>Change M-Pin{:else}<Plus data-icon="inline-start"/>Add with M-Pin{/if}</Button>
      {#if p.pin}{@const id=p.pin.id}<Button size="sm" variant="ghost" disabled={!!busy} title={`${p.name} then opens on this device ${p.main?'with the password only':'only once it is added again'}`} onclick={()=>removePin(id)}><Trash2 data-icon="inline-start"/>{busy===`pin-${id}`?'Removing…':'Remove'}</Button>{/if}

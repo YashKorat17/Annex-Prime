@@ -13,15 +13,17 @@
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import LineTable from './LineTable.svelte';
+ import StockShortages from './StockShortages.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { listenDeviceInput, searchRecords } from '$lib/api';
- import { isPrintingAppSet } from '$lib/printroute';
+ import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
  import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
+ import { stockShortages } from '$lib/stockcheck';
  import type { AfterSave } from '$lib/rowmenu';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  let {kind, records, company, metal, busy, submit, initial, editing=false, addImage, addCustomer, findBusiness, store}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;submit:(r:ERPRecord|ERPRecord[],after?:AfterSave)=>Promise<void>;initial?:ERPRecord;editing?:boolean;addImage:(file:File)=>Promise<string>;addCustomer:(c:ERPRecord)=>Promise<ERPRecord>;findBusiness:(q:string)=>Promise<{message:string;data:ERPRecord}>;store?:WorkspaceStore}=$props();
@@ -147,7 +149,8 @@
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
  // Invoices (not retail bills, which go on to take their payment) and payments can print as soon as they are saved.
  let printable=$derived((kind==='invoices'&&!isRetail)||kind==='payments');
- let instantReady=$derived(isPrintingAppSet(company, store?.printingDevices));
+ let instantReason=$derived(instantOff(store?.printingDevices));
+ let instantReady=$derived(!instantReason);
  let pendingAfterSave=$state<AfterSave|undefined>(undefined);
  function triggerSaveWith(after:AfterSave){pendingAfterSave=after;formEl?.requestSubmit()}
  let scaleInput=$state<DeviceInput|null>(null);
@@ -226,6 +229,16 @@
  let lineRanges=$derived(product&&lineStock&&(kind==='invoices'||kind==='retail')?rangesAt(company,product.id,recordMetal,lineStock).map(g=>g.name):[]);
  let stockNote=$derived.by(()=>{if(!product&&lineDescription)return `${lineDescription} is not in your products: stock is not touched.`;if(product&&imit&&!stockIn&&draft){const held=product.stocks[0];return draft.netWeightMg>(held?.weightMg??0)||draft.pieces>(held?.pieces??0)?`Only ${qtyLabel(held?.weightMg??0,held?.pieces??0)} in stock.`:''}
   if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
+ // A bill that takes stock out, line by line, against the product's stock and the line's rack (stockcheck.ts): what is short warns
+ // and can be filled from the form, once saving issues the bill (issuing), not while it is drawn up. An issued invoice or a retail
+ // bill being edited gives its own stock back first, as the API does.
+ const posted=untrack(()=>start.id&&(kind==='retail'||(kind==='invoices'&&start.status!=='draft'))?{type:start.type,lines:start.lines}:undefined);
+ let shortages=$derived(kind==='invoices'||kind==='retail'?stockShortages(lines,records,kind==='retail'?'retail':invType,imit,posted):[]);
+ let issuing=$state(false);
+ const shortError='Not enough stock to issue this bill. Add it under Lines, or change those lines.';
+ // Once everything is filled, the save's warning goes with the panel.
+ $effect(()=>{if(!shortages.length&&untrack(()=>formError)===shortError)formError=''});
+ let shortLines=$derived(issuing?new Set(shortages.flatMap(s=>s.lines)).size:0);
  // Price checks by who the party is (pricecheck.ts): a sale to a customer below what the product was bought at, a purchase
  // from a vendor above what it sells at, or a rate far from this party's last. They warn, line by line; the bill can still be saved.
  let priceChecked=$derived((kind==='invoices'||kind==='orders'||kind==='estimates')&&!isRetail&&(invType==='sales'||invType==='purchase'));
@@ -524,6 +537,8 @@
   for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','ratePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
   for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
+  // An order with a delivery date can keep a reminder of it in Annex Reminder; without a date there is nothing to remind of.
+  if(kind==='orders'&&hasFeature('reminders'))r.remind=f.get('remind')==='on'&&!!s('dueDate');
   // A metal the company added keeps its opening fine by name; the other metals' stay as they were.
   if(f.has('openingFine'))r.openingFine={...start.openingFine,[recordMetal]:scaled('openingFine',mgPer(wUnit))};
   // A customer's opening amount is kept per metal: this one is the metal the form is in; the others stay.
@@ -587,6 +602,9 @@
   }
   if(Object.values(r).some(v=>typeof v==='number'&&!Number.isSafeInteger(v))){formError='Check the numbers you entered.';return}
   if(kind==='works'&&!(await askPrices(r)))return;
+  // Saving issues the bill: what is short shows now and stops this save. Saving again sends it, and the API decides.
+  if(shortages.length&&!issuing){issuing=true;formError=shortError;await tick();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'});return}
+  issuing=true;
   try{
    if(kind==='invoices'&&isRetail&&!customerId){
     // Someone who has bought before, same name and phone, is not a new customer.
@@ -631,13 +649,14 @@
     onInstant={()=>triggerSaveWith('instant')}
     onPdf={()=>triggerSaveWith('pdf')}
     instantEnabled={instantReady}
-    instantDisabledReason="AnnexOne Desktop not set up"
+    instantDisabledReason={instantReason}
     busy={busy||uploading}
     label="Print"
    />
   {/if}
   {#if formError}<p class="text-destructive w-full" role="alert">{formError}</p>{/if}
   {#if limitNote}<p class="border-destructive text-destructive w-full rounded-md border px-3 py-2 font-medium" role="alert">{limitNote}</p>{/if}
+  {#if shortLines}<p class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900" role="alert"><TriangleAlert class="size-4 shrink-0"/>Not enough stock for {shortLines} line{shortLines===1?'':'s'}. <a class="underline" href="#stock-short" onclick={e=>{e.preventDefault();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'})}}>Add it under Lines</a> or change {shortLines===1?'that line':'those lines'}.</p>{/if}
   {#if partyWarn||linePrices.length}<div class="w-full rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert"><p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 shrink-0"/>Check the prices before saving</p><ul class="mt-1 grid list-disc gap-0.5 pl-5">{#if partyWarn}<li>{partyWarn}</li>{/if}{#each linePrices as t, i (i)}<li>{t}</li>{/each}</ul></div>{/if}
  </div>
  {#if kind==='customers'}
@@ -888,7 +907,8 @@
       </div>
       {#if customer}<button type="button" class="label justify-self-start underline" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</button>{/if}
      {:else if customer}{@render partyFacts(customer)}{/if}
-     <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}</div>
+     <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}
+      {#if kind==='orders'&&hasFeature('reminders')}<label class="flex items-start gap-2 self-end pb-2 text-sm"><input type="checkbox" name="remind" class="mt-0.5 size-4" checked={!!start.remind}/><span><span class="font-medium">Remind me on the delivery date</span><span class="label block">Annex Reminder keeps it in step with this order and closes it once the order is completed, invoiced or cancelled.</span></span></label>{/if}</div>
     </section>
     <!-- Enter inside line entry must not submit the whole document. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -960,6 +980,7 @@
     </section>
     <section class="form-card">{@render head(Layers,`Lines (${lines.length})`)}
      {#if lines.length}<div class="-mx-2 overflow-x-auto"><LineTable {lines} style={entry} unit={wUnit} marked={editIndex} taxOf={(_,i)=>taxed[i]?.taxPaise??0}>{#snippet actions(i)}<Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit ${lines[i].description}`} title="Edit this line" onclick={()=>editLine(i)}><Pencil/></Button><Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${lines[i].description}`} title="Remove this line" onclick={()=>removeLine(i)}><Trash2/></Button>{/snippet}</LineTable></div>{:else}<p class="label rounded-md border border-dashed px-3 py-6 text-center">No lines yet. Add a product above.</p>{/if}
+     {#if issuing&&shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={start.code} {store} onedit={editLine}/>{/if}
     </section>
     <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>

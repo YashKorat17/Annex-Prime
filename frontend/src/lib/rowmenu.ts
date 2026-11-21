@@ -6,7 +6,7 @@ import { Barcode, ClipboardList, Eye, FileDown, Pencil, Phone, Printer, Tag, Tra
 import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
 import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
-import { instantLabel } from './printroute';
+import { instantLabel, instantOff } from './printroute';
 import { askPrintOptions } from './printoptions.svelte';
 import { deleteLock, editLock, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
 
@@ -63,6 +63,8 @@ export const afterSave = (r: ERPRecord, c: RecordMenu, after: AfterSave) => afte
 export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): MenuList {
   const pdf = printsPDF(r) || ['customers', 'racks'].includes(r.kind);
   const locked = (lock: string, what: string) => c.writable ? lock || false : `Your role cannot ${what}`;
+  // Instant Print is greyed out, saying why, while no AnnexOne Desktop computer is online.
+  const instant = instantOff() || false;
   const callChoices: MenuList = (r.phones ?? []).map(p => {
     const clean = p.trim();
     const digits = clean.replace(/[^\d+]/g, '');
@@ -80,8 +82,8 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
     ...extra,
     { label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true },
     ...(r.kind === 'products'
-      ? [{ label: 'Print label', icon: Tag, run: () => printLabels([productLabel(r)]).catch(fail) }, { label: 'Instant print tag', icon: Zap, run: () => instantRow(r, c, 'tag') }, { label: 'Instant print barcode', icon: Barcode, run: () => instantRow(r, c, 'barcode') }]
-      : [{ label: 'Instant Print', icon: Zap, run: () => instantRow(r, c) }]),
+      ? [{ label: 'Print label', icon: Tag, run: () => printLabels([productLabel(r)]).catch(fail) }, { label: 'Instant print tag', icon: Zap, run: () => instantRow(r, c, 'tag'), disabled: instant }, { label: 'Instant print barcode', icon: Barcode, run: () => instantRow(r, c, 'barcode'), disabled: instant }]
+      : [{ label: 'Instant Print', icon: Zap, run: () => instantRow(r, c), disabled: instant }]),
     pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
     // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.
     r.kind === 'orders' && { label: 'Print order slip', icon: ClipboardList, run: () => slipRow(r, c, false) },

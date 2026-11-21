@@ -3,20 +3,29 @@
 // Devices names for the kind of document; products print their tag or barcode label there instead (the API's two layouts).
 import type { jsPDF } from 'jspdf';
 import { hasFeature, printDocOf, printRoutesOf, productLabels, type Company, type ERPRecord, type PrintingDevice } from './types.ts';
+import { printing } from './printready.svelte.ts';
 
 export interface Printable { document: jsPDF; filename: string }
 
-/** Returns true if AnnexOne Desktop application is configured/ready:
- * plan must include 'printing', and either a device route is set or a printing device is connected. */
-export function isPrintingAppSet(company: Company | null | undefined, devices?: PrintingDevice[] | null): boolean {
-  if (!hasFeature('printing')) return false;
-  if (devices && devices.length > 0 && devices.some(d => d.connected || d.online || d.isDefault)) return true;
-  if (company?.printRoutes) {
-    const routes = company.printRoutes;
-    if (routes.invoice?.deviceId || routes.payment?.deviceId || routes.statement?.deviceId || routes.label?.deviceId) return true;
-  }
-  if (devices && devices.length > 0) return true;
-  return false;
+/** Why Instant Print is off, or '' when it is on: the plan has AnnexOne Desktop, a computer is set up with it, and at least one of
+ * them is signed in and online now. Read inside a component it follows each computer coming online or going offline. */
+export function instantOff(devices: PrintingDevice[] | null | undefined = printing.devices): string {
+  if (!hasFeature('printing')) return 'AnnexOne Desktop is not in your plan';
+  const list = devices ?? [];
+  if (!list.length) return 'No computer is set up with AnnexOne Desktop (Settings → Printing & I/O Devices)';
+  if (!list.some(d => d.connected && d.online)) return 'No AnnexOne Desktop computer is online';
+  return '';
+}
+
+/** Instant Print is on: a computer running AnnexOne Desktop is there and one of them is online. */
+export function isPrintingAppSet(_company?: Company | null, devices?: PrintingDevice[] | null): boolean {
+  return !instantOff(devices ?? printing.devices);
+}
+
+/** Refuses Instant Print while no AnnexOne Desktop computer is online, so a shortcut or a menu cannot send a job nowhere. */
+function instantReady() {
+  const off = instantOff();
+  if (off) throw new Error(`Instant Print is off: ${off}.`);
 }
 
 /** Prints a PDF through a hidden frame, so Print and PDF follow the same print settings. Browsers that cannot show PDFs (most
@@ -57,12 +66,14 @@ export function pageOf(doc: jsPDF) {
 /** Instant Print: AnnexOne Desktop prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
  * 99); the answer says where it went. */
 export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies = 1): Promise<string> {
+  instantReady();
   const [{ submitPrintJob }, { document }] = await Promise.all([import('./api.ts'), build()]);
   return (await submitPrintJob({ ...target(company, record.kind), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies })).message;
 }
 
 /** Instant Print of a product's tag or barcode (50 × 25 mm): the API fills the label from the product. */
 export async function instantLabel(company: Company, product: ERPRecord, label: keyof typeof productLabels): Promise<string> {
+  instantReady();
   const { submitPrintJob } = await import('./api.ts');
   return (await submitPrintJob({ ...target(company, 'products'), layoutId: productLabels[label], record: { kind: 'products', id: product.id }, title: `${label === 'tag' ? 'Tag' : 'Barcode'} · ${product.name}` })).message;
 }

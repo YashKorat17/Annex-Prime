@@ -68,7 +68,9 @@ export interface ERPRecord {
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
  // (affiliatePaise, negative on a sales return). The commission is the partner's own work entry (type 'commission', affiliateSource its
  // bill or work), which follows its source: it is never edited by hand. Mirrors the API's affiliate.go.
- employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[]; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
+ employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[];
+ // Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (remindlinks.go).
+ remind?: boolean; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
  // Products: their steps (see Process), changed only through the process calls and by works.
  processId?: string; processProductId?: string; processCustomerId?: string; processCustomerAmountPaise?: number; processChargeSettled?: string; markDone?: boolean; processes?: Process[];
@@ -392,9 +394,9 @@ export const hasFeature = (f: string) => {
 	return access.full || !!access.features?.includes(f);
 };
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
-export const kindFeatures: Record<string,string> = { invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
+export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/shop':'shop', '/ai':'ai', '/scanner':'scanner' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/shop':'shop', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
 export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', team:'Team members', firms:'More companies' };
@@ -474,7 +476,8 @@ export const statementSheet = (c: Company): Company => ({ ...c, print: { ...prin
 // Files and folders removed
 // A browser signed in to your account (a session); only the main device signs out the others.
 // pins: the M-Pins saved on the device, one a company (none: empty); signedOut: a device listed only because it keeps one.
-export interface DevicePin { id: string; company: string; companyId: string; savedAt: string; usedAt: string }
+// expiresAt: 60 days after it was saved (sooner when unused for 90): M-Pins are changed at least every 60 days.
+export interface DevicePin { id: string; company: string; companyId: string; savedAt: string; usedAt: string; expiresAt?: string }
 export interface Device { id: string; name: string; ip: string; signedInAt: string; lastSeen: string; current: boolean; main: boolean; pins?: DevicePin[]; signedOut?: boolean }
 // companies: every company of the account, with the M-Pin this device keeps for it (pin; none: not on this device). canPin: this
 // device can save M-Pins (a session from before devices cannot).
@@ -567,8 +570,9 @@ export interface PrintJobPayload {
   record?: { kind: string; id: string };
 }
 // What the sign-in page of a device with M-Pins learns: whose they are, and the companies they open (the one worked in last first).
-export interface PinCompany { id: string; name: string; main: boolean }
-export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[] }
+// expiresAt: when the M-Pin stops opening unless changed first (60 days after it was set). expired: this device's M-Pins expired.
+export interface PinCompany { id: string; name: string; main: boolean; expiresAt?: string }
+export interface PinStatus { set: boolean; name?: string; companies?: PinCompany[]; expired?: boolean }
 // A backup of the whole database (whole), or, made before backups held it all, of one company (company: its name).
 export interface Backup { id: string; whole: boolean; company?: string; status: 'running'|'ready'|'failed'; auto: boolean; size: number; counts: Record<string,number>; error?: string; createdAt: string; createdByName: string }
 export interface Audit { id: string; actor: string; actorId?: string; actorEmail?: string; actorRole?: string; entity?: string; action: string; recordId: string; detail: string; at: string; ip?: string; changes?: { field: string; before: unknown; after: unknown }[]; master?: boolean }
@@ -1064,7 +1068,9 @@ export function creditScore(customerId: string, records: ERPRecord[], on = today
 // utility bill — due on a date, once or again every week, month, quarter or year, optionally for an employee or a customer/supplier. Marking
 // it paid keeps the payment in its history and moves a repeating one to its next date; a one-time one closes. Reminders post nothing to a
 // balance: the payment itself is still entered under Payments or Work payments. remindDays: how many days before it starts reminding.
-export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utility'|'other';
+// sourceKind and sourceId: a reminder an order (its due date) or a planner milestone keeps in step (types order, milestone); that record
+// writes its name, date and person, and marking it done files no expense (a milestone's ticks the milestone).
+export type ReminderType = 'salary'|'bill'|'purchase'|'rent'|'loan'|'tax'|'utility'|'other'|'order'|'milestone';
 // Repeat: the usual steps, or custom (every N days, weeks, months or years). until (a date) or times (payments) end a repeating one;
 // count is how many times it was marked paid in all. mail: it emails mailTo (blank: Settings → Notifications) when it starts reminding,
 // on its due day and once when overdue; mailedAt is the last email.
@@ -1072,9 +1078,9 @@ export type ReminderRepeat = 'once'|'daily'|'weekly'|'biweekly'|'monthly'|'bimon
 export type ReminderUnit = 'day'|'week'|'month'|'year';
 // expenseId: the expense the payment was filed as under Expenses (none: it was kept out).
 export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string; expenseId?: string }
-export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[] }
+export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[]; sourceKind?: 'orders'|'planners'; sourceId?: string }
 export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
-export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other' };
+export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other', order:'Order', milestone:'Milestone' };
 export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', daily:'Every day', weekly:'Every week', biweekly:'Every 2 weeks', monthly:'Every month', bimonthly:'Every 2 months', quarterly:'Every 3 months', halfyearly:'Every 6 months', yearly:'Every year', custom:'Custom…' };
 export const reminderUnits: Record<ReminderUnit,[one: string, many: string]> = { day:['day','days'], week:['week','weeks'], month:['month','months'], year:['year','years'] };
 // How often, in words: "Every month", "Every 10 days", "Every month · 12 times (5 paid)", "Every week · until 31 Mar 2027".
@@ -1085,7 +1091,17 @@ export const reminderRepeatLabel = (r: Pick<Reminder,'repeat'|'every'|'unit'|'un
  return [every, r.times ? `${r.times} times (${paid} paid)` : '', r.until ? `until ${dateLabel(r.until)}` : ''].filter(Boolean).join(' · ');
 };
 // Whom a type is usually for: salaries an employee, bills a supplier (a customer record).
-export const reminderParty: Record<ReminderType,''|'customers'|'employees'> = { salary:'employees', bill:'customers', purchase:'customers', rent:'', loan:'', tax:'', utility:'', other:'' };
+export const reminderParty: Record<ReminderType,''|'customers'|'employees'> = { salary:'employees', bill:'customers', purchase:'customers', rent:'', loan:'', tax:'', utility:'', other:'', order:'customers', milestone:'' };
+// The types a reminder of its own can have; order and milestone come only from an order or a planner.
+export const ownReminderTypes = (['salary','bill','purchase','rent','loan','tax','utility','other'] as const);
+// Where a reminder that follows a record opens it.
+export const reminderSourceHref = (r: Pick<Reminder,'sourceKind'|'sourceId'>) => r.sourceKind === 'orders' ? `/orders/${r.sourceId}` : r.sourceKind === 'planners' ? `/planner?open=${(r.sourceId ?? '').split(':')[0]}` : '';
+
+// Planner (More apps → Planner, planner.go): a name, notes and milestones. A milestone with a due date that reminds keeps a reminder
+// in Annex Reminder (type milestone), remindDays before; ticking the milestone closes it, and marking that reminder done ticks it.
+export interface Milestone { id: string; title: string; dueDate?: string; remind: boolean; remindDays: number; done: boolean; doneOn?: string; notes?: string }
+export interface Planner { id: string; name: string; notes?: string; milestones: Milestone[]; createdAt: string; updatedAt: string }
+export type PlannerInput = Pick<Planner,'name'|'notes'> & { milestones: (Omit<Milestone,'id'|'doneOn'> & { id?: string })[] };
 // Days from one date to another (negative: already past).
 export const daysUntil = (date: string, from = today()) => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
 // overdue (past its date), today, soon (within its remind days), later, or done (a one-time reminder paid). The first three are "due".

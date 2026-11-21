@@ -29,9 +29,9 @@ const aliases: Record<string, string> = {
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['scanner', 'statistics', 'backups', 'team', 'activity', 'settings', 'links', 'care', 'marginer', 'processes', 'apps', 'reminders', 'ai', 'root'] as const;
+export const appPages = ['scanner', 'statistics', 'backups', 'team', 'activity', 'settings', 'links', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'shop', string> = { shop: 'AnnexOne Shop', scanner: 'Scanner', statistics: 'Statistics', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', ai: 'AI insights', root: 'Root console' };
+export const pageTitles: Record<AppPage | 'aes' | 'shop', string> = { shop: 'AnnexOne Shop', scanner: 'Scanner', statistics: 'Statistics', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }
