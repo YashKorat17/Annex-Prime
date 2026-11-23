@@ -4,7 +4,7 @@
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
- import { route, go } from '$lib/router.svelte';
+ import { route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -22,7 +22,8 @@
  import WorkTemplates from './WorkTemplates.svelte';
  import WorksBoard from './WorksBoard.svelte';
  import PaySlips from './PaySlips.svelte';
- import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
+ import OrderConvert from './OrderConvert.svelte';
+ import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal, owedTone } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
@@ -95,8 +96,10 @@
  function openGroup(group:string,ids:string[],parent=''){groupStart={group,parent,ids};groupOpen=true}
  const editGroup=(group:string)=>openGroup(group,all.filter(x=>x.group===group).map(x=>x.id));
  // Right-click a row (long-press on a phone) for all it can do: View, Edit, Print, Instant Print, its PDF, Delete (rowmenu.ts).
- // An order still open converts to its invoice from its row too (a purchase order to a purchase invoice), then opens it.
- async function convertOrder(r:ERPRecord){try{const reply=await store.action(r,'convert');toast.success(reply.message);const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}catch(e){toast.error((e as Error).message)}}
+ // An order still open converts to its invoice from its row too, step by step (OrderConvert: party and bill type, products, then
+ // the rest and save), and the invoice opens.
+ let converting=$state<ERPRecord|null>(null);let convertOpen=$state(false);
+ const convertOrder=(r:ERPRecord)=>{converting=r;convertOpen=true};
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready'].includes(r.status)&&!r.convertedId;
  const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:[]);
 </script>
@@ -109,7 +112,7 @@
     <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
     {#if sub(r)}<div class="label truncate">{sub(r)}</div>{/if}
    </div>
-   <div class="shrink-0 text-right"><div class="font-semibold tabular-nums">{figure(r)}</div>{#if figureNote(r)}<div class="label tabular-nums">{figureNote(r)}</div>{/if}</div>
+   <div class="shrink-0 text-right"><div class="font-semibold tabular-nums">{figure(r)}</div>{#if figureNote(r)}<div class={['label tabular-nums',kind==='customers'&&owedTone(fineOf(r,metal))]}>{figureNote(r)}</div>{/if}</div>
   </div>
   <div class="flex items-center justify-between gap-2">
    <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -177,13 +180,13 @@
  {#each rows as r,i (r.id)}<tr data-menu={i}>
   {#if ticks}<td class="no-print"><input type="checkbox" aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/></td>{/if}
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
-  {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>{#if !imit}<td class="num">{owed(fineOf(r,metal),grams)}</td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
+  {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>{#if !imit}<td class={['num',owedTone(fineOf(r,metal))]}>{owed(fineOf(r,metal),grams)}</td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num">{owed(balance(r),money)}</td>
   {:else if kind==='products'}<td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
    <td class="num">{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</td><td class="num">{money(r.saleRatePaise)}</td>
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{/if}<td class="num">{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
-   {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{owed(paise??0,money)}{#if !imit}<div class="label">{owed(fine??0,grams)} fine</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
+   {#if posted}{#each [[r.balance?.beforePaise,r.balance?.beforeFineMg],[r.balance?.afterPaise,r.balance?.afterFineMg]] as [paise,fine]}<td class="num whitespace-nowrap">{#if r.balance}{owed(paise??0,money)}{#if !imit}<div class={['label',owedTone(fine??0)]}>{owed(fine??0,grams)} fine</div>{/if}{:else}<span class="label">{r.status==='draft'?'Not issued':'—'}</span>{/if}</td>{/each}{/if}{/if}
   <td>{#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{:else}<span class="label">{kind==='products'?'In stock':''}</span>{/if}</td>
   <td class="no-print"><div class="flex justify-end gap-0.5">
    <Button variant="ghost" size="icon-sm" href={view(r)} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
@@ -209,3 +212,4 @@
 {#if kind==='commodities'}<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Metal stock statement</Dialog.Title><Dialog.Description>Fine {metal.toLowerCase()} added and removed, with the running balance.</Dialog.Description></Dialog.Header><MetalStatement {company} {records} {metal}/></Dialog.Content></Dialog.Root>{/if}
 {#if kind==='works'||kind==='employees'}<WorkTemplates {store} bind:open={templatesOpen} {writable}/>{/if}
 {#if slipsOpen}<PaySlips bind:open={slipsOpen} {store}/>{/if}
+{#if converting}{#key converting.id}<OrderConvert {store} order={converting} bind:open={convertOpen}/>{/key}{/if}

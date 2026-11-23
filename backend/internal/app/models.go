@@ -731,6 +731,9 @@ type Record struct {
 	// Set only when it is made (see aesSource) and kept through edits. It is the seller's own bill in this company's
 	// books, so it never goes back to that seller, or to anyone, on AES (shareInvoice, deliver).
 	AESFrom string `bson:"aes_from,omitempty" json:"aesFrom,omitempty"`
+	// Sent with a new invoice, never stored: the order it is made from (Convert to invoice, step by step). Saving the
+	// invoice completes that order and links it (ConvertedID), as convertToInvoice does; see invoiceOrder.
+	FromOrder string `bson:"-" json:"fromOrder,omitempty"`
 	// When it was made and last saved, and its deletion, stay on the server: replies carry only Rev, a tag that
 	// changes with every save (see revOf), so a form can tell the record changed while it was open.
 	CreatedAt time.Time  `bson:"c_at,omitempty" json:"-"`

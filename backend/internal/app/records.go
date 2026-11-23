@@ -979,6 +979,9 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.saveRecord(ctx, r); e != nil {
 			return e
 		}
+		if e := a.invoiceOrder(ctx, c, r); e != nil {
+			return e
+		}
 		var e error
 		if seller, e = a.aesConverted(ctx, tenant(c), r, true); e != nil {
 			return e
@@ -1701,6 +1704,35 @@ func (a *App) issueInvoice(c *gin.Context) {
 func (a *App) dropEmptyStock(ctx context.Context, tid, id string) error {
 	_, err := a.col("products").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, bson.M{"$pull": bson.M{"stk": bson.M{"wt": held(int64(0)), "pcs": held(int64(0))}}})
 	return err
+}
+
+// invoiceOrder completes the order a new invoice was made from (Record.FromOrder: Convert to invoice, step by step,
+// where the party, bill type, products and figures were chosen on the way), as convertToInvoice does: the order must
+// still be open, in progress or ready, not invoiced, and in the bill's metal. Deleting the invoice opens it again.
+func (a *App) invoiceOrder(ctx context.Context, c *gin.Context, inv Record) error {
+	if inv.Kind != "invoices" || inv.FromOrder == "" {
+		return nil
+	}
+	o, err := a.getRecord(ctx, tenant(c), "orders", inv.FromOrder)
+	if err != nil {
+		return businessError("The order this invoice is made from is deleted")
+	}
+	if !slices.Contains([]string{"open", "in_progress", "ready"}, o.Status) || o.ConvertedID != "" {
+		return businessError("Only an open, in-progress or ready order can be invoiced; " + o.Code + " is " + strings.ReplaceAll(o.Status, "_", " "))
+	}
+	if o.Metal != inv.Metal {
+		return businessError(o.Code + " is in " + string(o.Metal) + ": its invoice must be in " + string(o.Metal) + " too")
+	}
+	after := o
+	after.Status, after.ConvertedID, after.UpdatedAt = "completed", inv.ID, inv.CreatedAt
+	if _, err = a.col("orders").UpdateOne(ctx, bson.M{"_id": o.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": inv.ID, "u_at": inv.CreatedAt}}); err != nil {
+		return err
+	}
+	// Invoiced, the order is done: its reminder closes.
+	if err = a.syncOrderReminder(ctx, after); err != nil {
+		return err
+	}
+	return a.auditChange(ctx, c, "converted order", "orders", o.ID, inv.Code, o, after)
 }
 
 // convertToInvoice turns a draft estimate, or an order still open (open, in progress or ready), into an invoice,

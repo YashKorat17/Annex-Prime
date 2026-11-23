@@ -1,0 +1,203 @@
+<script lang="ts">
+ import { untrack } from 'svelte';
+ import { ArrowLeft, ArrowRight, Check, TriangleAlert } from '@lucide/svelte';
+ import { toast } from 'svelte-sonner';
+ import { Button } from '$lib/components/ui/button';
+ import { Input } from '$lib/components/ui/input';
+ import { Textarea } from '$lib/components/ui/textarea';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import Combobox from './Combobox.svelte';
+ import LineTable from './LineTable.svelte';
+ import BalanceChange from './BalanceChange.svelte';
+ import StockShortages from './StockShortages.svelte';
+ import { searchRecords } from '$lib/api';
+ import { go } from '$lib/router.svelte';
+ import { stockShortages } from '$lib/stockcheck';
+ import { patterns } from '$lib/validate';
+ import { amountOf, blankRecord, fineOf, fromUnit, grams, inMetal, interState, invoiceSign, invoiceTypes, isImitation, lineTax, money, owed, owedTone, piecesOf, plays, priceLine, qtyLabel, rateFromUnit, rateToUnit, settingsOf, stockTotal, today, toUnit, touchAsked, unitOf, unitStep, unitWeight, type Bag, type ERPRecord, type Line, type LineInput, type WeightUnit } from '$lib/types';
+ import type { WorkspaceStore } from '$lib/workspace.svelte';
+ // Convert to invoice on an order still open (open, in progress or ready), step by step, as AES's Convert into my books does:
+ //   1. bill type (a purchase order is a purchase, any other order a sale) and the party, with their balance and fine now;
+ //   2. your product for each of the order's lines and what is delivered: weight, touch, wastage, rate, pieces and rack.
+ //      A line can be left out; Not in my products keeps it by its name and moves no stock;
+ //   3. the rest of the bill (due date, without tax, notes) and its final figures, the party's balance after it and any stock
+ //      that is short, which can be filled from there.
+ // Saving issues it as any invoice does (stock and the party balance post) and completes the order (fromOrder, see the API's
+ // invoiceOrder); deleting the invoice opens the order again.
+ let {store,order,open=$bindable(false)}:{store:WorkspaceStore;order:ERPRecord;open?:boolean}=$props();
+ const types=['sales','purchase'];
+ let step=$state(1);let busy=$state(false);let error=$state('');
+ // The dialog is made anew for each order (keyed by its ID), so these are read once.
+ const metal=untrack(()=>order.metal);
+ const settings=untrack(()=>settingsOf(store.company));
+ const imit=isImitation(settings,metal);
+ const wUnit=unitOf(settings,metal);
+ // Step 1. The bill is made today, as a quote's or an order's dates are not a bill's.
+ let type=$state(untrack(()=>order.type==='purchase'?'purchase':'sales'));
+ let date=$state(today());
+ let role=$derived<'vendor'|'customer'>(type==='purchase'?'vendor':'customer');
+ let customers=$derived(store.records.filter(r=>r.kind==='customers'&&!r.is_delete&&(inMetal(r,metal)||r.id===order.customerId)));
+ let partyId=$state(untrack(()=>order.customerId));
+ let party=$derived(customers.find(c=>c.id===partyId));
+ let partyOptions=$derived(customers.filter(c=>c.id===partyId||plays(c,role)).map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:''),hint:[c.phones[0],c.code,owed(amountOf(c,metal),money),!imit&&`${owed(fineOf(c,metal),grams)} fine`].filter(Boolean).join(' · '),text:`${c.name} ${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.gstin} ${c.city}`,exact:[c.code,c.gstin].filter(Boolean)})));
+
+ // Step 2: one row per order line, in the inputs' units (the metal's unit, percent, rupees); none keeps the line by its name.
+ const none='none';
+ type Row={keep:boolean;productId:string;description:string;rateType:'weight'|'piece'|'qty';weight?:number;touch?:number;wastage?:number;rate?:number;pieces?:number;rackId:string;hsn:string;gst?:number;stockTouchBps:number;touchWas:number;bags:Bag[]};
+ // With Tax lines (qty) are priced by the gram; weight and piece lines are weighed in the metal's unit.
+ const unitFor=(rateType:string):WeightUnit=>rateType==='qty'?'g':wUnit;
+ let products=$derived(store.records.filter(r=>r.kind==='products'&&!r.is_delete&&r.metal===metal));
+ let racks=$derived(store.records.filter(r=>r.kind==='racks'&&!r.is_delete&&r.metal===metal));
+ const rowOf=(l:Line):Row=>{const rateType=l.rateType==='qty'?'qty':l.rateType==='piece'?'piece':'weight';
+  return {keep:true,productId:l.productId&&products.some(p=>p.id===l.productId)?l.productId:none,description:l.description,rateType,weight:toUnit(l.weightMg,unitFor(rateType))||undefined,touch:imit?undefined:l.touchBps/100,wastage:imit||rateType==='qty'?undefined:l.wastageBps/100,
+   rate:l.ratePaise?(rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined,pieces:l.pieces||undefined,rackId:l.rackId||'',hsn:l.hsn||'',gst:l.taxBps/100,stockTouchBps:l.stockTouchBps??0,touchWas:l.touchBps,bags:l.bags??[]}};
+ let rows=$state<Row[]>(untrack(()=>order.lines.map(rowOf)));
+ // The row a stock shortfall's Edit line opened.
+ let marked=$state(-1);
+ const option=(p:ERPRecord)=>({value:p.id,label:p.name,hint:[p.code,p.category,`${qtyLabel(stockTotal(p),piecesOf(p.stocks))} in stock`].filter(Boolean).join(' · '),text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.hsn}`,exact:[p.code,p.qrCode].filter(Boolean)});
+ let productOptions=$derived([{value:none,label:'Not in my products',hint:'Kept by its name; no stock moves',text:'none not in my products no stock'},...products.map(option)]);
+ // Product pickers also ask the API's vector search, so misspelt names still find products.
+ const productSearch=(q:string)=>searchRecords(q,'products').then(found=>found.map(x=>x.id));
+ const productOf=(r:Row)=>r.productId===none?undefined:products.find(p=>p.id===r.productId);
+ // A changed touch moves stock at that touch; the order's own stock touch stays only while its touch does.
+ const inputOf=(r:Row):LineInput=>{const qty=r.rateType==='qty',touchBps=imit?0:Math.round((r.touch||0)*100);
+  return {description:r.description,metal,rackId:r.rackId,rackName:racks.find(x=>x.id===r.rackId)?.name??'',touchBps,weightMg:fromUnit(r.weight,unitFor(r.rateType)),bags:qty?[]:r.bags,wastageBps:imit||qty?0:Math.round((r.wastage||0)*100),
+   rateType:r.rateType,pieces:qty&&!imit?0:Math.round(r.pieces||0),ratePaise:r.rateType==='weight'?rateFromUnit(r.rate,wUnit):Math.round((r.rate||0)*100),stockTouchBps:qty||touchBps!==r.touchWas?0:r.stockTouchBps,fineRatePaise:0,hsn:r.hsn.trim(),taxBps:Math.round((r.gst||0)*100)}};
+ let priced=$derived(rows.map(r=>r.keep?priceLine(productOf(r)??{name:r.description,metal,hsn:r.hsn,taxBps:Math.round((r.gst||0)*100)},inputOf(r)):undefined));
+ let kept=$derived(rows.map((r,i)=>r.keep?i:-1).filter(i=>i>=0));
+ let lines=$derived(priced.filter((l):l is Line=>!!l));
+
+ // Step 3: the rest of the bill and its figures, as the API works them out.
+ let dueDate=$state('');let notes=$state(untrack(()=>order.notes??''));let noTax=$state(false);
+ // A without-tax bill cannot hold With Tax lines.
+ let anyQty=$derived(lines.some(l=>l.rateType==='qty'));
+ let taxFree=$derived(noTax&&!anyQty);
+ let igst=$derived(!!party&&!taxFree&&interState(store.company,party));
+ let taxes=$derived(taxFree?lines.map(()=>0):lines.map(l=>lineTax(l,igst)));
+ let subtotal=$derived(lines.reduce((s,l)=>s+l.amountPaise,0));
+ let total=$derived(subtotal+taxes.reduce((s,t)=>s+t,0));
+ let fine=$derived(imit?0:lines.reduce((s,l)=>s+l.fineMg,0));
+ let sign=$derived(invoiceSign[type]??1);
+ let style=$derived<'full'|'tax'>(lines.length&&lines.every(l=>l.rateType==='qty')?'tax':'full');
+ // A sale takes stock out: what is short warns here and can be filled, as on the invoice form when it is issued.
+ let shortages=$derived(step===3?stockShortages(lines,store.records,type,imit):[]);
+ const shortError='Not enough stock to issue this bill. Fill it below, or go back and change those lines.';
+ $effect(()=>{if(!shortages.length&&untrack(()=>error)===shortError)error=''});
+
+ // Each kept line as the invoice form checks it before it adds it.
+ function checkLines(){
+  if(!kept.length)return 'Keep at least one line to invoice.';
+  for(const i of kept){const r=rows[i],l=priced[i]!,n=`Line ${i+1}`;
+   if(r.productId===none&&!r.description.trim())return `${n}: choose your product.`;
+   if(imit?l.weightMg<0||l.weightMg+l.pieces<1:l.weightMg<1)return `${n}: enter a ${r.rateType==='qty'?'quantity':'weight'}${imit?' or pieces':''}.`;
+   if(!imit&&(l.touchBps<1||l.touchBps>10000))return `${n}: enter a touch of 0.01–100%.`;
+   if(l.wastageBps<0||l.wastageBps>10000||l.ratePaise<0)return `${n}: wastage and rate cannot be negative.`;
+   if(r.rateType==='piece'&&l.pieces<1)return `${n}: enter the number of pieces for a per-piece rate.`;
+   if(r.rateType==='qty'&&(l.ratePaise<1||l.taxBps<0||l.taxBps>10000||!new RegExp(`^(?:${patterns.hsn})?$`).test(l.hsn)))return `${n}: enter a rate, an HSN code of 4–8 digits and a GST of 0–100%.`;
+   if(imit?l.netWeightMg<0||(!l.netWeightMg&&l.pieces<1):l.netWeightMg<1)return `${n}: net weight must be more than zero; check the weight against its bags.`}
+  return ''}
+ function next(){error='';
+  if(step===1){if(!party){error=`Choose the ${role} to invoice.`;return}if(!date){error='Choose the date.';return}}
+  if(step===2){const e=checkLines();if(e){error=e;return}marked=-1}
+  step++}
+ function editLine(line:number){marked=kept[line]??-1;error='';step=2}
+ async function save(){error='';
+  const e=checkLines();if(e){error=e;step=2;return}
+  if(dueDate&&dueDate<date){error='The due date cannot be before the bill date.';return}
+  if(shortages.length){error=shortError;return}
+  busy=true;try{
+   const r:ERPRecord={...blankRecord('invoices'),fromOrder:order.id,type,customerId:partyId,metal,date,dueDate,noTax:taxFree,notes:notes.trim(),lines:$state.snapshot(lines) as Line[]};
+   const saved=(await store.create('invoices',r)).data;
+   toast.success(`${saved.code} saved from ${order.code}: stock and the ${type==='purchase'?'supplier':'customer'} balance are posted, and the order is completed.`);
+   open=false;if(store.metal!==metal)store.setMetal(metal);go(`/invoices/${saved.id}`)}catch(err){error=(err as Error).message}finally{busy=false}}
+ const titles=['Customer and bill type','Products','Details and save'];
+</script>
+
+<Dialog.Root bind:open>
+ <Dialog.Content class="max-h-[90dvh] overflow-y-auto sm:max-w-4xl">
+  <Dialog.Header>
+   <Dialog.Title>Convert {order.code} to an invoice</Dialog.Title>
+   <Dialog.Description>Step {step} of 3 · {titles[step-1]} · {order.lines.length} line{order.lines.length===1?'':'s'} · {metal}</Dialog.Description>
+   <div class="mt-2 grid grid-cols-3 gap-1.5" aria-hidden="true">{#each [1,2,3] as s (s)}<span class={['h-1 rounded-full',s<=step?'bg-black':'bg-muted']}></span>{/each}</div>
+  </Dialog.Header>
+
+  {#if step===1}
+   <div class="grid gap-4">
+    <div class="grid gap-1.5" role="radiogroup" aria-label="Bill type">
+     <span class="label">Bill type. A sale takes stock out and the customer owes it; a purchase brings stock in and you owe the supplier.</span>
+     <div class="flex flex-wrap gap-2">{#each types as t (t)}<button type="button" role="radio" aria-checked={type===t} class={['rounded-md border px-3 py-1.5 text-sm font-medium',type===t?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>{type=t;error=''}}>{invoiceTypes[t]}</button>{/each}</div>
+    </div>
+    <div class="grid gap-1.5">
+     <span class="label">{role==='vendor'?'Supplier':'Customer'}</span>
+     <Combobox label={role==='vendor'?'Supplier':'Customer'} placeholder="Search by name, phone, GSTIN or code" options={partyOptions} bind:value={partyId}/>
+     {#if party}<div class="flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums"><span class="label">{[party.gstin,party.phones[0],party.city].filter(Boolean).join(' · ')||party.code}</span><span>Balance <span class={['font-medium',owedTone(amountOf(party,metal))]}>{owed(amountOf(party,metal),money)}</span></span>{#if !imit}<span>Fine <span class={['font-medium',owedTone(fineOf(party,metal))]}>{owed(fineOf(party,metal),grams)}</span></span>{/if}</div>
+     {:else if order.customerId&&!customers.some(c=>c.id===order.customerId)}<p class="label">The order's party is deleted: choose another.</p>{/if}
+     {#if party&&!plays(party,role)}<p class="label">{party.name} is saved as a {role==='vendor'?'customer':'vendor'} only.</p>{/if}
+    </div>
+    <label class="grid max-w-48 gap-1.5"><span class="label">Date</span><Input type="date" bind:value={date}/></label>
+   </div>
+  {:else if step===2}
+   <div class="grid gap-3">
+    <p class="label">Pick your product for each line and fill in what is delivered. Its stock moves when the invoice is saved. Not in my products keeps the line by its name and moves no stock.</p>
+    {#each rows as row,i (i)}{@const l=order.lines[i]}{@const p=priced[i]}{@const u=unitFor(row.rateType)}{@const stock=productOf(row)?.stocks??[]}
+     <div class={['grid gap-3 rounded-md border p-3',!row.keep&&'bg-muted/50',marked===i&&'ring-2 ring-black']}>
+      <div class="flex flex-wrap items-start justify-between gap-2">
+       <div class="min-w-0"><div class="font-medium break-words">{i+1}. {l.label||l.description||'Line'}</div>
+        <div class="label">Ordered {unitWeight(l.weightMg,unitFor(l.rateType))}{l.pieces?` · ${l.pieces} pcs`:''}{!imit&&l.touchBps?` · ${touchAsked(l)}`:''}{l.label&&l.description?` · ${l.description}`:''}{l.note?` · ${l.note}`:''}</div></div>
+       <Button type="button" size="sm" variant="outline" onclick={()=>{row.keep=!row.keep;error=''}}>{row.keep?'Leave out':'Put back'}</Button>
+      </div>
+      {#if row.keep}
+       <Combobox label={`Product for line ${i+1}`} placeholder="Search your products" options={productOptions} search={productSearch} bind:value={row.productId}/>
+       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <label class="field"><span class="label">{row.rateType==='qty'?'Qty (g)':`Weight (${u})`}</span><Input type="number" min="0" step={unitStep(u)} bind:value={row.weight}/></label>
+        {#if !imit}<label class="field"><span class="label">{row.rateType==='qty'?'Stock touch (%)':'Touch (%)'}</span><Input type="number" min="0" max="100" step="0.01" list={`touches-${i}`} bind:value={row.touch}/>{#if stock.length}<datalist id={`touches-${i}`}>{#each stock as s (s.touchBps)}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}</label>{/if}
+        {#if row.rateType==='qty'}
+         <label class="field"><span class="label">Rate (₹ / g)</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
+         <label class="field"><span class="label">HSN</span><Input inputmode="numeric" maxlength={8} bind:value={row.hsn}/></label>
+         <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.gst}/></label>
+        {:else}
+         {#if !imit}<label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.wastage}/></label>{/if}
+         <label class="field"><span class="label">Rate by</span><select class="select" bind:value={row.rateType}><option value="weight">Weight</option><option value="piece">Piece</option></select></label>
+         <label class="field"><span class="label">{row.rateType==='piece'?'Rate (₹ / piece)':`Labour (₹ / ${wUnit})`}</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
+         {#if imit||row.rateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={row.pieces}/></label>{/if}
+        {/if}
+        {#if racks.length}<label class="field"><span class="label">Rack</span><select class="select" bind:value={row.rackId}><option value="">No rack</option>{#each racks as x (x.id)}<option value={x.id}>{x.name}</option>{/each}</select></label>{/if}
+       </div>
+       {#if p}<div class="label tabular-nums">{row.bags.length?`Less ${row.bags.reduce((s,b)=>s+b.count,0)} bags · `:''}Net {unitWeight(p.netWeightMg,u)}{imit?(p.pieces?` · ${p.pieces} pcs`:''):p.fineMg?` · fine ${grams(p.fineMg)}`:''} · {money(p.amountPaise)}{row.productId===none?' · not in my products: no stock moves':''}</div>{/if}
+      {/if}
+     </div>
+    {/each}
+    {#if !products.length}<p class="label">You have no {metal.toLowerCase()} products yet: every line is kept by its name, and no stock moves.</p>{/if}
+   </div>
+  {:else}
+   <div class="grid gap-4">
+    <div class="grid gap-3 sm:grid-cols-[12rem_1fr]">
+     <label class="field"><span class="label">Due date</span><Input type="date" min={date} bind:value={dueDate}/></label>
+     <label class="field"><span class="label">Notes</span><Textarea rows={2} bind:value={notes}/></label>
+    </div>
+    {#if !anyQty}<label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={noTax}/>Without tax: no GST on any line</label>{/if}
+    <p class="label">{invoiceTypes[type]} invoice to {party?.name} on {date}{taxFree?', without tax':`, ${igst?'IGST (another state)':'CGST and SGST (your state)'}`}.</p>
+    <div class="-mx-2 overflow-x-auto"><LineTable {lines} {style} unit={wUnit} taxOf={(_,i)=>taxes[i]??0}/></div>
+    <div class="grid gap-4 sm:grid-cols-2 sm:items-start">
+     {#if party}<BalanceChange fine={!imit} entry="This bill" {metal} beforePaise={amountOf(party,metal)} afterPaise={amountOf(party,metal)+sign*total} beforeFineMg={fineOf(party,metal)} afterFineMg={fineOf(party,metal)+sign*fine}/>{:else}<span></span>{/if}
+     <dl class="grid w-full gap-1 tabular-nums">
+      <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
+      <div class="flex justify-between"><dt>Tax</dt><dd>{taxFree?'Without tax':money(total-subtotal)}</dd></div>
+      {#if !imit}<div class="flex justify-between"><dt>Fine</dt><dd>{grams(fine)}</dd></div>{/if}
+      <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(total)}</dd></div>
+      {#if order.amountPaise&&order.amountPaise!==total}<div class="label flex justify-between"><dt>Order's amount</dt><dd>{money(order.amountPaise)}</dd></div>{/if}
+     </dl>
+    </div>
+    {#if shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={order.code} {store} onedit={editLine}/>{/if}
+    {#if rows.some(r=>!r.keep)}<p class="flex items-start gap-1.5 text-sm"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>Left out: line{rows.filter(r=>!r.keep).length>1?'s':''} {rows.map((r,i)=>r.keep?0:i+1).filter(Boolean).join(', ')}. The order is completed all the same.</p>{/if}
+   </div>
+  {/if}
+
+  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
+  <div class="flex flex-wrap justify-between gap-2 border-t pt-4">
+   {#if step>1}<Button type="button" variant="outline" disabled={busy} onclick={()=>{step--;error=''}}><ArrowLeft data-icon="inline-start"/>Back</Button>{:else}<span></span>{/if}
+   {#if step<3}<Button type="button" disabled={busy} onclick={next}>Next<ArrowRight data-icon="inline-end"/></Button>
+   {:else}<Button type="button" disabled={busy} onclick={save}>{busy?'Saving…':'Save invoice'}<Check data-icon="inline-end"/></Button>{/if}
+  </div>
+ </Dialog.Content>
+</Dialog.Root>

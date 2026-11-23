@@ -39,6 +39,8 @@ export interface ERPRecord {
  pays?: RetailPay[];
  // Customers: who they are to the business; blank is both (saved before). Sales take customers and both, purchases vendors and both.
  partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string; aesConverted?: string; aesFrom?: string;
+ // A new invoice made from an order (Convert to invoice, OrderConvert): sent, never stored; saving it completes the order.
+ fromOrder?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  // Customers: the fine they may owe you (credit) and you may hold for them (debit), by metal name; a metal without one has no limit.
  creditFineMg?: Record<string, number>; debitFineMg?: Record<string, number>;
@@ -897,6 +899,8 @@ export function limitBreach(c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPais
  return '';
 }
 export const owed = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} receivable` : v < 0 ? `${format(-v)} payable` : 'Nil';
+// The colour of a balance owed (owed): receivable (they owe you) green, payable (you owe them) red, nil plain.
+export const owedTone = (v: number) => v > 0 ? 'text-emerald-700 dark:text-emerald-400' : v < 0 ? 'text-red-600 dark:text-red-400' : '';
 // Fine totals per metal, for invoice totals and balances.
 export const fineByMetal = (lines: Line[]) => lines.reduce<Record<string,number>>((t, l) => (t[l.metal] = (t[l.metal] ?? 0) + l.fineMg, t), {});
 // "Gold 1.000 g · Silver 2.000 g", leaving out metals with no fine.
