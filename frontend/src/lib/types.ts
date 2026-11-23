@@ -331,15 +331,18 @@ export interface User { id: string; name: string; email: string; username?: stri
 export interface Intro { side: 'buyer' | 'seller' | 'both'; categories: string[]; at: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
 // a rack counts as low at unless it has its own (0: no alert). aesSendOff and aesReceiveOff stop invoices going to
 // and coming from other companies on AnnexOne. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
 // workDays and workMinutes: the working month and day a new employee cost estimate starts with (0: 26 days, 8 hours).
-export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number }
-export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
+export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number;
+ // Customer dues (Settings → Notifications): a customer owing at least dueMinPaise and dueMinFineMg (0: any) whose last bill or payment
+ // is more than dueDays old gives a notification (dueMail: and an email), again every dueDays. Mirrors the API's Settings.
+ dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean }
+export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
 // Its default rates (paise a gram) and wastages count in Statistics' profit where a product has none of its own.
@@ -508,7 +511,28 @@ export const printParts: [group: string, parts: [key: string, label: string][]][
  ['Customer or supplier', [['partyBusiness','Business name'],['partyAddress','Address'],['partyPhone','Phone numbers'],['partyEmail','Email'],['partyGstin','GSTIN']]],
  ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature'],['amountWords','Total in words'],['upiQr','UPI QR code to pay what is due']]],
 ];
-export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', orientation:'', perPage:1, copies:['Original'], show: printParts.flatMap(([, parts]) => parts.map(([key]) => key)), signImage:'', signLabel:'Authorised Signatory', logoImage:'', accent:'', textSize:'', margin:'', terms:'', footer:'' });
+// The details each print page prints (pdf.ts draws them so): the business's on every page; the party's where the page names
+// one (a retail bill prints its buyer's business, phones and city; an employee has no business or GSTIN); the rest only on the
+// documents that carry them. General lists them all, as every page follows it. Settings → Printing shows a page only its own.
+const allParts = printParts.flatMap(([, parts]) => parts.map(([key]) => key));
+const business = ['businessType','companyAddress','companyPhone','companyEmail','companyGstin','companyPan'], party = ['partyBusiness','partyAddress','partyPhone','partyEmail','partyGstin'];
+const billParts = ['hsn','bags','notes','comments','signature','amountWords','upiQr'];
+export const pageParts: Record<PrintPage, string[]> = {
+ 'invoice-tax': [...business, ...party, ...billParts, 'balance'], invoice: [...business, ...party, ...billParts, 'balance'],
+ retail: [...business, 'partyBusiness', 'partyAddress', 'partyPhone', 'notes', 'comments', 'signature', 'amountWords', 'upiQr'],
+ estimates: [...business, ...party, ...billParts], orders: [...business, ...party, ...billParts],
+ payments: [...business, ...party, 'balance', 'notes', 'comments', 'signature', 'amountWords'],
+ works: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'notes', 'comments', 'signature'],
+ statement: [...business, ...party, 'signature'], employee: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'signature'],
+};
+/** The details a page (or General, every one) can show, grouped as printParts groups them. */
+export const printPartsFor = (page: PrintPage | 'general'): typeof printParts => page === 'general' ? printParts : printParts.map(([group, parts]) => [group, parts.filter(([key]) => pageParts[page].includes(key))] as [string, [string, string][]]).filter(([, parts]) => parts.length);
+// What else a page prints: copies (Original, Duplicate…) only on bills and payments given to a party; terms on bills, estimates and orders.
+export const pageCopies = (page: PrintPage | 'general') => page === 'general' || ['invoice-tax','invoice','retail','estimates','orders','payments'].includes(page);
+export const pageTerms = (page: PrintPage | 'general') => page === 'general' || ['invoice-tax','invoice','retail','estimates','orders'].includes(page);
+// The business's logo (Settings → Business), on every page; one kept in the print settings before v1.15 until the API moves it.
+export const logoOf = (c: Company) => c.logo ?? c.print?.logoImage ?? '';
+export const defaultPrint = (): PrintSettings => ({ pageSize:'A4', orientation:'', perPage:1, copies:['Original'], show: [...allParts], signImage:'', signLabel:'Authorised Signatory', logoImage:'', accent:'', textSize:'', margin:'', terms:'', footer:'' });
 // Documents print as their PDF; customers, products and racks print their own page or label.
 export const printsPDF = (r: ERPRecord) => ['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages'].includes(r.kind);
 export const printOf = (c: Company): PrintSettings => { const d = defaultPrint(); return { ...d, ...c.print, show: c.print?.show ?? d.show, copies: c.print?.copies?.length ? c.print.copies : d.copies }; };
@@ -636,6 +660,8 @@ export const partyTypeOf = (r: Pick<ERPRecord,'partyType'>): 'customer'|'vendor'
 // Whether a party is offered when a bill or payment needs a customer (sales, money received) or a vendor (purchases, money paid).
 export const plays = (r: Pick<ERPRecord,'partyType'>, role: 'customer'|'vendor') => { const t = partyTypeOf(r); return t === 'both' || t === role; };
 export const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman And Nicobar Islands','Chandigarh','Dadra And Nagar Haveli And Daman And Diu','Delhi','Jammu And Kashmir','Ladakh','Lakshadweep','Puducherry'];
+// A state as the list writes it, matched without regard to case or extra spaces; '' for one not on it. Mirrors the API's stateOf.
+export const stateOf = (v: string) => { const t = (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase(); return indianStates.find(x => x.toLowerCase() === t) ?? ''; };
 export const kinds: Kind[] = ['customers','products','racks','invoices','retail','estimates','payments','orders','expenses','commodities','employees','works','wages'];
 // Formatters are made once and reused: making one costs far more than formatting with it, and a long list, statement or PDF
 // formats thousands of figures.

@@ -160,10 +160,10 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	devices.DELETE("/pins/:id", a.ownData(ownPin), a.removePin)
 }
 
-// companyRoutes: the company is one thing changed in parts, each by its key: {details}, {print}, {printRoutes},
+// companyRoutes: the company is one thing changed in parts, each by its key: {details}, {logo}, {print}, {printRoutes},
 // {settings}, {templates}, {processTypes}, {rangeGroup} or {dropRangeGroup}.
 func (a *App) companyRoutes(api *gin.RouterGroup) {
-	api.PATCH("/company", byPart(nil, part{key: "details", inner: true, handle: a.updateCompany}, part{key: "print", inner: true, handle: a.updatePrint},
+	api.PATCH("/company", byPart(nil, part{key: "details", inner: true, handle: a.updateCompany}, part{key: "logo", handle: a.updateLogo}, part{key: "print", inner: true, handle: a.updatePrint},
 		part{key: "printRoutes", inner: true, handle: a.updatePrintRoutes}, part{key: "settings", inner: true, handle: a.updateSettings},
 		part{key: "templates", handle: a.saveWorkTemplates}, part{key: "processTypes", handle: a.saveProcessTypes},
 		part{key: "rangeGroup", handle: a.saveRangeGroup}, part{key: "dropRangeGroup", handle: a.saveRangeGroup}))

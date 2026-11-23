@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { payState } from '$lib/algorithms';
  import { ArrowRight, FileDown, BellRing } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -49,7 +50,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Recent invoices</h2><Button variant="ghost" size="sm" href="/invoices">View all<ArrowRight data-icon="inline-end"/></Button></div>
    <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><table class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
-    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={inv.status}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
+    {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={payState(inv,records)}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
    </tbody></table></TableMenu>
   </section>
   {#if due.length}<section class="min-w-0 rounded-lg border">

@@ -26,6 +26,7 @@
  import Owed from './Owed.svelte';
  import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
+ import { payState } from '$lib/algorithms';
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
  let label=$derived(kindLabels[kind].many.toLowerCase());
@@ -42,7 +43,7 @@
  // An imitation metal (Brass) has no touch or fine: stock and racks show weight and pieces.
  let imit=$derived(isImitation(settings,metal));
  const lowRack=(x:ERPRecord)=>isLowRack(x,settings);
- const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?(overLimit(x)?'over':'active'):kind==='commodities'?x.direction:lowRack(x)?'low':x.status;
+ const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?(overLimit(x)?'over':'active'):kind==='commodities'?x.direction:kind==='invoices'?payState(x,records):lowRack(x)?'low':x.status;
  const text=(x:ERPRecord)=>`${x.name} ${x.code} ${x.rackItems.map(i=>i.productName).join(' ')} ${x.customerName} ${x.businessName} ${x.phones.join(' ')} ${x.email} ${x.category} ${x.group} ${x.hsn} ${x.qrCode}`.toLowerCase();
  // Until the API answers, the list narrows by plain text so typing feels instant.
  // Low racks come first, lightest on top; a search keeps its closest match first.

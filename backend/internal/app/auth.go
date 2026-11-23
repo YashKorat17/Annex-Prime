@@ -12,8 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 	"log"
+	"maps"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -388,7 +390,8 @@ func worksInSettings(worksIn string) *Settings {
 
 // cleanCompany tidies and checks the business details; the message says what to fix.
 func cleanCompany(in Company) (Company, string) {
-	in.Name, in.City, in.State = titleWords(in.Name), titleWords(in.City), titleWords(in.State)
+	in.Name, in.City = titleWords(in.Name), titleWords(in.City)
+	in.State, _ = stateOf(titleWords(in.State))
 	in.Email, in.Phone, in.Address, in.Pincode = strings.ToLower(strings.TrimSpace(in.Email)), strings.TrimSpace(in.Phone), strings.TrimSpace(in.Address), strings.TrimSpace(in.Pincode)
 	in.GSTIN, in.PAN = strings.ToUpper(strings.TrimSpace(in.GSTIN)), strings.ToUpper(strings.TrimSpace(in.PAN))
 	switch {
@@ -404,6 +407,8 @@ func cleanCompany(in Company) (Company, string) {
 		return in, "Enter the business address (5–500 characters)"
 	case len(in.City) < 2 || len(in.City) > 80 || len(in.State) < 2 || len(in.State) > 80:
 		return in, "Enter the city and state"
+	case !slices.Contains(indianStates, in.State):
+		return in, "Choose the state from the list of states"
 	case !pincodePattern.MatchString(in.Pincode):
 		return in, "Enter a 6-digit PIN code"
 	case !validGSTIN(in.GSTIN):
@@ -745,6 +750,49 @@ func (a *App) updateCompany(c *gin.Context) {
 	ok(c, 200, "Business details saved", after)
 }
 
+// updateLogo saves the business's logo (Settings → Business), an image uploaded to the company, or none: PUT
+// /company/logo {logo}. It is apart from the business details, which save as they are typed.
+func (a *App) updateLogo(c *gin.Context) {
+	if !requireWrite(c, "team") {
+		return
+	}
+	var in struct {
+		Logo string `json:"logo"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid logo", err)
+		return
+	}
+	in.Logo = strings.TrimSpace(in.Logo)
+	var after Company
+	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		var before Company
+		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
+			return e
+		}
+		if in.Logo != "" {
+			if e := a.validImages(ctx, tenant(c), []string{in.Logo}); e != nil {
+				return e
+			}
+		}
+		after = before
+		after.Logo = in.Logo
+		change := bson.M{"$set": bson.M{"logo_img": in.Logo}}
+		if in.Logo == "" {
+			change = bson.M{"$unset": bson.M{"logo_img": ""}}
+		}
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, change); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "updated logo", "companies", after.ID, after.Name, before, after)
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	ok(c, 200, map[bool]string{true: "Logo saved", false: "Logo removed"}[in.Logo != ""], after)
+}
+
 var (
 	pageSizes  = []string{"A4", "A5", "Letter", "Legal"}
 	copyNames  = []string{"Original", "Duplicate", "Triplicate"}
@@ -834,8 +882,15 @@ func (a *App) updatePrint(c *gin.Context) {
 		if !pagesSent && before.Print != nil {
 			in.Pages = before.Print.Pages
 		}
+		// The logo is a business detail (Company.Logo) since v1.15; one sent with the print settings (an older AnnexOne
+		// Desktop) becomes the business's logo, and the print settings keep none.
+		set := bson.M{"print": in}
+		if in.LogoImage != "" {
+			after.Logo, set["logo_img"] = in.LogoImage, in.LogoImage
+		}
+		in.LogoImage, set["print"] = "", in
 		after.Print = &in
-		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"print": in}}); e != nil {
+		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": set}); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "updated print settings", "companies", after.ID, after.Name, before, after)
@@ -921,6 +976,46 @@ func (a *App) moveBankToDetails(ctx context.Context) {
 	}
 }
 
+// moveLogos moves the logo from the print settings to the business details (Company.Logo), once (v1.15): the general
+// print settings' logo, else the first print page that had its own. The pages' own logos are taken off.
+func (a *App) moveLogos(ctx context.Context) {
+	companies := a.db.Collection("companies")
+	cur, err := companies.Find(ctx, bson.M{"logo_img": bson.M{"$exists": false}, "print": bson.M{"$exists": true}}, options.Find().SetProjection(bson.M{"print": 1}))
+	if err != nil {
+		log.Printf("companies: moving logos failed: %v", err)
+		return
+	}
+	var rows []Company
+	if err := cur.All(ctx, &rows); err != nil {
+		log.Printf("companies: moving logos failed: %v", err)
+		return
+	}
+	moved := 0
+	for _, co := range rows {
+		logo := co.Print.LogoImage
+		for _, key := range slices.Sorted(maps.Keys(co.Print.Pages)) {
+			if p := co.Print.Pages[key]; logo == "" && p != nil && p.Own && p.LogoImage != "" {
+				logo = p.LogoImage
+			}
+		}
+		unset := bson.M{"print.logo": ""}
+		for key := range co.Print.Pages {
+			unset["print.pages."+key+".logo"] = ""
+		}
+		change := bson.M{"$unset": unset}
+		if logo != "" {
+			change["$set"] = bson.M{"logo_img": logo}
+			moved++
+		}
+		if _, err := companies.UpdateOne(ctx, bson.M{"_id": co.ID}, change); err != nil {
+			log.Printf("companies: moving the logo of %s failed: %v", co.ID, err)
+		}
+	}
+	if moved > 0 {
+		log.Printf("companies: %d logos moved from print settings to business details", moved)
+	}
+}
+
 // settingsOf is the company's settings, or the defaults before they are first saved:
 // Gold with the Gold | Silver switch, weights to 3 decimals, low-stock emails to the business email.
 // A saved metal that is no longer in the list falls back to the first one.
@@ -977,6 +1072,10 @@ func (a *App) updateSettings(c *gin.Context) {
 	}
 	if in.WorkDays < 0 || in.WorkDays > 31 || in.WorkMinutes < 0 || in.WorkMinutes > 24*60 || (in.WorkMinutes > 0 && in.WorkMinutes < 30) {
 		fail(c, 400, "Working days are 1–31 a month and working hours ½–24 a day")
+		return
+	}
+	if in.DueDays < 0 || in.DueDays > 3650 || (in.DueAlert && in.DueDays < 1) || in.DueMinPaise < 0 || in.DueMinPaise > maxMoney || in.DueMinFineMg < 0 || in.DueMinFineMg > maxWeight {
+		fail(c, 400, "For customer dues, enter 1 to 3650 days and an amount and fine of zero or more")
 		return
 	}
 	var after Company

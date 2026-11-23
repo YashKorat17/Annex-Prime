@@ -1130,6 +1130,13 @@ func cleanBuyer(b WebBuyer) (WebBuyer, string) {
 	case !validGSTIN(b.GSTIN):
 		return b, "Enter a valid 15-character GSTIN, or leave it blank"
 	}
+	if b.State != "" {
+		st, known := stateOf(b.State)
+		if !known {
+			return b, "Choose your state from the list"
+		}
+		b.State = st
+	}
 	return b, ""
 }
 

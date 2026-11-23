@@ -146,6 +146,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.claimRoot(ctx)
 	a.dropFirmPasswords(ctx)
 	a.moveBankToDetails(ctx)
+	a.moveLogos(ctx)
 	a.rangeGroupsFromStock(ctx)
 	a.productGroupsToRange(ctx)
 	a.rangeGroupsNested(ctx)
@@ -162,6 +163,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoRemindAES()
 	go a.autoMailReminders()
 	go a.autoWorkDue()
+	go a.autoCustomerDues()
 	return a, nil
 }
 func (a *App) Close() {

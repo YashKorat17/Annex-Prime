@@ -17,7 +17,7 @@ import (
 
 // Print pages: Settings → Printing has a page for each kind of printout (printPages), as the web app's sidebar there
 // lists them. A page follows the general print settings until it is given its own (Own): then its sheet, copies,
-// colour, details, logo, signature, terms and footer are its own. Whatever Own says, a page may name a layout that
+// colour, details, signature, terms and footer are its own (the logo is the business's, Company.Logo). Whatever Own says, a page may name a layout that
 // AnnexOne Desktop made for its kind (LayoutID: Instant Print prints with it in place of the PDF), the computer and
 // printer Instant Print sends it to (blank: the document's route, PrintRoutes) and how many times it prints (Prints).
 var printPages = map[string]string{
@@ -65,6 +65,7 @@ func cleanPages(pages map[string]*PagePrint) (map[string]*PagePrint, string) {
 			continue
 		}
 		p.LayoutID, p.DeviceID, p.Printer, p.SignLabel = strings.TrimSpace(p.LayoutID), strings.TrimSpace(p.DeviceID), shortText(p.Printer, 200), strings.TrimSpace(p.SignLabel)
+		p.LogoImage = "" // the logo is the business's own (Company.Logo), the same on every page
 		if p.Prints < 0 || p.Prints > 99 {
 			return nil, "A page prints 1 to 99 times"
 		}

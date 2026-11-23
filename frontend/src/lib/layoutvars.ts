@@ -3,7 +3,7 @@
 // and the party's. Weights are grams with 3 decimals and touch a percent with 2, as on product labels; money is rupees.
 import { amountInWords } from './pdf';
 import { buildCustomerStatement, buildEmployeeStatement, type StatementRange, type WorkRange } from './statement';
-import { dateLabel, docFine, gstRows, invoiceTypes, money, owed, paymentParts, piecesOf, printOf, statusLabels, workLabel, type Company, type ERPRecord, type Metal } from './types';
+import { dateLabel, docFine, forPage, gstRows, invoiceTypes, money, owed, pageOfRecord, paymentParts, piecesOf, printOf, statusLabels, workLabel, type Company, type ERPRecord, type Metal } from './types';
 
 const weight = (mg: number) => mg ? (mg / 1000).toFixed(3) : '';
 const touch = (bps: number) => bps ? (bps / 100).toFixed(2) : '';
@@ -37,7 +37,8 @@ export function documentVars(r: ERPRecord, company: Company) {
   total: money(total), totalWords: amountInWords(total), paid: money(r.paidPaise), due: money(Math.max(0, total - r.paidPaise)),
   balanceBefore: r.balance ? owed(r.balance.beforePaise, money) : '', balanceAfter: r.balance ? owed(r.balance.afterPaise, money) : '',
   fineBefore: r.balance ? owed(r.balance.beforeFineMg, grams) : '', fineAfter: r.balance ? owed(r.balance.afterFineMg, grams) : '',
-  terms: printOf(company).terms ?? '',
+  // The terms of the bill's own print page (Settings → Printing), else General's.
+  terms: printOf(forPage(company, pageOfRecord(r))).terms ?? '',
  };
 }
 

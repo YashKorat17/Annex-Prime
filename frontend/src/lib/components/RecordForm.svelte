@@ -1,4 +1,5 @@
 <script lang="ts">
+ import StatePicker from './StatePicker.svelte';
  import { tick, untrack, onMount, onDestroy } from 'svelte';
  import { toast } from 'svelte-sonner';
  import { Tabs } from 'bits-ui';
@@ -24,7 +25,7 @@
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import type { Scan } from '$lib/scan';
- import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, indianStates, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
+ import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
  import { stockShortages } from '$lib/stockcheck';
@@ -37,7 +38,6 @@
  // Who the customer is to the business: a new one starts as a customer; one saved before the choice is both.
  let partyType=$state<'customer'|'vendor'|'both'>(start.id?partyTypeOf(start):'customer');
  let party=$state({name:start.name,phones:start.phones.join(', '),email:start.email,address:start.address,city:start.city,state:start.state,gstin:start.gstin,username:start.username});
- let stateOptions=$derived([...indianStates,...(party.state&&!indianStates.some(x=>x.toLowerCase()===party.state.toLowerCase())?[party.state]:[])].map(x=>({value:x,label:x,text:x})));
  // Saving a business found here confirms it, so a GSTIN match goes without a further check.
  let aesOk=$state(start.aesOk??'');let aesQuery=$state('');let aesNote=$state('');let aesError=$state('');let aesBusy=$state(false);
  async function findAes(){const q=aesQuery.trim();aesNote='';aesError='';if(!q)return;aesBusy=true;try{const {message,data:b}=await findBusiness(q);party={name:b.name,phones:b.phones.join(', '),email:b.email,address:b.address,city:b.city,state:b.state,gstin:b.gstin,username:b.username};aesOk=b.aesOk??'';aesNote=`${message}. Check these details: saving sends this customer's invoices to this business.`}catch(e){aesError=(e as Error).message}finally{aesBusy=false}}
@@ -548,6 +548,9 @@
   for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','ratePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
   for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
+  // A state is picked from the list, or left blank (the API checks it again).
+  if(f.has('state')&&r.state&&!stateOf(r.state)){formError='State: choose the state from the list, or leave it blank.';return}
+  if(f.has('state'))r.state=stateOf(r.state)||'';
   // An order with a delivery date can keep a reminder of it in Annex Reminder; without a date there is nothing to remind of.
   if(kind==='orders'&&hasFeature('reminders'))r.remind=f.get('remind')==='on'&&!!s('dueDate');
   // A metal the company added keeps its opening fine by name; the other metals' stay as they were.
@@ -740,7 +743,7 @@
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 pt-1">
      <label class="field sm:col-span-2"><span class="label">Street address</span><Input name="address" maxlength={500} value={party.address} placeholder="Shop No, Building, Street, Area"/></label>
      <label class="field"><span class="label">City</span><Input name="city" maxlength={80} value={party.city} oninput={title} placeholder="e.g. Rajkot"/></label>
-     <div class="field"><span class="label">State</span><Combobox label="State" placeholder="Search a state…" options={stateOptions} bind:value={party.state}/><input type="hidden" name="state" value={party.state}/></div>
+     <div class="field"><span class="label">State</span><StatePicker name="state" bind:value={party.state}/></div>
      <label class="field sm:col-span-2 lg:col-span-4"><span class="label flex items-center justify-between"><span>GSTIN</span><span class="text-[11px] text-muted-foreground">15 characters, like 24ABCDE1234F1Z5</span></span><Input name="gstin" maxlength={15} pattern={patterns.gstin} title="15 characters, like 24ABCDE1234F1Z5" oninput={upper} value={party.gstin} placeholder="24ABCDE1234F1Z5"/></label>
     </div>
    </section>

@@ -1,20 +1,22 @@
 <script lang="ts">
- import { ArrowDownToLine, ArrowUpFromLine, ClipboardCheck, Eye, Pencil, Trash2, Printer, Plus, X } from '@lucide/svelte';
+ import { ArrowDownToLine, ArrowUpFromLine, ChevronLeft, ChevronRight, ClipboardCheck, Eye, Pencil, Trash2, Printer, Plus, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import TableMenu from './TableMenu.svelte';
  import type { MenuList } from '$lib/rowmenu';
  import { Input } from '$lib/components/ui/input';
  import { buildMetalStatement } from '$lib/statement';
  import { grams, signedGrams, dateLabel, today, metalStock, canEdit, canDelete, editLock, deleteLock, type Company, type ERPRecord, type Metal } from '$lib/types';
- // Metal stock (/metal-stock) as one canvas: what is in stock, then two tables side by side — stock added (green) and stock
- // deducted (red), each with its own total — and the stock checks under them, which weigh and move nothing. rows are the
+ // Metal stock (/metal-stock) as one canvas: what is in stock, then the entries day by day, newest first — each date a title with
+ // that day's totals, stock added (green) on one side and stock deducted (red) on the other — a page of days at a time, and the
+ // stock checks under them, which weigh and move nothing. Every entry is already in the browser, so turning a page asks nothing
+ // of the server, and only one page of days is drawn. rows are the
  // entries the page's search leaves; From and To narrow both tables. Opening and closing count every entry, search or not.
  let {company, records, rows, metal, writable, remove, menu=()=>[]}:{company:Company;records:ERPRecord[];rows:ERPRecord[];metal:Metal;writable:boolean;remove:(r:ERPRecord)=>void;menu?:(r:ERPRecord)=>MenuList}=$props();
  // Right-click an entry (long-press on a phone) for its menu: each row is marked with its place in rows.
  let at=$derived(new Map(rows.map((x,i)=>[x.id,i])));
  let from=$state('');let to=$state('');
- const step=25;
- let showIn=$state(step);let showOut=$state(step);
+ // Days a page.
+ const perPage=10;let page=$state(0);
  const dayOf=(r:ERPRecord)=>r.date;
  // Newest first, as entered on the same day.
  let ranged=$derived(rows.filter(r=>(!from||dayOf(r)>=from)&&(!to||dayOf(r)<=to)).sort((a,b)=>dayOf(b).localeCompare(dayOf(a))));
@@ -29,7 +31,14 @@
  let inShare=$derived(inMg+outMg?Math.round(inMg*1000/(inMg+outMg))/10:50);
  const source=(r:ERPRecord)=>r.paymentId?`Fine payment · ${r.customerName}`:'By hand';
  const view=(r:ERPRecord)=>`/metal-stock/${r.id}`;
- function clearDates(){from='';to='';showIn=step;showOut=step}
+ // The days in the dates chosen, newest first, each with its added and deducted entries and totals.
+ type Day={date:string;added:ERPRecord[];deducted:ERPRecord[];inMg:number;outMg:number};
+ let days=$derived.by(()=>{const by=new Map<string,Day>();for(const r of ranged){if(r.direction==='check')continue;let d=by.get(dayOf(r));if(!d)by.set(dayOf(r),d={date:dayOf(r),added:[],deducted:[],inMg:0,outMg:0});
+  if(r.direction==='in'){d.added.push(r);d.inMg+=r.weightMg}else{d.deducted.push(r);d.outMg+=r.weightMg}}return [...by.values()]});
+ let pages=$derived(Math.max(1,Math.ceil(days.length/perPage)));
+ $effect(()=>{if(page>pages-1)page=pages-1});
+ let shownDays=$derived(days.slice(page*perPage,page*perPage+perPage));
+ function clearDates(){from='';to='';page=0}
 </script>
 
 {#snippet actions(r:ERPRecord)}
@@ -41,38 +50,19 @@
  </div>
 {/snippet}
 
-<!-- One side of the book: green for stock added, red for stock deducted. -->
-{#snippet side(title:string,tone:'in'|'out',list:ERPRecord[],shown:number,more:()=>void)}
- {@const green=tone==='in'}{@const sum=total(list)}
- <section class={['flex min-w-0 flex-col overflow-hidden rounded-xl border-2 bg-white print:break-inside-avoid',green?'border-emerald-300':'border-red-300']} aria-label={title}>
-  <header class={['flex flex-wrap items-center justify-between gap-2 px-4 py-3',green?'bg-emerald-600 text-white':'bg-red-600 text-white']}>
-   <h3 class="flex items-center gap-2 text-base font-semibold">{#if green}<ArrowDownToLine class="size-5"/>{:else}<ArrowUpFromLine class="size-5"/>{/if}{title}</h3>
-   <div class="text-right"><div class="text-lg font-semibold tabular-nums">{green?'+':'−'}{grams(sum)}</div><div class="text-xs opacity-90">{list.length} entr{list.length===1?'y':'ies'}</div></div>
-  </header>
-  {#if list.length}
-   <div class="overflow-x-auto">
-    <table class="data-table w-full">
-     <thead class={green?'bg-emerald-50':'bg-red-50'}><tr><th class="w-28">Date</th><th>Entry</th><th class="num">Fine weight</th><th class="no-print text-right">Actions</th></tr></thead>
-     <tbody>
-      {#each list.slice(0,shown) as r (r.id)}<tr data-menu={at.get(r.id)}>
-       <td class="whitespace-nowrap">{dateLabel(dayOf(r))}</td>
-       <td class="min-w-40"><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}{r.purity?` · ${r.purity}`:''} · {source(r)}</div></td>
-       <td class={['num font-semibold whitespace-nowrap',green?'text-emerald-700':'text-red-700']}>{green?'+':'−'}{grams(r.weightMg)}</td>
-       <td class="no-print">{@render actions(r)}</td>
-      </tr>{/each}
-     </tbody>
-     <tfoot><tr class={['font-semibold',green?'bg-emerald-50 text-emerald-800':'bg-red-50 text-red-800']}><td colspan="2">Total {green?'added':'deducted'}{list.length>shown?` (all ${list.length})`:''}</td><td class="num whitespace-nowrap">{green?'+':'−'}{grams(sum)}</td><td class="no-print"></td></tr></tfoot>
-    </table>
-   </div>
-   {#if list.length>shown}<div class="no-print border-t p-2 text-center"><Button variant="ghost" size="sm" onclick={more}>Show {Math.min(step,list.length-shown)} more of {list.length-shown}</Button></div>{/if}
-  {:else}
-   <div class={['grid flex-1 place-items-center gap-2 px-4 py-10 text-center',green?'text-emerald-700':'text-red-700']}>
-    {#if green}<ArrowDownToLine class="size-6 opacity-60"/>{:else}<ArrowUpFromLine class="size-6 opacity-60"/>{/if}
-    <p class="text-sm">{from||to?'Nothing in these dates.':green?'No stock added yet.':'No stock deducted yet.'}</p>
-    {#if writable&&!from&&!to}<Button size="sm" variant="outline" href={`/metal-stock/new${green?'':'?out'}`}><Plus data-icon="inline-start"/>{green?'Add stock':'Deduct stock'}</Button>{/if}
-   </div>
-  {/if}
- </section>
+<!-- One side of a day: green for stock added, red for stock deducted. -->
+{#snippet side(tone:'in'|'out',list:ERPRecord[],sum:number)}
+ {@const green=tone==='in'}
+ <div class="min-w-0">
+  <div class={['flex items-center justify-between gap-2 px-3 py-1.5 text-sm font-semibold',green?'bg-emerald-50 text-emerald-800':'bg-red-50 text-red-800']}><span class="flex items-center gap-1.5">{#if green}<ArrowDownToLine class="size-4"/>Added{:else}<ArrowUpFromLine class="size-4"/>Deducted{/if}</span><span class="tabular-nums">{list.length?`${green?'+':'−'}${grams(sum)}`:'—'}</span></div>
+  {#if list.length}<table class="data-table w-full"><tbody>
+   {#each list as r (r.id)}<tr data-menu={at.get(r.id)}>
+    <td class="min-w-36"><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}{r.purity?` · ${r.purity}`:''} · {source(r)}</div></td>
+    <td class={['num font-semibold whitespace-nowrap',green?'text-emerald-700':'text-red-700']}>{green?'+':'−'}{grams(r.weightMg)}</td>
+    <td class="no-print w-px">{@render actions(r)}</td>
+   </tr>{/each}
+  </tbody></table>{:else}<p class="label px-3 py-3">{green?'Nothing added this day.':'Nothing deducted this day.'}</p>{/if}
+ </div>
 {/snippet}
 
 <TableMenu {rows} {menu} class="mt-4 grid gap-4">
@@ -95,19 +85,35 @@
    </div>
   </div>
   <div class="no-print mt-4 flex flex-wrap items-end gap-3 border-t pt-4">
-   <label class="grid gap-1.5"><span class="label">From</span><Input type="date" bind:value={from} max={to||today()} oninput={()=>{showIn=step;showOut=step}}/></label>
-   <label class="grid gap-1.5"><span class="label">To</span><Input type="date" bind:value={to} min={from||undefined} oninput={()=>{showIn=step;showOut=step}}/></label>
+   <label class="grid gap-1.5"><span class="label">From</span><Input type="date" bind:value={from} max={to||today()} oninput={()=>page=0}/></label>
+   <label class="grid gap-1.5"><span class="label">To</span><Input type="date" bind:value={to} min={from||undefined} oninput={()=>page=0}/></label>
    {#if from||to}<Button variant="ghost" onclick={clearDates}><X data-icon="inline-start"/>All dates</Button>{/if}
    {#if writable}<span class="ml-auto flex flex-wrap gap-2"><Button variant="outline" class="border-emerald-300 text-emerald-700 hover:bg-emerald-50" href="/metal-stock/new"><ArrowDownToLine data-icon="inline-start"/>Add stock</Button><Button variant="outline" class="border-red-300 text-red-700 hover:bg-red-50" href="/metal-stock/new?out"><ArrowUpFromLine data-icon="inline-start"/>Deduct stock</Button></span>{/if}
   </div>
   {#if from||to}<p class="label mt-2 hidden print:block">{from?dateLabel(from):'The start'} to {to?dateLabel(to):'today'}</p>{/if}
  </div>
 
- <!-- The two parts, side by side from tablets up (and on paper). -->
- <div class="grid items-start gap-4 lg:grid-cols-2 print:grid-cols-2">
-  {@render side('Added stock','in',added,showIn,()=>showIn+=step)}
-  {@render side('Deducted stock','out',deducted,showOut,()=>showOut+=step)}
- </div>
+ <!-- Day by day, newest first: each date with its totals, stock added on the left and deducted on the right (side by side from
+      tablets up, and on paper), a page of days at a time. -->
+ {#each shownDays as d (d.date)}
+  <section class="overflow-hidden rounded-xl border bg-white print:break-inside-avoid" aria-label={dateLabel(d.date)}>
+   <header class="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/60 px-4 py-2.5">
+    <h3 class="font-semibold">{dateLabel(d.date)}</h3>
+    <div class="flex flex-wrap gap-x-4 text-sm tabular-nums"><span class="text-emerald-700">+{grams(d.inMg)}</span><span class="text-red-700">−{grams(d.outMg)}</span><span class={['font-semibold',d.inMg-d.outMg>0?'text-emerald-700':d.inMg-d.outMg<0?'text-red-700':'']}>Net {signedGrams(d.inMg-d.outMg)}</span></div>
+   </header>
+   <div class="grid divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0 print:grid-cols-2 print:divide-x print:divide-y-0">{@render side('in',d.added,d.inMg)}{@render side('out',d.deducted,d.outMg)}</div>
+  </section>
+ {:else}
+  <div class="grid place-items-center gap-2 rounded-xl border bg-white px-4 py-10 text-center">
+   <p class="label">{from||to?'Nothing added or deducted in these dates.':'No stock added or deducted yet.'}</p>
+   {#if writable&&!from&&!to}<div class="flex flex-wrap justify-center gap-2"><Button size="sm" variant="outline" href="/metal-stock/new"><Plus data-icon="inline-start"/>Add stock</Button><Button size="sm" variant="outline" href="/metal-stock/new?out"><Plus data-icon="inline-start"/>Deduct stock</Button></div>{/if}
+  </div>
+ {/each}
+ {#if pages>1}<nav class="no-print flex flex-wrap items-center justify-center gap-2" aria-label="Pages of days">
+  <Button variant="outline" size="sm" disabled={page===0} onclick={()=>{page--;scrollTo({top:0})}}><ChevronLeft data-icon="inline-start"/>Newer</Button>
+  <span class="label tabular-nums">Days {page*perPage+1}–{Math.min(days.length,(page+1)*perPage)} of {days.length} · page {page+1} of {pages}</span>
+  <Button variant="outline" size="sm" disabled={page>=pages-1} onclick={()=>{page++;scrollTo({top:0})}}>Older<ChevronRight data-icon="inline-end"/></Button>
+ </nav>{/if}
 
  {#if checks.length}
   <section class="overflow-hidden rounded-xl border bg-white" aria-label="Stock checks">

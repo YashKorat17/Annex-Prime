@@ -138,7 +138,13 @@
  });
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});
- function toggleSidebar(){collapsed=!collapsed;try{localStorage.setItem('annexprime-sidebar',collapsed?'collapsed':'open')}catch{/* no storage */}}
+ // Settings has a menu of its own, so the app's sidebar narrows to icons there (unless opened by hand on that page); the choice
+ // made elsewhere is kept as it was.
+ let wideOnSettings=$state(false);
+ let narrowSide=$derived(collapsed||(view.page==='settings'&&!wideOnSettings));
+ $effect(()=>{if(view.page!=='settings')wideOnSettings=false});
+ const keepSide=()=>{try{localStorage.setItem('annexprime-sidebar',collapsed?'collapsed':'open')}catch{/* no storage */}};
+ function toggleSidebar(){if(view.page==='settings'){if(narrowSide){wideOnSettings=true;if(collapsed){collapsed=false;keepSide()}}else wideOnSettings=false;return}collapsed=!collapsed;keepSide()}
  // Runs an API call, shows its message, and returns whether it worked.
  async function run(call:()=>Promise<Reply|unknown>,fallback='Saved'){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback);return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
  // after: Save & Print, Save & Instant Print or Save & PDF on an invoice or payment, done once it is saved.
@@ -175,12 +181,12 @@
  {:else if sitePage}<Site page={sitePage}/>
  {:else if !isWorkspacePath(route.path)}<Site page="missing"/>{/if}
 {:else}
-<Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} {collapsed} open={menu} close={()=>menu=false} {logout}/>
+<Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} collapsed={narrowSide} open={menu} close={()=>menu=false} {logout}/>
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
-<div class={['flex min-h-dvh flex-col transition-[padding] duration-200',collapsed?'lg:pl-16':'lg:pl-64']}>
+<div class={['flex min-h-dvh flex-col transition-[padding] duration-200',narrowSide?'lg:pl-16':'lg:pl-64']}>
  <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
   <Button variant="ghost" size="icon" class="lg:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
-  <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
+  <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={narrowSide?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
   <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->

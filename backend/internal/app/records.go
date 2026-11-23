@@ -768,6 +768,15 @@ func (a *App) createRecord(c *gin.Context) {
 		r.Metals = slices.Compact(slices.Sorted(slices.Values(r.Metals))) // the metal the form is in
 	}
 	r.Name, r.BusinessName, r.Category, r.City, r.State, r.Group = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.Category), titleWords(r.City), titleWords(r.State), groupPath(r.Group)
+	// A customer's state is picked from the list of states (indianStates), or left blank.
+	if r.State != "" {
+		st, known := stateOf(r.State)
+		if !known {
+			fail(c, 400, "Choose the state from the list of states")
+			return
+		}
+		r.State = st
+	}
 	// A product's category is one of AnnexOne's (categories.go), in the list's spelling.
 	if kind == "products" {
 		cat, e := a.pickCategory(c.Request.Context(), r.Category, "")

@@ -9,12 +9,12 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
- import { printPages, statementSheet, type PagePrint, type PrintLayout, type PrintPage } from '$lib/types';
+ import { printPages, statementSheet, printPartsFor, pageCopies, pageTerms, logoOf, stateOf, type PagePrint, type PrintLayout, type PrintPage } from '$lib/types';
  import { getPrintLayouts } from '$lib/api';
  import { printing } from '$lib/printready.svelte';
  import { desktop } from '$lib/desktop';
  import { untrack } from 'svelte';
- import { shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
+ import { shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
@@ -24,6 +24,7 @@
  import PrintRoutesCard from './PrintRoutesCard.svelte';
  import SignaturePad from './SignaturePad.svelte';
  import SignInSafety from './SignInSafety.svelte';
+ import StatePicker from './StatePicker.svelte';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked. Each tab is a column of cards,
  // one card for each feature. Settings save by themselves (autosave); account actions (username, password, delete, M-Pin,
@@ -36,6 +37,8 @@
  // From the list a section opens as a new page (Back returns to the list); between sections it replaces the address.
  function open(v:string){go(`/settings?tab=${v}`,chosen);if(!chosen)scrollTo({top:0})}
  let tabLabel=$derived(tabs.find(([v])=>v===tab)?.[1]??'Settings');
+ // Printing has a menu of its own (its pages), so this one narrows to icons there.
+ let narrow=$derived(chosen&&tab==='printing');
  const card='grid min-w-0 gap-4 rounded-lg border bg-white p-4 sm:p-5';
  let labelSizes=$state({rack:getLabelSize('rack'),product:getLabelSize('product'),slip:getLabelSize('slip')});let busy=$state(false);let error=$state('');let bizSaved=$state(false);
  // Each section saves by itself (autosave). Something not valid shows under the section (and as a toast) and saves once it is fixed.
@@ -69,6 +72,7 @@
  async function register(e:SubmitEvent){e.preventDefault();firmError='';const form=e.currentTarget as HTMLFormElement;const f=Object.fromEntries(new FormData(form)) as Record<string,string>;
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
+  if(!stateOf(f.state)){firmError='State: choose the state from the list.';return}
   firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Add to this device',onClick:()=>go(`/settings?tab=devices&add=${encodeURIComponent(reply.data.id)}`)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
  // Statements have their own sheet (statement), A4 portrait unless changed: the bills' sheet never turns them.
@@ -80,11 +84,12 @@
  let printPage=$derived(pageMenu.some(([k])=>k===route.query.get('page'))?route.query.get('page')!:'general');
  const openPage=(key:string)=>go(`/settings?tab=printing${key==='general'?'':`&page=${key}`}`,true);
  // The look a page or General prints with (the look snippet binds to either).
- type LookFields=Pick<PagePrint,'pageSize'|'orientation'|'perPage'|'margin'|'textSize'|'copies'|'show'|'accent'|'logoImage'|'signImage'|'signLabel'|'terms'|'footer'>;
+ // The logo is not one of them: it is the business's own (Business), the same on every page.
+ type LookFields=Pick<PagePrint,'pageSize'|'orientation'|'perPage'|'margin'|'textSize'|'copies'|'show'|'accent'|'signImage'|'signLabel'|'terms'|'footer'>;
  // Its own settings start as a copy of what the page printed with until now: General, on the statements' sheet for a statement.
  function setOwn(key:PrintPage,on:boolean){const pg=ps.pages[key];
   if(on&&!pg.own){const co={...c,print:{...printInput(),pages:undefined}};const eff=printPages.find(x=>x.key===key)?.statement?statementSheet(co).print!:printOf(co);
-   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:[...eff.show],accent:eff.accent??'',logoImage:eff.logoImage??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??''})}
+   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:[...eff.show],accent:eff.accent??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??''})}
   pg.own=on;queuePrint()}
  // Layouts AnnexOne Desktop made (and the built-in labels), for a page's Instant Print; they reload when the company's printing changes.
  let layouts=$state<PrintLayout[]>([]);let layoutsLoaded=$state(false);
@@ -93,7 +98,8 @@
  // A sample invoice with the settings as they are on screen, saved or not, in a new tab opened by the click itself.
  let previewing=$state(false);
  const ordered=(list?:string[])=>copyNames.filter(x=>(list??[]).includes(x));
- const printInput=()=>{const snap=$state.snapshot(ps);return {...snap,copies:ordered(snap.copies),pages:Object.fromEntries(Object.entries(snap.pages).map(([k,p])=>[k,{...p,copies:p.own?ordered(p.copies):undefined,prints:p.prints?Math.round(p.prints):undefined}]))}};
+ // The logo is saved with the business details, never with the print settings.
+ const printInput=()=>{const {logoImage:_,...snap}=$state.snapshot(ps);return {...snap,copies:ordered(snap.copies),pages:Object.fromEntries(Object.entries(snap.pages).map(([k,{logoImage:__,...p}])=>[k,{...p,copies:p.own?ordered(p.copies):undefined,prints:p.prints?Math.round(p.prints):undefined}]))}};
  async function preview(page:PrintPage|'general'='general'){const tab=window.open('','_blank');previewing=true;printError='';try{const {previewPrintPDF}=await import('$lib/pdf');await previewPrintPDF({...c,print:printInput()},store.metal,tab,page)}catch(err){tab?.close();printError=(err as Error).message}finally{previewing=false}}
  const accents=Object.entries(printAccents) as [PrintAccent,{label:string;rgb:[number,number,number]}][];
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
@@ -113,6 +119,9 @@
  function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  // The working month and day a new employee cost estimate starts with; blank: 26 days and 8 hours.
  let workDays=$state<number|undefined>(saved.workDays||undefined);let workHours=$state<number|undefined>(saved.workMinutes?saved.workMinutes/60:undefined);
+ // Customer dues: the days, and the least amount (₹) and fine (g) owed that call for a notification.
+ let dueOn=$state(!!saved.dueAlert);let dueDays=$state<number|undefined>(saved.dueDays||30);let dueRupees=$state<number|undefined>(saved.dueMinPaise?saved.dueMinPaise/100:undefined);
+ let dueGrams=$state<number|undefined>(saved.dueMinFineMg?saved.dueMinFineMg/1000:undefined);let dueMail=$state(!!saved.dueMail);
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  // Annex Ecosystem: invoices go to and come from other companies on AnnexOne unless turned off.
  let aesSend=$state(!saved.aesSendOff);let aesReceive=$state(!saved.aesReceiveOff);
@@ -128,8 +137,10 @@
  const toggle=(list:string[],key:string,on:boolean)=>on?[...list,key]:list.filter(x=>x!==key);
  const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
  async function uploadSign(e:Event,p:LookFields){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{p.signImage=await store.addImage(file,'signatures');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
- // The business's logo prints at the top left of every document, beside its name.
- async function uploadLogo(e:Event,p:LookFields){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{p.logoImage=await store.addImage(file,'logos');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
+ // The business's logo (Business) prints at the top left of every document, beside its name, whatever page it is.
+ let logoBusy=$state(false);let logoError=$state('');
+ async function setLogo(id:string){logoBusy=true;logoError='';try{toast.success((await store.updateLogo(id)).message)}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false}}
+ async function uploadLogo(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;logoBusy=true;logoError='';try{await setLogo(await store.addImage(file,'logos'))}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false;input.value=''}}
  // A signature drawn on the pad is stored like an uploaded one and goes on documents at once.
  // padFor: whose pad is open, General's or a page's.
  let padFor=$state('');
@@ -147,6 +158,8 @@
   if(emails.some(x=>!validEmail(x))||emails.length>5){stop('Enter up to 5 valid email addresses with supported domains (Gmail, Yahoo, Microsoft, anxme.in), separated by commas.');return}
   const days=rackTime==='days';if(rackClear&&(!((rackGrams||0)>=0.001)||(days&&!(Number.isInteger(rackDays)&&rackDays!>=1&&rackDays!<=3650)))){stop('Enter a weight above zero and, for days, 1 to 3650.');return}
   if((rackLow||0)<0){stop('Enter a low rack weight of zero or more.');return}
+  if(dueOn&&!(Number.isInteger(dueDays)&&dueDays!>=1&&dueDays!<=3650)){stop('Customer dues: enter 1 to 3650 days.');return}
+  if((dueRupees||0)<0||(dueGrams||0)<0){stop('Customer dues: enter an amount and fine of zero or more.');return}
   if((workDays&&!(Number.isInteger(workDays)&&workDays>=1&&workDays<=31))||(workHours&&!(workHours>=0.5&&workHours<=24))){stop('Working days are 1–31 a month and working hours ½–24 a day.');return}
   const metals=metalRows.map(m=>({...m,name:titleWords(m.name)}));
   if(!metals.length){stop('Keep at least one metal.');return}
@@ -154,17 +167,21 @@
   if(new Set(metals.map(m=>m.name.toLowerCase())).size!==metals.length){stop('Two metals have the same name.');return}
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){stop('Choose the metal the app opens in from the list.');return}
-  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60)}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
+  setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
+   dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
  const queueSettings=autosave(saveSettings);
  // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
  // They save by themselves when a field is left; a field not filled in right is named and nothing saves until it is.
  let bizForm=$state<HTMLFormElement|null>(null);
+ // States are picked from the list (StatePicker); the register form keeps its own.
+ let bizState=$state((()=>store.company.state??'')());let firmState=$state((()=>store.company.state??'')());
  async function saveBusiness(){const form=bizForm;if(!form)return;error='';bizSaved=false;const stop=(message:string)=>{error=failed(message)};
   const bad=form.querySelector<HTMLInputElement|HTMLSelectElement>(':invalid');
   if(bad){stop(`${bad.closest('label')?.querySelector('.label')?.textContent??'A field'}: ${bad.validationMessage}`);return}
   const {bankName='',bankHolder='',bankAccount='',bankIfsc='',bankBranch='',upi='',...f}=Object.fromEntries(new FormData(form)) as Record<string,string>;
   if(!validPhone(f.phone)){stop('Enter a valid business phone number: 7–15 digits.');return}
   if(!validGSTIN(f.gstin)){stop('GSTIN must be 15 characters, like 24ABCDE1234F1Z5.');return}
+  if(!stateOf(f.state)){stop('State: choose the state from the list.');return}
   const bank={name:bankName.trim(),holder:bankHolder.trim(),account:bankAccount.replace(/\s+/g,''),ifsc:bankIfsc.trim().toUpperCase(),branch:bankBranch.trim()};
   if(bank.account&&!/^[0-9]{6,20}$/.test(bank.account)){stop('An account number is 6 to 20 digits.');return}
   if(bank.ifsc&&!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bank.ifsc)){stop('An IFSC is 11 characters, like SBIN0001234.');return}
@@ -185,7 +202,7 @@
     </div>
    </section>
    {#if general}   <section class={card}>
-    {@render head('Statements','Customer, employee, settled and metal stock statements, and reports such as low stock, print on their own sheet: A4 portrait unless changed here, whatever invoices and payments use. Their details, colour, logo and signature are the ones below. Instant Print of a statement opens on this sheet.')}
+    {@render head('Statements','Customer, employee, settled and metal stock statements, and reports such as low stock, print on their own sheet: A4 portrait unless changed here, whatever invoices and payments use. Their details, colour and signature are the ones below; the logo is the business’s. Instant Print of a statement opens on this sheet.')}
     <div class="grid gap-4 sm:grid-cols-2">
      <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.statement.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
      <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={ps.statement.perPage} onchange={e=>{ps.statement.orientation=e.currentTarget.value==='2'?'landscape':''}}/>{label}</label>{/each}</div></div>
@@ -195,37 +212,31 @@
     </div>
    </section>
    {/if}
-   <div class="grid min-w-0 gap-4 lg:grid-cols-2">
-    <section class={card}>
+   <div class={['grid min-w-0 gap-4',pageCopies(key as PrintPage|'general')&&'lg:grid-cols-2']}>
+    {#if pageCopies(key as PrintPage|'general')}<section class={card}>
      {@render head('Copies','Which copies print, each marked at the top. Statements and vouchers print once.')}
      <div class="flex flex-wrap gap-4">{#each copyNames as name}<label class="flex items-center gap-2"><input type="checkbox" checked={(p.copies??[]).includes(name)} onchange={e=>p.copies=toggle(p.copies??[],name,e.currentTarget.checked)}/>{name}</label>{/each}</div>
-    </section>
+    </section>{/if}
     <section class={card}>
      {@render head('Colour','The document’s title, the rule under the header and the table heads.')}
      <div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${key} print colour`}>{#each accents as [value,a] (value)}<label class="choice"><input type="radio" class="sr-only" name={`${key}-accent`} {value} checked={(p.accent??'')===value} onchange={()=>p.accent=value}/><span class="size-3.5 rounded-full border" style={`background: rgb(${a.rgb.join(',')})`}></span>{a.label}</label>{/each}</div>
     </section>
    </div>
    <section class={card}>
-    {@render head('Details to show','What each printout carries about the business, the party and the document.')}
-    <div class="grid gap-4 md:grid-cols-3">{#each printParts as [group,parts]}<div class="grid content-start gap-2 rounded-md border p-3"><span class="font-medium">{group}</span>{#each parts as [part,label]}<label class="flex items-center gap-2"><input type="checkbox" checked={(p.show??[]).includes(part)} onchange={e=>p.show=toggle(p.show??[],part,e.currentTarget.checked)}/>{label}</label>{/each}</div>{/each}</div>
+    {@render head('Details to show',general?'What printouts carry about the business, the party and the document. Each page lists only the details it prints.':'The details this page prints, about the business, the party and the document. The others are not on it.')}
+    <div class="grid gap-4 md:grid-cols-3">{#each printPartsFor(key as PrintPage|'general') as [group,parts]}<div class="grid content-start gap-2 rounded-md border p-3"><span class="font-medium">{group}</span>{#each parts as [part,label]}<label class="flex items-center gap-2"><input type="checkbox" checked={(p.show??[]).includes(part)} onchange={e=>p.show=toggle(p.show??[],part,e.currentTarget.checked)}/>{label}</label>{/each}</div>{/each}</div>
    </section>
-   <div class="grid min-w-0 gap-4 lg:grid-cols-2">
-    <section class={card}>
-     {@render head('Logo','Printed at the top left of invoices, estimates, orders, payments and statements, beside the business name. A logo on white or a transparent background looks best.')}
-     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if p.logoImage}<img src={imageSrc(p.logoImage)} alt="Business logo" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No logo</span>{/if}</div>
-     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={e=>uploadLogo(e,p)}/>{p.logoImage?'Change logo':'Upload logo'}</label>{#if p.logoImage}<Button variant="ghost" onclick={()=>{p.logoImage='';queuePrint()}}>Remove</Button>{/if}</div>
-    </section>
-    <section class={card}>
-     {@render head('Authorised signature','A photo or scan of the signature (or stamp) on white, or sign on the pad with a finger, pen or mouse. Without one, printouts leave a line to sign on.')}
-     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if p.signImage}<img src={imageSrc(p.signImage)} alt="Authorised signature" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No signature image</span>{/if}</div>
-     <label class="grid gap-1.5"><span class="label">Signature label</span><Input bind:value={p.signLabel} maxlength={60} placeholder="Authorised Signatory"/></label>
-     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={e=>uploadSign(e,p)}/>{p.signImage?'Change signature':'Upload signature'}</label><Button variant="outline" onclick={()=>padFor=padFor===key?'':key}>{padFor===key?'Close signature pad':'Draw signature'}</Button>{#if p.signImage}<Button variant="ghost" onclick={()=>{p.signImage='';queuePrint()}}>Remove</Button>{/if}</div>
-    </section>
-   </div>
+   <section class={card}>
+    {@render head('Authorised signature','A photo or scan of the signature (or stamp) on white, or sign on the pad with a finger, pen or mouse. Without one, printouts leave a line to sign on. The logo is under Business, the same on every page.')}
+    <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if p.signImage}<img src={imageSrc(p.signImage)} alt="Authorised signature" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No signature image</span>{/if}</div>
+    <label class="grid max-w-sm gap-1.5"><span class="label">Signature label</span><Input bind:value={p.signLabel} maxlength={60} placeholder="Authorised Signatory"/></label>
+    <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={e=>uploadSign(e,p)}/>{p.signImage?'Change signature':'Upload signature'}</label><Button variant="outline" onclick={()=>padFor=padFor===key?'':key}>{padFor===key?'Close signature pad':'Draw signature'}</Button>{#if p.signImage}<Button variant="ghost" onclick={()=>{p.signImage='';queuePrint()}}>Remove</Button>{/if}</div>
+    {#if !(p.show??[]).includes('signature')}<p class="label text-amber-700">“Authorised signature” is not ticked under Details to show, so {general?'pages that follow General print':'this page prints'} no signature.</p>{/if}
+   </section>
    {#if padFor===key}<SignaturePad save={f=>drawnSign(f,p)} cancel={()=>padFor=''}/>{/if}
    <section class={card}>
-    {@render head('Terms and footer','Terms print under the totals of sales bills, retail bills, estimates and orders; the footer line prints at the foot of every page of every document.')}
-    <label class="grid gap-1.5"><span class="label">Terms and conditions (up to 16 lines)</span><Textarea bind:value={p.terms} maxlength={1500} rows={4} placeholder={'Goods once sold will not be taken back.\nSubject to local jurisdiction.'}/></label>
+    {@render head(pageTerms(key as PrintPage|'general')?'Terms and footer':'Footer',pageTerms(key as PrintPage|'general')?'Terms print under the totals of sales bills, retail bills, estimates and orders; the footer line prints at the foot of every page of every document.':'The footer line prints at the foot of every page.')}
+    {#if pageTerms(key as PrintPage|'general')}<label class="grid gap-1.5"><span class="label">Terms and conditions (up to 16 lines)</span><Textarea bind:value={p.terms} maxlength={1500} rows={4} placeholder={'Goods once sold will not be taken back.\nSubject to local jurisdiction.'}/></label>{/if}
     <label class="grid gap-1.5"><span class="label">Footer line</span><Input bind:value={p.footer} maxlength={150} placeholder="Thank you for your business"/></label>
    </section>
 {/snippet}
@@ -251,9 +262,11 @@
      "All settings" to go back; grid-cols-1 keeps a wide table inside its card instead of widening the page. The page takes the
      whole width beside the app's sidebar (App.svelte drops its max width and most of its margin here): with both sidebars open
      the old 64rem cap and wide gaps left the cards too narrow. -->
-<Tabs.Root value={tab} onValueChange={open} class="grid w-full grid-cols-1 items-start gap-4 md:grid-cols-[11.5rem_minmax(0,1fr)] md:gap-4 xl:grid-cols-[13rem_minmax(0,1fr)] xl:gap-5">
+<!-- A section with a menu of its own (Printing's pages) narrows this menu to its icons, as the app's sidebar narrows on Settings
+     (App.svelte): one menu at a time keeps its words, and the cards keep their room. -->
+<Tabs.Root value={tab} onValueChange={open} class={cn('grid w-full grid-cols-1 items-start gap-4',narrow?'md:grid-cols-[3.25rem_minmax(0,1fr)] md:gap-3':'md:grid-cols-[11.5rem_minmax(0,1fr)] md:gap-4 xl:grid-cols-[13rem_minmax(0,1fr)] xl:gap-5')}>
  <Tabs.List class={cn('no-print flex flex-col gap-1 md:sticky md:top-[calc(var(--header-h)+1rem)]',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-lg max-md:border max-md:bg-white')} aria-label="Settings">
-  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} onclick={()=>{if(!chosen&&value===tab)open(value)}} class="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-[state=active]:bg-black md:data-[state=active]:text-white"><Icon class="size-4 max-md:size-5 max-md:text-muted-foreground"/>{label}<ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
+  {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} title={narrow?label:undefined} onclick={()=>{if(!chosen&&value===tab)open(value)}} class={cn('flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-[state=active]:bg-black md:data-[state=active]:text-white',narrow&&'md:justify-center md:px-0')}><Icon class="size-4 shrink-0 max-md:size-5 max-md:text-muted-foreground"/><span class={cn(narrow&&'md:sr-only')}>{label}</span><ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
  </Tabs.List>
  <div class={cn('grid min-w-0 gap-3',!chosen&&'max-md:hidden')}>
  <a href="/settings" class="no-print label flex items-center gap-1.5 justify-self-start py-1 text-sm hover:text-black md:hidden" aria-label={`All settings (now ${tabLabel})`}><ArrowLeft class="size-4"/>All settings</a>
@@ -273,7 +286,7 @@
      <label class="grid gap-1.5"><span class="label">PIN code</span><Input name="pincode" value={c.pincode} required pattern={patterns.pincode} inputmode="numeric" maxlength={6}/></label>
      <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" value={c.address} required minlength={5} maxlength={500}/></label>
      <label class="grid gap-1.5"><span class="label">City</span><Input name="city" value={c.city} required minlength={2} maxlength={80} oninput={title}/></label>
-     <label class="grid gap-1.5"><span class="label">State</span><Input name="state" value={c.state} required minlength={2} maxlength={80} oninput={title}/></label>
+     <div class="grid gap-1.5"><span class="label">State</span><StatePicker name="state" bind:value={bizState} onchange={()=>queueBusiness()}/></div>
      <div class="grid gap-0.5 border-t pt-4 sm:col-span-2"><h4 class="font-medium">Bank account and UPI (optional)</h4><p class="label">Printed as Pay to on sales bills, retail bills, estimates and orders. With a UPI ID and “UPI QR code to pay what is due” ticked under Settings → Printing → Details to show, a bill also prints a QR code that pays its balance in any UPI app.</p></div>
      <label class="grid gap-1.5"><span class="label">Bank</span><Input name="bankName" value={c.bank?.name??''} maxlength={80} placeholder="State Bank of India"/></label>
      <label class="grid gap-1.5"><span class="label">Account name</span><Input name="bankHolder" value={c.bank?.holder??''} maxlength={100} placeholder={c.name}/></label>
@@ -284,6 +297,12 @@
     </fieldset>
     {@render saveState(busy,error,bizSaved,'business details')}
    </form>
+  </section>
+  <section class={card}>
+   {@render head('Logo','Printed at the top left of every invoice, retail bill, estimate, order, payment, work entry and statement, beside the business name, whichever print page it is on; bills sent on AES carry it too. A logo on white or a transparent background looks best.')}
+   <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if logoOf(c)}<img src={imageSrc(logoOf(c))} alt="Business logo" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No logo</span>{/if}</div>
+   {#if canEdit}<div class="flex flex-wrap items-center gap-2"><label class={cn('inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted',logoBusy&&'pointer-events-none opacity-50')}><input type="file" accept="image/*" class="sr-only" disabled={logoBusy} onchange={uploadLogo}/>{logoOf(c)?'Change logo':'Upload logo'}</label>{#if logoOf(c)}<Button variant="ghost" disabled={logoBusy} onclick={()=>setLogo('')}>Remove</Button>{/if}{#if logoBusy}<span class="label flex items-center gap-1.5"><LoaderCircle class="size-4 animate-spin"/>Saving…</span>{/if}</div>
+   {#if logoError}<p class="text-destructive" role="alert">{logoError}</p>{/if}{:else}{@render onlyAdmins('the logo')}{/if}
   </section>
   <section class={card}>
    {@render head('Fine in metal stock','The company’s own metal, moved by metal stock entries and fine payments.')}
@@ -327,7 +346,7 @@
       <label class="grid gap-1.5"><span class="label">PIN code</span><Input name="pincode" required pattern={patterns.pincode} inputmode="numeric" maxlength={6} value={c.pincode??''}/></label>
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
       <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
-      <label class="grid gap-1.5"><span class="label">State</span><Input name="state" required minlength={2} maxlength={80} oninput={title} value={c.state??''}/></label>
+      <div class="grid gap-1.5"><span class="label">State</span><StatePicker name="state" bind:value={firmState}/></div>
      </fieldset>
      {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
      <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>
@@ -403,6 +422,19 @@
     <label class="grid gap-1.5"><span class="label">Send to (up to 5, separated by commas; blank sends to the business email{c.email?`, ${c.email}`:''})</span><Input type="text" inputmode="email" maxlength={1300} disabled={!lowMail} bind:value={mailTo} placeholder={c.email||'owner@example.com'}/></label>
    </fieldset>
   </section>
+  <section class={card}>
+   {@render head('Customer dues','A customer’s dues in a metal are its bills less its payments, amount and fine apart, as its balance shows them. When a customer still owes at least the amount and the fine below, and its last bill or payment in that metal (whichever is later) is more than the days below old, a notification names the customer, what is owed and since when. It comes again every that many days while the dues stay. Customers are looked at once a day, from 9 in the morning.')}
+   <fieldset class="grid gap-4" disabled={!canEdit} onchange={queueSettings}>
+    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={dueOn}/>Notify me of customers who owe and have not paid or bought for a while</label>
+    <div class="grid gap-3 sm:grid-cols-3">
+     <label class="grid gap-1.5"><span class="label">No bill or payment for more than (days)</span><Input type="number" min="1" max="3650" step="1" disabled={!dueOn} bind:value={dueDays} placeholder="30"/></label>
+     <label class="grid gap-1.5"><span class="label">Owing at least (₹), blank for any</span><Input type="number" min="0" step="0.01" inputmode="decimal" disabled={!dueOn} bind:value={dueRupees} placeholder="0"/></label>
+     <label class="grid gap-1.5"><span class="label">And fine at least (g), blank for any</span><Input type="number" min="0" step="0.001" inputmode="decimal" disabled={!dueOn} bind:value={dueGrams} placeholder="0"/></label>
+    </div>
+    <label class="flex items-center gap-2"><input type="checkbox" bind:checked={dueMail} disabled={!dueOn}/>Email it too, to the addresses above</label>
+    {#if dueOn}<p class="rounded-md bg-muted px-3 py-2">A customer owing {dueRupees?`₹${dueRupees.toLocaleString('en-IN')} or more`:'any amount'}{dueGrams?` and ${dueGrams} g fine or more`:''}, with nothing billed or paid for over {dueDays||30} days, is notified. The customer’s page shows the same check.</p>{/if}
+   </fieldset>
+  </section>
   {@render settingsSave('notifications','notifications')}
  </Tabs.Content>
 
@@ -446,7 +478,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
-  {@render top('Printing','Each kind of printout has its page here. General is what every page follows until it is given its own settings: paper, copies, colour, what shows, logo, signature, terms and footer. On any page, Instant Print can print with a layout AnnexOne Desktop made for it, on its own computer and printer. Changes save by themselves, for everyone in the business.')}
+  {@render top('Printing','Each kind of printout has its page here. General is what every page follows until it is given its own settings: paper, copies, colour, what shows, signature, terms and footer; each page lists only the details it prints. The logo is under Business. On any page, Instant Print can print with a layout AnnexOne Desktop made for it, on its own computer and printer. Changes save by themselves, for everyone in the business.')}
   <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
    <nav class="no-scrollbar flex min-w-0 gap-1 overflow-x-auto rounded-lg border bg-white p-1 lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
     {#each pageMenu as [key,label,note] (key)}{@const own=key!=='general'&&!!(ps.pages[key as PrintPage]?.own||ps.pages[key as PrintPage]?.layoutId)}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
@@ -460,7 +492,7 @@
       <section class={card}>
        {@render head(meta.label,`${meta.note}.`)}
        <div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${meta.label}: settings`}>{#each [[false,'Follow General'],[true,'Its own settings']] as [on,label] (label)}<label class="choice"><input type="radio" class="sr-only" name={`own-${meta.key}`} checked={!!pg.own===on} onchange={()=>setOwn(meta.key,on as boolean)}/>{label}</label>{/each}</div>
-       <p class="label">{pg.own?'This page prints with the settings below, whatever General says. They started as a copy of General.':meta.statement?'This page follows General’s details, colour, logo and signature, on the statements’ sheet set under General.':'This page follows General. Give it its own settings to change its paper, copies, colour, what shows, logo, signature, terms or footer alone.'}</p>
+       <p class="label">{pg.own?'This page prints with the settings below, whatever General says. They started as a copy of General.':meta.statement?'This page follows General’s details, colour and signature, on the statements’ sheet set under General.':'This page follows General. Give it its own settings to change its paper, copies, colour, what shows, signature, terms or footer alone. The logo is the business’s own, under Business.'}</p>
       </section>
       {#if pg.own}{@render look(pg,meta.key,false)}{/if}
       <section class={card}>
@@ -477,7 +509,7 @@
        {:else}<p class="label">AnnexOne Desktop is not in your plan: Print and PDF use the design above.</p>{/if}
       </section>
      </fieldset>
-     {#if ['invoice-tax','invoice','estimates','orders','statement','employee'].includes(meta.key)}<div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview(meta.key)} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':`Preview a sample ${meta.label.toLowerCase()}`}</Button></div>{/if}
+     {#if ['invoice-tax','invoice','retail','estimates','orders','payments','statement','employee'].includes(meta.key)}<div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview(meta.key)} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':`Preview a sample ${meta.label.toLowerCase()}`}</Button></div>{/if}
     {/if}
    </div>
   </div>

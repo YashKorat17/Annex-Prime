@@ -1,6 +1,7 @@
 package app
 
 import (
+	"annexprime/backend/internal/algorithms"
 	"cmp"
 	"context"
 	"errors"
@@ -438,10 +439,10 @@ func sharedCopy(r Record) Record {
 		DiscountPaise: r.DiscountPaise, AmountPaise: r.AmountPaise, PaidPaise: r.PaidPaise, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Lines: lines, Balance: r.Balance, AESAt: r.AESAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 
-// sharedCompany is the seller as its bills show it. Its signature image is readable only inside its
-// company, so a received copy prints the line to sign on instead.
+// sharedCompany is the seller as its bills show it, with its logo (any signed-in business may read a logo, see
+// getImage). Its signature image is readable only inside its company, so a received copy prints the line to sign on instead.
 func sharedCompany(c Company) Company {
-	out := Company{ID: c.ID, Name: c.Name, BusinessType: c.BusinessType, Email: c.Email, Phone: c.Phone, Address: c.Address, City: c.City, State: c.State, Pincode: c.Pincode, GSTIN: c.GSTIN, PAN: c.PAN, Bank: c.Bank, UPI: c.UPI}
+	out := Company{ID: c.ID, Name: c.Name, BusinessType: c.BusinessType, Email: c.Email, Phone: c.Phone, Address: c.Address, City: c.City, State: c.State, Pincode: c.Pincode, GSTIN: c.GSTIN, PAN: c.PAN, Bank: c.Bank, UPI: c.UPI, Logo: c.Logo}
 	if c.Print != nil {
 		p := *c.Print
 		p.SignImage = ""
@@ -552,30 +553,20 @@ func (a *App) aesPaid(ctx context.Context, bills []Record, books map[string]Reco
 		}
 		owed, fine := max(g.sign*owed, 0), max(g.sign*party.closingFine(g.metal), 0)
 		rows, err := a.findRecords(ctx, "invoices", bson.M{"tid": g.tid, "cus_id": g.party, "c": metalBSON(g.metal), "status": bson.M{"$in": bson.A{"issued", "partial", "paid"}}, "is_delete": bson.M{"$ne": true}},
-			options.Find().SetSort(bson.D{{Key: "date", Value: -1}, {Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetProjection(bson.M{"type": 1, "amt": 1, "paid": 1, "status": 1, "lines.fine": 1}))
+			options.Find().SetSort(bson.D{{Key: "date", Value: 1}, {Key: "c_at", Value: 1}, {Key: "_id", Value: 1}}).SetProjection(bson.M{"type": 1, "date": 1, "amt": 1, "paid": 1, "status": 1, "lines.fine": 1}))
 		if err != nil {
 			return nil, err
 		}
+		// The bills of this side, oldest first, settled by the shared rules (algorithms.Settle) against what the party still owes.
+		var in []algorithms.SettleBill
 		for _, r := range rows {
-			if invoiceSign[typeOf(r.Type)] != g.sign {
-				continue
+			if invoiceSign[typeOf(r.Type)] == g.sign {
+				in = append(in, settleBill(r))
 			}
-			var billFine int64
-			for _, l := range r.Lines {
-				billFine += l.FineMg
-			}
-			openPaise := min(owed, max(r.AmountPaise, 0))
-			openFine := min(fine, max(billFine, 0))
-			owed, fine = owed-openPaise, fine-openFine
-			paid := max(r.PaidPaise, r.AmountPaise-openPaise)
-			status := r.Status
-			switch {
-			case r.Status == "paid" || (paid >= r.AmountPaise && openFine == 0):
-				status = "paid"
-			case paid > 0 || openFine < billFine:
-				status = "partial"
-			}
-			out[r.ID] = Record{PaidPaise: paid, Status: status}
+		}
+		res := algorithms.Settle(algorithms.SettleInput{Bills: in, Owed: &algorithms.SettleOwed{AmountPaise: owed, FineMg: fine}})
+		for _, b := range res.Bills {
+			out[b.ID] = Record{PaidPaise: b.PaidPaise, Status: billStatus(b.Status)}
 		}
 	}
 	return out, nil

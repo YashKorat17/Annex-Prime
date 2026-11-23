@@ -8,7 +8,8 @@
  import { prove } from '$lib/devicekey';
  import { api, type AuthResponse, type Reply } from '$lib/api';
  import { go } from '$lib/router.svelte';
- import { businessTypes, indianStates, type PinStatus } from '$lib/types';
+ import { businessTypes, stateOf, type PinStatus } from '$lib/types';
+ import StatePicker from './StatePicker.svelte';
  import { patterns, upper, validPhone, validGSTIN, titleWords, title } from '$lib/validate';
  let {mode, authenticate}:{mode:'login'|'register'|'forgot';authenticate:(r:AuthResponse)=>Promise<void>}=$props();
  // M-Pin: a device with M-Pins asks for one instead of the password (mpin.go). It lists the companies added to this device (Settings →
@@ -42,7 +43,7 @@
  function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));
   void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/login','POST',{...f,keep:keepable&&keep}))}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
  function next(e:SubmitEvent){e.preventDefault();error='';
-  if(step===1){if(!biz.worksIn){error='Choose what your business works in: gold, silver or general.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
+  if(step===1){if(!biz.worksIn){error='Choose what your business works in: gold, silver or general.';return}if(!stateOf(biz.state)){error='State: choose the state from the list.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
   void run(async()=>{const {confirm:_,...details}=biz;await authenticate(await api<AuthResponse>('/auth/register','POST',{...details,company:titleWords(details.company),name:titleWords(details.name),city:titleWords(details.city),state:titleWords(details.state)}))})}
  async function sendCode(purpose:'register'|'reset',email:string,details={}){let sent=false;await run(async()=>{const r=await api<Reply>('/auth/otp','POST',{...details,email,purpose});notice=r.message;sent=true});return sent}
@@ -122,7 +123,7 @@
       <label class="grid gap-1.5"><span class="label">Address</span><Input bind:value={biz.address} required minlength={5} maxlength={500} autocomplete="street-address"/></label>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">City</span><Input bind:value={biz.city} oninput={title} required minlength={2} maxlength={80} autocomplete="address-level2"/></label>
-       <label class="grid gap-1.5"><span class="label">State</span><Input bind:value={biz.state} oninput={title} list="states" required minlength={2} maxlength={80} autocomplete="address-level1"/><datalist id="states">{#each indianStates as s}<option value={s}></option>{/each}</datalist></label>
+       <div class="grid gap-1.5"><span class="label">State</span><StatePicker bind:value={biz.state}/></div>
       </div>
      {:else if step===2}
       <label class="grid gap-1.5"><span class="label">Your full name</span><Input bind:value={biz.name} oninput={title} required minlength={2} maxlength={100} autocomplete="name" autofocus/></label>

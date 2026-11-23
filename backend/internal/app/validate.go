@@ -101,3 +101,20 @@ func validPhone(p string) bool {
 func validGSTIN(s string) bool { return s == "" || gstinPattern.MatchString(s) }
 func validPAN(s string) bool   { return s == "" || panPattern.MatchString(s) }
 func validHSN(s string) bool   { return s == "" || hsnPattern.MatchString(s) }
+
+// indianStates are the states and union territories a business, customer or buyer is in, as the web app lists them
+// (frontend/src/lib/types.ts, indianStates), written as titleWords writes them. A state is picked from this list.
+var indianStates = []string{"Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh", "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka", "Kerala",
+	"Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh",
+	"Uttarakhand", "West Bengal", "Andaman And Nicobar Islands", "Chandigarh", "Dadra And Nagar Haveli And Daman And Diu", "Delhi", "Jammu And Kashmir", "Ladakh", "Lakshadweep", "Puducherry"}
+
+// stateOf is a state as the list writes it, matched without regard to case or extra spaces; ok is false for one not on it.
+func stateOf(s string) (string, bool) {
+	s = strings.Join(strings.Fields(s), " ")
+	for _, x := range indianStates {
+		if strings.EqualFold(x, s) {
+			return x, true
+		}
+	}
+	return s, false
+}

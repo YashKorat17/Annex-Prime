@@ -1,4 +1,5 @@
 <script lang="ts">
+ import StatePicker from '../StatePicker.svelte';
  import { onMount, untrack } from 'svelte';
  import { ArrowLeft, BadgeCheck, CircleCheck, ClipboardList, ExternalLink, Gem, LifeBuoy, Mail, MapPin, MessageCircle, PackageSearch, Phone, Search, Send, ShoppingBag, SlidersHorizontal, Trash2, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -7,7 +8,7 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import { pub } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { grams, indianStates, money, percent, whenLabel, type LinkPage, type ShopProduct, type Visitor, type WebBuyer } from '$lib/types';
+ import { grams, stateOf, money, percent, whenLabel, type LinkPage, type ShopProduct, type Visitor, type WebBuyer } from '$lib/types';
  import { patterns, title, upper, validEmail, validGSTIN, validPhone } from '$lib/validate';
  import { Magnifier } from '$lib/components/ui/magnifier';
  import { visible } from '$lib/shop/visible';
@@ -110,6 +111,7 @@
  async function signOut(){busy=true;error='';try{await pub('/links/x/sign-out','POST',{});visitor=null;buyer=noBuyer();way='new'}catch(err){error=(err as Error).message}finally{busy=false}}
  async function submit(e:SubmitEvent){e.preventDefault();error='';
   if(!validPhone(buyer.phone.trim())){error='Enter a valid phone number.';return}
+  if(buyer.state&&!stateOf(buyer.state)){error='State: choose your state from the list.';return}
   if(buyer.email&&!validEmail(buyer.email.trim())){error='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in), or leave it blank.';return}
   if(!validGSTIN(buyer.gstin.trim())){error='Enter a valid 15-character GSTIN, or leave it blank.';return}
   busy=true;try{const r=await pub<Placed>(`/links/${token}/orders`,'POST',{buyer,note,lines:cart.map(l=>({productId:l.productId,touchBps:l.touchBps,weightMg:l.weightMg,pieces:l.pieces,note:l.note}))});
@@ -266,7 +268,7 @@
         <label class="field"><span class="label">Email (optional)</span><Input bind:value={buyer.email} type="email" maxlength={254} autocomplete="email"/></label>
         <label class="field sm:col-span-2"><span class="label">Address</span><Input bind:value={buyer.address} maxlength={500} autocomplete="street-address"/></label>
         <label class="field"><span class="label">City</span><Input bind:value={buyer.city} maxlength={80} oninput={title} autocomplete="address-level2"/></label>
-        <label class="field"><span class="label">State</span><select class="select" bind:value={buyer.state}><option value="">Choose…</option>{#each indianStates as s (s)}<option>{s}</option>{/each}</select></label>
+        <div class="field"><span class="label">State</span><StatePicker bind:value={buyer.state}/></div>
         <label class="field sm:col-span-2"><span class="label">GSTIN (optional)</span><Input bind:value={buyer.gstin} maxlength={15} oninput={upper}/></label>
         <label class="field sm:col-span-2"><span class="label">Note for the business (optional)</span><Textarea bind:value={note} rows={2} maxlength={1000}/></label>
        </div>

@@ -30,10 +30,13 @@ type Company struct {
 	PAN     string `bson:"pan,omitempty" json:"pan"`
 	// Bank is the account the business is paid into and UPI its UPI ID, saved with the business details (Settings →
 	// Business); bills, estimates and orders print them as Pay to, and a UPI QR code pays what is due (print show "upiQr").
-	Bank     *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
-	UPI      string       `bson:"upi,omitempty" json:"upi"`
-	GoldMg   int64        `bson:"fg,omitempty" json:"goldMg"`
-	SilverMg int64        `bson:"fs,omitempty" json:"silverMg"`
+	Bank *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
+	UPI  string       `bson:"upi,omitempty" json:"upi"`
+	// Logo is the business's logo (an uploaded image's ID), a business detail since v1.15: every printout carries it
+	// at the top left beside the name, and anyone signed in may read it (getImage), as it goes on every bill.
+	Logo     string `bson:"logo_img,omitempty" json:"logo"`
+	GoldMg   int64  `bson:"fg,omitempty" json:"goldMg"`
+	SilverMg int64  `bson:"fs,omitempty" json:"silverMg"`
 	// MetalsMg is the metal stock of the metals the company made itself (Settings.Metals), by name.
 	MetalsMg  map[string]int64 `bson:"fx,omitempty" json:"metalsMg,omitempty"`
 	CreatedAt time.Time        `bson:"c_at,omitempty" json:"-"`
@@ -188,6 +191,14 @@ type Settings struct {
 	// in a day; 0 is 26 days and 8 hours.
 	WorkDays    int `bson:"e_days,omitempty" json:"workDays"`
 	WorkMinutes int `bson:"e_mins,omitempty" json:"workMinutes"`
+	// Customer dues (Settings → Notifications; customerdues.go): with DueAlert on, a customer who still owes at least
+	// DueMinPaise and DueMinFineMg (0: any) in a metal, and whose last bill or payment in it is more than DueDays old,
+	// gives a notification (and with DueMail an email to the notification addresses), again every DueDays while it lasts.
+	DueAlert     bool  `bson:"due_on,omitempty" json:"dueAlert"`
+	DueDays      int   `bson:"due_d,omitempty" json:"dueDays"`
+	DueMinPaise  int64 `bson:"due_amt,omitempty" json:"dueMinPaise"`
+	DueMinFineMg int64 `bson:"due_fine,omitempty" json:"dueMinFineMg"`
+	DueMail      bool  `bson:"due_ml,omitempty" json:"dueMail"`
 }
 
 // PrintSettings: page size, which way the sheet lies, how many copies share one sheet, which copies print (Original,
@@ -203,7 +214,9 @@ type PrintSettings struct {
 	Show        []string `bson:"show" json:"show"`                    // stored even when empty: nothing ticked is a choice, unlike no choice yet
 	SignImage   string   `bson:"sign_img,omitempty" json:"signImage"` // an uploaded image's ID, or none for a blank line
 	SignLabel   string   `bson:"sign_l,omitempty" json:"signLabel"`
-	LogoImage   string   `bson:"logo,omitempty" json:"logoImage"` // an uploaded image's ID, printed beside the business name; none for no logo
+	// LogoImage: where the logo was kept before v1.15, when it moved to the business details (Company.Logo); read once
+	// by moveLogos, never written again.
+	LogoImage string `bson:"logo,omitempty" json:"logoImage,omitempty"`
 	// How printouts look: the colour of the title, rules and table heads (printAccents; blank: black), the text size
 	// (textSizes: xsmall, small, blank for normal, large, xlarge, xxlarge) and the page margins (narrow, normal or wide).
 	Accent   string `bson:"accent,omitempty" json:"accent"`

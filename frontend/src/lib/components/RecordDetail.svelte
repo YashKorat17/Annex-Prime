@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { customerDues, payState, settledOf } from '$lib/algorithms';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
  import { BadgeCheck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap } from '@lucide/svelte';
@@ -41,6 +42,8 @@
  let payOpen=$state(false);
  $effect(()=>{if(route.query.has('pay')){payOpen=r.amountPaise>r.paidPaise;go(route.path,true)}});
  let paid=$derived(r.kind==='invoices'?billPaid(r,records):r.kind==='retail'?retailPaid(r):undefined);
+ // What the party's payments settled on this invoice, linked or not (lib/algorithms.ts: exact match, then oldest first).
+ let settled=$derived(r.kind==='invoices'?settledOf(r,records):undefined);
  // A retail bill's payments are on the bill; one entered by mistake is taken back here, and the bill owes it again.
  let unpaying=$state('');
  async function unpay(id:string){unpaying=id;try{toast.success((await store.unpayRetail(r,id)).message)}catch(e){toast.error((e as Error).message)}finally{unpaying=''}}
@@ -53,6 +56,8 @@
  let wUnit=$derived(unitOf(settings,r.metal));
  // An imitation metal (Brass) has no touch or fine: stock and racks show weight and pieces. A customer's page is in the metal the app works in.
  let imit=$derived(isImitation(settings,r.metal||metal));
+ // A customer's dues in the working metal, checked as Settings → Notifications → Customer dues checks them.
+ let dues=$derived(r.kind==='customers'?customerDues(r,records,metal,{days:settings.dueAlert?settings.dueDays??30:0,minPaise:settings.dueMinPaise??0,minFineMg:settings.dueMinFineMg??0}):undefined);
  // A rack counts weight, pieces or both (on a precious metal, pieces are the rack's own count; stock is weight at a touch).
  let holds=$derived(rackHolds(r,imit));
  // Products scanned while one is still being entered wait their turn.
@@ -184,7 +189,7 @@
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='retail'?`Retail invoice · ${taxLabel(r)}`:r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='orders'&&r.type==='purchase'?`Purchase order${r.aesTo?` · sent to ${r.aesName||'the supplier'} on AES`:''}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.kind==='retail'?r.code:r.name||r.code}</h2><div class="label">{r.kind==='retail'?r.name:r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
-  <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):isLowRack(r,settings)?'low':r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
+  <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):isLowRack(r,settings)?'low':r.kind==='invoices'?payState(r,records):r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
  </div>
 
  {#if r.kind==='customers'}
@@ -208,6 +213,13 @@
     <div class="grid content-start gap-2 rounded-lg border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div><CreditScore score={credit}/><p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
    </div>
   </div>
+  <!-- Dues in the working metal: what is owed (bills less payments, as the balance holds it), its last bill and payment, and the
+       bills still open as the payments settle them (lib/algorithms.ts); red when Settings → Notifications → Customer dues would notify. -->
+  {#if dues&&(dues.owedPaise>0||dues.owedFineMg>0)}<section class={['grid gap-2 rounded-xl border p-4 sm:p-5',dues.alert.on?'border-red-300 bg-red-50/60':'']} aria-label="Dues">
+   <div class="flex flex-wrap items-baseline justify-between gap-2"><h3 class="font-semibold">Dues · {metal.toLowerCase()}</h3><span class={['text-sm',dues.alert.on?'font-semibold text-red-700':'label']}>{dues.alert.on?`Nothing billed or paid for ${dues.alert.days} days`:dues.lastBill||dues.lastPayment?`Last bill or payment ${dues.sinceLast} day${dues.sinceLast===1?'':'s'} ago`:''}</span></div>
+   <dl class="facts"><div><dt>Owes</dt><dd class="tabular-nums">{[dues.owedPaise>0?money(dues.owedPaise):'',dues.owedFineMg>0&&!imit?`${grams(dues.owedFineMg)} fine`:''].filter(Boolean).join(' · ')}</dd></div><div><dt>Last bill</dt><dd>{dues.lastBill?dateLabel(dues.lastBill):'—'}</dd></div><div><dt>Last payment</dt><dd>{dues.lastPayment?dateLabel(dues.lastPayment):'None yet'}</dd></div><div><dt>Bills still open</dt><dd>{dues.open.length}{dues.open.length?` · oldest ${dateLabel(dues.open.map(x=>x.r.date).sort()[0])}`:''}</dd></div></dl>
+   {#if settings.dueAlert}<p class="label">Settings notify past {settings.dueDays} days{settings.dueMinPaise?`, owing ${money(settings.dueMinPaise)} or more`:''}{settings.dueMinFineMg?` and ${grams(settings.dueMinFineMg)} fine or more`:''}.</p>{:else}<p class="label">Turn on Customer dues under <a class="underline underline-offset-2" href="/settings?tab=notifications">Settings → Notifications</a> to be notified of customers like this.</p>{/if}
+  </section>{/if}
   <section class="grid gap-3 rounded-xl border p-4 sm:p-5">
    <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="flex items-center gap-2 font-semibold"><ShieldCheck class="size-4"/>Credit and debit limits</h3>{#if breach}<span class="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-semibold text-white">Over the {breach} limit</span>{:else if limits.creditPaise||limits.debitPaise||limits.creditFineMg||limits.debitFineMg}<span class="rounded-full bg-emerald-600/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">Within limits</span>{/if}</div>
    <div class="grid gap-4 sm:grid-cols-2">
@@ -354,7 +366,7 @@
    {#if r.discountPaise}<div class="flex justify-between"><dt>Discount</dt><dd>−{money(r.discountPaise)}</dd></div>{/if}
    {#if r.noTax}<div class="flex justify-between"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(r.lines,r.igst) as x}<div class="flex justify-between"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
    <div class="flex justify-between border-t pt-1 font-semibold"><dt>Total</dt><dd>{money(r.amountPaise)}</dd></div>
-   {#if r.kind==='invoices'||r.kind==='retail'}{#each paid?.methods??[] as [method,paise]}<div class="flex justify-between"><dt>Paid · {method}</dt><dd>{money(paise)}</dd></div>{:else}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div>{/each}{#if paid?.returned}<div class="label flex justify-between"><dt>Change returned</dt><dd>{money(paid.returned)}</dd></div>{/if}<div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{/if}
+   {#if r.kind==='invoices'||r.kind==='retail'}{#each paid?.methods??[] as [method,paise]}<div class="flex justify-between"><dt>Paid · {method}</dt><dd>{money(paise)}</dd></div>{:else}<div class="flex justify-between"><dt>Paid</dt><dd>{money(r.paidPaise)}</dd></div>{/each}{#if paid?.returned}<div class="label flex justify-between"><dt>Change returned</dt><dd>{money(paid.returned)}</dd></div>{/if}<div class="flex justify-between font-semibold"><dt>Balance due</dt><dd>{money(r.amountPaise-r.paidPaise)}</dd></div>{#if settled&&(settled.paidPaise!==r.paidPaise||settled.paidFineMg>0)}<div class="label flex justify-between gap-3" title="Payments that name no bill pay the bill they match exactly, then the oldest bills first, up to what the party still owes"><dt>Paid by the party's payments</dt><dd>{money(settled.paidPaise)}{settled.paidFineMg?` · ${grams(settled.paidFineMg)} fine`:''}</dd></div><div class="flex justify-between font-semibold"><dt>Still due, payments counted</dt><dd>{money(settled.duePaise)}{settled.dueFineMg?` · ${grams(settled.dueFineMg)} fine`:''}</dd></div>{/if}{/if}
   </dl>
   {#if r.kind==='retail'&&r.pays?.length}<section class="grid gap-2"><h3 class="font-medium">Payments on this bill</h3>
    <ul class="divide-y rounded-md border">{#each r.pays as p (p.id)}<li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">

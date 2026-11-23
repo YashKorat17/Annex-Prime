@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { forPage, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -147,7 +147,7 @@ async function render(company: Company, title: string, reference: string, status
   const show = new Set(settings.show);
   const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
-  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(settings.logoImage)]);
+  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(logoOf(company))]);
   if (settings.perPage === 2) { const two = draw(2, ph, pw, false, true); if (two) return two.doc; }
   const [W1, H1] = settings.perPage !== 2 && landscapeOf(settings) ? [ph, pw] : [pw, ph];
   const loose = draw(1, W1, H1, false, false)!;
@@ -292,7 +292,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   const upiQr = upi ? upiLink(upi, company.name, payDue, record.code) : '';
   const document = await render(company, titles[record.kind], record.code, record.status, demo, fonts, copies, ({ doc, table, top, left, f, gap, w, sign }) => {
     let y = table({ startY: top, head: [[customerLabel, 'DOCUMENT DETAILS']],
-      body: [[record.kind === 'retail' ? safeText([record.name, record.businessName, record.phones.join(', '), record.city].filter(Boolean).join('\n')) : record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
+      body: [[record.kind === 'retail' ? safeText([record.name, show.has('partyBusiness') ? record.businessName : '', show.has('partyPhone') ? record.phones.join(', ') : '', show.has('partyAddress') ? record.city : ''].filter(Boolean).join('\n')) : record.customerId ? partyLines(customer, record.customerName, show) : safeText(record.name || record.code),
         [`Reference: ${record.code}`, `Date: ${date(record.date)}`, record.dueDate ? `${record.kind === 'estimates' ? 'Valid until' : 'Due date'}: ${date(record.dueDate)}` : '', linkedInvoice ? `Invoice: ${linkedInvoice.code}` : '',
           record.kind === 'invoices' || record.kind === 'retail' ? `Bill: ${record.noTax ? 'Without tax' : 'With tax'}` : '', record.metal ? `Metal: ${record.metal}` : ''].filter(Boolean).join('\n')]],
       columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } },
@@ -315,7 +315,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], ['Rate / g', 30, l => amount(retailRate(l))],
         ['Labour', 30, l => amount(retailLabour(l))], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : style === 'tax' ? [
-        ['Name', 40, l => safeText(l.description)], ['HSN', 22, l => safeText(l.hsn || '-')], ['Qty (g)', 26, l => weight(l.netWeightMg)],
+        ['Name', 40, l => safeText(l.description)], ...(show.has('hsn') ? [['HSN', 22, l => safeText(l.hsn || '-')] as Column] : []), ['Qty (g)', 26, l => weight(l.netWeightMg)],
         ['Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
         ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
@@ -373,6 +373,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       ], columnStyles: { 0: { cellWidth: w(105) }, 1: { cellWidth: w(71), halign: 'right' } },
       didParseCell: ({ section, row, cell }) => { if (section === 'body' && strong.has(String((row.raw as string[])[0]))) { cell.styles.fontStyle = 'bold'; cell.styles.fontSize = f(12); cell.styles.fillColor = 247; } },
       });
+      if (show.has('amountWords') && record.amountPaise) y = table({ startY: y + gap(3), body: [[`Amount in words: ${amountInWords(record.amountPaise)}`]], pageBreak: 'avoid', styles: { fontSize: f(8.3), fontStyle: 'bold', textColor: 40, lineWidth: 0, cellPadding: { top: gap(2), right: 2.5, bottom: gap(2), left: 2.5 } } });
       y = balanceTable(record, y);
     } else {
       const details = record.kind === 'products' ? [
@@ -409,9 +410,13 @@ export async function previewPrintPDF(company: Company, metal: Metal, tab: Windo
   const record: ERPRecord = { ...blankRecord('invoices'), id: 'preview', code: 'INV-PREVIEW', customerId: customer.id, customerName: customer.name, status: 'issued', type: 'sales', date: today(), metal, lines, amountPaise: lines.reduce((t, l) => t + l.amountPaise + l.taxPaise, 0), paidPaise: 0, notes: 'This is a preview of the print settings.' };
   if (page === 'invoice') record.noTax = true;
   if (page === 'estimates' || page === 'orders') { record.kind = page; record.code = page === 'orders' ? 'ORD-PREVIEW' : 'EST-PREVIEW'; record.status = page === 'orders' ? 'open' : 'draft'; }
+  if (page === 'retail') Object.assign(record, { kind: 'retail', type: 'retail', code: 'RTL-PREVIEW', customerId: '', name: 'Sample Buyer', businessName: 'Sample Jewellers', phones: ['98765 43210'], city: customer.city });
+  // A payment receipt: cash and fine received against the sample customer.
+  const payment: ERPRecord = { ...blankRecord('payments'), id: 'preview-pay', code: 'PAY-PREVIEW', customerId: customer.id, customerName: customer.name, status: 'completed', direction: 'received', date: today(), metal, amountPaise: 2500000, fineMg: 10000,
+    parts: [{ mode: 'cash', method: 'Cash', amountPaise: 2500000, fineMg: 0, ratePaise: 0 }, { mode: 'fine', method: '', amountPaise: 0, fineMg: 10000, ratePaise: 0, weightMg: 10917, touchBps: 9160 }], notes: 'This is a preview of the print settings.' };
   const employee: ERPRecord = { ...blankRecord('employees'), id: 'preview-employee', code: 'EMP-PREVIEW', name: 'Sample Employee', phones: ['98765 43211'] };
   const { document: doc, filename } = page === 'statement' ? await buildCustomerStatementPDF(customer, company, [customer, record], {}, metal)
-    : page === 'employee' ? await buildEmployeeStatementPDF(employee, company, [employee]) : await buildRecordPDF(record, company, [customer], metal);
+    : page === 'employee' ? await buildEmployeeStatementPDF(employee, company, [employee]) : page === 'payments' ? await buildRecordPDF(payment, company, [customer], metal) : await buildRecordPDF(record, company, [customer], metal);
   if (!tab) { doc.save(filename); return; }
   tab.location.href = URL.createObjectURL(doc.output('blob'));
 }

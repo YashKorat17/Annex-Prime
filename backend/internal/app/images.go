@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"io"
 	"log"
 	"net/http"
@@ -119,7 +122,16 @@ func (a *App) uploadImage(c *gin.Context) {
 
 func (a *App) getImage(c *gin.Context) {
 	var img Image
-	if err := a.db.Collection("images").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&img); err != nil {
+	ctx := c.Request.Context()
+	err := a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&img)
+	// A business's logo goes on every bill it gives, so any signed-in business may read it: a bill received on AES
+	// prints with its seller's logo. Every other image stays inside its company.
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		if n, e := a.db.Collection("companies").CountDocuments(ctx, bson.M{"logo_img": c.Param("id")}, options.Count().SetLimit(1)); e == nil && n > 0 {
+			err = a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
+		}
+	}
+	if err != nil {
 		dbError(c, err)
 		return
 	}

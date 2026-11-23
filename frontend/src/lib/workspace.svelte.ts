@@ -267,6 +267,7 @@ export class WorkspaceStore {
  async removePin(id: string) { const reply = await this.withDevices(api<Reply>(`/devices/pins/${id}`, 'DELETE')); quiet(this.loadFirms()); return reply; }
  // The company is one API changed in parts, each named by its key: details, print, settings, templates, processTypes.
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', { details: input }); this.setCompany(reply.data); return reply; }
+ async updateLogo(logo: string) { const reply = await api<Reply<Company>>('/company', 'PATCH', { logo }); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { print: input }); this.setCompany(reply.data); return reply; }
  async updatePrintRoutes(input: PrintRoutes) { const reply = await api<Reply<Company>>('/company', 'PATCH', { printRoutes: input }); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.
