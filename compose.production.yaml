@@ -56,7 +56,9 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
       MONGO_KEY: ${MONGO_KEY:?Set MONGO_KEY in .env}
     # A replica set with a password needs a shared key file; it is written from MONGO_KEY on each start.
-    entrypoint: [bash, -c, 'printf %s "$$MONGO_KEY" > /tmp/mongo.key && chmod 400 /tmp/mongo.key && chown 999:999 /tmp/mongo.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/mongo.key --bind_ip_all']
+    # The old one is removed first: a restarted container keeps /tmp, and the kernel's fs.protected_regular stops even
+    # root from writing over a file in sticky /tmp that it does not own (mongodb's, 400), so the restart crash-looped.
+    entrypoint: [bash, -c, 'rm -f /tmp/mongo.key && printf %s "$$MONGO_KEY" > /tmp/mongo.key && chmod 400 /tmp/mongo.key && chown 999:999 /tmp/mongo.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/mongo.key --bind_ip_all']
     healthcheck:
       test: [CMD-SHELL, "mongosh --quiet --eval 'db.getSiblingDB(\"admin\").auth(\"annexprime\", process.env.MONGO_INITDB_ROOT_PASSWORD); try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"mongo:27017\"}]}).ok }'"]
       interval: 5s
