@@ -9,6 +9,11 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
+ import { printPages, statementSheet, type PagePrint, type PrintLayout, type PrintPage } from '$lib/types';
+ import { getPrintLayouts } from '$lib/api';
+ import { printing } from '$lib/printready.svelte';
+ import { desktop } from '$lib/desktop';
+ import { untrack } from 'svelte';
  import { shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printParts, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
@@ -67,12 +72,29 @@
   firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Add to this device',onClick:()=>go(`/settings?tab=devices&add=${encodeURIComponent(reply.data.id)}`)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
  // Statements have their own sheet (statement), A4 portrait unless changed: the bills' sheet never turns them.
- let ps=$state((()=>{const p=printOf(store.company);return {...p,orientation:(p.perPage===2?'landscape':p.orientation??'') as ''|'landscape',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',statement:statementPrintOf(store.company)}})());
+ // pages: each print page's own settings (Settings → Printing's sidebar), every page present so the form can bind to it.
+ let ps=$state((()=>{const p=printOf(store.company);return {...p,orientation:(p.perPage===2?'landscape':p.orientation??'') as ''|'landscape',accent:p.accent??'',textSize:p.textSize??'',margin:p.margin??'',terms:p.terms??'',footer:p.footer??'',statement:statementPrintOf(store.company),
+  pages:Object.fromEntries(printPages.map(x=>[x.key,{...structuredClone($state.snapshot(p.pages?.[x.key]??{}))}])) as Record<PrintPage,PagePrint>}})());
+ // The print page open in Settings → Printing (?page=, so it survives a reload): General or one of printPages.
+ const pageMenu:[string,string,string][]=[['general','General','What every page follows until it has its own settings'],...printPages.map(x=>[x.key,x.label,x.note] as [string,string,string])];
+ let printPage=$derived(pageMenu.some(([k])=>k===route.query.get('page'))?route.query.get('page')!:'general');
+ const openPage=(key:string)=>go(`/settings?tab=printing${key==='general'?'':`&page=${key}`}`,true);
+ // The look a page or General prints with (the look snippet binds to either).
+ type LookFields=Pick<PagePrint,'pageSize'|'orientation'|'perPage'|'margin'|'textSize'|'copies'|'show'|'accent'|'logoImage'|'signImage'|'signLabel'|'terms'|'footer'>;
+ // Its own settings start as a copy of what the page printed with until now: General, on the statements' sheet for a statement.
+ function setOwn(key:PrintPage,on:boolean){const pg=ps.pages[key];
+  if(on&&!pg.own){const co={...c,print:{...printInput(),pages:undefined}};const eff=printPages.find(x=>x.key===key)?.statement?statementSheet(co).print!:printOf(co);
+   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:[...eff.show],accent:eff.accent??'',logoImage:eff.logoImage??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??''})}
+  pg.own=on;queuePrint()}
+ // Layouts AnnexOne Desktop made (and the built-in labels), for a page's Instant Print; they reload when the company's printing changes.
+ let layouts=$state<PrintLayout[]>([]);let layoutsLoaded=$state(false);
+ $effect(()=>{void store.changes.printing;if(tab!=='printing'||!hasFeature('printing'))return;untrack(()=>void getPrintLayouts().then(r=>{layouts=r.data??[];layoutsLoaded=true}).catch(()=>{layoutsLoaded=true}))});
  let printBusy=$state(false);let printError=$state('');let printSaved=$state(false);
  // A sample invoice with the settings as they are on screen, saved or not, in a new tab opened by the click itself.
  let previewing=$state(false);
- const printInput=()=>({...$state.snapshot(ps),copies:copyNames.filter(x=>ps.copies.includes(x))});
- async function preview(){const tab=window.open('','_blank');previewing=true;printError='';try{const {previewPrintPDF}=await import('$lib/pdf');await previewPrintPDF({...c,print:printInput()},store.metal,tab)}catch(err){tab?.close();printError=(err as Error).message}finally{previewing=false}}
+ const ordered=(list?:string[])=>copyNames.filter(x=>(list??[]).includes(x));
+ const printInput=()=>{const snap=$state.snapshot(ps);return {...snap,copies:ordered(snap.copies),pages:Object.fromEntries(Object.entries(snap.pages).map(([k,p])=>[k,{...p,copies:p.own?ordered(p.copies):undefined,prints:p.prints?Math.round(p.prints):undefined}]))}};
+ async function preview(page:PrintPage|'general'='general'){const tab=window.open('','_blank');previewing=true;printError='';try{const {previewPrintPDF}=await import('$lib/pdf');await previewPrintPDF({...c,print:printInput()},store.metal,tab,page)}catch(err){tab?.close();printError=(err as Error).message}finally{previewing=false}}
  const accents=Object.entries(printAccents) as [PrintAccent,{label:string;rgb:[number,number,number]}][];
  // Working settings (metal, weight decimals, low-stock emails, rack auto-remove) also belong to the company.
  const saved=(()=>store.settings)();
@@ -105,14 +127,18 @@
  let rackWait=$derived(rackTime==='days'?`${rackDays||0} day${rackDays===1?'':'s'}`:rackTimes.find(([v])=>v===rackTime)?.[1]);
  const toggle=(list:string[],key:string,on:boolean)=>on?[...list,key]:list.filter(x=>x!==key);
  const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
- async function uploadSign(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{ps.signImage=await store.addImage(file,'signatures');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
+ async function uploadSign(e:Event,p:LookFields){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{p.signImage=await store.addImage(file,'signatures');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
  // The business's logo prints at the top left of every document, beside its name.
- async function uploadLogo(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{ps.logoImage=await store.addImage(file,'logos');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
+ async function uploadLogo(e:Event,p:LookFields){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{p.logoImage=await store.addImage(file,'logos');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
  // A signature drawn on the pad is stored like an uploaded one and goes on documents at once.
- let padOpen=$state(false);
- async function drawnSign(file:File){ps.signImage=await store.addImage(file,'signatures');padOpen=false;queuePrint()}
+ // padFor: whose pad is open, General's or a page's.
+ let padFor=$state('');
+ async function drawnSign(file:File,p:LookFields){p.signImage=await store.addImage(file,'signatures');padFor='';queuePrint()}
  async function savePrint(){printError='';printSaved=false;if(!ps.copies.length){printError=failed('Choose at least one copy to print.');return}
+  const bare=printPages.find(x=>ps.pages[x.key].own&&!ps.pages[x.key].copies?.length);if(bare){printError=failed(`${bare.label}: choose at least one copy to print.`);return}
+  const many=printPages.find(x=>{const n=ps.pages[x.key].prints;return n!=null&&String(n)!==''&&!(Number.isInteger(n)&&n>=1&&n<=99)});if(many){printError=failed(`${many.label}: prints each time are 1 to 99.`);return}
   if(ps.perPage===2)ps.orientation='landscape';if(ps.statement.perPage===2)ps.statement.orientation='landscape';
+  for(const x of printPages)if(ps.pages[x.key].perPage===2)ps.pages[x.key].orientation='landscape';
   printBusy=true;try{await store.updatePrint(printInput());printSaved=true}catch(err){printError=failed((err as Error).message)}finally{printBusy=false}}
  const queuePrint=autosave(savePrint);
  let setSaved=$state(false);
@@ -146,6 +172,63 @@
   busy=true;try{await store.updateCompany({...c,...f,bank,upi:upi.trim()});bizSaved=true}catch(err){stop((err as Error).message)}finally{busy=false}}
  const queueBusiness=autosave(saveBusiness);
 </script>
+{#snippet look(p:LookFields,key:string,general:boolean)}
+   <section class={card}>
+    {@render head(general?'Paper and layout':'Paper and layout of this page',general?'The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Every page without its own settings follows it; statements lie on their own sheet below.':'The sheet of this page alone, which way it lies, how many copies share it, the margins and the size of the text.')}
+    <div class="grid gap-4 sm:grid-cols-2">
+     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={p.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
+     <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${key} copies on one page`}>{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" name={`${key}-per-page`} value={n} checked={p.perPage===n} onchange={()=>{p.perPage=n as 1|2;if(n===2)p.orientation='landscape'}}/>{label}</label>{/each}</div></div>
+     <!-- Two copies a page lie side by side, so the page is landscape; one a page lies either way. -->
+     <div class="grid gap-1.5"><span class="label">Page orientation</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${key} page orientation`}>{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<label class={cn('choice',p.perPage===2&&value===''&&'opacity-50')} title={p.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}><input type="radio" class="sr-only" name={`${key}-orientation`} {value} disabled={p.perPage===2&&value===''} checked={(p.orientation??'')===value} onchange={()=>p.orientation=value as ''|'landscape'}/>{label}</label>{/each}</div>{#if p.perPage===2}<span class="label">Two copies on one page always print landscape. A bill with too many lines for half a page prints one a page, portrait, using the full page.</span>{/if}</div>
+     <div class="grid gap-1.5"><span class="label">Margins</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${key} margins`}>{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name={`${key}-margin`} {value} checked={(p.margin??'')===value} onchange={()=>p.margin=value as ''|'narrow'|'wide'}/>{label}</label>{/each}</div></div>
+     <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${key} text size`}>{#each textSizes as [value,label,scale] (value)}<label class="choice"><input type="radio" class="sr-only" name={`${key}-text`} {value} checked={(p.textSize??'')===value} onchange={()=>p.textSize=value}/><span style={`font-size: ${scale*0.875}rem`}>{label}</span></label>{/each}</div></div>
+    </div>
+   </section>
+   {#if general}   <section class={card}>
+    {@render head('Statements','Customer, employee, settled and metal stock statements, and reports such as low stock, print on their own sheet: A4 portrait unless changed here, whatever invoices and payments use. Their details, colour, logo and signature are the ones below. Instant Print of a statement opens on this sheet.')}
+    <div class="grid gap-4 sm:grid-cols-2">
+     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.statement.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
+     <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={ps.statement.perPage} onchange={e=>{ps.statement.orientation=e.currentTarget.value==='2'?'landscape':''}}/>{label}</label>{/each}</div></div>
+     <div class="grid gap-1.5"><span class="label">Page orientation</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement page orientation">{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<label class={cn('choice',ps.statement.perPage===2&&value===''&&'opacity-50')} title={ps.statement.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}><input type="radio" class="sr-only" {value} disabled={ps.statement.perPage===2&&value===''} bind:group={ps.statement.orientation}/>{label}</label>{/each}</div>{#if ps.statement.orientation==='landscape'&&ps.statement.perPage===1}<span class="label text-amber-700">A statement is made for portrait; landscape stretches its columns across the sheet.</span>{/if}</div>
+     <div class="grid gap-1.5"><span class="label">Margins</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement margins">{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.statement.margin}/>{label}</label>{/each}</div></div>
+     <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement text size"><label class="choice"><input type="radio" class="sr-only" value="" bind:group={ps.statement.textSize}/>As invoices</label>{#each textSizes as [value,label,scale] (value)}<label class="choice"><input type="radio" class="sr-only" value={value||'normal'} bind:group={ps.statement.textSize}/><span style={`font-size: ${scale*0.875}rem`}>{label}</span></label>{/each}</div></div>
+    </div>
+   </section>
+   {/if}
+   <div class="grid min-w-0 gap-4 lg:grid-cols-2">
+    <section class={card}>
+     {@render head('Copies','Which copies print, each marked at the top. Statements and vouchers print once.')}
+     <div class="flex flex-wrap gap-4">{#each copyNames as name}<label class="flex items-center gap-2"><input type="checkbox" checked={(p.copies??[]).includes(name)} onchange={e=>p.copies=toggle(p.copies??[],name,e.currentTarget.checked)}/>{name}</label>{/each}</div>
+    </section>
+    <section class={card}>
+     {@render head('Colour','The document’s title, the rule under the header and the table heads.')}
+     <div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${key} print colour`}>{#each accents as [value,a] (value)}<label class="choice"><input type="radio" class="sr-only" name={`${key}-accent`} {value} checked={(p.accent??'')===value} onchange={()=>p.accent=value}/><span class="size-3.5 rounded-full border" style={`background: rgb(${a.rgb.join(',')})`}></span>{a.label}</label>{/each}</div>
+    </section>
+   </div>
+   <section class={card}>
+    {@render head('Details to show','What each printout carries about the business, the party and the document.')}
+    <div class="grid gap-4 md:grid-cols-3">{#each printParts as [group,parts]}<div class="grid content-start gap-2 rounded-md border p-3"><span class="font-medium">{group}</span>{#each parts as [part,label]}<label class="flex items-center gap-2"><input type="checkbox" checked={(p.show??[]).includes(part)} onchange={e=>p.show=toggle(p.show??[],part,e.currentTarget.checked)}/>{label}</label>{/each}</div>{/each}</div>
+   </section>
+   <div class="grid min-w-0 gap-4 lg:grid-cols-2">
+    <section class={card}>
+     {@render head('Logo','Printed at the top left of invoices, estimates, orders, payments and statements, beside the business name. A logo on white or a transparent background looks best.')}
+     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if p.logoImage}<img src={imageSrc(p.logoImage)} alt="Business logo" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No logo</span>{/if}</div>
+     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={e=>uploadLogo(e,p)}/>{p.logoImage?'Change logo':'Upload logo'}</label>{#if p.logoImage}<Button variant="ghost" onclick={()=>{p.logoImage='';queuePrint()}}>Remove</Button>{/if}</div>
+    </section>
+    <section class={card}>
+     {@render head('Authorised signature','A photo or scan of the signature (or stamp) on white, or sign on the pad with a finger, pen or mouse. Without one, printouts leave a line to sign on.')}
+     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if p.signImage}<img src={imageSrc(p.signImage)} alt="Authorised signature" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No signature image</span>{/if}</div>
+     <label class="grid gap-1.5"><span class="label">Signature label</span><Input bind:value={p.signLabel} maxlength={60} placeholder="Authorised Signatory"/></label>
+     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={e=>uploadSign(e,p)}/>{p.signImage?'Change signature':'Upload signature'}</label><Button variant="outline" onclick={()=>padFor=padFor===key?'':key}>{padFor===key?'Close signature pad':'Draw signature'}</Button>{#if p.signImage}<Button variant="ghost" onclick={()=>{p.signImage='';queuePrint()}}>Remove</Button>{/if}</div>
+    </section>
+   </div>
+   {#if padFor===key}<SignaturePad save={f=>drawnSign(f,p)} cancel={()=>padFor=''}/>{/if}
+   <section class={card}>
+    {@render head('Terms and footer','Terms print under the totals of sales bills, retail bills, estimates and orders; the footer line prints at the foot of every page of every document.')}
+    <label class="grid gap-1.5"><span class="label">Terms and conditions (up to 16 lines)</span><Textarea bind:value={p.terms} maxlength={1500} rows={4} placeholder={'Goods once sold will not be taken back.\nSubject to local jurisdiction.'}/></label>
+    <label class="grid gap-1.5"><span class="label">Footer line</span><Input bind:value={p.footer} maxlength={150} placeholder="Thank you for your business"/></label>
+   </section>
+{/snippet}
 {#snippet onlyAdmins(what:string)}<p class="label">Only the owner and administrators can change {what}.</p>{/snippet}
 {#snippet head(heading:string,note?:string)}<div class="grid gap-0.5"><h3 class="font-semibold">{heading}</h3>{#if note}<p class="label">{note}</p>{/if}</div>{/snippet}
 {#snippet top(heading:string,note:string)}<div class="grid gap-0.5 px-0.5"><h2 class="text-lg font-semibold">{heading}</h2><p class="label">{note}</p></div>{/snippet}
@@ -361,65 +444,42 @@
  </Tabs.Content>
 
  <Tabs.Content value="printing" class="grid min-w-0 gap-4">
-  {@render top('Printing','Invoices, payments and other documents (estimates, orders, vouchers) and their PDFs follow these settings, for everyone in the business. Statements have their own sheet under Statements: portrait unless changed there. Changes save by themselves. Preview shows a sample invoice. AnnexOne Desktop shows and changes the same settings, except the statements’ sheet.')}
-  <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
-   <section class={card}>
-    {@render head('Invoices and payments: paper and layout','The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Estimates, orders and vouchers follow it too; statements do not.')}
-    <div class="grid gap-4 sm:grid-cols-2">
-     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
-     <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={ps.perPage} onchange={e=>{if(e.currentTarget.value==='2')ps.orientation='landscape'}}/>{label}</label>{/each}</div></div>
-     <!-- Two copies a page lie side by side, so the page is landscape; one a page lies either way. -->
-     <div class="grid gap-1.5"><span class="label">Page orientation</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Page orientation">{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<label class={cn('choice',ps.perPage===2&&value===''&&'opacity-50')} title={ps.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}><input type="radio" class="sr-only" {value} disabled={ps.perPage===2&&value===''} bind:group={ps.orientation}/>{label}</label>{/each}</div>{#if ps.perPage===2}<span class="label">Two copies on one page always print landscape. A bill with too many lines for half a page prints one a page, portrait, using the full page.</span>{/if}</div>
-     <div class="grid gap-1.5"><span class="label">Margins</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Margins">{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.margin}/>{label}</label>{/each}</div></div>
-     <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Text size">{#each textSizes as [value,label,scale] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.textSize}/><span style={`font-size: ${scale*0.875}rem`}>{label}</span></label>{/each}</div></div>
-    </div>
-   </section>
-   <section class={card}>
-    {@render head('Statements','Customer, employee, settled and metal stock statements, and reports such as low stock, print on their own sheet: A4 portrait unless changed here, whatever invoices and payments use. Their details, colour, logo and signature are the ones below. Instant Print of a statement opens on this sheet.')}
-    <div class="grid gap-4 sm:grid-cols-2">
-     <label class="grid gap-1.5"><span class="label">Page size</span><select class="select" bind:value={ps.statement.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</select></label>
-     <div class="grid gap-1.5"><span class="label">Copies on one page</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement copies on one page">{#each [[1,'One a page'],[2,'Two side by side (landscape)']] as [n,label]}<label class="choice"><input type="radio" class="sr-only" value={n} bind:group={ps.statement.perPage} onchange={e=>{ps.statement.orientation=e.currentTarget.value==='2'?'landscape':''}}/>{label}</label>{/each}</div></div>
-     <div class="grid gap-1.5"><span class="label">Page orientation</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement page orientation">{#each [['','Portrait'],['landscape','Landscape']] as [value,label] (value)}<label class={cn('choice',ps.statement.perPage===2&&value===''&&'opacity-50')} title={ps.statement.perPage===2&&value===''?'Two copies on one page always print landscape':undefined}><input type="radio" class="sr-only" {value} disabled={ps.statement.perPage===2&&value===''} bind:group={ps.statement.orientation}/>{label}</label>{/each}</div>{#if ps.statement.orientation==='landscape'&&ps.statement.perPage===1}<span class="label text-amber-700">A statement is made for portrait; landscape stretches its columns across the sheet.</span>{/if}</div>
-     <div class="grid gap-1.5"><span class="label">Margins</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement margins">{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.statement.margin}/>{label}</label>{/each}</div></div>
-     <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Statement text size"><label class="choice"><input type="radio" class="sr-only" value="" bind:group={ps.statement.textSize}/>As invoices</label>{#each textSizes as [value,label,scale] (value)}<label class="choice"><input type="radio" class="sr-only" value={value||'normal'} bind:group={ps.statement.textSize}/><span style={`font-size: ${scale*0.875}rem`}>{label}</span></label>{/each}</div></div>
-    </div>
-   </section>
-   <div class="grid min-w-0 gap-4 lg:grid-cols-2">
-    <section class={card}>
-     {@render head('Copies','Which copies print, each marked at the top. Statements and vouchers print once.')}
-     <div class="flex flex-wrap gap-4">{#each copyNames as name}<label class="flex items-center gap-2"><input type="checkbox" checked={ps.copies.includes(name)} onchange={e=>ps.copies=toggle(ps.copies,name,e.currentTarget.checked)}/>{name}</label>{/each}</div>
-    </section>
-    <section class={card}>
-     {@render head('Colour','The document’s title, the rule under the header and the table heads.')}
-     <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Print colour">{#each accents as [value,a] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={ps.accent}/><span class="size-3.5 rounded-full border" style={`background: rgb(${a.rgb.join(',')})`}></span>{a.label}</label>{/each}</div>
-    </section>
+  {@render top('Printing','Each kind of printout has its page here. General is what every page follows until it is given its own settings: paper, copies, colour, what shows, logo, signature, terms and footer. On any page, Instant Print can print with a layout AnnexOne Desktop made for it, on its own computer and printer. Changes save by themselves, for everyone in the business.')}
+  <div class="grid min-w-0 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]">
+   <nav class="no-scrollbar flex min-w-0 gap-1 overflow-x-auto rounded-lg border bg-white p-1 lg:sticky lg:top-4 lg:flex-col lg:overflow-visible" aria-label="Print pages">
+    {#each pageMenu as [key,label,note] (key)}{@const own=key!=='general'&&!!(ps.pages[key as PrintPage]?.own||ps.pages[key as PrintPage]?.layoutId)}<button type="button" class={['flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium whitespace-nowrap',printPage===key?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} aria-current={printPage===key?'page':undefined} title={note} onclick={()=>openPage(key)}>{#if key==='general'}<Printer class="size-4"/>{/if}{label}{#if own}<span class={['ml-auto size-1.5 shrink-0 rounded-full',printPage===key?'bg-white':'bg-black']} title="Has its own settings"></span>{/if}</button>{/each}
+   </nav>
+   <div class="grid min-w-0 gap-4">
+    {#if printPage==='general'}
+     <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(ps,'general',true)}</fieldset>
+     <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview('general')} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
+    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const choices=layouts.filter(l=>l.type===meta.layout)}
+     <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
+      <section class={card}>
+       {@render head(meta.label,`${meta.note}.`)}
+       <div class="flex flex-wrap gap-2" role="radiogroup" aria-label={`${meta.label}: settings`}>{#each [[false,'Follow General'],[true,'Its own settings']] as [on,label] (label)}<label class="choice"><input type="radio" class="sr-only" name={`own-${meta.key}`} checked={!!pg.own===on} onchange={()=>setOwn(meta.key,on as boolean)}/>{label}</label>{/each}</div>
+       <p class="label">{pg.own?'This page prints with the settings below, whatever General says. They started as a copy of General.':meta.statement?'This page follows General’s details, colour, logo and signature, on the statements’ sheet set under General.':'This page follows General. Give it its own settings to change its paper, copies, colour, what shows, logo, signature, terms or footer alone.'}</p>
+      </section>
+      {#if pg.own}{@render look(pg,meta.key,false)}{/if}
+      <section class={card}>
+       {@render head('Instant Print','How this page prints at once on AnnexOne Desktop. Print and PDF always use the design above.')}
+       {#if hasFeature('printing')}
+        <div class="grid gap-4 sm:grid-cols-2">
+         <label class="grid gap-1.5 sm:col-span-2"><span class="label">Layout</span><select class="select" bind:value={pg.layoutId}><option value="">The design above (its PDF)</option>{#each choices as l (l.id)}<option value={l.id}>{l.name}{l.widthMm?` · ${l.widthMm} × ${l.heightMm||'auto'} mm`:''}</option>{/each}{#if pg.layoutId&&!choices.some(l=>l.id===pg.layoutId)}<option value={pg.layoutId}>{layoutsLoaded?'A layout no longer there':'Loading…'}</option>{/if}</select>
+          <span class="label">{choices.length?`${choices.length} layout${choices.length===1?'':'s'} AnnexOne Desktop made for ${meta.layout} pages. A layout chosen here prints with this page’s figures in place of the PDF.`:`No layout made for ${meta.layout} pages yet. Make one in AnnexOne Desktop (Settings → Layouts, type “${meta.layout}”); it shows here at once.`}</span></label>
+         {#if desktop}<Button type="button" variant="outline" size="sm" class="justify-self-start sm:col-span-2" onclick={()=>desktop?.settings('layouts')}><Printer data-icon="inline-start"/>Open AnnexOne Desktop layouts</Button>{/if}
+         <label class="grid gap-1.5"><span class="label">Computer</span><select class="select" bind:value={pg.deviceId} onchange={()=>pg.printer=''}><option value="">As Printing &amp; I/O Devices says</option>{#each printing.devices.filter(d=>d.connected||d.id===pg.deviceId) as d (d.id)}<option value={d.id}>{d.name}{d.online?'':' (offline)'}</option>{/each}</select></label>
+         <label class="grid gap-1.5"><span class="label">Printer</span><select class="select" bind:value={pg.printer} disabled={!pg.deviceId}><option value="">{pg.deviceId?'Its default printer':'As Printing & I/O Devices says'}</option>{#each printing.devices.find(d=>d.id===pg.deviceId)?.printers??[] as x (x.name)}<option value={x.name}>{x.name}{x.isDefault?' (default)':''}</option>{/each}</select></label>
+         <label class="grid gap-1.5"><span class="label">Prints each time (1–99){meta.statement?'; the Instant Print window starts with it':''}</span><Input type="number" min="1" max="99" step="1" placeholder="1" bind:value={pg.prints}/></label>
+        </div>
+       {:else}<p class="label">AnnexOne Desktop is not in your plan: Print and PDF use the design above.</p>{/if}
+      </section>
+     </fieldset>
+     {#if ['invoice-tax','invoice','estimates','orders','statement','employee'].includes(meta.key)}<div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview(meta.key)} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':`Preview a sample ${meta.label.toLowerCase()}`}</Button></div>{/if}
+    {/if}
    </div>
-   <section class={card}>
-    {@render head('Details to show','What each printout carries about the business, the party and the document.')}
-    <div class="grid gap-4 md:grid-cols-3">{#each printParts as [group,parts]}<div class="grid content-start gap-2 rounded-md border p-3"><span class="font-medium">{group}</span>{#each parts as [key,label]}<label class="flex items-center gap-2"><input type="checkbox" checked={ps.show.includes(key)} onchange={e=>ps.show=toggle(ps.show,key,e.currentTarget.checked)}/>{label}</label>{/each}</div>{/each}</div>
-   </section>
-   <div class="grid min-w-0 gap-4 lg:grid-cols-2">
-    <section class={card}>
-     {@render head('Logo','Printed at the top left of invoices, estimates, orders, payments and statements, beside the business name. A logo on white or a transparent background looks best.')}
-     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if ps.logoImage}<img src={imageSrc(ps.logoImage)} alt="Business logo" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No logo</span>{/if}</div>
-     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={uploadLogo}/>{ps.logoImage?'Change logo':'Upload logo'}</label>{#if ps.logoImage}<Button variant="ghost" onclick={()=>{ps.logoImage='';queuePrint()}}>Remove</Button>{/if}</div>
-    </section>
-    <section class={card}>
-     {@render head('Authorised signature','A photo or scan of the signature (or stamp) on white, or sign on the pad with a finger, pen or mouse. Without one, printouts leave a line to sign on.')}
-     <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if ps.signImage}<img src={imageSrc(ps.signImage)} alt="Authorised signature" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No signature image</span>{/if}</div>
-     <label class="grid gap-1.5"><span class="label">Signature label</span><Input bind:value={ps.signLabel} maxlength={60} placeholder="Authorised Signatory"/></label>
-     <div class="flex flex-wrap gap-2"><label class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted"><input type="file" accept="image/*" class="sr-only" onchange={uploadSign}/>{ps.signImage?'Change signature':'Upload signature'}</label><Button variant="outline" onclick={()=>padOpen=!padOpen}>{padOpen?'Close signature pad':'Draw signature'}</Button>{#if ps.signImage}<Button variant="ghost" onclick={()=>{ps.signImage='';queuePrint()}}>Remove</Button>{/if}</div>
-    </section>
-   </div>
-   {#if padOpen}<SignaturePad save={drawnSign} cancel={()=>padOpen=false}/>{/if}
-   <section class={card}>
-    {@render head('Terms and footer','Terms print under the totals of sales bills, retail bills, estimates and orders; the footer line prints at the foot of every page of every document.')}
-    <label class="grid gap-1.5"><span class="label">Terms and conditions (up to 16 lines)</span><Textarea bind:value={ps.terms} maxlength={1500} rows={4} placeholder={'Goods once sold will not be taken back.\nSubject to local jurisdiction.'}/></label>
-    <label class="grid gap-1.5"><span class="label">Footer line</span><Input bind:value={ps.footer} maxlength={150} placeholder="Thank you for your business"/></label>
-   </section>
-  </fieldset>
+  </div>
   {@render saveState(printBusy,printError,printSaved,'print settings')}
-  <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={preview} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
  </Tabs.Content>
 
  {#if hasFeature('printing')}

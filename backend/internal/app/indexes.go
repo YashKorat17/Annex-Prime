@@ -112,8 +112,9 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: key("name", 1)}, {Keys: key("is_def", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"is_def": true})}, {Keys: key("seen", -1)}},
 		// A computer's waiting jobs when it connects, and a company's latest jobs. A job is kept for 90 days (TTL), its
 		// file (printing_files, the PDF a bill was sent with) for two: long enough to reprint, and the list stays small.
-		"printing_jobs":  {{Keys: key("dev", 1, "status", 1, "c_at", 1)}, {Keys: key("c_at", -1)}, {Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(90 * 24 * 3600)}},
-		"printing_files": {{Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(2 * 24 * 3600)}},
+		"printing_jobs":    {{Keys: key("dev", 1, "status", 1, "c_at", 1)}, {Keys: key("c_at", -1)}, {Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(90 * 24 * 3600)}},
+		"printing_layouts": {{Keys: key("tid", 1, "u_at", -1)}},
+		"printing_files":   {{Keys: one("c_at"), Options: options.Index().SetExpireAfterSeconds(2 * 24 * 3600)}},
 		// Plans (plans.go): one default at most. Subscriptions are by account (_id); a plan's accounts are counted
 		// before it is deleted, and the root console lists them by their end.
 		"plans":         {{Keys: one("dflt"), Options: unique().SetPartialFilterExpression(bson.M{"dflt": true})}},

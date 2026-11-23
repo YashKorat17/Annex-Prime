@@ -21,6 +21,7 @@
  import CreditScore from './CreditScore.svelte';
  import ProcessJobs from './ProcessJobs.svelte';
  import OrderConvert from './OrderConvert.svelte';
+ import Owed from './Owed.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -30,7 +31,7 @@
  import PrintMenuButton from './PrintMenuButton.svelte';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal, owedTone } from '$lib/types';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
@@ -78,7 +79,6 @@
  let breach=$derived(r.kind==='customers'?limitBreach(r,metal,balance,imit?0:fineNow):'');
  let overLimit=$derived(!!breach);
  const initials=(name:string)=>name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
- const tone=owedTone;
  let subtotal=$derived(r.lines.reduce((s,x)=>s+x.amountPaise,0));
  let hasLines=$derived(['invoices','retail','estimates','orders'].includes(r.kind)&&r.lines.length>0);
  let converted=$derived(r.convertedId?records.find(x=>x.id===r.convertedId):undefined);
@@ -130,7 +130,7 @@
  let instantReady=$derived(!instantReason);
  // A customer's or employee's statement asks its page in the Instant Print window first; closing it prints nothing.
  async function instantNow(label?:'tag'|'barcode'){
-  const options=!label&&(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`):undefined;
+  const options=!label&&(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`,r.kind==='employees'?'employee':'statement'):undefined;
   if(options===null)return;
   instantBusy=true;error='';
   try{toast.success(label?await instantLabel(company,r,label):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack'),options))}
@@ -203,8 +203,8 @@
     </div>
    </div>
    <div class="grid gap-3 sm:grid-cols-3">
-    <div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><div class={['mt-1 text-2xl font-semibold tabular-nums break-words',tone(balance)]}>{owed(balance,money)}</div><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
-    {#if !imit}<div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><div class={['mt-1 text-2xl font-semibold tabular-nums break-words',tone(fineNow)]}>{owed(fineNow,grams)}</div><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
+    <div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Amount · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={balance} format={money}/><div class="label mt-1">Opening {money(amountOf(r,metal,true))}</div></div>
+    {#if !imit}<div class="rounded-lg border bg-background p-4"><div class="label flex items-center gap-1.5"><span class={['metal-dot',metal.toLowerCase()]}></span>Fine · {metal.toLowerCase()}</div><Owed class="mt-1 justify-items-start" amount="text-2xl" value={fineNow} format={grams}/><div class="label mt-1">Opening {grams(fineOf(r,metal,true))}</div></div>{/if}
     <div class="grid content-start gap-2 rounded-lg border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div><CreditScore score={credit}/><p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
    </div>
   </div>

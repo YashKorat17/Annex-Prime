@@ -2,12 +2,16 @@
  import { tick, untrack, onMount, onDestroy } from 'svelte';
  import { toast } from 'svelte-sonner';
  import { Tabs } from 'bits-ui';
- import { Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles } from '@lucide/svelte';
+ import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
+ import RackPicker from './RackPicker.svelte';
+ import VariantsEditor, { toRow as variantRow, toVariant as rowVariant, type Row as VariantRow } from '$lib/shop/VariantsEditor.svelte';
+ import BlocksEditor from '$lib/shop/BlocksEditor.svelte';
+ import type { Block as ShopBlock } from '$lib/shop/types';
  import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
  import ProcessLink from './ProcessLink.svelte';
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
@@ -114,6 +118,13 @@
  let bagsOpen=$state(false);
  // rackAuto: the rack came with a suggested touch, so the suggestions stay on all the product's stock.
  let rackAuto=$state(false);
+ // Products: how they show to buyers (Links & Shop), with a shop listing's description and variants. On links unless kept off;
+ // on the AnnexOne Shop when ticked (App keeps its listing in step after the save, shop/sync.ts).
+ let sellLinks=$state(!start.sell?.noLinks);let sellShop=$state(!!start.sell?.shop);let sellUploads=$state(0);
+ let sellBlocks=$state<ShopBlock[]>((start.sell?.blocks??[]).map(b=>({...b})));let sellRows=$state<VariantRow[]>((start.sell?.variants??[]).map(variantRow));
+ // A first set of variants from the product: one for each touch in stock (one for a metal without touch), at its sale wastage.
+ function seedVariants(){const touches=[...new Set((start.stocks??[]).map(x=>x.touchBps).filter(Boolean))];
+  sellRows=(touches.length?touches:[0]).map(t=>({...variantRow({id:'',name:t?`${percent(t)} touch`:'Standard',touchBps:t,wastageBps:t?start.saleWastageBps:0,ratePaise:0,rateUnit:'',tiers:[],weightMg:0,pricePaise:0,minQty:0,inStock:true})}))}
  let formError=$state('');let uploading=$state(false);let formEl=$state<HTMLFormElement>();let weightEl=$state<HTMLInputElement|null>(null);
  // Scanned products wait here until the line entry is free; a scanned rack alone becomes the rack for the next lines.
  let scanQueue=$state<Scan[]>([]);let nextRack=$state('');let pairing=$state(false);
@@ -552,6 +563,10 @@
   if(kind==='customers'){r.aesOk=aesOk;r.partyType=partyType;if(!editing)r.metals=[recordMetal];if(!r.phones.length){formError='Enter at least one phone number for the customer.';return}}
   if(kind==='products'){r.images=[...images];if(imit?stockLines.length>1||stockLines.some(x=>x.weightMg<0||(x.pieces??0)<0||(!editing&&x.weightMg+(x.pieces??0)<1)):stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError=imit?'Enter the stock as a weight and pieces of zero or more.':'Each stock line needs its own touch (0.01–100%) and a weight.';return}
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
+   const variants=sellRows.filter(x=>x.name.trim()||x.rate||x.price||x.weight||x.touch).map(rowVariant);
+   if(variants.some(v=>!v.name)){formError='Links & Shop: name every variant, or give it a touch or weight and the name fills itself in.';return}
+   if(sellShop&&!variants.length){formError='Links & Shop: add at least one variant (what a buyer picks) to list it on the AnnexOne Shop.';return}
+   r.sell={noLinks:!sellLinks,shop:sellShop,blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
 }
   if(kind==='racks'){
    r.rackQty=rackQty;r.box=isBox;
@@ -626,7 +641,7 @@
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
 {#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} free={typeProduct} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
-{#snippet rackField()}{#if kind==='invoices'&&!isRetail}<label class="field"><span class="label">{stockIn?'Store on rack':'Take from rack'}</span><select class="select" bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}><option value="">No rack</option>{#each rackChoices as {r,held} (r.id)}<option value={r.id}>{r.name}{held?` · ${grams(held)} here`:''}</option>{/each}</select></label>{/if}{/snippet}
+{#snippet rackField()}{#if kind==='invoices'&&!isRetail}<RackPicker label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
 {#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={pickEmployee}/></div>
  {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div></dl>
@@ -642,7 +657,7 @@
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale weight · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
-  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  <Button type="submit" disabled={busy||uploading||sellUploads>0}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
     onPrint={()=>triggerSaveWith('print')}
@@ -810,6 +825,17 @@
     </div>{#if uploading}<span class="label">Uploading…</span>{/if}
    </section>
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
+   <section class="form-card md:col-span-2">{@render head(Store,'Links & Shop','Where buyers see this product, with the same description and variants a listing on the AnnexOne Shop has. Its photos are the images above.')}
+    <div class="grid gap-2 sm:grid-cols-2">
+     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Show on shopping links</span><span class="label block">Links that hold this product list it (Links). Untick to keep it off every link.</span></span></label>
+     {#if hasFeature('shop')}<label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellShop} onchange={()=>{if(sellShop&&!sellRows.length)seedVariants()}}/><span><span class="font-medium">List on the AnnexOne Shop</span><span class="label block">Other businesses find it there. Saving keeps its listing in step; untick to pause it.</span></span></label>{/if}
+    </div>
+   </section>
+   {#if sellLinks||sellShop}<div class="grid min-w-0 gap-4 md:col-span-2">
+    <BlocksEditor bind:blocks={sellBlocks} bind:uploading={sellUploads} src={imageSrc} upload={addImage}/>
+    <VariantsEditor bind:rows={sellRows} min={0} note="One for each touch, weight or design a buyer can pick, each with its own price. None: links show the sale rate and touches as before."/>
+    {#if !sellRows.length}<Button type="button" variant="outline" class="justify-self-start" onclick={seedVariants}><Layers data-icon="inline-start"/>Make variants from the stock touches</Button>{/if}
+   </div>{/if}
   </div>
  {:else if kind==='racks'}
   <section class="form-card">

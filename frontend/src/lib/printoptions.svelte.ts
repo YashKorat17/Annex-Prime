@@ -3,16 +3,17 @@
 // margins, copies on one page and number of copies before the statement goes to AnnexOne Desktop. A change here is for this
 // print only; the number of copies is kept on this browser. Print has focus, so Enter prints at once.
 import { untrack } from 'svelte';
-import { statementPrintOf, statementTextOf, type Company, type PrintOptions } from './types';
+import { forPage, pagePrintOf, statementPrintOf, statementTextOf, type Company, type PrintOptions, type PrintPage } from './types';
 
 const key = 'annexprime-statement-print';
 const clampCopies = (n: unknown) => Math.min(99, Math.max(1, Math.trunc(Number(n)) || 1));
 
-/** The statements' sheet and text size from Settings, with the number of copies printed last on this browser (first time: one). */
+/** The statements' sheet and text size from Settings (the statement's own page when it has its own), with the number of copies
+ * its page prints, else the number printed last on this browser (first time: one). */
 export function savedPrintOptions(company: Company): PrintOptions {
   const sheet = untrack(() => ({ ...statementPrintOf(company), textSize: statementTextOf(company) || 'normal' as const }));
-  let copies = 1;
-  try { copies = clampCopies(JSON.parse(localStorage.getItem(key) || 'null')?.copies); } catch { /* no storage */ }
+  let copies = pagePrintOf(company, company.print?.page ?? '').prints || 0;
+  if (!copies) try { copies = clampCopies(JSON.parse(localStorage.getItem(key) || 'null')?.copies); } catch { copies = 1; }
   return { ...sheet, copies };
 }
 
@@ -21,10 +22,11 @@ interface Ask { company: Company; title: string; resolve: (o: PrintOptions | nul
 let ask = $state.raw<Ask | null>(null);
 export const printAsk = { get current() { return ask; } };
 
-/** Opens the window; answers with the choice when Print is pressed, or null when it is closed. */
-export function askPrintOptions(company: Company, title: string): Promise<PrintOptions | null> {
+/** Opens the window for a customer's statement (page 'statement') or an employee's ('employee'); answers with the choice when
+ * Print is pressed, or null when it is closed. */
+export function askPrintOptions(company: Company, title: string, page: PrintPage = 'statement'): Promise<PrintOptions | null> {
   ask?.resolve(null);
-  return new Promise(resolve => { ask = { company, title, resolve }; });
+  return new Promise(resolve => { ask = { company: forPage(company, page), title, resolve }; });
 }
 
 /** The window's answer: the choice to print with, or null (closed, nothing prints). */

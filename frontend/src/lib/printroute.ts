@@ -2,7 +2,7 @@
 // Printing on the company's printing computer, which prints it at once, on the computer and printer Settings → Printing & I/O
 // Devices names for the kind of document; products print their tag or barcode label there instead (the API's two layouts).
 import type { jsPDF } from 'jspdf';
-import { hasFeature, printDocOf, printRoutesOf, productLabels, type Company, type ERPRecord, type PrintingDevice } from './types.ts';
+import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, productLabels, type Company, type ERPRecord, type PrintPage, type PrintingDevice } from './types.ts';
 import { printing } from './printready.svelte.ts';
 
 export interface Printable { document: jsPDF; filename: string }
@@ -48,8 +48,11 @@ export async function printDocument(build: () => Promise<Printable>) {
   printInBrowser(document, filename);
 }
 
-const target = (company: Company, kind: string) => {
-  const route = printRoutesOf(company)[printDocOf(kind)];
+// Where Instant Print sends a kind of document: its print page's own computer and printer (Settings → Printing), else the
+// document's route (Settings → Printing & I/O Devices).
+const target = (company: Company, kind: string, page: PrintPage | '' = '') => {
+  const own = pagePrintOf(company, page);
+  const route = own.deviceId ? { deviceId: own.deviceId, printer: own.printer ?? '' } : printRoutesOf(company)[printDocOf(kind)];
   return { deviceId: route.deviceId || undefined, printer: route.printer || undefined, autoPrint: true };
 };
 
@@ -64,11 +67,15 @@ export function pageOf(doc: jsPDF) {
 }
 
 /** Instant Print: AnnexOne Desktop prints the PDF at once, at the PDF's own page size and orientation, copies times (1 to
- * 99); the answer says where it went. */
-export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies = 1): Promise<string> {
+ * 99; none: as many as the record's print page says, else once); the answer says where it went. A page that names a layout
+ * AnnexOne Desktop made (Settings → Printing) prints with it instead, filled with vars. */
+export async function instantPrint(company: Company, record: ERPRecord, build: () => Promise<Printable>, title = record.code || record.name || 'Print', copies?: number, vars?: () => Promise<Record<string, unknown>>): Promise<string> {
   instantReady();
-  const [{ submitPrintJob }, { document }] = await Promise.all([import('./api.ts'), build()]);
-  return (await submitPrintJob({ ...target(company, record.kind), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies })).message;
+  const page = company.print?.page || pageOfRecord(record), own = pagePrintOf(company, page), times = copies ?? (own.prints || 1);
+  const { submitPrintJob } = await import('./api.ts');
+  if (own.layoutId && vars) return (await submitPrintJob({ ...target(company, record.kind, page), layoutId: own.layoutId, record: { kind: record.kind, id: record.id }, data: await vars(), title, copies: times })).message;
+  const { document } = await build();
+  return (await submitPrintJob({ ...target(company, record.kind, page), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies: times })).message;
 }
 
 /** Instant Print of a product's tag or barcode (50 × 25 mm): the API fills the label from the product. */

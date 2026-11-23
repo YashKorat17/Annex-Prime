@@ -1,0 +1,91 @@
+// The values a print page's layout prints (AnnexOne Desktop's layouts for invoices, payments, works and statements; the API's
+// printvars.go names them). Instant Print of a page that names a layout sends these with the job; the API adds the business's own
+// and the party's. Weights are grams with 3 decimals and touch a percent with 2, as on product labels; money is rupees.
+import { amountInWords } from './pdf';
+import { buildCustomerStatement, buildEmployeeStatement, type StatementRange, type WorkRange } from './statement';
+import { dateLabel, docFine, gstRows, invoiceTypes, money, owed, paymentParts, piecesOf, printOf, statusLabels, workLabel, type Company, type ERPRecord, type Metal } from './types';
+
+const weight = (mg: number) => mg ? (mg / 1000).toFixed(3) : '';
+const touch = (bps: number) => bps ? (bps / 100).toFixed(2) : '';
+const rupees = (paise: number) => paise ? money(paise) : '';
+const grams = (mg: number) => `${(Math.abs(mg) / 1000).toFixed(3)} g`;
+const docTitles: Record<string, string> = { sales: 'TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN', retail: 'RETAIL INVOICE' };
+
+function titleOf(r: ERPRecord) {
+ if (r.kind === 'estimates') return 'ESTIMATE';
+ if (r.kind === 'orders') return 'ORDER';
+ if (r.kind === 'payments') return r.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT';
+ if (r.kind === 'works') return 'WORK ENTRY';
+ const type = r.kind === 'retail' ? 'retail' : r.type || 'sales';
+ if (r.noTax && type === 'sales') return 'SALES INVOICE';
+ return docTitles[type] ?? invoiceTypes[type as keyof typeof invoiceTypes] ?? 'INVOICE';
+}
+
+const common = (r: ERPRecord) => ({ title: titleOf(r), number: r.code, date: dateLabel(r.date), status: statusLabels[r.status] ?? r.status, copy: 'Original', notes: r.notes });
+
+/** An invoice, retail bill, estimate or order: its lines as a table, its totals and the party's balance before and after. */
+export function documentVars(r: ERPRecord, company: Company) {
+ const subtotal = r.lines.reduce((t, l) => t + l.amountPaise, 0), tax = r.lines.reduce((t, l) => t + l.taxPaise, 0);
+ const gst = gstRows(r.lines, r.igst), part = (prefix: string) => gst.filter(g => g.label.startsWith(prefix)).reduce((t, g) => t + g.paise, 0);
+ const total = r.amountPaise || subtotal + tax;
+ return {
+  ...common(r), dueDate: r.dueDate ? dateLabel(r.dueDate) : '', metal: r.metal,
+  lines: r.lines.map((l, i) => ({ no: String(i + 1), description: l.label || l.description, hsn: l.hsn, touch: touch(l.touchBps), weight: weight(l.weightMg), bagWeight: weight(l.bagWeightMg), netWeight: weight(l.netWeightMg),
+   wastage: touch(l.wastageBps), fine: weight(l.fineMg), pieces: l.pieces ? String(l.pieces) : '', rate: rupees(l.ratePaise), amount: rupees(l.amountPaise), tax: rupees(l.taxPaise), rack: l.rackName })),
+  totalWeight: weight(r.lines.reduce((t, l) => t + l.weightMg, 0)), totalFine: weight(docFine(r)), totalPieces: piecesOf(r.lines) ? String(piecesOf(r.lines)) : '',
+  subtotal: money(subtotal), discount: rupees(r.discountPaise), taxTotal: rupees(tax), cgst: rupees(part('CGST')), sgst: rupees(part('SGST')), igst: rupees(part('IGST')),
+  total: money(total), totalWords: amountInWords(total), paid: money(r.paidPaise), due: money(Math.max(0, total - r.paidPaise)),
+  balanceBefore: r.balance ? owed(r.balance.beforePaise, money) : '', balanceAfter: r.balance ? owed(r.balance.afterPaise, money) : '',
+  fineBefore: r.balance ? owed(r.balance.beforeFineMg, grams) : '', fineAfter: r.balance ? owed(r.balance.afterFineMg, grams) : '',
+  terms: printOf(company).terms ?? '',
+ };
+}
+
+/** A payment: each part (cash, fine, fine cut) and the balance after it. */
+export function paymentVars(r: ERPRecord) {
+ return {
+  ...common(r), direction: r.direction === 'paid' ? 'Paid' : 'Received', amount: money(r.amountPaise), amountWords: amountInWords(r.amountPaise), method: r.method,
+  fine: weight(r.fineMg), cutFine: weight(r.cutFineMg), cutAmount: rupees(r.cutPaise),
+  parts: paymentParts(r).map(p => ({ kind: p.label, detail: p.short, value: p.value })),
+  balanceAfter: r.balance ? owed(r.balance.afterPaise, money) : '', fineAfter: r.balance ? owed(r.balance.afterFineMg, grams) : '',
+ };
+}
+
+/** A work: its weights, pieces, amount and the products the employee took. */
+export function workVars(r: ERPRecord, company: Company, records: ERPRecord[]) {
+ return {
+  ...common(r), work: workLabel(r, company), weight: weight(r.weightMg), returnWeight: weight(r.returnMg ?? 0), netWeight: weight(r.netMg ?? 0),
+  pieces: r.pieceRows?.length ? String(r.pieceRows.reduce((t, p) => t + (p.pieces || 0), 0)) : '', amount: money(r.amountPaise),
+  items: (r.workItems ?? []).map(i => ({ name: i.name || records.find(p => p.id === i.productId)?.name || '', weight: weight(i.weightMg ?? 0), touch: touch(i.touchBps) })),
+ };
+}
+
+/** A customer's statement for a period: every bill and payment with the running balance. */
+export function customerStatementVars(customer: ERPRecord, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold') {
+ const s = buildCustomerStatement(customer.id, records, range, metal);
+ return {
+  from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening: owed(s.openingPaise, money), closing: owed(s.closingPaise, money),
+  fineOpening: owed(s.openingFine, grams), fineClosing: owed(s.closingFine, grams),
+  entries: s.entries.map(e => ({ date: dateLabel(e.date), reference: e.reference, description: e.description, debit: rupees(e.debitPaise), credit: rupees(e.creditPaise), fine: weight(e.fineMg), balance: owed(e.balancePaise, money) })),
+ };
+}
+
+/** An employee's statement: works and payments with the running balance. */
+export function employeeStatementVars(employee: ERPRecord, records: ERPRecord[], company: Company, range: WorkRange = {}) {
+ const s = buildEmployeeStatement(employee, records, company, range);
+ return {
+  from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening: owed(s.openingPaise, money), closing: owed(s.closingPaise, money),
+  workTotal: money(s.workPaise), paidTotal: money(s.paidPaise),
+  entries: s.entries.map(e => ({ date: dateLabel(e.date), reference: e.reference, description: [e.title, e.name].filter(Boolean).join(' · '), weight: weight(e.weightMg), pieces: e.pieces ? String(e.pieces) : '',
+   work: e.kind === 'work' ? rupees(e.workPaise) : '', paid: e.kind === 'wage' ? rupees(e.paidPaise) : '', balance: owed(e.balancePaise, money) })),
+ };
+}
+
+/** The values for any record that prints on a page. */
+export async function recordVars(r: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold'): Promise<Record<string, unknown>> {
+ if (r.kind === 'customers') return customerStatementVars(r, records, {}, metal);
+ if (r.kind === 'employees') return employeeStatementVars(r, records, company);
+ if (r.kind === 'payments') return paymentVars(r);
+ if (r.kind === 'works') return workVars(r, company, records);
+ return documentVars(r, company);
+}

@@ -146,7 +146,9 @@
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply});
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
   go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
-  const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)}
+  const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)
+  // A product listed on the AnnexOne Shop from its form keeps its listing in step (shop/sync.ts); one unticked is paused.
+  if(done&&kind==='products'&&(done.sell?.shop||editing)&&hasFeature('shop'))void import('$lib/shop/sync').then(m=>m.syncListing(store,done)).then(message=>{if(message)toast.success(message)}).catch(e=>toast.error(`AnnexOne Shop: ${(e as Error).message}`))}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}

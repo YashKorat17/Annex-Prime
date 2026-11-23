@@ -1,6 +1,7 @@
 package app
 
 import (
+	"annexprime/backend/internal/shop"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -104,9 +105,10 @@ func (l Link) state(now time.Time) string {
 }
 
 // shopFilter finds a shopping link's products: those it names, else those of its categories, else those of its group (a
-// range group's place, such as "Chain") and the groups inside it, else all of its metal.
+// range group's place, such as "Chain") and the groups inside it, else all of its metal; never one kept off links
+// (ProductSell.NoLinks).
 func shopFilter(l Link, company Company) bson.M {
-	filter := bson.M{"tid": l.TenantID, "c": l.Metal, "is_delete": bson.M{"$ne": true}}
+	filter := bson.M{"tid": l.TenantID, "c": l.Metal, "is_delete": bson.M{"$ne": true}, "sell.nol": bson.M{"$ne": true}}
 	if len(l.ProductIDs) > 0 {
 		filter["_id"] = bson.M{"$in": l.ProductIDs}
 	} else if len(l.Categories) > 0 {
@@ -467,8 +469,12 @@ type shopProduct struct {
 	HSN           string      `json:"hsn,omitempty"`
 	TaxBps        int64       `json:"taxBps,omitempty"`
 	Notes         string      `json:"notes,omitempty"`
-	Selling       int         `json:"selling,omitempty"`  // place among the link's top sellers, 1 the best (see placeSales)
-	Trending      int         `json:"trending,omitempty"` // the same over the last 30 days
+	// The product's own description and variants for buyers (ProductSell); variants carry their prices only when the
+	// link shows the sale rate.
+	Blocks   []shop.Block   `json:"blocks,omitempty"`
+	Variants []shop.Variant `json:"variants,omitempty"`
+	Selling  int            `json:"selling,omitempty"`  // place among the link's top sellers, 1 the best (see placeSales)
+	Trending int            `json:"trending,omitempty"` // the same over the last 30 days
 }
 
 // heldStock is stock promised to web orders not yet invoiced, by product: lines of orders waiting for an
@@ -625,6 +631,29 @@ func shownProduct(p Record, show []string, group string) shopProduct {
 	}
 	if has("notes") {
 		out.Notes = p.Notes
+	}
+	if p.Sell != nil {
+		out.Blocks = p.Sell.Blocks
+		if !has("photos") {
+			out.Blocks = nil
+			for _, b := range p.Sell.Blocks {
+				if b.Text != "" {
+					out.Blocks = append(out.Blocks, shop.Block{Text: b.Text})
+				}
+			}
+		}
+		for _, v := range p.Sell.Variants {
+			if !has("rate") {
+				v.RatePaise, v.PricePaise, v.Tiers = 0, 0, nil
+			}
+			if !has("wastage") {
+				v.WastageBps = 0
+				for i := range v.Tiers {
+					v.Tiers[i].WastageBps = 0
+				}
+			}
+			out.Variants = append(out.Variants, v)
+		}
 	}
 	return out
 }
@@ -794,7 +823,7 @@ func (a *App) linkImage(c *gin.Context) {
 	link, id := c.MustGet("link").(Link), c.Param("id")
 	allowed := id == link.BannerImage
 	if !allowed && link.Type == "shop" && slices.Contains(link.Show, "photos") {
-		allowed = a.col("products").FindOne(ctx, merge(shopFilter(link, c.MustGet("company").(Company)), bson.M{"imgs": id}), options.FindOne().SetProjection(bson.M{"_id": 1})).Err() == nil
+		allowed = a.col("products").FindOne(ctx, merge(shopFilter(link, c.MustGet("company").(Company)), bson.M{"$or": bson.A{bson.M{"imgs": id}, bson.M{"sell.blks.img": id}}}), options.FindOne().SetProjection(bson.M{"_id": 1})).Err() == nil
 	}
 	if !allowed {
 		fail(c, 404, "Image not found")

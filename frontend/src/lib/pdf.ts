@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type Settlement, type WorkField } from './types.ts';
+import { forPage, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -269,6 +269,8 @@ function partyLines(customer: ERPRecord | undefined, fallback: string, show: Set
 export async function buildRecordPDF(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', demo = false, fonts?: PDFFonts) {
   if (record.kind === 'customers') return buildCustomerStatementPDF(record, company, records, {}, metal, demo, fonts);
   if (record.kind === 'employees') return buildEmployeeStatementPDF(record, company, records, {}, demo, fonts);
+  // Each kind prints with its page's settings (Settings → Printing: invoices with or without tax, estimates…), else the general ones.
+  company = forPage(company, pageOfRecord(record));
   const settings = printOf(company);
   const show = new Set(settings.show);
   const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
@@ -398,12 +400,18 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
 
 /** A sample tax invoice drawn with print settings not saved yet, so Settings → Printing can show how they look. It opens in tab (opened
  * by the click, before the fonts load, so no pop-up blocker stops it), or downloads when there is none. */
-export async function previewPrintPDF(company: Company, metal: Metal, tab: Window | null) {
+export async function previewPrintPDF(company: Company, metal: Metal, tab: Window | null, page: PrintPage | 'general' = 'general') {
+  // General shows the general settings alone; a page, its own (a sample of what it prints).
+  if (page === 'general') company = { ...company, print: { ...printOf(company), pages: undefined } };
   const line = (description: string, weightMg: number, ratePaise: number) => { const amountPaise = Math.round(weightMg * ratePaise / 1000); return { productId: '', description, hsn: '7113', metal, touchBps: 9160, weightMg, bags: [], bagCount: 0, bagWeightMg: 0, netWeightMg: weightMg, wastageBps: 0, fineMg: 0, rateType: 'qty' as const, pieces: 0, ratePaise, taxBps: 300, amountPaise, taxPaise: Math.round(amountPaise * 0.03), rackId: '', rackName: '' }; };
   const lines = [line('Sample Necklace 22K', 18450, 685000), line('Sample Ring 22K', 4120, 685000)];
   const customer: ERPRecord = { ...blankRecord('customers'), id: 'preview-customer', code: 'CUS-PREVIEW', name: 'Sample Customer', businessName: 'Sample Jewellers', phones: ['98765 43210'], email: 'customer@example.com', address: '12 Market Road', city: company.city || 'Rajkot', state: company.state || 'Gujarat', gstin: '' };
   const record: ERPRecord = { ...blankRecord('invoices'), id: 'preview', code: 'INV-PREVIEW', customerId: customer.id, customerName: customer.name, status: 'issued', type: 'sales', date: today(), metal, lines, amountPaise: lines.reduce((t, l) => t + l.amountPaise + l.taxPaise, 0), paidPaise: 0, notes: 'This is a preview of the print settings.' };
-  const { document: doc, filename } = await buildRecordPDF(record, company, [customer], metal);
+  if (page === 'invoice') record.noTax = true;
+  if (page === 'estimates' || page === 'orders') { record.kind = page; record.code = page === 'orders' ? 'ORD-PREVIEW' : 'EST-PREVIEW'; record.status = page === 'orders' ? 'open' : 'draft'; }
+  const employee: ERPRecord = { ...blankRecord('employees'), id: 'preview-employee', code: 'EMP-PREVIEW', name: 'Sample Employee', phones: ['98765 43211'] };
+  const { document: doc, filename } = page === 'statement' ? await buildCustomerStatementPDF(customer, company, [customer, record], {}, metal)
+    : page === 'employee' ? await buildEmployeeStatementPDF(employee, company, [employee]) : await buildRecordPDF(record, company, [customer], metal);
   if (!tab) { doc.save(filename); return; }
   tab.location.href = URL.createObjectURL(doc.output('blob'));
 }
@@ -423,14 +431,17 @@ export async function printRecordPDF(record: ERPRecord, company: Company, record
 export async function instantPrintRecord(record: ERPRecord, company: Company, records: ERPRecord[], metal: Metal = 'Gold', rackLabel?: LabelSize, options?: PrintOptions): Promise<string> {
   if (options && record.kind === 'customers') return instantCustomerStatement(record, company, records, {}, metal, options);
   if (options && record.kind === 'employees') return instantEmployeeStatement(record, company, records, {}, options);
-  return instantPrint(company, record, record.kind === 'racks' ? () => buildRackSheetsPDF([record], records, undefined, rackLabel) : () => buildRecordPDF(record, company, records, metal));
+  return instantPrint(company, record, record.kind === 'racks' ? () => buildRackSheetsPDF([record], records, undefined, rackLabel) : () => buildRecordPDF(record, company, records, metal), undefined, undefined,
+    () => import('./layoutvars').then(m => m.recordVars(record, company, records, metal)));
 }
 
 /** Instant Print of a statement as the Instant Print window chose it (none: the statements' sheet in Settings → Printing, once):
  * the PDF is drawn on that sheet, twice side by side when two a page, and AnnexOne Desktop prints it that many times. */
-function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company) => Promise<Printable>) {
-  const sheet = options ? withPrintOptions(company, options) : company;
-  return instantPrint(sheet, party, () => build(sheet), title, options?.copies ?? 1);
+function instantStatement(company: Company, party: ERPRecord, title: string, options: PrintOptions | undefined, build: (company: Company) => Promise<Printable>, vars?: () => Promise<Record<string, unknown>>) {
+  // The statement's page (customer or employee) first, then the window's choice over it.
+  const page = forPage(company, party.kind === 'employees' ? 'employee' : 'statement');
+  const sheet = options ? withPrintOptions(page, options) : page;
+  return instantPrint(sheet, party, () => build(sheet), title, options?.copies, vars);
 }
 
 /** A customer's statement for a period, in this browser's print dialog. */
@@ -440,7 +451,8 @@ export async function printCustomerStatement(customer: ERPRecord, company: Compa
 
 /** A customer's statement for a period, printed at once on AnnexOne Desktop. */
 export async function instantCustomerStatement(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', options?: PrintOptions): Promise<string> {
-  return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, sheet => buildCustomerStatementPDF(customer, sheet, records, range, metal));
+  return instantStatement(company, customer, `Statement ${customer.code || customer.name}`, options, sheet => buildCustomerStatementPDF(customer, sheet, records, range, metal),
+    () => import('./layoutvars').then(m => m.customerStatementVars(customer, records, range, metal)));
 }
 
 // A small rack label: the QR code and the name side by side (one above the other on a tall label),
@@ -523,7 +535,7 @@ const reportSheet = (company: Company): Company => { const sheet = statementShee
 /** A customer statement in two parts, invoices then payments, each with its totals, after the balances.
  * `settled`: the period that settlement closed (see buildSettlementPDF). */
 export async function buildCustomerStatementPDF(customer: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold', demo = false, fonts?: PDFFonts, settled?: Settlement) {
-  company = statementSheet(company);
+  company = statementSheet(forPage(company, 'statement'));
   const statement = buildCustomerStatement(customer.id, records, range, metal);
   const { invoices, payments } = statementParts(statement);
   // An imitation metal has no fine, so its statement leaves the fine rows and columns out.
@@ -571,7 +583,7 @@ export async function exportCustomerStatementPDF(customer: ERPRecord, company: C
  * × rate) without its products, which can run to many lines and are on the work's own page. `settled`: the period that settlement
  * closed (see buildSettlementPDF). */
 export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, demo = false, fonts?: PDFFonts, settled?: Settlement) {
-  company = statementSheet(company);
+  company = statementSheet(forPage(company, 'employee'));
   const s = buildEmployeeStatement(employee, records, company, range);
   const show = new Set(printOf(company).show);
   const owed = (v: number) => owedText(v, amount);
@@ -627,7 +639,8 @@ export async function printEmployeeStatementPDF(employee: ERPRecord, company: Co
 }
 
 export async function instantEmployeeStatement(employee: ERPRecord, company: Company, records: ERPRecord[], range: StatementRange = {}, options?: PrintOptions): Promise<string> {
-  return instantStatement(company, employee, `Statement ${employee.code || employee.name}`, options, sheet => buildEmployeeStatementPDF(employee, sheet, records, range));
+  return instantStatement(company, employee, `Statement ${employee.code || employee.name}`, options, sheet => buildEmployeeStatementPDF(employee, sheet, records, range),
+    () => import('./layoutvars').then(m => m.employeeStatementVars(employee, records, company, range)));
 }
 
 /** What a settlement closed: the party as it stood when the period opened, with the documents closed, as its usual statement. */
@@ -752,6 +765,7 @@ export async function exportLowStockPDF(company: Company, records: ERPRecord[], 
  * the required weight, pieces (when any line or the metal counts them) and the comment for them; then the total, the notes and the
  * signature. It prints on the invoices' sheet, one a page. */
 export async function buildOrderSlipPDF(order: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
+  company = forPage(company, 'orders');
   const settings = printOf(company), show = new Set(settings.show);
   const party = records.find(r => r.kind === 'customers' && r.id === order.customerId);
   const products = new Map(records.filter(r => r.kind === 'products').map(p => [p.id, p]));

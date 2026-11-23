@@ -216,6 +216,9 @@ type PrintSettings struct {
 	// Statement: the sheet of customer, employee and metal statements, apart from the bills' sheet above. None (or
 	// blank fields) is A4 portrait, normal margins, one a page. A save without it keeps the one stored.
 	Statement *StatementPrint `bson:"stmt,omitempty" json:"statement,omitempty"`
+	// Pages: each print page's own settings (printpages.go: invoices with and without tax, statements, works…),
+	// over these. A save without it keeps the pages stored (AnnexOne Desktop's Print settings page).
+	Pages map[string]*PagePrint `bson:"pages,omitempty" json:"pages,omitempty"`
 }
 
 // StatementPrint is how statements lie on the page: size, orientation ("landscape" or blank for portrait), margins
@@ -606,6 +609,8 @@ type Record struct {
 	Stocks             []Stock      `bson:"stk,omitempty" json:"stocks,omitempty"`
 	StockGroups        []StockGroup `bson:"st_grp,omitempty" json:"-"` // kept as stored; see StockGroup
 	RackItems          []RackItem   `bson:"r_items,omitempty" json:"rackItems,omitempty"`
+	// Products: how they show on shopping links and on the AnnexOne Shop (sell.go).
+	Sell *ProductSell `bson:"sell,omitempty" json:"sell,omitempty"`
 	// Racks: what the rack counts (weight, piece or both; blank: weight, and pieces too on an imitation metal), and
 	// whether it is a box, sold whole by scanning it on a bill and removed when a sale empties it (SoldIn: that
 	// bill; reversing it brings the box back). See boxes.go.

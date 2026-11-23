@@ -1,4 +1,4 @@
-import type { Access, Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintJobPayload, DevicePortConfig, DeviceInput } from './types';
+import type { Access, Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintJobPayload, PrintLayout, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
@@ -122,6 +122,8 @@ export const getPrintingDevices = () => api<Reply<PrintingDevice[]>>('/printing/
 export const setDefaultPrintingDevice = (id: string, defaultPrinter?: string) => api<Reply>(`/printing/devices/${id}/default`, 'POST', { defaultPrinter });
 export const deletePrintingDevice = (id: string) => api<Reply>(`/printing/devices/${id}`, 'DELETE');
 export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayload>>('/printing/jobs', 'POST', job);
+// The built-in layouts and those AnnexOne Desktop made for the company (Settings → Printing picks one for a page).
+export const getPrintLayouts = () => api<Reply<PrintLayout[]>>('/printing/layouts');
 
 // Hardware Device & COM Port Input (Weighing Scale, Scanners)
 export const controlDevicePort = (id: string, action: 'open' | 'close', config?: Partial<DevicePortConfig>) =>

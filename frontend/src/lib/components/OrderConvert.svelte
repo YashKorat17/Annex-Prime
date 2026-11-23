@@ -7,6 +7,7 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
  import Combobox from './Combobox.svelte';
+ import RackPicker from './RackPicker.svelte';
  import LineTable from './LineTable.svelte';
  import BalanceChange from './BalanceChange.svelte';
  import StockShortages from './StockShortages.svelte';
@@ -161,7 +162,7 @@
          <label class="field"><span class="label">{row.rateType==='piece'?'Rate (₹ / piece)':`Labour (₹ / ${wUnit})`}</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
          {#if imit||row.rateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={row.pieces}/></label>{/if}
         {/if}
-        {#if racks.length}<label class="field"><span class="label">Rack</span><select class="select" bind:value={row.rackId}><option value="">No rack</option>{#each racks as x (x.id)}<option value={x.id}>{x.name}</option>{/each}</select></label>{/if}
+        {#if racks.length}<RackPicker label="Rack" choices={racks.map(x=>({r:x,held:x.rackItems.filter(i=>i.productId===row.productId).reduce((t,i)=>t+i.weightMg,0)})).sort((a,b)=>Number(b.held>0)-Number(a.held>0))} bind:value={row.rackId}/>{/if}
        </div>
        {#if p}<div class="label tabular-nums">{row.bags.length?`Less ${row.bags.reduce((s,b)=>s+b.count,0)} bags · `:''}Net {unitWeight(p.netWeightMg,u)}{imit?(p.pieces?` · ${p.pieces} pcs`:''):p.fineMg?` · fine ${grams(p.fineMg)}`:''} · {money(p.amountPaise)}{row.productId===none?' · not in my products: no stock moves':''}</div>{/if}
       {/if}

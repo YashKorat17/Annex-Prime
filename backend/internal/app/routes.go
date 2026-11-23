@@ -92,9 +92,13 @@ func (a *App) printerRoutes(r *gin.Engine) {
 	job := p.Group("/jobs/:id", a.ownData(ownDeviceJob))
 	job.POST("/status", a.printerJobStatus)
 	job.GET("/file", a.printerJobFile)
-	// The two built-in product label layouts; nothing makes or changes a layout.
+	// Layouts: the two built-in product labels and the company's own, which the app makes for the print pages
+	// (printpages.go) and labels.
 	p.GET("/layout-types", a.listLayoutTypes)
-	p.GET("/layouts", a.listPrintingLayouts)
+	p.GET("/layouts", a.listCompanyLayouts)
+	p.POST("/layouts", a.saveLayout)
+	p.PUT("/layouts/:id", a.saveLayout)
+	p.DELETE("/layouts/:id", a.deleteLayout)
 	// The company's print settings, the same as the web app's Settings → Printing.
 	p.GET("/print-settings", a.printerPrintSettings)
 	p.PUT("/print-settings", a.printerSavePrintSettings)
@@ -208,6 +212,7 @@ func (a *App) printingRoutes(api *gin.RouterGroup) {
 	p.GET("/input/stream", a.deviceInputStream)
 	p.POST("/input", a.sendDeviceInput)
 	p.POST("/jobs", a.rateLimit("print-jobs", 120, time.Minute), a.submitPrintJob)
+	p.GET("/layouts", a.listCompanyLayouts)
 }
 
 // toolRoutes: scanning, search, AnnexOne AI and images. An image's own query names the company (images.go), so

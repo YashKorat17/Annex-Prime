@@ -4,7 +4,8 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
- import { dateLabel, fineOf, grams, invoiceTypes, money, owed, paymentParts, taxLabel, workDetail, type ERPRecord, type Settlement, owedTone } from '$lib/types';
+ import { dateLabel, fineOf, grams, invoiceTypes, money, owed, paymentParts, taxLabel, workDetail, type ERPRecord, type Settlement } from '$lib/types';
+ import Owed from './Owed.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import TableMenu from './TableMenu.svelte';
  import { recordHref } from '$lib/rowmenu';
@@ -27,7 +28,7 @@
  const settledPDF=async(s:Settlement)=>{const [{buildSettlementPDF},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);return {who,build:()=>buildSettlementPDF(s,who,docs,store.company,store.metal)}};
  // Instant Print asks the page in the Instant Print window first (Enter keeps what printed last); closing it prints nothing.
  const printSettled=async(s:Settlement,instant=false)=>{
-  const options=instant?await askPrintOptions(store.company,`Settled statement · ${s.code}`):undefined;
+  const options=instant?await askPrintOptions(store.company,`Settled statement · ${s.code}`,customers?'statement':'employee'):undefined;
   if(options===null)return;
   await step(async()=>{if(options){const [{instantSettlement},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);toast.success(await instantSettlement(s,who,docs,store.company,store.metal,options))}else{const [{printDocument},{build}]=await Promise.all([import('$lib/printroute'),settledPDF(s)]);await printDocument(build)}});
  };
@@ -45,8 +46,8 @@
   {#each rows as s,i (s.id)}<tr data-menu={i}>
    <td><div class="font-medium">{s.code}</div><div class="label">{dateLabel(s.date)}</div></td>
    {#if !party}<td><a class="hover:underline" href={`/${type}/${s.customerId}`}>{s.customerName}</a></td>{/if}
-   <td class="num">{owed(customers?s.openingAmounts?.[store.metal]??0:s.openingPaise,money)}{#if customers}<div class={['label',owedTone(fineOf(s,store.metal,true))]}>{owed(fineOf(s,store.metal,true),grams)} fine</div>{/if}</td>
-   <td class="num">{owed(customers?s.closingAmounts?.[store.metal]??0:s.closingPaise,money)}{#if customers}<div class={['label',owedTone(fineOf(s,store.metal))]}>{owed(fineOf(s,store.metal),grams)} fine</div>{/if}</td>
+   <td class="num">{#if customers}<Owed value={fineOf(s,store.metal,true)} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(s.openingAmounts?.[store.metal]??0,money)}</div>{:else}<Owed value={s.openingPaise} format={money}/>{/if}</td>
+   <td class="num">{#if customers}<Owed value={fineOf(s,store.metal)} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(s.closingAmounts?.[store.metal]??0,money)}</div>{:else}<Owed value={s.closingPaise} format={money}/>{/if}</td>
    <td class="num">{s.settledDocs}</td>
    <td class="no-print"><div class="flex justify-end gap-1"><Button variant="outline" size="sm" disabled={busy} onclick={()=>show(s)}><FolderOpen data-icon="inline-start"/>Open</Button><Button variant="outline" size="sm" disabled={busy} onclick={()=>statement(s)}><FileDown data-icon="inline-start"/>PDF</Button>{#if writable}<Button variant="ghost" size="icon-sm" aria-label={`Undo ${s.code}`} title="Undo this settlement" disabled={busy} onclick={()=>undoing=s}><Undo2/></Button>{/if}</div></td>
   </tr>{/each}

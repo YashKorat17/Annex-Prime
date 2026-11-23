@@ -26,7 +26,7 @@
  // AnnexOne Desktop prints the same PDF at once; closing the window prints nothing.
  async function make(how: 'pdf' | 'print' | 'instant') {
   if (!result.statement) return;
-  const options = how === 'instant' ? await askPrintOptions(company, `Statement · ${employee.name}`) : undefined;
+  const options = how === 'instant' ? await askPrintOptions(company, `Statement · ${employee.name}`, 'employee') : undefined;
   if (options === null) return;
   busy = how; exportError = '';
   try { const pdf = await import('$lib/pdf'); if (how === 'pdf') await pdf.exportEmployeeStatementPDF(employee, company, records, { from, to }); else if (how === 'instant') toast.success(await pdf.instantEmployeeStatement(employee, company, records, { from, to }, options)); else await pdf.printEmployeeStatementPDF(employee, company, records, { from, to }); }

@@ -35,7 +35,7 @@ export async function printRow(r: ERPRecord, c: RecordMenu) {
 export async function instantRow(r: ERPRecord, c: RecordMenu, label?: 'tag' | 'barcode') {
   try {
     if (label) { toast.success(await instantLabel(c.company, r, label)); return; }
-    const options = r.kind === 'customers' || r.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${r.name}`) : undefined;
+    const options = r.kind === 'customers' || r.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${r.name}`, r.kind === 'employees' ? 'employee' : 'statement') : undefined;
     if (options === null) return;
     toast.success(await (await import('./pdf')).instantPrintRecord(r, c.company, c.records, c.metal, getLabelSize('rack'), options));
   } catch (e) { fail(e); }

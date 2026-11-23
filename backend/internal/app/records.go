@@ -853,6 +853,15 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.validImages(ctx, tenant(c), r.Images); e != nil {
 			return e
 		}
+		if kind == "products" {
+			sell, e := a.cleanSell(ctx, tenant(c), r.Sell)
+			if e != nil {
+				return e
+			}
+			r.Sell = sell
+		} else {
+			r.Sell = nil
+		}
 		if e := a.checkMetal(ctx, tenant(c), &r); e != nil {
 			return e
 		}
@@ -1184,6 +1193,9 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images, r.Phones = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images, cleanList(in.Phones)
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
+			if r.Sell, e = a.cleanSell(ctx, tenant(c), in.Sell); e != nil {
+				return e
+			}
 			// Stock groups and the product's own group stay as stored: range groups replaced them both.
 			if r.QRCode == "" {
 				r.QRCode = r.Code

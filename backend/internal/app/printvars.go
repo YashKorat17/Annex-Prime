@@ -55,7 +55,7 @@ var businessVars = []LayoutVar{
 	lv("printedBy", "Printed by", "text", "Owner"),
 }
 
-// layoutTypes are every layout type: product labels.
+// layoutTypes are every layout type: product labels, and one for each kind of print page.
 var layoutTypes = []LayoutType{
 	{
 		Key: "product", Name: "Product tag", Paper: "label", Records: []string{"products"},
@@ -82,7 +82,91 @@ var layoutTypes = []LayoutType{
 			lv("stockWeight", "Weight in stock", "weight", "25.300"),
 		},
 	},
+	// The print pages' layouts (printpages.go): a page of Settings → Printing may print with one in place of the PDF.
+	// The web app sends their values with the job (it holds the books); a party's own come from here too.
+	{
+		Key: "invoice", Name: "Invoice", Paper: "sheet", Records: []string{"invoices", "retail", "estimates", "orders"},
+		Description: "Invoices with and without tax, retail bills, estimates and orders: the party, the lines as a table, the totals and the balance.",
+		Variables: slices.Concat(docVars, partyVars, []LayoutVar{
+			lv("dueDate", "Due date", "date", "30 Nov 2026"),
+			lv("metal", "Metal", "text", "Gold"),
+			{Key: "lines", Label: "Lines", Kind: "list", Items: []LayoutVar{
+				lv("no", "No.", "number", "1"), lv("description", "Product", "text", "Gold Ring 22K"), lv("hsn", "HSN", "text", "7113"),
+				lv("touch", "Touch %", "percent", "91.60"), lv("weight", "Weight", "weight", "10.000"), lv("bagWeight", "Bag weight", "weight", "0.000"),
+				lv("netWeight", "Net weight", "weight", "10.000"), lv("wastage", "Wastage %", "percent", "2.00"), lv("fine", "Fine", "weight", "9.360"),
+				lv("pieces", "Pieces", "number", "1"), lv("rate", "Rate", "money", "₹650.00"), lv("amount", "Amount", "money", "₹6,500.00"),
+				lv("tax", "GST", "money", "₹195.00"), lv("rack", "Rack", "text", "A-01"),
+			}},
+			lv("totalWeight", "Total weight", "weight", "10.000"), lv("totalFine", "Total fine", "weight", "9.360"), lv("totalPieces", "Total pieces", "number", "1"),
+			lv("subtotal", "Before tax", "money", "₹6,500.00"), lv("discount", "Discount", "money", ""), lv("taxTotal", "GST", "money", "₹195.00"),
+			lv("cgst", "CGST", "money", "₹97.50"), lv("sgst", "SGST", "money", "₹97.50"), lv("igst", "IGST", "money", ""),
+			lv("total", "Total", "money", "₹6,695.00"), lv("totalWords", "Total in words", "text", "Rupees Six Thousand Six Hundred Ninety Five Only"),
+			lv("paid", "Paid", "money", "₹0.00"), lv("due", "Due", "money", "₹6,695.00"),
+			lv("balanceBefore", "Balance before", "text", "₹10,000.00 receivable"), lv("balanceAfter", "Balance after", "text", "₹16,695.00 receivable"),
+			lv("fineBefore", "Fine before", "text", "5.000 g receivable"), lv("fineAfter", "Fine after", "text", "14.360 g receivable"),
+			lv("terms", "Terms and conditions", "text", "Goods once sold will not be taken back."),
+		}),
+	},
+	{
+		Key: "payment", Name: "Payment", Paper: "sheet", Records: []string{"payments"},
+		Description: "Payment receipts and vouchers: the party, each part (cash, fine, fine cut) and the balance after.",
+		Variables: slices.Concat(docVars, partyVars, []LayoutVar{
+			lv("direction", "Received or paid", "text", "Received"), lv("amount", "Amount", "money", "₹5,000.00"), lv("amountWords", "Amount in words", "text", "Rupees Five Thousand Only"),
+			lv("method", "Method", "text", "Cash"), lv("fine", "Fine", "weight", "2.000"), lv("cutFine", "Fine cut", "weight", ""), lv("cutAmount", "Fine cut amount", "money", ""),
+			{Key: "parts", Label: "Parts", Kind: "list", Items: []LayoutVar{lv("kind", "Kind", "text", "Cash"), lv("detail", "Detail", "text", "UPI"), lv("value", "Value", "text", "₹5,000.00")}},
+			lv("balanceAfter", "Balance after", "text", "₹11,695.00 receivable"), lv("fineAfter", "Fine after", "text", "12.360 g receivable"),
+		}),
+	},
+	{
+		Key: "work", Name: "Work", Paper: "sheet", Records: []string{"works"},
+		Description: "A work entry: the employee, the work, its weights, pieces and amount, and the products taken.",
+		Variables: slices.Concat(docVars, partyVars, []LayoutVar{
+			lv("work", "Work", "text", "Polish"), lv("weight", "Weight", "weight", "120.000"), lv("returnWeight", "Return weight", "weight", "119.200"),
+			lv("netWeight", "Net weight", "weight", "0.800"), lv("pieces", "Pieces", "number", "24"), lv("amount", "Amount", "money", "₹1,200.00"),
+			{Key: "items", Label: "Products", Kind: "list", Items: []LayoutVar{lv("name", "Product", "text", "Gold Ring 22K"), lv("weight", "Weight", "weight", "10.000"), lv("touch", "Touch %", "percent", "91.60")}},
+		}),
+	},
+	{
+		Key: "statement", Name: "Customer statement", Paper: "sheet", Records: []string{"customers"},
+		Description: "A customer's statement for a period: opening, every bill and payment with the running balance, and closing.",
+		Variables: slices.Concat(partyVars, statementVars, []LayoutVar{
+			lv("fineOpening", "Opening fine", "text", "5.000 g receivable"), lv("fineClosing", "Closing fine", "text", "12.360 g receivable"),
+			{Key: "entries", Label: "Entries", Kind: "list", Items: []LayoutVar{
+				lv("date", "Date", "date", "12 Nov 2026"), lv("reference", "Reference", "text", "INV-0012"), lv("description", "Entry", "text", "Sales invoice"),
+				lv("debit", "Debit", "money", "₹6,695.00"), lv("credit", "Credit", "money", ""), lv("fine", "Fine", "weight", "9.360"), lv("balance", "Balance", "text", "₹16,695.00 receivable"),
+			}},
+		}),
+	},
+	{
+		Key: "employee", Name: "Employee statement", Paper: "sheet", Records: []string{"employees"},
+		Description: "An employee's statement: works done and payments with the running balance.",
+		Variables: slices.Concat(partyVars, statementVars, []LayoutVar{
+			lv("workTotal", "Work done", "money", "₹12,000.00"), lv("paidTotal", "Paid", "money", "₹8,000.00"),
+			{Key: "entries", Label: "Entries", Kind: "list", Items: []LayoutVar{
+				lv("date", "Date", "date", "12 Nov 2026"), lv("reference", "Reference", "text", "WRK-0012"), lv("description", "Work or payment", "text", "Polish"),
+				lv("weight", "Weight", "weight", "120.000"), lv("pieces", "Pieces", "number", "24"), lv("work", "Work amount", "money", "₹1,200.00"),
+				lv("paid", "Paid", "money", ""), lv("balance", "Balance", "text", "₹4,000.00 payable"),
+			}},
+		}),
+	},
 }
+
+// docVars, partyVars and statementVars are shared by the print pages' layout types.
+var (
+	docVars = []LayoutVar{
+		lv("title", "Document title", "text", "TAX INVOICE"), lv("number", "Number", "text", "INV-0012"), lv("date", "Date", "date", "12 Nov 2026"),
+		lv("status", "Status", "text", "Issued"), lv("copy", "Copy", "text", "Original"), lv("notes", "Notes", "text", ""),
+	}
+	partyVars = []LayoutVar{
+		lv("partyName", "Party name", "text", "Ramesh Patel"), lv("partyBusiness", "Party business", "text", "Patel Jewellers"),
+		lv("partyPhone", "Party phone", "text", "98250 11111"), lv("partyAddress", "Party address", "text", "4 Station Road, Rajkot"),
+		lv("partyGstin", "Party GSTIN", "text", "24BBBBB1111B1Z5"), lv("partyCode", "Party code", "text", "CUS-0004"),
+	}
+	statementVars = []LayoutVar{
+		lv("from", "From", "date", "1 Nov 2026"), lv("to", "To", "date", "30 Nov 2026"),
+		lv("opening", "Opening balance", "text", "₹10,000.00 receivable"), lv("closing", "Closing balance", "text", "₹16,695.00 receivable"),
+	}
+)
 
 // allLayoutTypes are the layout types with the business's variables added to each.
 func allLayoutTypes() []LayoutType {
@@ -170,6 +254,23 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 		qr = r.Code
 	}
 	out["qrCode"] = qr
+	if typeKey != "product" {
+		// The print pages' layouts: the record's own number and party; the web app sends the rest with the job.
+		party := r
+		if r.CustomerID != "" {
+			if p, e := a.getRecord(ctx, tid, "customers", r.CustomerID); e == nil {
+				party = p
+			} else if p, e := a.getRecord(ctx, tid, "employees", r.CustomerID); e == nil {
+				party = p
+			}
+		}
+		if kind != "customers" && kind != "employees" {
+			out["number"], out["date"], out["notes"] = r.Code, r.Date, r.Notes
+		}
+		out["partyName"], out["partyBusiness"], out["partyPhone"], out["partyGstin"], out["partyCode"] = party.Name, party.BusinessName, strings.Join(party.Phones, ", "), party.GSTIN, party.Code
+		out["partyAddress"] = strings.Join(slices.DeleteFunc([]string{party.Address, party.City, party.State}, func(x string) bool { return x == "" }), ", ")
+		return out, nil
+	}
 	switch typeKey {
 	case "product":
 		var weight, pieces int64

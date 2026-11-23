@@ -1,3 +1,4 @@
+import type { Block as ShopBlock, Variant as ShopVariant } from './shop/types';
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
 export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settings';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
@@ -15,6 +16,10 @@ export interface Line { productId: string; description: string; hsn: string; met
  // low stock rows it was ordered for (range group ids, 'own' for the product's own minimum), the only rows it tags Ordered.
  label?: string; note?: string; touchToBps?: number; lowFor?: string[] }
 export interface Comment { id: string; text: string; by: string; at: string }
+// How a product shows to buyers (the API's ProductSell): noLinks keeps it off every shopping link (they show it unless so);
+// shop lists it on the AnnexOne Shop, the web app keeping a listing made from it in step (shop/sync.ts); blocks and variants are
+// the description and prices both show; photos maps the product's photos to their copies on the shop.
+export interface ProductSell { noLinks?: boolean; shop?: boolean; blocks?: ShopBlock[]; variants?: ShopVariant[]; photos?: Record<string, string> }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
 export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
@@ -51,6 +56,8 @@ export interface ERPRecord {
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
  rackQty?: ''|RackQty; box?: boolean; soldIn?: string;
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
+ // Products: how they show on shopping links and on the AnnexOne Shop (sell.go): a description and variants as a shop listing has.
+ sell?: ProductSell;
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
  customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; method: string; status: string;
  // noTax: a without-tax invoice; igst: the party was in another state when the bill was saved. A payment's parts are rows of cash, fine and
@@ -415,7 +422,7 @@ export const problemTopics: Record<string,string> = { bug:'Something does not wo
 export interface Block { id: string; kind: 'device'|'client'; ip: string; device: string; user: string; company: string; reasons: string[] | null; points: number; at: string; until?: string; liftedAt?: string; liftedBy?: string }
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
 // A product as a visitor gets it: only the fields its link shows are there at all.
-export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; selling?: number; trending?: number }
+export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: ShopBlock[]; variants?: ShopVariant[]; selling?: number; trending?: number }
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
 export interface Visitor { way: 'customer'|'annex'; name: string; match: string; buyer: WebBuyer }
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor }
@@ -438,7 +445,46 @@ export interface SignInSafety { events: RiskEvent[]; wrongNow: number; medium: n
 // is a line at the foot of every page. Mirrors the API's PrintSettings. The bank account and UPI ID are business details (Company).
 export interface BankDetails { name: string; holder: string; account: string; ifsc: string; branch: string }
 export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientation?: ''|'landscape'; perPage: 1|2; copies: string[]; show: string[]; signImage: string; signLabel: string; logoImage?: string;
- accent?: PrintAccent; textSize?: TextSize; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; statement?: StatementPrint }
+ accent?: PrintAccent; textSize?: TextSize; margin?: ''|'narrow'|'wide'; terms?: string; footer?: string; statement?: StatementPrint;
+ // pages: each print page's own settings (Settings → Printing's sidebar), over these. page: set on the settings forPage made for a
+ // page, so they are not made again (never saved).
+ pages?: Partial<Record<PrintPage, PagePrint>>; page?: PrintPage }
+// Print pages (the API's printpages.go): each kind of printout has a page in Settings → Printing. A page follows the general
+// settings until it is given its own (own): then its sheet, copies, colour, details, logo, signature, terms and footer are its
+// own. Any page may name a layout AnnexOne Desktop made for its kind (layoutId: Instant Print prints with it in place of the
+// PDF), the computer and printer Instant Print sends it to (deviceId, printer; blank: the document's route) and how many times
+// it prints (prints).
+export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'estimates'|'orders'|'payments'|'works'|'statement'|'employee';
+export type PagePrint = Partial<Omit<PrintSettings,'statement'|'pages'|'page'>> & { own?: boolean; layoutId?: string; deviceId?: string; printer?: string; prints?: number };
+// Each page: its label, what it prints, the layout type its layouts are made for, and whether it lies on the statements' sheet.
+export const printPages: { key: PrintPage; label: string; note: string; layout: string; statement?: boolean }[] = [
+ { key:'invoice-tax', label:'Invoice · with tax', note:'Tax invoices, purchases and returns with GST', layout:'invoice' },
+ { key:'invoice', label:'Invoice · without tax', note:'Sales and purchase invoices without tax', layout:'invoice' },
+ { key:'retail', label:'Retail bill', note:'Retail invoices', layout:'invoice' },
+ { key:'estimates', label:'Estimate', note:'Estimates', layout:'invoice' },
+ { key:'orders', label:'Order', note:'Orders and order slips', layout:'invoice' },
+ { key:'payments', label:'Payment', note:'Payment receipts and vouchers', layout:'payment' },
+ { key:'works', label:'Works', note:'Work entries', layout:'work' },
+ { key:'statement', label:'Customer statement', note:'Customer and settled statements', layout:'statement', statement:true },
+ { key:'employee', label:'Employee statement', note:'Employee and settled work statements', layout:'employee', statement:true },
+];
+// The page a record prints on; none for what has no page (racks, products, expenses…).
+export const pageOfRecord = (r: Pick<ERPRecord,'kind'|'noTax'>): PrintPage | '' => ({ invoices: r.noTax ? 'invoice' : 'invoice-tax', retail: 'retail', estimates: 'estimates', orders: 'orders', payments: 'payments', works: 'works', customers: 'statement', employees: 'employee' } as Partial<Record<Kind, PrintPage>>)[r.kind] ?? '';
+// The company as a page prints: the general settings, or the page's own over them; a statement page's own sheet becomes the
+// statements' sheet. Made once: settings already made for a page stay as they are (an Instant Print window's choice on them too).
+export function forPage(c: Company, page: PrintPage | ''): Company {
+ if (!page || c.print?.page) return c;
+ const base = printOf(c), own = c.print?.pages?.[page];
+ if (!own?.own) return { ...c, print: { ...base, page } };
+ const p: PrintSettings = { ...base, page, pageSize: own.pageSize ?? 'A4', orientation: own.perPage === 2 ? 'landscape' : own.orientation ?? '', perPage: own.perPage === 2 ? 2 : 1, copies: own.copies?.length ? own.copies : ['Original'], show: own.show ?? [],
+  signImage: own.signImage ?? '', signLabel: own.signLabel ?? '', logoImage: own.logoImage ?? '', accent: own.accent ?? '', textSize: own.textSize ?? '', margin: own.margin ?? '', terms: own.terms ?? '', footer: own.footer ?? '' };
+ if (printPages.find(x => x.key === page)?.statement) p.statement = { pageSize: p.pageSize, orientation: p.orientation ?? '', margin: p.margin ?? '', perPage: p.perPage, textSize: p.textSize || 'normal' };
+ return { ...c, print: p };
+}
+// A page's own entry (empty: it follows the general settings and prints the PDF the usual way).
+export const pagePrintOf = (c: Company | null | undefined, page: PrintPage | ''): PagePrint => (page && c?.print?.pages?.[page]) || {};
+// A company layout AnnexOne Desktop made (the API's PrintingLayout); preset: built in (the product labels).
+export interface PrintLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; preset?: boolean; updatedBy?: string; updatedAt?: string }
 // Statements' own sheet (Settings → Printing → Statements), apart from the bills' and payments' above; none is A4 portrait.
 // textSize: blank prints at the invoices' size; 'normal' is normal whatever they use.
 export interface StatementPrint { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2; textSize?: TextSize|'normal' }
@@ -899,8 +945,10 @@ export function limitBreach(c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPais
  return '';
 }
 export const owed = (v: number, format: (n: number) => string) => v > 0 ? `${format(v)} receivable` : v < 0 ? `${format(-v)} payable` : 'Nil';
-// The colour of a balance owed (owed): receivable (they owe you) green, payable (you owe them) red, nil plain.
-export const owedTone = (v: number) => v > 0 ? 'text-emerald-700 dark:text-emerald-400' : v < 0 ? 'text-red-600 dark:text-red-400' : '';
+// The colour of a balance owed (owed): receivable (they owe you) bright green, payable (you owe them) bright red, nil plain.
+export const owedTone = (v: number) => v > 0 ? 'text-green-600 dark:text-green-400' : v < 0 ? 'text-red-600 dark:text-red-400' : '';
+// The word under a balance owed when it shows as two lines (Owed.svelte): the amount on top, then Receivable or Payable.
+export const owedWord = (v: number) => v > 0 ? 'Receivable' : v < 0 ? 'Payable' : '';
 // Fine totals per metal, for invoice totals and balances.
 export const fineByMetal = (lines: Line[]) => lines.reduce<Record<string,number>>((t, l) => (t[l.metal] = (t[l.metal] ?? 0) + l.fineMg, t), {});
 // "Gold 1.000 g · Silver 2.000 g", leaving out metals with no fine.

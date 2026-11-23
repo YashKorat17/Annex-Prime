@@ -803,8 +803,18 @@ func (a *App) updatePrint(c *gin.Context) {
 			return
 		}
 	}
+	pagesSent := in.Pages != nil
+	pages, msg := cleanPages(in.Pages)
+	if msg != "" {
+		fail(c, 400, msg)
+		return
+	}
+	in.Pages = pages
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if e := a.checkPages(ctx, tenant(c), in.Pages); e != nil {
+			return e
+		}
 		for _, id := range []string{in.SignImage, in.LogoImage} {
 			if id != "" {
 				if e := a.validImages(ctx, tenant(c), []string{id}); e != nil {
@@ -820,6 +830,9 @@ func (a *App) updatePrint(c *gin.Context) {
 		// AnnexOne Desktop's Print settings page does not send the statements' sheet: it stays as stored.
 		if in.Statement == nil && before.Print != nil {
 			in.Statement = before.Print.Statement
+		}
+		if !pagesSent && before.Print != nil {
+			in.Pages = before.Print.Pages
 		}
 		after.Print = &in
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"print": in}}); e != nil {

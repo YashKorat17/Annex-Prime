@@ -6,6 +6,7 @@
  import RackItems from './RackItems.svelte';
  import { uid, type ERPRecord } from '$lib/types';
  import { pairCode, findCode, listenScans, type Scan, type PairTarget } from '$lib/scan';
+ import { beep } from '$lib/tone';
  // Scanning for a bill or a rack: with this device's camera, or a paired phone (its Scanner page) that sends what it scans.
  // A bill also takes racks: pick a line of the scanned rack, or store the next lines on it.
  let { target, label, records, metal, onscan, pairing = $bindable(false) }: { target: PairTarget; label: string; records: ERPRecord[]; metal?: string; onscan: (s: Scan) => void; pairing?: boolean } = $props();
@@ -27,7 +28,8 @@
  $effect(() => { if (pairing) void QRCode.toDataURL(pairCode(channel, target, label), { width: 220, margin: 1 }).then(url => qr = url); });
  function scanned(code: string) {
   error = ''; const r = findCode(code, records);
-  if (!r) { error = `No product or rack has the code “${code}”.`; return; }
+  if (!r) { error = `No product or rack has the code “${code}”.`; beep(false); return; }
+  beep(target === 'doc' || r.kind === 'products');
   if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: 0 }); }
   // A box goes onto the bill whole (the bill decides: a sale adds its lines); any other rack offers its lines.
   else if (target === 'doc' && r.box) { rack = undefined; onscan({ productId: '', rackId: r.id, touchBps: 0 }); }

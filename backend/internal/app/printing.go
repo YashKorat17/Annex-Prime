@@ -498,7 +498,7 @@ func (a *App) submitPrintJob(c *gin.Context) {
 		job.Title = job.Title[:120]
 	}
 	if in.LayoutID != "" || in.LayoutType != "" || job.Type == "layout" {
-		layout, err := a.findLayout(in.LayoutID, in.LayoutType)
+		layout, err := a.findLayout(ctx, tid, in.LayoutID, in.LayoutType)
 		if err != nil {
 			operationError(c, err)
 			return
@@ -717,23 +717,22 @@ func presetLayouts() []PrintingLayout {
 	}
 }
 
-// findLayout is a built-in layout by its ID; with none, the first of typeKey's (the product tag).
-func (a *App) findLayout(id, typeKey string) (PrintingLayout, error) {
-	for _, p := range presetLayouts() {
+// findLayout is a layout by its ID, built in or the company's own (printpages.go); with none, the first of typeKey's
+// (the product tag for products).
+func (a *App) findLayout(ctx context.Context, tid, id, typeKey string) (PrintingLayout, error) {
+	if id == "" && typeKey == "" {
+		return PrintingLayout{}, businessError("Name the layout to print with")
+	}
+	list, err := a.allLayouts(ctx, tid)
+	if err != nil {
+		return PrintingLayout{}, err
+	}
+	for _, p := range list {
 		if (id != "" && p.ID == id) || (id == "" && p.Type == typeKey) {
 			return p, nil
 		}
 	}
-	if id == "" && typeKey == "" {
-		return PrintingLayout{}, businessError("Name the layout to print with")
-	}
-	return PrintingLayout{}, businessError("Only the product tag and the product barcode print with a layout; everything else prints as its PDF")
-}
-
-// listPrintingLayouts: GET /printer/layouts, the two built-in layouts.
-func (a *App) listPrintingLayouts(c *gin.Context) {
-	list := presetLayouts()
-	ok(c, 200, fmt.Sprintf("%d layouts", len(list)), list)
+	return PrintingLayout{}, businessError("That layout is no longer there; choose another, or print the PDF")
 }
 
 // ----- hardware device & COM port input (weighing scales, scanners) -----

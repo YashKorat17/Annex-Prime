@@ -11,6 +11,7 @@
  import { patterns, title, upper, validEmail, validGSTIN, validPhone } from '$lib/validate';
  import { Magnifier } from '$lib/components/ui/magnifier';
  import { visible } from '$lib/shop/visible';
+ import { unitLabel, unitPaise, type Variant } from '$lib/shop/types';
  import Frame from './Frame.svelte';
  import Closed from './Closed.svelte';
  // A shopping link, as the business's own small website, under base (/s/<token>, or '' on its own web address): the products with
@@ -28,6 +29,8 @@
  let page=$state<LinkPage|null>(null);let closed=$state('');
  let cart=$state<CartLine[]>(read(cartKey,[]));let orders=$state<Placed[]>(read(ordersKey,[]));
  let photo=$state(0);let touch=$state(0);let weight=$state('');let pieces=$state('');let lineNote=$state('');
+ // A product's variant fills the order: its touch (when on offer), one piece's weight times the least order, and its name as the note.
+ function pickVariant(v:Variant){if(v.touchBps&&product?.touches?.some(t=>t.touchBps===v.touchBps))touch=v.touchBps;const n=Math.max(1,v.minQty||1);if(v.weightMg)weight=String(v.weightMg*n/1000);pieces=String(n);lineNote=v.name}
  let placed=$state<Placed|null>(null);let busy=$state(false);let error=$state('');
  let way=$state<'new'|'customer'|'annex'>('new');let login=$state('');let password=$state('');let visitor=$state<Visitor|null>(null);
  const noBuyer=():WebBuyer=>({name:'',business:'',phone:'',email:'',address:'',city:'',state:'',gstin:''});
@@ -203,6 +206,12 @@
        {#if product.taxBps}<div><dt>GST</dt><dd>{percent(product.taxBps)}</dd></div>{/if}
       </dl>{/if}
       {#if product.notes}<p class="whitespace-pre-wrap">{product.notes}</p>{/if}
+      {#if product.variants?.length}<div class="grid gap-1.5"><span class="label">Choose from</span>
+       <ul class="grid gap-1.5">{#each product.variants as v (v.id)}{@const each=unitPaise(v)}<li><button type="button" class="flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left hover:bg-muted" onclick={()=>pickVariant(v)}>
+        <span class="min-w-0"><span class="block truncate font-medium">{v.name}</span><span class="label block">{[v.inStock?'In stock':'Made to order',v.minQty>1?`at least ${v.minQty} pcs`:'',v.tiers?.length?'bulk prices':''].filter(Boolean).join(' · ')}</span></span>
+        <span class="shrink-0 text-right font-semibold tabular-nums">{each?money(each):v.ratePaise?`${money(v.ratePaise)} / ${unitLabel(v.rateUnit)}`:'On request'}{#if each}<span class="label block font-normal">a piece</span>{/if}</span>
+       </button></li>{/each}</ul>
+      </div>{/if}
       <form class="grid gap-3 rounded-lg border p-4" onsubmit={add}>
        {#if product.touches?.length}<label class="field"><span class="label">Touch</span><select class="select" bind:value={touch}>{#each product.touches as t (t.touchBps)}<option value={t.touchBps}>{percent(t.touchBps)}{t.weightMg?` · ${grams(t.weightMg)}`:''}</option>{/each}</select></label>{/if}
        <div class="grid grid-cols-2 gap-3"><label class="field"><span class="label">Weight (g){#if left!==undefined} · {Math.max(left,0)/1000} g left{/if}</span><Input bind:value={weight} type="number" min="0.001" max={left!==undefined?Math.max(left,0)/1000:undefined} step="0.001" inputmode="decimal" required/></label><label class="field"><span class="label">Pieces (optional)</span><Input bind:value={pieces} type="number" min="0" step="1" inputmode="numeric"/></label></div>
@@ -212,6 +221,9 @@
       </form>
      </div>
     </div>
+    {#if product.blocks?.length}<section class="grid gap-4 border-t pt-6"><h2 class="font-semibold">About this product</h2>
+     {#each product.blocks as b,i (i)}<div class={['grid gap-4',b.image&&'sm:grid-cols-[14rem_minmax(0,1fr)]']}>{#if b.image}<img src={image(b.image,true)} loading="lazy" alt="" class="aspect-square w-full rounded-lg border object-cover"/>{/if}{#if b.text}<p class="whitespace-pre-wrap">{b.text}</p>{/if}</div>{/each}
+    </section>{/if}
     {#if related.length}<section class="grid gap-3 border-t pt-6"><h2 class="font-semibold">More from {product.group||product.category}</h2><ul class="grid grid-cols-2 gap-3 md:grid-cols-4">{#each related as p (p.id)}<li>{@render card(p)}</li>{/each}</ul></section>{/if}
    </div>
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><PackageSearch class="text-muted-foreground size-8"/><p>This product is no longer on this page.</p>{@render back()}</div>{/if}
