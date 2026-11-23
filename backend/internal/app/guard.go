@@ -56,6 +56,7 @@ const (
 	smallBody          = 1 << 20
 	printBody          = 16 << 20 // a 10 MB PDF in base64 and its job
 	maxInstallerUpload = 1 << 30  // 1 GB for desktop installer uploads (.msi, .exe)
+	maxPostUpload      = 72 << 20 // a 60 MB video and its cover, or ten 5 MB photos and their small copies
 )
 
 // streams are the routes that stay open while their page or app does (each reconnects if one drops).
@@ -95,6 +96,16 @@ func (a *App) requestGuard(c *gin.Context) {
 		limit, timeout = maxInstallerUpload, 10*time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case p == "/api/posts" && c.Request.Method == "POST":
+		limit, timeout = maxPostUpload, 10*time.Minute
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(p, "/api/posts/") && strings.Contains(p, "/media/"):
+		// A video streams for as long as it plays.
+		timeout = 30 * time.Minute
+		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 	case p == "/api/printing/jobs" || (strings.HasPrefix(p, "/api/printer/jobs/") && strings.HasSuffix(p, "/file")):
 		limit, timeout = printBody, 90*time.Second

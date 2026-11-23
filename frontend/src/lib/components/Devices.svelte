@@ -1,6 +1,7 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { LogOut, ShieldCheck, Mail, KeyRound, Trash2, Building2, Plus } from '@lucide/svelte';
+ import { LogOut, ShieldCheck, Mail, KeyRound, Trash2, Building2, Plus, ShieldAlert } from '@lucide/svelte';
+ import { api, sessionEnded, type Reply } from '$lib/api';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -26,6 +27,11 @@
  async function act(name:string,call:()=>Promise<{message:string}>){busy=name;error='';try{toast.success((await call()).message);return true}catch(e){error=(e as Error).message;return false}finally{busy=''}}
  const remove=(x:Device)=>x.current?logout():act(x.id,()=>store.removeDevice(x.id));
  function removePin(id:string){void act(`pin-${id}`,()=>store.removePin(id))}
+ // Every device at once: others only (this one stays), or this one too, which then goes to sign-in. Computers running AnnexOne
+ // Desktop with this account sign out too, and other devices lose their M-Pins. The main device alone may, once there is one.
+ let everywhere=$state<null|'others'|'all'>(null);
+ let otherCount=$derived((d?.devices??[]).filter(x=>!x.current&&!x.signedOut).length);
+ async function signOutAll(keepThis:boolean){busy='all';error='';try{const r=await api<Reply<{signedOut:number;keptThis:boolean}>>('/devices/sign-out-all','POST',{keepThis});toast.success(r.message);everywhere=null;if(!keepThis){sessionEnded();return}await store.loadDevices()}catch(e){error=(e as Error).message}finally{busy=''}}
  async function sendCode(){if(await act('code',()=>store.mainDeviceCode()))codeSent=true}
  async function confirm(e:SubmitEvent){e.preventDefault();if(await act('main',()=>store.setMainDevice(code.trim()))){codeSent=false;code=''}}
  // The M-Pin form: the companies it is for (ticked), the account's password and the new M-Pin twice.
@@ -88,6 +94,13 @@
   </div>
   {#if pins.length}<div class="flex flex-wrap gap-1.5">{#each pins as p (p.id)}<span class="inline-flex items-center gap-1 rounded-full border py-0.5 pr-0.5 pl-2 text-xs"><KeyRound class="size-3"/>M-Pin · {p.company}<Button variant="ghost" size="icon-sm" class="size-6 rounded-full" aria-label={`Remove the M-Pin of ${p.company} on ${x.name}`} title={!x.current&&!canRemove?'Only your main device can remove the M-Pin of another device':`${p.company} then no longer opens with an M-Pin on ${x.name}`} disabled={!!busy||(!x.current&&!canRemove)} onclick={()=>removePin(p.id)}>{#if busy===`pin-${p.id}`}…{:else}<Trash2 class="size-3"/>{/if}</Button></span>{/each}</div>{/if}
  </li>{:else}<li class="label">No devices.</li>{/each}</ul>
+ <section class="mt-6 grid max-w-xl gap-2 rounded-lg border border-red-200 p-3 sm:p-4">
+  <h3 class="flex items-center gap-2 font-medium"><ShieldAlert class="size-4"/>Sign out of all devices</h3>
+  <p class="label">Lost a phone, or see a device you do not know? Sign out every browser and phone at once, with the computers running AnnexOne Desktop on your account. The other devices’ M-Pins are removed, so none signs straight back in, and your email hears of it. Then change your password.</p>
+  {#if !canRemove}<p class="label text-destructive">Only your main device can sign out your other devices.</p>
+  {:else if everywhere}<div class="grid gap-2 rounded-md bg-muted p-3"><p class="text-sm font-medium">{everywhere==='all'?'Sign out of every device, this one too?':`Sign out of ${otherCount} other device${otherCount===1?'':'s'}?`}</p><p class="label">{everywhere==='all'?'You go to the sign-in page here too.':'This device stays signed in.'}</p><div class="flex flex-wrap gap-2"><Button variant="destructive" size="sm" disabled={!!busy} onclick={()=>signOutAll(everywhere==='others')}>{busy==='all'?'Signing out…':'Yes, sign out'}</Button><Button variant="ghost" size="sm" disabled={!!busy} onclick={()=>everywhere=null}>Cancel</Button></div></div>
+  {:else}<div class="flex flex-wrap gap-2"><Button variant="outline" disabled={!!busy} onclick={()=>everywhere='others'}><LogOut data-icon="inline-start"/>Sign out all other devices</Button><Button variant="destructive" disabled={!!busy} onclick={()=>everywhere='all'}><LogOut data-icon="inline-start"/>Sign out everywhere</Button></div>{/if}
+ </section>
  <section class="mt-6 grid max-w-md gap-2 border-t pt-4">
   <h3 class="flex items-center gap-2 font-medium"><ShieldCheck class="size-4"/>Main device</h3>
   {#if d.thisIsMain}<p class="label">This is your main device. Only it can sign out your other devices, remove their M-Pins and change your password. To make another device main, ask for a code from that device.</p>

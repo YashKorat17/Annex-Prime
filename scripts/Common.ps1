@@ -43,7 +43,7 @@ $EnvDefaults = [ordered]@{
     MONGODB_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'; MONGODB_DATABASE = 'annexprime'
     DEV_MONGODB_DATABASE = 'annexprime_dev'; DEV_QDRANT_COLLECTION = 'annexprime_dev_records'; DEV_BACKUP_DIR = 'data/backups-dev'; DEV_LOG_DIR = 'data/logs-dev'
     SHOP_MONGODB_DATABASE = 'annexone_shop'; DEV_SHOP_MONGODB_DATABASE = 'annexone_shop_dev'; SHOP_UPLOAD_DIR = ''
-    USE_REDIS = 'no'; USE_QDRANT = 'no'; REDIS_ADDR = '127.0.0.1:6379'; QDRANT_URL = 'http://127.0.0.1:6333'; QDRANT_API_KEY = ''
+    USE_REDIS = 'no'; USE_QDRANT = 'no'; USE_KAFKA = 'no'; KAFKA_BROKERS = '127.0.0.1:9092'; KAFKA_USER = 'annexprime'; KAFKA_PASSWORD = ''; REDIS_ADDR = '127.0.0.1:6379'; QDRANT_URL = 'http://127.0.0.1:6333'; QDRANT_API_KEY = ''
     QDRANT_COLLECTION = 'annexprime_records'; COOKIE_SECURE = 'false'
     SMTP_HOST = ''; SMTP_PORT = '587'; SMTP_USER = ''; SMTP_PASSWORD = ''; SMTP_FROM = ''; CARE_EMAIL = ''; ROOT_EMAIL = 'yashkorat17@gmail.com'
     UPLOAD_DIR = '../uploads'; BACKUP_DIR = 'data/backups'; LOG_DIR = 'data/logs'; DOWNLOAD_DIR = '../downloads'; PRINTER_APP_DIR = 'F:\Project\AnnexPrime Printing'
@@ -58,7 +58,7 @@ $EnvDefaults = [ordered]@{
 $EnvRequired = @('ROOT_EMAIL')
 # Secrets made once when missing, as random bytes in base64 or hex (hex where the value goes into an address);
 # MONGO_KEY is a replica set key file, 1008 base64 characters; MPIN_KEY is the server key M-Pins are hashed under.
-$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); MPIN_KEY = @(32, 'hex') }
+$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); MPIN_KEY = @(32, 'hex'); KAFKA_PASSWORD = @(32, 'hex') }
 function New-Secret([int]$size, [string]$format) {
     $bytes = New-Object byte[] $size
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()

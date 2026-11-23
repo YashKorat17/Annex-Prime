@@ -147,6 +147,8 @@ func (a *App) announce(c *gin.Context) {
 		area = "all"
 	case area == "scan" || area == "auth" || area == "images" || area == "account" || area == "":
 		return
+	case c.FullPath() == "/api/posts/:id/seen":
+		return // a view changes nothing the viewer's company lists
 	}
 	// Stock, web orders and links are what a shop shows.
 	if area == "all" || area == "links" || area == "web-orders" || (area == "records" && slices.Contains([]string{"products", "invoices", "retail", "racks"}, c.Param("kind"))) {

@@ -10,6 +10,7 @@ import { pathKind, type Kind } from './types';
 //   /aes  /aes/<invoice id>                 Annex Ecosystem
 //   /processes  /processes/<product>/<customer, self or stock>
 //   /shop  /shop/new  /shop/<listing>  /shop/<listing>/edit   the AnnexOne Shop (lib/shop)
+//   /profile  /profile/<company>  /tags/<tag>   business profiles: posts, reels, stories and hashtags (lib/posts.svelte.ts)
 //   /settings  /team  /root …               the pages listed in appPages
 // Customers' pages (/s, /c, /t, /help and a shop's own web address) are another app (main.ts → public/Public.svelte).
 
@@ -31,7 +32,7 @@ const aliases: Record<string, string> = {
 // Pages of the workspace that are not a module's records.
 export const appPages = ['scanner', 'statistics', 'backups', 'team', 'activity', 'settings', 'links', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'shop', string> = { shop: 'AnnexOne Shop', scanner: 'Scanner', statistics: 'Statistics', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console' };
+export const pageTitles: Record<AppPage | 'aes' | 'shop' | 'profile' | 'tag', string> = { profile: 'Profile', tag: 'Hashtag', shop: 'AnnexOne Shop', scanner: 'Scanner', statistics: 'Statistics', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }
@@ -41,7 +42,9 @@ export type View =
  | { page: 'detail'; kind: Kind; id: string }
  | { page: 'aes'; bill?: string }
  | { page: 'process'; product: string; customer: string }
- | { page: 'shop'; listing?: string; edit?: boolean };
+ | { page: 'shop'; listing?: string; edit?: boolean }
+ | { page: 'profile'; tid?: string }
+ | { page: 'tag'; tag: string };
 
 // The one address of a path: no trailing or doubled slashes, aliases put right. Returns '' when it already is.
 export function canonical(path: string) {
@@ -59,6 +62,8 @@ export function view(path: string): View {
  const site = sitePages['/' + a];
  if (site && site !== 'home') return b ? { page: 'missing' } : { page: 'site', site };
  if (a === 'aes') return c ? { page: 'missing' } : { page: 'aes', bill: b };
+ if (a === 'profile') return c ? { page: 'missing' } : { page: 'profile', tid: b };
+ if (a === 'tags') return !b || c ? { page: 'missing' } : { page: 'tag', tag: decodeURIComponent(b).toLowerCase() };
  if (a === 'processes' && b) return d ? { page: 'missing' } : { page: 'process', product: b, customer: c || 'stock' };
  if (a === 'shop') return d || (c && c !== 'edit') || (b === 'new' && c) ? { page: 'missing' } : { page: 'shop', listing: b === 'new' ? undefined : b, edit: b === 'new' || c === 'edit' };
  const kind = pathKind(a);

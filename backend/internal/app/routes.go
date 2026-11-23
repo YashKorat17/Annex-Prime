@@ -15,6 +15,7 @@ import (
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
 //	/api/shop/*                 the AnnexOne Shop (package shop), signed in as below
+//	/api/posts/*                profiles, posts, reels and stories (posts.go), seen across a business's network
 //	/api/*                      the signed-in app: authenticate, rateLimit, entitled, ownBody, watchStock, announce,
 //	                            and per module permit, ownData, selfOnly
 //
@@ -52,6 +53,7 @@ func (a *App) Router() *gin.Engine {
 	a.aesRoutes(api)
 	a.linkRoutes(api)
 	a.problemRoutes(api)
+	a.postRoutes(api)
 	a.rootRoutes(api)
 	// The AnnexOne Shop (package shop, shophost.go): every business's listings, orders between them and their ratings.
 	a.shop.Routes(api.Group("/shop"))
@@ -154,6 +156,8 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	devices := api.Group("/devices")
 	devices.GET("", a.listDevices)
 	devices.DELETE("/:id", a.removeDevice) // the person's own sessions only (sessionsOf)
+	// Every device at once ({keepThis: true} keeps this one): browsers, AnnexOne Desktop and other devices' M-Pins.
+	devices.POST("/sign-out-all", a.rateLimit("sign-out-all", 10, time.Minute), a.signOutAll)
 	// {} emails the code; {code} makes this device the main one.
 	devices.POST("/main", a.rateLimit("main-device", 10, time.Minute), byPart(a.mainDeviceCode, part{key: "code", handle: a.setMainDevice}))
 	devices.POST("/mpin", a.rateLimit("password", 10, time.Minute), a.setPin)
@@ -353,4 +357,21 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	// Every company's own data, read only (rootdata.go): its records of each kind, and its shop listings and orders.
 	root.GET("/companies/:tid/data", a.rootCompanyData)
 	root.GET("/companies/:tid/data/:kind", a.rootCompanyRecords)
+}
+
+// postRoutes: business profiles (posts.go): photo posts, reels and stories with captions and hashtags. A post is read by
+// its company and the businesses of its network, which the handlers check themselves (canSee), as AES does; only the
+// company's own are changed.
+func (a *App) postRoutes(api *gin.RouterGroup) {
+	posts := api.Group("/posts")
+	posts.GET("/stories", a.storyRings)
+	posts.GET("/profile/:tid", a.postProfile)
+	posts.GET("/tags/:tag", a.tagPosts)
+	posts.POST("", a.rateLimit("post-new", 60, time.Hour), a.createPost)
+	one := posts.Group("/:id")
+	one.PATCH("", a.editPost)
+	one.DELETE("", a.deletePost)
+	one.GET("/media/:n", a.postMedia)
+	one.POST("/seen", a.rateLimit("post-seen", 600, time.Minute), a.seePost)
+	one.GET("/views", a.postViews)
 }

@@ -73,6 +73,12 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: one("del_at")},
 		},
 		"images": {{Keys: key("use", 1, "c_at", -1)}},
+		// Posts (posts.go): a profile's grid by kind, newest first; a hashtag's; live stories by their end; and the
+		// clean-up of ended stories across companies. Views are one a person a post (_id post/person): the owner lists a
+		// post's, and the story row reads which of its stories a person opened.
+		"posts":      {{Keys: key("kind", 1, "at", -1)}, {Keys: key("tags", 1, "at", -1)}, {Keys: key("kind", 1, "exp", 1)}, {Keys: bson.D{{Key: "kind", Value: 1}, {Key: "exp", Value: 1}}}},
+		"post_views": {{Keys: key("pid", 1, "at", -1)}, {Keys: bson.D{{Key: "vu", Value: 1}, {Key: "pid", Value: 1}}}},
+		"post_tags":  {{Keys: key("n", -1, "tag", 1)}},
 		// Backups are of the whole database: the list and the last automatic one read across companies.
 		"backups": {{Keys: key("c_at", -1)}, {Keys: key("auto", 1, "c_at", -1)}, {Keys: bson.D{{Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "auto", Value: 1}, {Key: "all", Value: 1}, {Key: "status", Value: 1}, {Key: "c_at", Value: -1}}}},
 		// The activity log lists newest first by at, then _id; each filter (record, kind of record, person,

@@ -6,6 +6,7 @@
  import Status from './Status.svelte';
  import PriorityBadge from './PriorityBadge.svelte';
  import TableMenu from './TableMenu.svelte';
+ import StoryBar from './posts/StoryBar.svelte';
  import { recordMenu } from '$lib/rowmenu';
  import { money, grams, dateLabel, stockTotal, lowList, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
@@ -41,6 +42,8 @@
    {label:`Fine ${metal.toLowerCase()} customers owe`,value:grams(fineDue),sub:'Closing fine receivable from customers',href:'/customers'}]),
  ]);
 </script>
+<!-- Stories of the company and its customers and suppliers on AnnexOne (posts.svelte.ts). -->
+<StoryBar canPost={canWrite('posts')}/>
 {#snippet more(key:string,total:number)}{#if total>few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</button>{/if}{/snippet}
 <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
  {#each stats as s}<a href={s.href} class="rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}

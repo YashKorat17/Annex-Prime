@@ -123,11 +123,12 @@ func (a *App) makeStatus(ctx context.Context) statusReport {
 	}
 	r := statusReport{App: "AnnexOne", Version: a.cfg.Version, Mode: mode, Time: now, Started: a.started, Uptime: span(now.Sub(a.started))}
 	// The services answer while the CPU is measured.
-	services := make([]serviceStatus, 3)
+	services := make([]serviceStatus, 4)
 	var wg sync.WaitGroup
 	wg.Go(func() { services[0] = a.mongoStatus(ctx) })
 	wg.Go(func() { services[1] = a.redisStatus(ctx) })
 	wg.Go(func() { services[2] = a.qdrantStatus(ctx) })
+	wg.Go(func() { services[3] = a.kafkaStatus(ctx) })
 	r.Computer = a.computerNow(ctx)
 	wg.Wait()
 	r.Services = services

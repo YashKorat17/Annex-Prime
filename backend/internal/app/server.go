@@ -53,6 +53,8 @@ type App struct {
 	// started is when this API started; statusLast is the status page's last report (status.go).
 	started    time.Time
 	statusLast statusCache
+	// kafka carries events (kafka.go); nil when USE_KAFKA is off, and the API handles them itself.
+	kafka *kafkaBus
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -154,6 +156,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
 	a.loadBlocks(ctx)
+	if err = a.startKafka(); err != nil {
+		a.Close()
+		return nil, err
+	}
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)
@@ -164,6 +170,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoMailReminders()
 	go a.autoWorkDue()
 	go a.autoCustomerDues()
+	go a.autoExpireStories()
 	return a, nil
 }
 func (a *App) Close() {
@@ -178,6 +185,7 @@ func (a *App) Close() {
 		case <-done:
 		case <-time.After(5 * time.Second):
 		}
+		a.closeKafka()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = a.mongo.Disconnect(ctx)
@@ -195,7 +203,7 @@ func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
 	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/printer/events" || route == "/api/printing/input/stream" || route == "/api/printing/jobs" || route == "/api/printer/jobs/:id/file" || strings.HasPrefix(route, "/api/public/downloads") || strings.HasPrefix(route, "/api/downloads") || strings.HasPrefix(route, "/api/root/downloads")
+	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || route == "/api/posts" || route == "/api/posts/:id/media/:n" || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/printer/events" || route == "/api/printing/input/stream" || route == "/api/printing/jobs" || route == "/api/printer/jobs/:id/file" || strings.HasPrefix(route, "/api/public/downloads") || strings.HasPrefix(route, "/api/downloads") || strings.HasPrefix(route, "/api/root/downloads")
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}
@@ -210,7 +218,7 @@ func (a *App) static(c *gin.Context) {
 		return
 	}
 	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images.
-	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	// Scanning uses the camera.
 	c.Header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()")
 	// A page another site opens in a window cannot reach back into the app through window.opener, and the other way round.
@@ -352,7 +360,7 @@ func (w *gzipWriter) WriteHeader(code int) {
 func gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
-	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/stream") || strings.HasSuffix(p, "/file") || strings.Contains(p, "/images/") {
+	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/stream") || strings.HasSuffix(p, "/file") || strings.Contains(p, "/images/") || strings.Contains(p, "/media/") {
 		c.Next()
 		return
 	}

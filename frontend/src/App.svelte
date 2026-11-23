@@ -57,6 +57,10 @@
  import SitePlans from '$lib/components/site/Plans.svelte';
  import SiteDownloads from '$lib/components/site/Downloads.svelte';
  import SiteLegal from '$lib/components/site/Legal.svelte';
+ import ProfilePage from '$lib/components/posts/ProfilePage.svelte';
+ import TagPage from '$lib/components/posts/TagPage.svelte';
+ import StoryViewer from '$lib/components/posts/StoryViewer.svelte';
+ import { loadStories, stories } from '$lib/posts.svelte';
  const store=new WorkspaceStore();
  // The AnnexOne Shop reads the workspace only through this (lib/shop/host.ts).
  const shop=shopHost(store);
@@ -98,6 +102,8 @@
   if(!user&&route.path!=='/'&&isWorkspacePath(route.path))go(`/login?next=${encodeURIComponent(here)}`,true);
   else if(user&&authMode)go(nextPath(route.query.get('next')),true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
+  if(view.page==='profile')return view.tid?[{label:'Profile',href:'/profile'},{label:'Business'}]:[{label:'Profile'}];
+  if(view.page==='tag')return [{label:'Profile',href:'/profile'},{label:`#${view.tag}`}];
   if(view.page==='shop')return [{label:'AnnexOne Shop',href:'/shop'},...(view.edit?[{label:view.listing?'Edit listing':'New listing'}]:view.listing?[{label:'Listing'}]:[])];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
@@ -138,6 +144,8 @@
  });
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});
+ // A post published or deleted in the company's network (live area "posts") reloads the story row, once it was loaded.
+ $effect(()=>{if((store.changes.posts??0)>0&&untrack(()=>stories.loaded))void loadStories(true)});
  // Settings has a menu of its own, so the app's sidebar narrows to icons there (unless opened by hand on that page); the choice
  // made elsewhere is kept as it was.
  let wideOnSettings=$state(false);
@@ -234,6 +242,8 @@
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={listHome.href}><ArrowLeft data-icon="inline-start"/>{listHome.label}</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}</section></div>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
+  {:else if view.page==='profile'}{#key view.tid}<ProfilePage tid={view.tid} changes={store.changes.posts??0}/>{/key}
+  {:else if view.page==='tag'}{#key view.tag}<TagPage tag={view.tag} changes={store.changes.posts??0}/>{/key}
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
   {:else if view.page==='shop'}<div class="mx-auto max-w-6xl">{#key store.company.id}<ShopPage host={shop} listing={view.listing} edit={!!view.edit}/>{/key}</div>
@@ -275,6 +285,8 @@
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
+<!-- Stories play full screen over any page: the overview's row, the customer list's rings and profiles open them. -->
+<StoryViewer/>
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
 <FirmUnlock {store}/>
 <ReportProblem {store} bind:open={reporting}/>

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -279,4 +281,94 @@ func (a *App) setMainDevice(c *gin.Context) {
 	}
 	a.forgetUser(c.Request.Context(), u.ID)
 	ok(c, 200, name+" is now your main device", nil)
+}
+
+// signOutAll signs the person out of every device at once: every browser and phone, every computer running AnnexOne
+// Desktop with their sign-in, and the M-Pins of every other device, so none signs straight back in. {keepThis: true}
+// keeps this device signed in. Once there is a main device, only it may do this, as with signing out one other device.
+// The person hears of it by email (the devices.signed-out event, kafka.go).
+func (a *App) signOutAll(c *gin.Context) {
+	var in struct {
+		KeepThis bool `json:"keepThis"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil && c.Request.ContentLength > 0 {
+		badBody(c, "Invalid request", err)
+		return
+	}
+	u, s, mine := actor(c), c.MustGet("session").(Session), c.GetString("sessionKey")
+	if u.MainDevice != "" && s.Device != u.MainDevice {
+		fail(c, 403, "Only your main device can sign out your other devices")
+		return
+	}
+	ctx := c.Request.Context()
+	sessions, err := a.sessionsOf(ctx, u.ID)
+	if err != nil {
+		fail(c, 503, "Devices are unavailable; try again")
+		return
+	}
+	keep := ""
+	if in.KeepThis {
+		keep = mine
+		// endSessions takes in AnnexOne Desktop only when it signs out everywhere; here this browser stays.
+		if err = a.endPrinters(ctx, u.ID); err != nil {
+			log.Printf("signing out the printers of %s failed: %v", u.ID, err)
+		}
+	}
+	if err = a.endSessions(ctx, u.ID, keep); err != nil {
+		fail(c, 503, "The devices could not be signed out; try again")
+		return
+	}
+	// The M-Pins of every other device go too; this device's stay, as when it signs itself out.
+	filter := bson.M{"uid": u.ID}
+	if s.Device != "" {
+		filter["dev"] = bson.M{"$ne": s.Device}
+	}
+	if _, err = a.db.Collection("mpins").DeleteMany(ctx, filter); err != nil {
+		dbError(c, err)
+		return
+	}
+	others := len(sessions)
+	if _, here := sessions[mine]; here && in.KeepThis {
+		others--
+	}
+	what := fmt.Sprintf("%s signed out %d device(s) at once", u.Name, others)
+	if in.KeepThis {
+		what += ", keeping " + deviceName(s.Agent)
+	}
+	if err = a.auditChange(ctx, c, "signed out all devices", "users", u.ID, what, map[string]any{"devices": len(sessions)}, map[string]any{"devices": len(sessions) - others, "keptThis": in.KeepThis}); err != nil {
+		dbError(c, err)
+		return
+	}
+	// The open pages of each of the account's companies hear of it and go to sign-in at once (liveEvents).
+	companies, err := a.firmCompanies(ctx, u)
+	if err != nil {
+		log.Printf("sign out everywhere: the companies of %s: %v", u.ID, err)
+	}
+	for _, f := range companies {
+		a.changed(f.ID, "devices", "")
+	}
+	a.emit(topicSecurity, Event{Type: "devices.signed-out", UID: u.ID, TID: u.TenantID, Email: u.Email, Name: u.Name, Device: deviceName(s.Agent), IP: c.ClientIP(), Count: others, Kept: in.KeepThis})
+	if !in.KeepThis {
+		c.SetSameSite(http.SameSiteStrictMode)
+		c.SetCookie("annexprime_session", "", -1, "/api", "", a.cfg.SecureCookies, true)
+		ok(c, 200, "Signed out of every device", gin.H{"signedOut": others, "keptThis": false})
+		return
+	}
+	ok(c, 200, fmt.Sprintf("Signed out of %d other device(s)", others), gin.H{"signedOut": others, "keptThis": true})
+}
+
+// tellSignedOut handles devices.signed-out: an email to the person, so a sign-out they did not do shows at once.
+func (a *App) tellSignedOut(e Event) error {
+	if e.Email == "" {
+		return nil
+	}
+	where := "every device, this one included"
+	if e.Kept {
+		where = "every device except " + e.Device
+	}
+	body := fmt.Sprintf("Hello %s,\n\nYour AnnexOne account was just signed out of %s (%d device(s)), from %s at %s, on %s.\n"+
+		"Computers running AnnexOne Desktop with your sign-in were signed out too, and the M-Pins of the other devices were removed.\n\n"+
+		"If this was not you, reset your password now and make your own device the main one (Settings → Devices and safety).\n",
+		e.Name, where, e.Count, e.Device, e.IP, e.At.In(istZone).Format("2 Jan 2006, 3:04 PM"))
+	return a.mail(e.Email, "Your AnnexOne account was signed out everywhere", body)
 }

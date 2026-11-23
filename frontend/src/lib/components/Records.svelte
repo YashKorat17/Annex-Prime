@@ -6,6 +6,8 @@
  import { recordMenu } from '$lib/rowmenu';
  import { route } from '$lib/router.svelte';
  import TableMenu from './TableMenu.svelte';
+ import Avatar from './posts/Avatar.svelte';
+ import { stories, loadStories, ringOf, openStories } from '$lib/posts.svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -30,6 +32,9 @@
  // records are those of the metal the app works in (plus customers, expenses and work, which belong to none); a customer shows that metal's balance.
  let {kind, records, company, metal, writable, search, remove, removeMany, bulkEdit, store, settleable}: {kind:Kind;records:ERPRecord[];company:Company;metal:Metal;writable:boolean;search:(q:string)=>Promise<ERPRecord[]>;remove:(r:ERPRecord)=>Promise<void>;removeMany:(rows:ERPRecord[])=>Promise<{message:string}>;bulkEdit:(edit:BulkEdit,kind:Kind)=>Promise<{message:string}>;store:WorkspaceStore;settleable:boolean}=$props();
  let label=$derived(kindLabels[kind].many.toLowerCase());
+ // Customers who are businesses on AnnexOne with a live story wear its ring before their name; a tap plays it (posts.svelte.ts).
+ $effect(()=>{if(kind==='customers'&&!stories.loaded)void loadStories()});
+ const playRing=(id:string)=>{const r=ringOf(id);if(!r)return;const rings=stories.rings.filter(x=>x.stories.length&&!x.mine);openStories(rings,rings.indexOf(r))};
  // 15 rows a page, as every list API sends by default.
  const size=15;
  let query=$state('');let filter=$state('all');let page=$state(1);let found=$state<ERPRecord[]|null>(null);let searchError=$state('');let chosen=$state<string[]>([]);
@@ -110,6 +115,7 @@
   <div class="flex items-start gap-3">
    {#if ticks}<input type="checkbox" class="relative z-10 mt-0.5 size-5 shrink-0" aria-label={`Select ${r.name||r.code}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/>{/if}
    {#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-12 shrink-0 rounded-md border object-cover"/>{/if}
+   {#if kind==='customers'}{@const ring=ringOf(r.id)}{#if ring}<button type="button" class="relative z-10 shrink-0 rounded-full" aria-label={`Play the story of ${ring.name}`} onclick={()=>playRing(r.id)}><Avatar name={ring.name} logo={ring.logo} size={40} ring={ring.seen?'seen':'new'}/></button>{/if}{/if}
    <div class="min-w-0 flex-1">
     <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
     {#if sub(r)}<div class="label truncate">{sub(r)}</div>{/if}
@@ -182,7 +188,7 @@
  </tr></thead><tbody>
  {#each rows as r,i (r.id)}<tr data-menu={i}>
   {#if ticks}<td class="no-print"><input type="checkbox" aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onchange={e=>tick([r.id],e.currentTarget.checked)}/></td>{/if}
-  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
+  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 shrink-0 rounded border object-cover"/>{/if}{#if kind==='customers'}{@const ring=ringOf(r.id)}{#if ring}<button type="button" class="shrink-0 rounded-full" title={`${ring.name} has a story`} aria-label={`Play the story of ${ring.name}`} onclick={()=>playRing(r.id)}><Avatar name={ring.name} logo={ring.logo} size={34} ring={ring.seen?'seen':'new'}/></button>{/if}{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>
   {:else if kind==='products'}<td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
