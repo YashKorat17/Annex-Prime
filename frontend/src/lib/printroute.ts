@@ -7,10 +7,11 @@ import { printing } from './printready.svelte.ts';
 
 export interface Printable { document: jsPDF; filename: string }
 
-/** Why Instant Print is off, or '' when it is on: the plan has AnnexOne Desktop, a computer is set up with it, and at least one of
- * them is signed in and online now. Read inside a component it follows each computer coming online or going offline. */
+/** Why Instant Print is off, or '' when it is on: the plan has AnnexOne Desktop and its Instant Print, a computer is set up with it,
+ * and at least one of them is signed in and online now. Read inside a component it follows each computer coming online or going offline. */
 export function instantOff(devices: PrintingDevice[] | null | undefined = printing.devices): string {
   if (!hasFeature('printing')) return 'AnnexOne Desktop is not in your plan';
+  if (!hasFeature('instant')) return 'Instant Print is not in your plan';
   const list = devices ?? [];
   if (!list.length) return 'No computer is set up with AnnexOne Desktop (Settings → Printing & I/O Devices)';
   if (!list.some(d => d.connected && d.online)) return 'No AnnexOne Desktop computer is online';

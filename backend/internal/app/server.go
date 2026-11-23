@@ -150,6 +150,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.productGroupsToRange(ctx)
 	a.rangeGroupsNested(ctx)
 	a.pinsV2(ctx)
+	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
 	a.loadBlocks(ctx)
 	go safely("search index", a.indexWorker)

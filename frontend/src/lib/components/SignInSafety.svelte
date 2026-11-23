@@ -18,7 +18,7 @@
 <div class="grid gap-3">
  <div class="flex flex-wrap items-start justify-between gap-2">
   <div class="grid gap-0.5"><h3 class="flex items-center gap-2 font-semibold"><ShieldCheck class="size-4"/>Sign-in safety</h3>
-   <p class="label">Every try to sign in to your account, reset its password or get a code is checked first: the browser, its secure connection (TLS fingerprint) and how often it failed. Low risk goes straight in; medium risk passes a quick automatic check; high risk is stopped before your password is even tried. Five wrong tries lock that device and network for 15 minutes.</p></div>
+   <p class="label">Every try to sign in to your account, reset its password or get a code is checked first: the browser, its secure connection (TLS fingerprint) and how often it failed. Low risk goes straight in; medium risk passes a quick automatic check; high risk is stopped by the server before your password is even tried, so it never signs in and never shows among your devices. Five wrong tries lock that device and network for 15 minutes.</p></div>
   <Button size="sm" variant="outline" disabled={busy} onclick={load}><RefreshCw data-icon="inline-start"/>{busy ? 'Loading…' : 'Refresh'}</Button>
  </div>
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>

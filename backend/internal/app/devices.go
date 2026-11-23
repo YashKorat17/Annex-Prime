@@ -51,10 +51,12 @@ func deviceOf(c *gin.Context) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// deviceName reads a user agent as "Chrome on Windows": enough to tell your own devices apart.
+// deviceName reads a user agent as "Chrome on Windows": enough to tell your own devices apart. AnnexOne Desktop's window
+// is Edge's WebView2, so its agent names Edge too: the app adds its own name to it (AnnexOneDesktop/<version>, its lib.rs),
+// and its own calls to the server send AnnexOne-Desktop/<version> (cloud.rs), so both are read before any browser.
 func deviceName(agent string) string {
 	browser, system := "Browser", "an unknown system"
-	for _, b := range [][2]string{{"Edg/", "Edge"}, {"OPR/", "Opera"}, {"SamsungBrowser/", "Samsung Internet"}, {"Firefox/", "Firefox"}, {"FxiOS/", "Firefox"}, {"CriOS/", "Chrome"}, {"Chrome/", "Chrome"}, {"Safari/", "Safari"}} {
+	for _, b := range [][2]string{{"AnnexOneDesktop/", "AnnexOne Desktop"}, {"AnnexOne-Desktop/", "AnnexOne Desktop"}, {"Edg/", "Edge"}, {"OPR/", "Opera"}, {"SamsungBrowser/", "Samsung Internet"}, {"Firefox/", "Firefox"}, {"FxiOS/", "Firefox"}, {"CriOS/", "Chrome"}, {"Chrome/", "Chrome"}, {"Safari/", "Safari"}} {
 		if strings.Contains(agent, b[0]) {
 			browser = b[1]
 			break

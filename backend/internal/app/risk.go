@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/bits"
 	"net"
 	"net/http"
@@ -20,7 +21,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Sign-in risk check (riskCheck): every call that tries a password, code or M-Pin before signing in is scored first,
@@ -41,17 +45,19 @@ import (
 //
 // Low risk goes through. Medium risk is challenged (428): the reply holds a small proof of work, which the app solves
 // in a fraction of a second and sends back in X-Risk-Proof; it costs a script farm far more than one person. High risk
-// is dropped at once (403, connection closed). Five wrong tries from one client (its address and fingerprint) lock it
-// for 15 minutes, answered before anything is checked. Each decision on a login is kept for 30 days for its account
-// to read (Settings → Devices → Sign-in safety).
+// is dropped at once (403, connection closed): the server stops it before any password is tried, so it never signs in
+// and never shows among the account's devices. Five wrong tries from one client (its address and fingerprint) lock it
+// for 15 minutes, answered before anything is checked. Each decision on a login is kept in MongoDB (signins) for 30 days
+// for its account to read (Settings → Devices and safety → Sign-in safety). They were kept in Redis until 2026-11-23,
+// which without USE_REDIS lives inside the API and lost them on every restart, so the page showed nothing.
 
 const (
-	riskMedium   = 30 // from this score a sign-in is challenged
-	riskHigh     = 70 // and from this one dropped
-	riskLockAt   = 5  // wrong tries from one client before it is locked for failWindow
-	riskLogLen   = 50 // decisions kept per login
-	riskLogTTL   = 30 * 24 * time.Hour
-	riskWideTTL  = time.Hour // how long an address's or a fingerprint's failures count
+	riskMedium   = 30                  // from this score a sign-in is challenged
+	riskHigh     = 70                  // and from this one dropped
+	riskLockAt   = 5                   // wrong tries from one client before it is locked for failWindow
+	riskLogLen   = 50                  // decisions an account reads, newest first
+	riskLogTTL   = 30 * 24 * time.Hour // how long MongoDB keeps a decision (signins' TTL index)
+	riskWideTTL  = time.Hour           // how long an address's or a fingerprint's failures count
 	proofTTL     = 2 * time.Minute
 	knownTTL     = 90 * 24 * time.Hour
 	riskKeyStart = "annexprime:risk:"
@@ -162,22 +168,30 @@ func chromium(agent string) bool {
 
 // RiskEvent is one decision on a sign-in, as its account reads it.
 type RiskEvent struct {
-	At       time.Time `json:"at"`
-	Action   string    `json:"action"`   // sign-in, M-Pin sign-in, code, register or reset
-	Decision string    `json:"decision"` // signed in, wrong, challenged, solved, dropped or locked
-	Level    string    `json:"level"`    // low, medium or high
-	Score    int       `json:"score"`
-	IP       string    `json:"ip"`
-	Device   string    `json:"device"`
-	Reasons  []string  `json:"reasons,omitempty"`
+	At       time.Time `bson:"at" json:"at"`
+	Action   string    `bson:"action" json:"action"`     // sign-in, M-Pin sign-in, code, register or reset
+	Decision string    `bson:"decision" json:"decision"` // signed in, went through, wrong, challenged, dropped or locked
+	Level    string    `bson:"level" json:"level"`       // low, medium or high
+	Score    int       `bson:"score" json:"score"`
+	IP       string    `bson:"ip" json:"ip"`
+	Device   string    `bson:"device" json:"device"`
+	Reasons  []string  `bson:"reasons,omitempty" json:"reasons,omitempty"`
+}
+
+// signInDoc is a RiskEvent as the signins collection keeps it: under the hash of the login it named (lk), so the
+// collection never lists people's emails, and removed by MongoDB 30 days after it happened (TTL index on at).
+type signInDoc struct {
+	ID        string `bson:"_id"`
+	Login     string `bson:"lk"`
+	RiskEvent `bson:",inline"`
 }
 
 func riskKey(parts ...string) string { return riskKeyStart + strings.Join(parts, ":") }
 
-// loginKey hides the login a decision is kept under, so Redis never lists people's emails.
-func loginKey(login string) string {
+// loginHash hides the login a decision is kept under.
+func loginHash(login string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(login))))
-	return riskKey("log", hex.EncodeToString(sum[:]))
+	return hex.EncodeToString(sum[:])
 }
 
 // peekLogin reads the email or username a sign-in call names, and leaves its body for the handler to read again.
@@ -418,16 +432,16 @@ func (a *App) logRisk(ctx context.Context, c *gin.Context, login string, e RiskE
 	if login == "" {
 		return
 	}
-	data, err := json.Marshal(e)
-	if err != nil {
-		return
-	}
-	key := loginKey(login)
-	pipe := a.redis.TxPipeline()
-	pipe.LPush(ctx, key, data)
-	pipe.LTrim(ctx, key, 0, riskLogLen-1)
-	pipe.Expire(ctx, key, riskLogTTL)
-	_, _ = pipe.Exec(ctx)
+	e.At = e.At.Truncate(time.Millisecond)
+	doc := signInDoc{ID: uuid.NewString(), Login: loginHash(login), RiskEvent: e}
+	// Written apart from the request, so a dropped sign-in is not held while it is kept and a slow database never fails one.
+	a.spawn("sign-in log", func() {
+		wctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := a.db.Collection("signins").InsertOne(wctx, doc); err != nil {
+			log.Printf("sign-in log: %v", err)
+		}
+	})
 }
 
 // signInSafety: GET /account/safety, the latest decisions on signing in to this account, by its email and username,
@@ -438,27 +452,28 @@ func (a *App) signInSafety(c *gin.Context) {
 	if u.Username != "" {
 		logins = append(logins, u.Username)
 	}
-	events := []RiskEvent{}
+	hashes := make([]string, 0, len(logins))
 	wrong := 0
 	for _, login := range logins {
-		rows, err := a.redis.LRange(ctx, loginKey(login), 0, riskLogLen-1).Result()
-		if err != nil && err != redis.Nil {
-			fail(c, 503, "Could not read the sign-in log; try again")
-			return
-		}
-		for _, r := range rows {
-			var e RiskEvent
-			if json.Unmarshal([]byte(r), &e) == nil {
-				events = append(events, e)
-			}
-		}
+		hashes = append(hashes, loginHash(login))
 		if n, e := a.redis.Get(ctx, riskKey("login", hash12(login))).Int(); e == nil {
 			wrong += n
+		} else if e != redis.Nil {
+			log.Printf("sign-in safety: reading wrong tries: %v", e)
 		}
 	}
-	slices.SortFunc(events, func(x, y RiskEvent) int { return y.At.Compare(x.At) })
-	if len(events) > riskLogLen {
-		events = events[:riskLogLen]
+	cur, err := a.db.Collection("signins").Find(ctx, bson.M{"lk": bson.M{"$in": hashes}}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(riskLogLen).SetProjection(bson.M{"_id": 0, "lk": 0}))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	events := []RiskEvent{}
+	if err = cur.All(ctx, &events); err != nil {
+		dbError(c, err)
+		return
+	}
+	if events == nil {
+		events = []RiskEvent{}
 	}
 	ok(c, 200, fmt.Sprintf("%d sign-in decisions", len(events)), gin.H{"events": events, "wrongNow": wrong, "medium": riskMedium, "high": riskHigh, "lockAt": riskLockAt})
 }

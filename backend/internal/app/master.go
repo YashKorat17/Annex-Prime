@@ -50,6 +50,10 @@ func masterAPI(method, p string) bool {
 	switch {
 	case p == "/api/status", p == "/api/auth/me", p == "/api/live", p == "/api/categories":
 		return method == "GET"
+	// The installers the public site offers: the root console's Printing app tab lists and downloads them here, beside
+	// uploading and deleting them (/api/root/downloads). Without this the tab answered "Not found".
+	case p == "/api/public/downloads", strings.HasPrefix(p, "/api/public/downloads/"):
+		return method == "GET"
 	case p == "/api/auth/login", p == "/api/auth/logout":
 		return method == "POST"
 	case p == "/api/backups", strings.HasPrefix(p, "/api/backups/"):

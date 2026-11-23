@@ -33,6 +33,14 @@
 	--safe-bottom: env(safe-area-inset-bottom, 0px);
 	--header-h: calc(3.5rem + var(--safe-top));
 	--tabbar-h: calc(3.75rem + var(--safe-bottom));
+	/* AnnexOne Desktop draws its own title bar (DesktopFrame.svelte); elsewhere it takes no room. */
+	--titlebar-h: 0px;
+}
+/* In AnnexOne Desktop (lib/desktop.ts) the title bar takes the room a phone's notch would: every header and drawer that keeps
+   clear of the notch keeps clear of it too, and the wide sidebar starts below it. */
+html.desktop-frame {
+	--titlebar-h: 2.25rem;
+	--safe-top: var(--titlebar-h);
 }
 
 @theme inline {

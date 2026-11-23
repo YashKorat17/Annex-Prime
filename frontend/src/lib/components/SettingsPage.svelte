@@ -248,9 +248,11 @@
  <div class="grid content-end"><Button variant="outline" onclick={()=>testLabel(use)}><Printer data-icon="inline-start"/>Print test label</Button></div>
 </section>{/snippet}
 <!-- Wide screens: the sections are a menu on the left. Phones: /settings is the list of sections, each opening on its own page with
-     "All settings" to go back; grid-cols-1 keeps a wide table inside its card instead of widening the page. -->
-<Tabs.Root value={tab} onValueChange={open} class="grid max-w-5xl grid-cols-1 items-start gap-4 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-6">
- <Tabs.List class={cn('no-print flex flex-col gap-1 md:sticky md:top-20',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-lg max-md:border max-md:bg-white')} aria-label="Settings">
+     "All settings" to go back; grid-cols-1 keeps a wide table inside its card instead of widening the page. The page takes the
+     whole width beside the app's sidebar (App.svelte drops its max width and most of its margin here): with both sidebars open
+     the old 64rem cap and wide gaps left the cards too narrow. -->
+<Tabs.Root value={tab} onValueChange={open} class="grid w-full grid-cols-1 items-start gap-4 md:grid-cols-[11.5rem_minmax(0,1fr)] md:gap-4 xl:grid-cols-[13rem_minmax(0,1fr)] xl:gap-5">
+ <Tabs.List class={cn('no-print flex flex-col gap-1 md:sticky md:top-[calc(var(--header-h)+1rem)]',chosen?'max-md:hidden':'max-md:gap-0 max-md:divide-y max-md:overflow-hidden max-md:rounded-lg max-md:border max-md:bg-white')} aria-label="Settings">
   {#each tabs as [value,label,Icon] (value)}<Tabs.Trigger {value} onclick={()=>{if(!chosen&&value===tab)open(value)}} class="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-muted-foreground hover:bg-muted hover:text-black max-md:gap-3 max-md:rounded-none max-md:px-4 max-md:py-3.5 max-md:text-[15px] max-md:text-black md:data-[state=active]:bg-black md:data-[state=active]:text-white"><Icon class="size-4 max-md:size-5 max-md:text-muted-foreground"/>{label}<ChevronRight class="text-muted-foreground ml-auto size-4 md:hidden"/></Tabs.Trigger>{/each}
  </Tabs.List>
  <div class={cn('grid min-w-0 gap-3',!chosen&&'max-md:hidden')}>

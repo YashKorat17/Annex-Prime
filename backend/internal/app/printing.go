@@ -76,7 +76,9 @@ type DevicePortConfig struct {
 	Unit       string `bson:"unit,omitempty" json:"unit"`          // "g", "kg", "pcs"
 }
 
-// DeviceInput represents real-time data received from a hardware port (scale, scanner, sensor).
+// DeviceInput represents real-time data received from a hardware port (scale, scanner, sensor). Kind says what sends it,
+// "scale" or "scanner" (AnnexOne Desktop's Scale & scanner page), as the plan opens each on its own (Weighing scale,
+// Barcode scanner); blank, from an app before 1.7, is a scale.
 type DeviceInput struct {
 	DeviceID     string    `bson:"dev_id,omitempty" json:"deviceId"`
 	DeviceName   string    `bson:"dev_name,omitempty" json:"deviceName,omitempty"`
@@ -85,6 +87,7 @@ type DeviceInput struct {
 	TrimmedValue string    `bson:"trimmed" json:"trimmedValue"`
 	NumericValue float64   `bson:"num,omitempty" json:"numericValue,omitempty"`
 	Unit         string    `bson:"unit,omitempty" json:"unit,omitempty"`
+	Kind         string    `bson:"kind,omitempty" json:"kind,omitempty"`
 	Timestamp    time.Time `bson:"at" json:"timestamp"`
 }
 
@@ -813,6 +816,22 @@ func (a *App) printerDeviceInput(c *gin.Context) {
 	var in DeviceInput
 	if err := c.ShouldBindJSON(&in); err != nil || in.Port == "" {
 		fail(c, 400, "Port and input value required")
+		return
+	}
+	// A scale's weight needs Weighing scale in the plan, a scanner's code Barcode scanner (plans.go desktopParts).
+	need := "scale"
+	if in.Kind == "scanner" {
+		need = "barcode"
+	} else {
+		in.Kind = "scale"
+	}
+	access, err := a.accessOf(c)
+	if err != nil {
+		fail(c, 503, "Could not check your plan; try again in a moment")
+		return
+	}
+	if !access.has(need) {
+		fail(c, 402, "Your plan ("+access.Plan+") does not include "+featureLabel(need)+". Ask AnnexOne to change your plan.")
 		return
 	}
 	ctx := c.Request.Context()

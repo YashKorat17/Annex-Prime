@@ -56,7 +56,7 @@
  $effect(()=>{void mode;error='';notice='';step=1;codeSent=false});
 </script>
 
-<div class="grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+<div class="grid min-h-dvh pt-(--titlebar-h) lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
  <aside class="hidden flex-col justify-between bg-black p-10 text-white lg:flex">
   <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexOne</span><span class="label ml-2 text-white/60">← Home</span></a>
   <div class="grid max-w-md gap-8">

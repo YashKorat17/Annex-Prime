@@ -396,10 +396,13 @@ let access: Access | null = null;
 export const setAccess = (x: Access | null) => { access = x; };
 // The plan opens feature f ('' is in every plan). Before any access is known, nothing is hidden: the API still decides.
 export const isFreePlan = () => !!access && (access.free || access.plan?.toLowerCase() === 'free');
-export const hasFeature = (f: string) => {
+// AnnexOne Desktop's parts, each opened on its own by a plan and each needing the app itself (printing). Mirrors the API's desktopParts.
+export const desktopParts = ['instant', 'layouts', 'scale', 'barcode'];
+export const hasFeature = (f: string): boolean => {
 	if (!f) return true;
 	if (!access) return true;
-	if (f === 'printing' && (access.free || access.plan?.toLowerCase() === 'free')) return false;
+	if ((f === 'printing' || desktopParts.includes(f)) && (access.free || access.plan?.toLowerCase() === 'free')) return false;
+	if (desktopParts.includes(f) && !hasFeature('printing')) return false;
 	return access.full || !!access.features?.includes(f);
 };
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
@@ -408,7 +411,7 @@ export const kindFeatures: Record<string,string> = { planner:'reminders', invoic
 export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/shop':'shop', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }

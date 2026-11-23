@@ -54,7 +54,12 @@ var featureList = []Feature{
 	{"care", "Customer care", "Online", "Reports from customers and the safety report"},
 	{"ai", "AI insights", "Insights", "Forecasts, reorders and customer scores"},
 	{"scanner", "Phone scanner", "Insights", "Scanning products with a phone"},
-	{"printing", "AnnexOne Desktop", "Workspace", "Instant print to the desktop app, its printers, scales and ports"},
+	{"printing", "AnnexOne Desktop", "Workspace", "Signing a Windows PC in to AnnexOne Desktop, its print queue and printers"},
+	// AnnexOne Desktop's parts (desktopParts): each also needs AnnexOne Desktop itself.
+	{"instant", "Instant Print", "Workspace", "Bills, statements and labels sent to AnnexOne Desktop, printed at once without a dialog"},
+	{"layouts", "Print layouts", "Workspace", "Creating and changing print layouts in AnnexOne Desktop's designer"},
+	{"scale", "Weighing scale", "Workspace", "A weighing scale on AnnexOne Desktop's COM port, read into forms"},
+	{"barcode", "Barcode scanner", "Workspace", "A barcode scanner on AnnexOne Desktop's COM port, read into forms"},
 	{"team", "Team members", "Workspace", "People besides the owner who sign in"},
 	{"firms", "More companies", "Workspace", "Registering more companies on one account"},
 }
@@ -124,15 +129,53 @@ type Access struct {
 	Suspended string     `json:"suspended,omitempty"` // why root suspended the account
 }
 
+// desktopParts are the features of AnnexOne Desktop a plan opens one by one (2026-11-23); each also needs "printing",
+// the app itself. Plans that had "printing" before were given all four once (desktopPartsOnce), so nothing they used
+// closed.
+var desktopParts = []string{"instant", "layouts", "scale", "barcode"}
+
 // has: the access opens feature f ("" is in every plan).
 func (x Access) has(f string) bool {
 	if f == "" {
 		return true
 	}
-	if f == "printing" && (x.Free || strings.EqualFold(x.Plan, "free")) {
+	if (f == "printing" || slices.Contains(desktopParts, f)) && (x.Free || strings.EqualFold(x.Plan, "free")) {
+		return false
+	}
+	if slices.Contains(desktopParts, f) && !x.has("printing") {
 		return false
 	}
 	return x.Full || slices.Contains(x.Features, f)
+}
+
+// desktopPlan is what AnnexOne Desktop is told of the plan (printer.go: sign-in, me, switching company), to show what it
+// opens and lock the rest: the plan's name and each of its parts.
+func desktopPlan(x Access) gin.H {
+	out := gin.H{"name": x.Plan, "full": x.Full, "desktop": x.has("printing")}
+	for _, f := range desktopParts {
+		out[f] = x.has(f)
+	}
+	return out
+}
+
+// desktopPartsOnce gives every plan that opened AnnexOne Desktop before its parts were split the four parts, once
+// (marked in meta), so their accounts keep Instant Print, layouts, the scale and the scanner.
+func (a *App) desktopPartsOnce(ctx context.Context) {
+	meta := a.db.Collection("meta")
+	if n, err := meta.CountDocuments(ctx, bson.M{"_id": "plans-desktop-parts"}); err != nil || n > 0 {
+		return
+	}
+	res, err := a.db.Collection("plans").UpdateMany(ctx, bson.M{"feat": "printing"}, bson.M{"$addToSet": bson.M{"feat": bson.M{"$each": desktopParts}}})
+	if err != nil {
+		log.Printf("plans: giving AnnexOne Desktop's parts to its plans failed: %v", err)
+		return
+	}
+	if _, err = meta.InsertOne(ctx, bson.M{"_id": "plans-desktop-parts", "at": time.Now().UTC(), "plans": res.ModifiedCount}); err != nil {
+		log.Printf("plans: marking AnnexOne Desktop's parts given failed: %v", err)
+	}
+	if res.ModifiedCount > 0 {
+		log.Printf("plans: %d plans with AnnexOne Desktop got Instant Print, Print layouts, Weighing scale and Barcode scanner", res.ModifiedCount)
+	}
 }
 
 func planAccess(p Plan) Access {
@@ -323,6 +366,11 @@ var routeFeatures = []struct {
 	{"", "/api/ai/works", "work", true},
 	{"", "/api/ai", "ai", false},
 	{"", "/api/scan/", "scanner", false},
+	// AnnexOne Desktop's parts before the app itself; a scale or scanner reading is checked by its kind (printerDeviceInput).
+	{"POST", "/api/printing/jobs", "instant", true},
+	{"POST", "/api/printer/layouts", "layouts", true},
+	{"PUT", "/api/printer/layouts/:id", "layouts", true},
+	{"DELETE", "/api/printer/layouts/:id", "layouts", true},
 	{"", "/api/printing/", "printing", false},
 	{"", "/api/printer/", "printing", false},
 	{"POST", "/api/team", "team", true},

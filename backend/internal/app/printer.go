@@ -172,7 +172,7 @@ func (a *App) printerLogin(c *gin.Context) {
 	if len(allCompanies) == 0 {
 		allCompanies = []gin.H{printerCompany(company)}
 	}
-	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"token": token, "device": dev, "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies})
+	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"token": token, "device": dev, "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies, "plan": desktopPlan(access)})
 }
 
 // printerAuth admits a request with a printer token (Authorization: Bearer apt_…) whose computer is signed in and
@@ -273,7 +273,13 @@ func (a *App) printerMe(c *gin.Context) {
 	if len(allCompanies) == 0 {
 		allCompanies = []gin.H{printerCompany(company)}
 	}
-	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"device": list[0], "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies})
+	// plan: what the account's plan opens of the app (desktopPlan), for it to show those parts and lock the rest.
+	access, err := a.accessOf(c)
+	if err != nil {
+		fail(c, 503, "Could not check your plan; try again in a moment")
+		return
+	}
+	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"device": list[0], "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies, "plan": desktopPlan(access)})
 }
 
 // printerSwitchCompany: POST /api/printer/switch-company {companyId, mpin} switches printer to another of the user's companies using M-PIN.
@@ -375,6 +381,7 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 		"user":      printerUser(u),
 		"company":   printerCompany(targetCompany),
 		"companies": allCompanies,
+		"plan":      desktopPlan(targetAccess),
 	})
 }
 

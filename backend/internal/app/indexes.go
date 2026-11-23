@@ -121,6 +121,9 @@ func indexModels() map[string][]mongo.IndexModel {
 		"subscriptions": {{Keys: bson.D{{Key: "plan", Value: 1}, {Key: "to", Value: 1}}}, {Keys: one("to")}},
 		// Problem reports: a company's newest first (and a person's own), every company's for the root console.
 		"problems": {{Keys: key("c_at", -1)}, {Keys: key("uid", 1, "c_at", -1)}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "c_at", Value: -1}}}},
+		// The sign-in risk check's decisions (risk.go): an account reads its logins' newest first; MongoDB removes each
+		// riskLogTTL after it happened.
+		"signins": {{Keys: bson.D{{Key: "lk", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(riskLogTTL / time.Second))}},
 		// Blocks (block.go): the root console lists them newest first; start-up reads the ones still running.
 		"blocked_devices": {{Keys: bson.D{{Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "lift_at", Value: 1}, {Key: "until", Value: 1}}}},
 	}
