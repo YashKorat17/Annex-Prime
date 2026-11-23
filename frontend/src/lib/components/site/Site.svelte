@@ -1,5 +1,5 @@
 <script lang="ts">
- import { Menu, X } from '@lucide/svelte';
+ import { Menu, MonitorDown, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { route } from '$lib/router.svelte';
  import { appVersion } from '$lib/api';
@@ -15,7 +15,8 @@
  let open = $state(false);
  // The menu on a phone closes when the page changes.
  $effect(() => { void route.path; open = false; });
- const links = [{ href: '/#features', label: 'Features' }, { href: '/plans', label: 'Plans' }, { href: '/downloads', label: 'Downloads' }];
+ // AnnexOne Desktop (/downloads) is open to anyone: the installer downloads without signing in.
+ const links = [{ href: '/#features', label: 'Features' }, { href: '/#film', label: 'See it work' }, { href: '/plans', label: 'Plans' }, { href: '/downloads', label: 'AnnexOne Desktop', icon: true }];
  const current = (href: string) => href === route.path ? 'page' : undefined;
 </script>
 
@@ -25,7 +26,7 @@
   <div class="mx-auto flex h-16 max-w-6xl items-center gap-6 px-4 sm:px-6">
    <a href="/" class="flex items-center gap-2.5" aria-label="AnnexOne home"><img src="/brand.svg" alt="" class="size-7"/><span class="text-lg font-semibold tracking-tight">AnnexOne</span></a>
    <nav aria-label="Site" class="hidden items-center gap-1 text-sm md:flex">
-    {#each links as l (l.href)}<a href={l.href} aria-current={current(l.href)} class="rounded-md px-3 py-2 text-muted-foreground transition-colors hover:text-black aria-[current=page]:font-medium aria-[current=page]:text-black">{l.label}</a>{/each}
+    {#each links as l (l.href)}<a href={l.href} aria-current={current(l.href)} class="inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-muted-foreground transition-colors hover:text-black aria-[current=page]:font-medium aria-[current=page]:text-black">{#if l.icon}<MonitorDown class="size-4"/>{/if}{l.label}</a>{/each}
    </nav>
    <LanguageSwitch class="-mr-3 ml-auto sm:mr-0" label/>
    <div class="hidden items-center gap-2 sm:flex">
@@ -35,7 +36,7 @@
    <Button variant="ghost" size="icon" class="md:hidden" aria-expanded={open} aria-controls="site-menu" aria-label={open?'Close menu':'Open menu'} onclick={()=>open=!open}>{#if open}<X/>{:else}<Menu/>{/if}</Button>
   </div>
   {#if open}<nav id="site-menu" aria-label="Site" class="grid gap-1 border-t px-4 py-3 md:hidden">
-   {#each links as l (l.href)}<a href={l.href} aria-current={current(l.href)} class="rounded-md px-3 py-2.5 aria-[current=page]:bg-muted aria-[current=page]:font-medium">{l.label}</a>{/each}
+   {#each links as l (l.href)}<a href={l.href} aria-current={current(l.href)} class="flex items-center gap-2 rounded-md px-3 py-2.5 aria-[current=page]:bg-muted aria-[current=page]:font-medium">{#if l.icon}<MonitorDown class="size-4"/>{/if}{l.label}{#if l.icon}<span class="ml-auto text-xs text-muted-foreground">No sign-in needed</span>{/if}</a>{/each}
    <div class="mt-2 grid grid-cols-2 gap-2 sm:hidden"><Button href="/login" variant="outline">Sign in</Button><Button href="/register">Create account</Button></div>
   </nav>{/if}
  </header>
@@ -54,7 +55,7 @@
     <a href="/" class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-6"/><span class="font-semibold">AnnexOne</span></a>
     <p class="max-w-xs text-sm text-muted-foreground">Stock, billing, payments and workshop books for jewellers, bullion dealers and makers.</p>
    </div>
-   <nav aria-label="Product" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Product</h2><a class="text-muted-foreground hover:text-black" href="/#features">Features</a><a class="text-muted-foreground hover:text-black" href="/#fine">Fine calculator</a><a class="text-muted-foreground hover:text-black" href="/plans">Plans</a><a class="text-muted-foreground hover:text-black" href="/downloads">Downloads</a></nav>
+   <nav aria-label="Product" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Product</h2><a class="text-muted-foreground hover:text-black" href="/#features">Features</a><a class="text-muted-foreground hover:text-black" href="/#fine">Fine calculator</a><a class="text-muted-foreground hover:text-black" href="/plans">Plans</a><a class="text-muted-foreground hover:text-black" href="/downloads">AnnexOne Desktop</a></nav>
    <nav aria-label="Account" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Account</h2><a class="text-muted-foreground hover:text-black" href="/login">Sign in</a><a class="text-muted-foreground hover:text-black" href="/register">Create account</a><a class="text-muted-foreground hover:text-black" href="/forgot-password">Reset password</a></nav>
    <nav aria-label="Legal" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Legal</h2><a class="text-muted-foreground hover:text-black" href="/privacy">Privacy</a><a class="text-muted-foreground hover:text-black" href="/terms">Terms</a></nav>
   </div>

@@ -74,12 +74,13 @@ export function settle(input: SettleInput): SettleResult {
 }
 
 /** Whether a party is due a reminder: it owes at least minPaise and minFineMg (0: any; one of the two must be owed) and
- * the later of its last bill and last payment is more than days old. Gives how many days. */
-export function dueAlert(owedPaise: number, owedFineMg: number, minPaise: number, minFineMg: number, lastBill: string, lastPayment: string, on: string, days: number): { on: boolean; days: number } {
+ * its last payment is more than days old; with no payment yet, its first bill. A new bill does not restart the count:
+ * only a payment does. Gives how many days. */
+export function dueAlert(owedPaise: number, owedFineMg: number, minPaise: number, minFineMg: number, lastPayment: string, firstBill: string, on: string, days: number): { on: boolean; days: number } {
  if (days < 1 || (owedPaise <= 0 && owedFineMg <= 0) || owedPaise < minPaise || owedFineMg < minFineMg) return { on: false, days: 0 };
- const last = [lastBill, lastPayment].filter(Boolean).sort().at(-1) ?? '';
- if (!last) return { on: false, days: 0 };
- const age = daysBetween(last, on);
+ const since = lastPayment || firstBill;
+ if (!since) return { on: false, days: 0 };
+ const age = daysBetween(since, on);
  return { on: age > days, days: age };
 }
 
@@ -127,15 +128,18 @@ export function settledOf(r: ERPRecord, records: ERPRecord[]): SettledBill | und
  return last.states.get(r.id);
 }
 
-/** A customer's dues in one metal: what is still owed (bills less payments, as the books hold it), its last bill and
- * payment, the bills still open and whether the dues setting calls for a reminder. */
+/** A customer's dues in one metal: what is still owed (bills less payments, as the books hold it), its first and last
+ * bill, its last payment to us, the days since that payment (with none yet, the first bill), the bills still open and
+ * whether the dues setting calls for a reminder. */
 export function customerDues(customer: ERPRecord, records: ERPRecord[], metal: string, rule: { days: number; minPaise: number; minFineMg: number }, on = todayOf()) {
  const mine = records.filter(r => r.customerId === customer.id && r.metal === metal && !r.is_delete);
- const lastBill = mine.filter(posted).map(r => r.date).sort().at(-1) ?? '';
- const lastPayment = mine.filter(r => r.kind === 'payments' && r.status === 'completed').map(r => r.date).sort().at(-1) ?? '';
+ const billDates = mine.filter(posted).map(r => r.date).sort();
+ const firstBill = billDates[0] ?? '', lastBill = billDates.at(-1) ?? '';
+ // Payments the customer made, not ones paid out to it.
+ const lastPayment = mine.filter(r => r.kind === 'payments' && r.status === 'completed' && r.direction !== 'paid').map(r => r.date).sort().at(-1) ?? '';
  const owedPaise = amountOf(customer, metal), owedFineMg = fineOf(customer, metal);
- const alert = dueAlert(owedPaise, owedFineMg, rule.minPaise, rule.minFineMg, lastBill, lastPayment, on, rule.days);
+ const alert = dueAlert(owedPaise, owedFineMg, rule.minPaise, rule.minFineMg, lastPayment, firstBill, on, rule.days);
  const open = mine.filter(r => posted(r) && (invoiceSign[r.type || 'sales'] ?? 1) === 1).map(r => ({ r, s: settledOf(r, records) })).filter(x => x.s && x.s.status !== 'paid');
- const sinceLast = daysBetween([lastBill, lastPayment].filter(Boolean).sort().at(-1) ?? on, on);
- return { owedPaise, owedFineMg, lastBill, lastPayment, sinceLast, alert, open };
+ const since = daysBetween(lastPayment || firstBill || on, on);
+ return { owedPaise, owedFineMg, firstBill, lastBill, lastPayment, since, alert, open };
 }

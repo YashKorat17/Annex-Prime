@@ -882,7 +882,7 @@ func (a *App) printerUpdatePorts(c *gin.Context) {
 	ok(c, 200, "Ports updated", nil)
 }
 
-// sendDeviceInput: POST /api/printing/input lets the web app or tests push simulated or manual scale/scanner data.
+// sendDeviceInput: POST /api/printing/input lets the web app push manual scale/scanner data.
 func (a *App) sendDeviceInput(c *gin.Context) {
 	tid, ctx := tenant(c), c.Request.Context()
 	var in DeviceInput

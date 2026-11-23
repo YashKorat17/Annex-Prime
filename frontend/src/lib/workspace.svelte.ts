@@ -1,6 +1,7 @@
 import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, thumbImage, tabId, getPrintingDevices, type AuthResponse, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
+import type { LogoFit } from './logofit';
 import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
@@ -267,7 +268,8 @@ export class WorkspaceStore {
  async removePin(id: string) { const reply = await this.withDevices(api<Reply>(`/devices/pins/${id}`, 'DELETE')); quiet(this.loadFirms()); return reply; }
  // The company is one API changed in parts, each named by its key: details, print, settings, templates, processTypes.
  async updateCompany(input: Company) { const reply = await api<Reply<Company>>('/company', 'PATCH', { details: input }); this.setCompany(reply.data); return reply; }
- async updateLogo(logo: string) { const reply = await api<Reply<Company>>('/company', 'PATCH', { logo }); this.setCompany(reply.data); return reply; }
+ // logoFit: how the logo sits in its box on printouts (logofit.ts); a new logo starts with none, its whole image.
+ async updateLogo(logo: string, logoFit?: LogoFit) { const reply = await api<Reply<Company>>('/company', 'PATCH', { logo, logoFit }); this.setCompany(reply.data); return reply; }
  async updatePrint(input: PrintSettings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { print: input }); this.setCompany(reply.data); return reply; }
  async updatePrintRoutes(input: PrintRoutes) { const reply = await api<Reply<Company>>('/company', 'PATCH', { printRoutes: input }); this.setCompany(reply.data); return reply; }
  // Saving settings opens this tab in the saved metal; rack lines the new rule removed show after the reload.

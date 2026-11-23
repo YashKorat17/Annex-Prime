@@ -34,9 +34,12 @@ type Company struct {
 	UPI  string       `bson:"upi,omitempty" json:"upi"`
 	// Logo is the business's logo (an uploaded image's ID), a business detail since v1.15: every printout carries it
 	// at the top left beside the name, and anyone signed in may read it (getImage), as it goes on every bill.
-	Logo     string `bson:"logo_img,omitempty" json:"logo"`
-	GoldMg   int64  `bson:"fg,omitempty" json:"goldMg"`
-	SilverMg int64  `bson:"fs,omitempty" json:"silverMg"`
+	Logo string `bson:"logo_img,omitempty" json:"logo"`
+	// LogoFit is how the logo sits in its box on printouts (Settings → Business): its height, the box's shape and the
+	// part of the image shown. nil: as uploaded, 20 mm high, the whole image.
+	LogoFit  *LogoFit `bson:"logo_fit,omitempty" json:"logoFit,omitempty"`
+	GoldMg   int64    `bson:"fg,omitempty" json:"goldMg"`
+	SilverMg int64    `bson:"fs,omitempty" json:"silverMg"`
 	// MetalsMg is the metal stock of the metals the company made itself (Settings.Metals), by name.
 	MetalsMg  map[string]int64 `bson:"fx,omitempty" json:"metalsMg,omitempty"`
 	CreatedAt time.Time        `bson:"c_at,omitempty" json:"-"`
@@ -192,8 +195,9 @@ type Settings struct {
 	WorkDays    int `bson:"e_days,omitempty" json:"workDays"`
 	WorkMinutes int `bson:"e_mins,omitempty" json:"workMinutes"`
 	// Customer dues (Settings → Notifications; customerdues.go): with DueAlert on, a customer who still owes at least
-	// DueMinPaise and DueMinFineMg (0: any) in a metal, and whose last bill or payment in it is more than DueDays old,
-	// gives a notification (and with DueMail an email to the notification addresses), again every DueDays while it lasts.
+	// DueMinPaise and DueMinFineMg (0: any) in a metal, and whose last payment in it (with none yet, its first bill there)
+	// is more than DueDays old, gives a notification (and with DueMail an email to the notification addresses), again
+	// every DueDays while it lasts.
 	DueAlert     bool  `bson:"due_on,omitempty" json:"dueAlert"`
 	DueDays      int   `bson:"due_d,omitempty" json:"dueDays"`
 	DueMinPaise  int64 `bson:"due_amt,omitempty" json:"dueMinPaise"`
@@ -263,6 +267,17 @@ type PrintRoute struct {
 }
 
 // BankDetails is the account a business is paid into, as printed on its bills.
+// LogoFit frames the logo on printouts. Size is the box's height in mm on A4 (10–30; 0: 20). Shape is the box: "" the
+// image's own shape (up to 1.7 times as wide as high), "square", or "wide" (1.7 : 1). Zoom (1–4) enlarges the image in the
+// box; X and Y (0–1) say which part shows: 0 the left or top edge, 0.5 the middle, 1 the right or bottom edge.
+type LogoFit struct {
+	Size  float64 `bson:"size,omitempty" json:"size,omitempty"`
+	Shape string  `bson:"shape,omitempty" json:"shape,omitempty"`
+	Zoom  float64 `bson:"zoom,omitempty" json:"zoom,omitempty"`
+	X     float64 `bson:"x" json:"x"`
+	Y     float64 `bson:"y" json:"y"`
+}
+
 type BankDetails struct {
 	Name    string `bson:"name,omitempty" json:"name"`       // the bank
 	Holder  string `bson:"holder,omitempty" json:"holder"`   // the account's name

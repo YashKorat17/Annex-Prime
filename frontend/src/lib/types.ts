@@ -1,4 +1,5 @@
 import type { Block as ShopBlock, Variant as ShopVariant } from './shop/types';
+import type { LogoFit } from './logofit';
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
 export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settings';
 // Weights are integer milligrams, money integer paise; touch, wastage and tax are hundredths of a percent (9160 = 91.6%).
@@ -331,7 +332,7 @@ export interface User { id: string; name: string; email: string; username?: stri
 export interface Intro { side: 'buyer' | 'seller' | 'both'; categories: string[]; at: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -339,8 +340,8 @@ export interface Company { id: string; name: string; slug: string; currency: str
 // and coming from other companies on AnnexOne. metals: every metal and how its weights show, in the company's order. Mirrors the API's settingsOf.
 // workDays and workMinutes: the working month and day a new employee cost estimate starts with (0: 26 days, 8 hours).
 export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number;
- // Customer dues (Settings → Notifications): a customer owing at least dueMinPaise and dueMinFineMg (0: any) whose last bill or payment
- // is more than dueDays old gives a notification (dueMail: and an email), again every dueDays. Mirrors the API's Settings.
+ // Customer dues (Settings → Notifications): a customer owing at least dueMinPaise and dueMinFineMg (0: any) whose last payment (with
+ // none yet, its first bill) is more than dueDays old gives a notification (dueMail: and an email), again every dueDays. Mirrors the API's Settings.
  dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean }
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.

@@ -9,7 +9,7 @@ import (
 
 // tape records every scalar operation of one forward pass; backward walks it in reverse to get exact gradients.
 // Each node has at most two parents and their local derivatives. The LSTM and the Transformer below are written
-// on it, so their gradients are exact (checked against finite differences in the tests).
+// on it, so their gradients are exact.
 type tape struct {
 	val, grad []float64
 	p1, p2    []int32

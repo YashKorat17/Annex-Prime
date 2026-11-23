@@ -25,6 +25,8 @@
  import SignaturePad from './SignaturePad.svelte';
  import SignInSafety from './SignInSafety.svelte';
  import StatePicker from './StatePicker.svelte';
+ import LogoFrame from './LogoFrame.svelte';
+ import type { LogoFit } from '$lib/logofit';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked. Each tab is a column of cards,
  // one card for each feature. Settings save by themselves (autosave); account actions (username, password, delete, M-Pin,
@@ -138,9 +140,13 @@
  const sample=(n:number)=>`${(12345.678).toLocaleString('en-IN',{minimumFractionDigits:n,maximumFractionDigits:n})} g`;
  async function uploadSign(e:Event,p:LookFields){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;printBusy=true;printError='';try{p.signImage=await store.addImage(file,'signatures');queuePrint()}catch(err){printError=failed((err as Error).message)}finally{printBusy=false;input.value=''}}
  // The business's logo (Business) prints at the top left of every document, beside its name, whatever page it is.
- let logoBusy=$state(false);let logoError=$state('');
- async function setLogo(id:string){logoBusy=true;logoError='';try{toast.success((await store.updateLogo(id)).message)}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false}}
- async function uploadLogo(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;logoBusy=true;logoError='';try{await setLogo(await store.addImage(file,'logos'))}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false;input.value=''}}
+ // After an upload, LogoFrame shows how much of it prints at what size; its height and the part shown save with the logo.
+ let logoBusy=$state(false);let logoError=$state('');let logoNew=$state(false);
+ async function setLogo(id:string,fit?:LogoFit){logoBusy=true;logoError='';try{toast.success((await store.updateLogo(id,fit)).message)}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false}}
+ async function uploadLogo(e:Event){const input=e.currentTarget as HTMLInputElement;const file=input.files?.[0];if(!file)return;logoBusy=true;logoError='';try{await setLogo(await store.addImage(file,'logos'));logoNew=!logoError}catch(err){logoError=failed((err as Error).message)}finally{logoBusy=false;input.value=''}}
+ // A sample invoice with the logo framed as it is being set, before it is saved.
+ function previewLogo(fit?:LogoFit){const tab=window.open('','_blank');previewing=true;printError='';import('$lib/pdf').then(({previewPrintPDF})=>previewPrintPDF({...c,print:printInput(),logoFit:fit},store.metal,tab,'general')).catch(err=>{tab?.close();logoError=failed((err as Error).message)}).finally(()=>previewing=false)}
+ const logoDetails=$derived([c.address,[c.city,c.state].filter(Boolean).join(', '),c.phone?`Phone ${c.phone}`:'',c.gstin?`GSTIN ${c.gstin}`:''].filter(x=>x?.trim()).join(' · '));
  // A signature drawn on the pad is stored like an uploaded one and goes on documents at once.
  // padFor: whose pad is open, General's or a page's.
  let padFor=$state('');
@@ -300,8 +306,11 @@
   </section>
   <section class={card}>
    {@render head('Logo','Printed at the top left of every invoice, retail bill, estimate, order, payment, work entry and statement, beside the business name, whichever print page it is on; bills sent on AES carry it too. A logo on white or a transparent background looks best.')}
-   <div class="grid h-24 w-48 place-items-center rounded-md border bg-white">{#if logoOf(c)}<img src={imageSrc(logoOf(c))} alt="Business logo" class="max-h-20 max-w-44 object-contain"/>{:else}<span class="label">No logo</span>{/if}</div>
-   {#if canEdit}<div class="flex flex-wrap items-center gap-2"><label class={cn('inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted',logoBusy&&'pointer-events-none opacity-50')}><input type="file" accept="image/*" class="sr-only" disabled={logoBusy} onchange={uploadLogo}/>{logoOf(c)?'Change logo':'Upload logo'}</label>{#if logoOf(c)}<Button variant="ghost" disabled={logoBusy} onclick={()=>setLogo('')}>Remove</Button>{/if}{#if logoBusy}<span class="label flex items-center gap-1.5"><LoaderCircle class="size-4 animate-spin"/>Saving…</span>{/if}</div>
+   {#if logoOf(c)}
+    {#if logoNew}<p class="rounded-md border border-black bg-muted px-3 py-2 text-sm" role="status">Logo saved. Below is how it prints at the top of a bill: if it sits wrong, change its height, zoom or the part that shows, then save.</p>{/if}
+    {#key logoOf(c)}<LogoFrame src={imageSrc(logoOf(c))} saved={c.logoFit} name={c.name} details={logoDetails} {canEdit} busy={logoBusy} {previewing} save={fit=>setLogo(logoOf(c),fit).then(()=>{if(!logoError)logoNew=false})} preview={previewLogo}/>{/key}
+   {:else}<div class="grid h-24 w-48 place-items-center rounded-md border bg-white"><span class="label">No logo</span></div>{/if}
+   {#if canEdit}<div class="flex flex-wrap items-center gap-2"><label class={cn('inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-muted',logoBusy&&'pointer-events-none opacity-50')}><input type="file" accept="image/*" class="sr-only" disabled={logoBusy} onchange={uploadLogo}/>{logoOf(c)?'Change logo':'Upload logo'}</label>{#if logoOf(c)}<Button variant="ghost" disabled={logoBusy} onclick={()=>{logoNew=false;void setLogo('')}}>Remove</Button>{/if}{#if logoBusy}<span class="label flex items-center gap-1.5"><LoaderCircle class="size-4 animate-spin"/>Saving…</span>{/if}</div>
    {#if logoError}<p class="text-destructive" role="alert">{logoError}</p>{/if}{:else}{@render onlyAdmins('the logo')}{/if}
   </section>
   <section class={card}>
@@ -423,7 +432,7 @@
    </fieldset>
   </section>
   <section class={card}>
-   {@render head('Customer dues','A customer’s dues in a metal are its bills less its payments, amount and fine apart, as its balance shows them. When a customer still owes at least the amount and the fine below, and its last bill or payment in that metal (whichever is later) is more than the days below old, a notification names the customer, what is owed and since when. It comes again every that many days while the dues stay. Customers are looked at once a day, from 9 in the morning.')}
+   {@render head('Customer dues','A customer’s dues in a metal are its bills less its payments, amount and fine apart, as its balance shows them. When a customer still owes at least the amount and the fine below, and its last payment in that metal is more than the days below old (with no payment yet, its first bill), a notification names the customer, what is owed and since when. It comes again every that many days while the dues stay. Customers are looked at once a day, from 9 in the morning.')}
    <fieldset class="grid gap-4" disabled={!canEdit} onchange={queueSettings}>
     <label class="flex items-center gap-2"><input type="checkbox" bind:checked={dueOn}/>Notify me of customers who owe and have not paid or bought for a while</label>
     <div class="grid gap-3 sm:grid-cols-3">

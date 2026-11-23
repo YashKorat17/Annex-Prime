@@ -14,10 +14,10 @@ import (
 )
 
 // Customer dues (Settings → Notifications → Customer dues): a customer's balance in a metal is its bills less its
-// payments (the books keep it as the closing amount and fine). When it is at least the amounts set, and the later of
-// the customer's last bill and last payment in that metal is more than the days set, the company gets a notification
-// (and with DueMail an email) naming the customer, what is owed and since when, and again every that many days while
-// it lasts (dueNotice keeps when each went). The rules are algorithms.DueAlert; the bills still open come from
+// payments (the books keep it as the closing amount and fine). When it is at least the amounts set, and the customer's
+// last payment to the company in that metal (with none yet, its first bill there) is more than the days set, the company
+// gets a notification (and with DueMail an email) naming the customer, what is owed and since when, and again every that
+// many days while it lasts (dueNotice keeps when each went). A new bill does not restart the count: only a payment does. The rules are algorithms.DueAlert; the bills still open come from
 // algorithms.Settle, the rules every bill's paid state follows.
 
 // dueNotice is when a customer's dues in one metal were last notified. ID: tid|customer|metal.
@@ -79,9 +79,12 @@ func (a *App) noticeCustomerDues() {
 	}
 }
 
-// lastDates is the newest date of a company's posted bills or payments, by customer and stored metal.
-func (a *App) lastDates(ctx context.Context, kind string, match bson.M) (map[string]string, error) {
-	cur, err := a.col(kind).Aggregate(ctx, bson.A{bson.M{"$match": match}, bson.M{"$group": bson.M{"_id": bson.M{"p": "$cus_id", "c": "$c"}, "d": bson.M{"$max": "$date"}}}})
+// dateSpan is the oldest and newest date of a customer's bills or payments in one metal.
+type dateSpan struct{ First, Last string }
+
+// datesOf is the oldest and newest date of a company's posted bills or payments, by customer and stored metal.
+func (a *App) datesOf(ctx context.Context, kind string, match bson.M) (map[string]dateSpan, error) {
+	cur, err := a.col(kind).Aggregate(ctx, bson.A{bson.M{"$match": match}, bson.M{"$group": bson.M{"_id": bson.M{"p": "$cus_id", "c": "$c"}, "f": bson.M{"$min": "$date"}, "d": bson.M{"$max": "$date"}}}})
 	if err != nil {
 		return nil, err
 	}
@@ -90,14 +93,15 @@ func (a *App) lastDates(ctx context.Context, kind string, match bson.M) (map[str
 			P string `bson:"p"`
 			C string `bson:"c"`
 		} `bson:"_id"`
+		F string `bson:"f"`
 		D string `bson:"d"`
 	}
 	if err := cur.All(ctx, &rows); err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(rows))
+	out := make(map[string]dateSpan, len(rows))
 	for _, r := range rows {
-		out[r.ID.P+"|"+r.ID.C] = r.D
+		out[r.ID.P+"|"+r.ID.C] = dateSpan{First: r.F, Last: r.D}
 	}
 	return out, nil
 }
@@ -111,11 +115,12 @@ func (a *App) customerDues(ctx context.Context, company Company) error {
 	tid, now := company.ID, time.Now().UTC()
 	today := now.In(ist).Format(time.DateOnly)
 	live := bson.M{"$ne": true}
-	bills, err := a.lastDates(ctx, "invoices", bson.M{"tid": tid, "status": bson.M{"$in": bson.A{"issued", "partial", "paid"}}, "is_delete": live})
+	bills, err := a.datesOf(ctx, "invoices", bson.M{"tid": tid, "status": bson.M{"$in": bson.A{"issued", "partial", "paid"}}, "is_delete": live})
 	if err != nil {
 		return err
 	}
-	pays, err := a.lastDates(ctx, "payments", bson.M{"tid": tid, "status": "completed", "is_delete": live})
+	// Payments the customer made (not ones the company paid out).
+	pays, err := a.datesOf(ctx, "payments", bson.M{"tid": tid, "status": "completed", "dir": bson.M{"$ne": "paid"}, "is_delete": live})
 	if err != nil {
 		return err
 	}
@@ -133,8 +138,8 @@ func (a *App) customerDues(ctx context.Context, company Company) error {
 				fine = 0
 			}
 			key := p.ID + "|" + metalBSON(metal)
-			lastBill, lastPay := bills[key], pays[key]
-			on, days := algorithms.DueAlert(owed, fine, set.DueMinPaise, set.DueMinFineMg, lastBill, lastPay, today, set.DueDays)
+			bill, lastPay := bills[key], pays[key].Last
+			on, days := algorithms.DueAlert(owed, fine, set.DueMinPaise, set.DueMinFineMg, lastPay, bill.First, today, set.DueDays)
 			if !on {
 				continue
 			}
@@ -160,15 +165,15 @@ func (a *App) customerDues(ctx context.Context, company Company) error {
 				owes = append(owes, gramsText(fine)+" g fine "+strings.ToLower(string(metal)))
 			}
 			when := []string{}
-			if lastBill != "" {
-				when = append(when, "last bill "+lastBill)
-			}
 			if lastPay != "" {
 				when = append(when, "last payment "+lastPay)
 			} else {
-				when = append(when, "no payment yet")
+				when = append(when, "no payment yet", "first bill "+bill.First)
 			}
-			lines = append(lines, fmt.Sprintf("%s owes %s in %s, nothing for %d days (%s)", p.Name, strings.Join(owes, " and "), metal, days, strings.Join(when, ", ")))
+			if bill.Last != "" && bill.Last != bill.First {
+				when = append(when, "last bill "+bill.Last)
+			}
+			lines = append(lines, fmt.Sprintf("%s owes %s in %s, no payment for %d days (%s)", p.Name, strings.Join(owes, " and "), metal, days, strings.Join(when, ", ")))
 			link = "/customers/" + p.ID
 		}
 	}
@@ -179,7 +184,7 @@ func (a *App) customerDues(ctx context.Context, company Company) error {
 	if len(lines) > 1 {
 		link = "/customers"
 		more := lines[:min(3, len(lines))]
-		text = fmt.Sprintf("%d customers owe past %d days: %s", len(lines), set.DueDays, strings.Join(more, "; "))
+		text = fmt.Sprintf("%d customers have not paid for over %d days: %s", len(lines), set.DueDays, strings.Join(more, "; "))
 		if len(lines) > 3 {
 			text += "…"
 		}

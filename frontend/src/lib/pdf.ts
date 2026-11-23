@@ -6,6 +6,7 @@ import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, st
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
 import { loadReorder, type ReorderItem, type ReorderPlan } from './ai.ts';
+import { fitOf, logoBox, logoRegion, type Fit } from './logofit.ts';
 
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
@@ -87,29 +88,32 @@ interface PDFImage { data: Uint8Array; width: number; height: number; alias: str
 const images = new Map<string, Promise<PDFImage | null>>();
 // An uploaded image (the signature, the logo), fetched once per page load and made small: at most 800 pixels across, as a JPEG on
 // white. Uploads are photos of up to 1600 pixels; drawn a few centimetres wide, the extra pixels only made every PDF slower to build,
-// bigger, and slower to open and print. A missing one prints without it: a blank line to sign on, no logo.
-function imageData(id: string | undefined): Promise<PDFImage | null> {
+// bigger, and slower to open and print. A missing one prints without it: a blank line to sign on, no logo. fit (the logo) cuts
+// out the part that prints, as Settings → Business frames it (logofit.ts), white where the box reaches past the image.
+function imageData(id: string | undefined, fit?: Fit): Promise<PDFImage | null> {
   if (!id || typeof window === 'undefined') return Promise.resolve(null);
-  let loading = images.get(id);
+  const key = fit ? `${id}|${fit.shape}|${fit.zoom}|${fit.x}|${fit.y}` : id;
+  let loading = images.get(key);
   if (!loading) {
     loading = (async () => {
       try {
         const response = await fetch(`/api/images/${id}`, { credentials: 'same-origin' });
         if (!response.ok) return null;
         const bitmap = await createImageBitmap(await response.blob());
-        const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height));
-        const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
+        const part = fit ? logoRegion(fit, bitmap.width, bitmap.height) : { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+        const scale = Math.min(1, 800 / Math.max(part.w, part.h));
+        const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(part.w * scale)), height: Math.max(1, Math.round(part.h * scale)) });
         const g = canvas.getContext('2d')!;
         g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
-        g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        g.drawImage(bitmap, -part.x * scale, -part.y * scale, bitmap.width * scale, bitmap.height * scale);
         bitmap.close();
         const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', 0.9));
-        return blob ? { data: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height, alias: `image-${id}` } : null;
+        return blob ? { data: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height, alias: `image-${key}` } : null;
       } catch { return null; }
     })();
-    images.set(id, loading);
+    images.set(key, loading);
     // A failure is not kept: the next document tries again.
-    void loading.then(image => { if (!image) images.delete(id); });
+    void loading.then(image => { if (!image) images.delete(key); });
   }
   return loading;
 }
@@ -145,9 +149,10 @@ interface Pen { doc: jsPDF; table: (options: UserOptions) => number; top: number
 async function render(company: Company, title: string, reference: string, status: string, demo: boolean, fonts: PDFFonts | undefined, copies: string[], body: (pen: Pen) => void) {
   const settings = printOf(company);
   const show = new Set(settings.show);
+  const logoFit = fitOf(company.logoFit);
   const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
-  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(logoOf(company))]);
+  const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(logoOf(company), logoFit)]);
   if (settings.perPage === 2) { const two = draw(2, ph, pw, false, true); if (two) return two.doc; }
   const [W1, H1] = settings.perPage !== 2 && landscapeOf(settings) ? [ph, pw] : [pw, ph];
   const loose = draw(1, W1, H1, false, false)!;
@@ -179,8 +184,9 @@ async function render(company: Company, title: string, reference: string, status
 
     let fx = 0, copy = '', pages = new Set<number>();
     const left = () => fx + m, right = () => fx + fw - m;
-    // The logo sits at the top left, up to 20 mm high and 34 mm wide (for A4), and the business name and details beside it.
-    const logoSize = (() => { if (!logo) return [0, 0]; const h = 20 * s, wd = Math.min(34 * s, h * logo.width / logo.height); return [wd, wd * logo.height / logo.width]; })();
+    // The logo sits at the top left, as high as Settings → Business sets it (20 mm on A4 unless changed) and at most 1.7 times
+    // as wide, and the business name and details beside it.
+    const logoSize = logo ? logoBox(logoFit, logo.width / logo.height, s) : [0, 0];
     const textLeft = () => left() + (logoSize[0] ? logoSize[0] + 4 * s : 0);
     const textWidth = width * 0.6 - (logoSize[0] ? logoSize[0] + 4 * s : 0);
     // The header's height depends on the business details shown, not on the page, so it is measured once.
@@ -188,7 +194,10 @@ async function render(company: Company, title: string, reference: string, status
     const nameLines: string[] = doc.splitTextToSize(safeText(company.name), textWidth);
     doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8));
     const detailLines: string[] = (details ?? []).flatMap(d => doc.splitTextToSize(d, textWidth));
-    const headerHeight = Math.max(lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length, 20 * s, logoSize[1]);
+    const textHeight = lineMm(f(15), 1.15) * nameLines.length + 1.5 + lineMm(f(7.8), 1.35) * detailLines.length;
+    const headerHeight = Math.max(textHeight, 20 * s, logoSize[1]);
+    // A logo shorter than the name and details is centred beside them, neither up nor down.
+    const logoTop = Math.max(0, (Math.max(textHeight, logoSize[1]) - logoSize[1]) / 2);
     const pad = m * 0.75;
     const contentTop = pad + headerHeight + 7 * s;
     const footerLine = H - m * 0.9;
@@ -196,7 +205,7 @@ async function render(company: Company, title: string, reference: string, status
     const header = () => {
       pages.add(doc.getCurrentPageInfo().pageNumber);
       const y = pad + lineMm(f(15), 0.8);
-      if (logo) doc.addImage(logo.data, 'JPEG', left(), pad, logoSize[0], logoSize[1], logo.alias);
+      if (logo) doc.addImage(logo.data, 'JPEG', left(), pad + logoTop, logoSize[0], logoSize[1], logo.alias);
       doc.setTextColor(23); doc.setFont('Inter', 'bold'); doc.setFontSize(f(15));
       doc.text(nameLines, textLeft(), y, { lineHeightFactor: 1.15 });
       doc.setFont('Inter', 'normal'); doc.setFontSize(f(7.8)); doc.setTextColor(80);

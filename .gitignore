@@ -4,7 +4,6 @@ frontend/dist/
 .env.*
 *.log
 backend/annexprime.exe
-backend/coverage.out
 .local/
 backend/data/
 backend/tmp/
@@ -14,4 +13,3 @@ uploads/
 downloads/
 backend/cmd/server/tmp/
 *.stackdump
-test/**

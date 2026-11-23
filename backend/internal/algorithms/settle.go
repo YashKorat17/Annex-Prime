@@ -176,16 +176,20 @@ func Settle(in SettleInput) SettleResult {
 }
 
 // DueAlert says whether a party is due a reminder: it owes at least minPaise and minFineMg (0: any; at least one of
-// the two must be owed) and the later of its last bill and its last payment is more than days old. It gives how many days.
-func DueAlert(owedPaise, owedFineMg, minPaise, minFineMg int64, lastBill, lastPayment, today string, days int) (bool, int) {
+// the two must be owed) and its last payment is more than days old; with no payment yet, its first bill. A new bill
+// does not restart the count: only a payment does. It gives how many days.
+func DueAlert(owedPaise, owedFineMg, minPaise, minFineMg int64, lastPayment, firstBill, today string, days int) (bool, int) {
 	if days < 1 || (owedPaise <= 0 && owedFineMg <= 0) || owedPaise < minPaise || owedFineMg < minFineMg {
 		return false, 0
 	}
-	last := max(lastBill, lastPayment)
-	if last == "" {
+	since := lastPayment
+	if since == "" {
+		since = firstBill
+	}
+	if since == "" {
 		return false, 0
 	}
-	age := daysBetween(last, today)
+	age := daysBetween(since, today)
 	return age > days, age
 }
 

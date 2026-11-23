@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -757,13 +758,22 @@ func (a *App) updateLogo(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Logo string `json:"logo"`
+		Logo    string   `json:"logo"`
+		LogoFit *LogoFit `json:"logoFit"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid logo", err)
 		return
 	}
 	in.Logo = strings.TrimSpace(in.Logo)
+	fit, msg := cleanLogoFit(in.LogoFit)
+	if msg != "" {
+		fail(c, 400, msg)
+		return
+	}
+	if in.Logo == "" {
+		fit = nil
+	}
 	var after Company
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
@@ -776,10 +786,13 @@ func (a *App) updateLogo(c *gin.Context) {
 			}
 		}
 		after = before
-		after.Logo = in.Logo
-		change := bson.M{"$set": bson.M{"logo_img": in.Logo}}
+		after.Logo, after.LogoFit = in.Logo, fit
+		change := bson.M{"$set": bson.M{"logo_img": in.Logo, "logo_fit": fit}}
+		if fit == nil {
+			change = bson.M{"$set": bson.M{"logo_img": in.Logo}, "$unset": bson.M{"logo_fit": ""}}
+		}
 		if in.Logo == "" {
-			change = bson.M{"$unset": bson.M{"logo_img": ""}}
+			change = bson.M{"$unset": bson.M{"logo_img": "", "logo_fit": ""}}
 		}
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, change); e != nil {
 			return e
@@ -791,6 +804,42 @@ func (a *App) updateLogo(c *gin.Context) {
 		return
 	}
 	ok(c, 200, map[bool]string{true: "Logo saved", false: "Logo removed"}[in.Logo != ""], after)
+}
+
+// cleanLogoFit checks how the logo is framed (LogoFit) and gives it back rounded; nil, or one that changes nothing, is
+// none. A value out of range is refused with what is wrong.
+func cleanLogoFit(f *LogoFit) (*LogoFit, string) {
+	if f == nil {
+		return nil, ""
+	}
+	bad := func(v float64) bool { return math.IsNaN(v) || math.IsInf(v, 0) }
+	if bad(f.Size) || bad(f.Zoom) || bad(f.X) || bad(f.Y) {
+		return nil, "Invalid logo size"
+	}
+	if f.Size != 0 && (f.Size < 10 || f.Size > 30) {
+		return nil, "The logo's height must be 10 to 30 mm"
+	}
+	if f.Zoom != 0 && (f.Zoom < 1 || f.Zoom > 4) {
+		return nil, "The logo's zoom must be 1 to 4 times"
+	}
+	if f.X < 0 || f.X > 1 || f.Y < 0 || f.Y > 1 {
+		return nil, "Invalid logo position"
+	}
+	if f.Shape != "" && f.Shape != "square" && f.Shape != "wide" {
+		return nil, "The logo's shape must be its own, square or wide"
+	}
+	round := func(v float64, places float64) float64 { p := math.Pow(10, places); return math.Round(v*p) / p }
+	out := &LogoFit{Size: round(f.Size, 1), Shape: f.Shape, Zoom: round(f.Zoom, 2), X: round(f.X, 3), Y: round(f.Y, 3)}
+	if out.Size == 20 {
+		out.Size = 0
+	}
+	if out.Zoom == 1 {
+		out.Zoom = 0
+	}
+	if out.Size == 0 && out.Shape == "" && out.Zoom == 0 && out.X == 0.5 && out.Y == 0.5 {
+		return nil, ""
+	}
+	return out, ""
 }
 
 var (

@@ -46,7 +46,7 @@
    <div class="flex items-center gap-3">
     <h2 id="installer" class="text-2xl font-semibold tracking-tight">{latest ? `${latest.app} ${latest.version}` : 'AnnexOne Desktop for Windows'}</h2>
    </div>
-   <p class="text-white/70">For Windows 10 and 11, 64-bit. The installer adds Microsoft Edge WebView2 if the PC does not have it yet.</p>
+   <p class="text-white/70">For Windows 10 and 11, 64-bit. The installer adds Microsoft Edge WebView2 if the PC does not have it yet. Anyone can download it: no account or sign-in is needed.</p>
    {#if latest}<dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm text-white/80">
     <dt class="text-white/50">File</dt><dd class="break-all">{latest.file}</dd>
     <dt class="text-white/50">Size</dt><dd class="tabular-nums">{megabytes(latest.size)}</dd>
