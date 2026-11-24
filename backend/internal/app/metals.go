@@ -166,6 +166,11 @@ func purityRules(s Settings, r *Record) error {
 			}
 		}
 		return rackRules(r, imitation)
+	case "commodities":
+		// Metal stock is fine; an imitation metal (General, Brass) has none, so it has no metal stock.
+		if imitation {
+			return businessError(string(r.Metal) + " has no fine, so it has no metal stock")
+		}
 	case "payments":
 		if imitation && slices.ContainsFunc(r.Parts, func(p PayPart) bool { return p.Mode != "cash" }) {
 			return businessError(string(r.Metal) + " has no fine, so its payments take cash rows only")
@@ -204,6 +209,9 @@ func cleanMetals(in []MetalSetting) ([]MetalSetting, error) {
 		}
 		if m.Unit != "kg" {
 			m.Unit = "g"
+		}
+		if m.Qty != "pcs" || m.Type != "imitation" {
+			m.Qty = ""
 		}
 		if m.Decimals < 0 || m.Decimals > 3 {
 			return nil, businessError("Weights show 0 to 3 decimals")

@@ -7,8 +7,9 @@
  // exact matches, then options holding every typed word that it did not find.
  // `free`: what is typed may be kept as it is (a work's product that is not in products): the list ends with "Use …", which hands the text
  // to free; `typed` is that text, shown in the box while no option is picked.
+ // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
  type Option = { value: string; label: string; hint?: string; text: string; exact?: string[] };
- let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string}=$props();
+ let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string;code?:(text:string)=>boolean}=$props();
  const freeValue='free';
  let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);
  // Only the newest search's answer counts; an older, slower one is ignored.
@@ -39,6 +40,10 @@
 
  function onInputKeyDown(e: KeyboardEvent) {
   if ((e.altKey || e.ctrlKey || e.metaKey) && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { shortcut = true; queueMicrotask(() => { shortcut = false; }); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && code) {
+   const text = query.trim() || box?.value?.trim() || '';
+   if (text && code(text)) { e.preventDefault(); e.stopPropagation(); open = false; query = ''; if (box) box.value = ''; return; }
+  }
   if ((e.key === 'Enter' && (e.shiftKey || e.altKey)) || ((e.code === 'KeyU' || e.key === 'u' || e.key === 'U') && e.altKey && !e.ctrlKey)) {
    const text = query.trim() || box?.value?.trim() || typed || '';
    if (free && text) {

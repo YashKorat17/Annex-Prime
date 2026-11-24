@@ -6,6 +6,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
+ import CompanyPrivacy from './CompanyPrivacy.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
@@ -198,6 +199,8 @@
   busy=true;try{await store.updateCompany({...c,...f,bank,upi:upi.trim()});bizSaved=true}catch(err){stop((err as Error).message)}finally{busy=false}}
  const queueBusiness=autosave(saveBusiness);
 </script>
+<!-- How a metal is counted: weight in g or kg, or, an imitation metal such as General, pieces (bills take pieces and a rate per piece). -->
+{#snippet unitPick(m:MetalSetting)}<select class="select" aria-label="Count by" value={m.type==='imitation'&&m.qty==='pcs'?'pcs':m.unit} onchange={e=>{const v=e.currentTarget.value;if(v==='pcs'){m.qty='pcs';m.unit='g'}else{m.qty=undefined;m.unit=v as MetalSetting['unit']}}}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option>{#if m.type==='imitation'}<option value="pcs">Pieces (pcs)</option>{/if}</select>{/snippet}
 {#snippet look(p:LookFields,key:string,general:boolean)}
    <section class={card}>
     {@render head(general?'Paper and layout':'Paper and layout of this page',general?'The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Every page without its own settings follows it; statements lie on their own sheet below.':'The sheet of this page alone, which way it lies, how many copies share it, the margins and the size of the text.')}
@@ -323,12 +326,12 @@
  </Tabs.Content>
 
  <Tabs.Content value="companies" class="grid min-w-0 gap-4">
-  {@render top('Companies',`Your account runs up to ${maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. The company you registered opens with your account's password; every company opens with the M-Pin it has on a device, set under Devices and safety.`)}
+  {@render top('Companies',`Your account runs up to ${maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. The company you registered opens with your account's password; any other opens with a password of its own, if you give it one below, and every company that is not private opens with the M-Pin it has on a device, set under Devices and safety.`)}
   <section class={card}>
    {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password). Add a company to a device, and set or change its M-Pin, under Devices and safety: each device has only the companies you add to it.')}
    <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
-    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
-     {#if !f.pin}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
+    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Opens with its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
+     {#if f.private}<span class="label inline-flex items-center gap-1" title="Off the company switch, no M-Pin: it opens with its own password">Private</span>{:else if !f.pin}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
      {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}
      {#if !f.main&&f.id!==c.id&&firmDel.id!==f.id}<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={()=>openFirmDelete(f.id)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}</div>
     {#if firmDel.id===f.id}
@@ -344,6 +347,7 @@
     {/if}
    </li>{/each}</ul>
   </section>
+  <CompanyPrivacy {store}/>
   <section class={card}>
    {#if store.firms.length<maxFirms}
     {@render head('Register another company','It starts empty with the default settings. Add it to this device with an M-Pin under Devices and safety, then switch to it to add its logo, settings, team and records.')}
@@ -377,18 +381,18 @@
       <div class="flex items-center gap-2"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-0 flex-1" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}<span class="label ml-auto shrink-0 tabular-nums">{m.type==='imitation'?'No fine':`Stock ${grams(metalStock(c,m.name))}`}</span></div>
       <div class="grid grid-cols-2 gap-2">
        <div class="grid gap-1"><span class="label">Type</span>{#if builtIn(m)}<span class="py-1.5">Precious</span>{:else if used}<span class="py-1.5 capitalize">{m.type}</span>{:else}<select class="select" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</div>
-       <label class="grid gap-1"><span class="label">Show weights in</span><select class="select" bind:value={m.unit}><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option></select></label>
+       <label class="grid gap-1"><span class="label">{m.type==='imitation'?'Count by':'Show weights in'}</span>{@render unitPick(m)}</label>
        <label class="col-span-2 grid gap-1"><span class="label">Decimals (precision)</span><select class="select" bind:value={m.decimals}>{#each [0,1,2,3] as n}<option value={n}>{n} · {sample(n)}</option>{/each}</select></label>
       </div>
       {#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use: it cannot be renamed or removed</span>{:else}<Button type="button" size="sm" variant="outline" class="justify-self-start" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>{metalRows.splice(i,1);queueSettings()}}>Remove {m.name||'metal'}</Button>{/if}
      </div>
     {/each}</div>
-    <div class="hidden overflow-x-auto rounded-md border px-2 xl:block"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Show weights in</th><th>Metal stock</th><th></th></tr></thead><tbody>
+    <div class="hidden overflow-x-auto rounded-md border px-2 xl:block"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Count by</th><th>Metal stock</th><th></th></tr></thead><tbody>
      {#each metalRows as m,i (i)}{@const used=inUse(m.name)}<tr>
       <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
       <td>{#if builtIn(m)}Precious{:else if used}<span class="capitalize">{m.type}</span>{:else}<select class="select min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></select>{/if}</td>
       <td><select class="select" aria-label="Decimals" bind:value={m.decimals}>{#each [0,1,2,3] as n}<option value={n}>{n} · {sample(n)}</option>{/each}</select></td>
-      <td><select class="select" aria-label="Unit" bind:value={m.unit}><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option></select></td>
+      <td>{@render unitPick(m)}</td>
       <td class="num">{m.type==='imitation'?'—':grams(metalStock(c,m.name))}</td>
       <td>{#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use</span>{:else}<Button type="button" size="sm" variant="ghost" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>{metalRows.splice(i,1);queueSettings()}}>Remove</Button>{/if}</td>
      </tr>{/each}

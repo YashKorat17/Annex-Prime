@@ -2,6 +2,7 @@ import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine,
 import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
+import { gatedOff } from './gates.svelte';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
 export type MenuItem = { href: string; label: string; icon: typeof Users; about?: string };
@@ -11,7 +12,7 @@ export type MenuSection = { title: string; items: MenuItem[] };
 // Staff do not see what the company spends and pays its people, so those pages and their empty sections stay off the menu.
 const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'works', '/wages': 'wages', '/expenses': 'expenses', '/reminders': 'expenses' };
 // A page the account's plan leaves out (root console → Plans) is off the menu too; the API refuses it anyway.
-const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href)) })).filter(s => s.items.length);
+const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href) && !gatedOff(i.href)) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, { href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, { href: '/chat', label: 'Messages', icon: MessageCircle }, moreApps] },

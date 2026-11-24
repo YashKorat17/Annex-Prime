@@ -4,17 +4,45 @@ import type { ERPRecord } from './types';
 // The phone's Scanner page reads it, then sends each product (or rack line) it scans to that channel;
 // the API passes it through Redis to the page, which receives it as a server-sent event.
 // A paired phone also sends its device ID alone every 20 seconds, so the page can count the phones connected to it.
-export interface Scan { productId: string; rackId: string; touchBps: number; by?: string; device?: string; bye?: boolean }
+// weightMg and pieces come from a product's label code (labelCode): a weighed label carries its net weight, a box label its pieces.
+export interface Scan { productId: string; rackId: string; touchBps: number; weightMg?: number; pieces?: number; by?: string; device?: string; bye?: boolean }
 export type PairTarget = 'doc' | 'rack';
 export const pairCode = (channel: string, target: PairTarget, label: string) => `annexprime:pair:${channel}:${target}:${label}`;
 export function readPair(code: string) {
  const m = /^annexprime:pair:([0-9a-f-]{36}):(doc|rack):(.*)$/s.exec(code);
  return m ? { channel: m[1], target: m[2] as PairTarget, label: m[3] } : undefined;
 }
-// A scanned code is a product or a rack: its QR code or code, or "annexprime:v1:<company>:<id>" on old labels.
-export function findCode(code: string, records: ERPRecord[]) {
+// A scanned code is a product or a rack: its QR code or code, or "annexprime:v1:<company>:<id>" on old labels. A product's label
+// (Generate barcodes on its page) adds to its code what it holds, nothing of it stored: *T touch %, *W net weight in grams, *Q pieces,
+// such as PRD-0007*T91.6*W12.345 for a weighed piece, or PRD-0007*Q12 for a box of 12.
+export interface LabelCode { base: string; touchBps: number; weightMg: number; pieces: number }
+const labelParts = /^(?:\*[TWQ]\d+(?:\.\d+)?)+$/;
+export function readLabelCode(text: string): LabelCode {
+ const code = text.trim(), at = code.search(/\*[TWQ]\d/);
+ const none = { base: code, touchBps: 0, weightMg: 0, pieces: 0 };
+ if (at < 1 || !labelParts.test(code.slice(at))) return none;
+ const out = { ...none, base: code.slice(0, at) };
+ for (const [, key, value] of code.slice(at).matchAll(/\*([TWQ])(\d+(?:\.\d+)?)/g)) {
+  const n = Number(value);
+  if (key === 'T') out.touchBps = Math.round(n * 100); else if (key === 'W') out.weightMg = Math.round(n * 1000); else out.pieces = Math.round(n);
+ }
+ return out.touchBps > 10000 ? none : out;
+}
+export function labelCode(code: string, parts: { touchBps?: number; weightMg?: number; pieces?: number }) {
+ const num = (n: number, d: number) => String(Number(n.toFixed(d)));
+ return code + (parts.touchBps ? `*T${num(parts.touchBps / 100, 2)}` : '') + (parts.weightMg ? `*W${num(parts.weightMg / 1000, 3)}` : '') + (parts.pieces ? `*Q${Math.round(parts.pieces)}` : '');
+}
+const byCode = (code: string, records: ERPRecord[]) => {
  const old = /^annexprime:v1:[^:]+:(.+)$/.exec(code)?.[1];
  return records.find(r => (r.kind === 'products' || r.kind === 'racks') && (old ? r.id === old : r.qrCode === code || r.code === code));
+};
+export function findCode(code: string, records: ERPRecord[]) { return findLabel(code, records)?.record; }
+// The record a code is and what its label says, if it is a label: the code as it is first, else the code before the label's parts.
+export function findLabel(code: string, records: ERPRecord[]): ({ record: ERPRecord } & Omit<LabelCode, 'base'>) | undefined {
+ const whole = byCode(code, records);
+ if (whole) return { record: whole, touchBps: 0, weightMg: 0, pieces: 0 };
+ const l = readLabelCode(code), record = l.base !== code ? byCode(l.base, records) : undefined;
+ return record?.kind === 'products' ? { record, touchBps: l.touchBps, weightMg: l.weightMg, pieces: l.pieces } : undefined;
 }
 export const sendScan = (channel: string, scan: Partial<Scan>) => api(`/scan/${channel}`, 'POST', scan);
 // Listens until the returned function is called; the browser reconnects a dropped stream by itself.

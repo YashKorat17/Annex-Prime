@@ -320,19 +320,21 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       // Bag details and HSN codes print only when chosen; the description takes their room.
       type Column = [string, number, (l: ERPRecord['lines'][number]) => string];
       const style = lineStyle(record);
+      // A metal counted in pieces (General): lines with no weight leave the weight columns out.
+      const noWeight = imitation && (record.lines || []).length > 0 && (record.lines || []).every(l => !l.weightMg);
       const columns: Column[] = style === 'retail' ? [
         ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], ['Rate / g', 30, l => amount(retailRate(l))],
         ['Labour', 30, l => amount(retailLabour(l))], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : style === 'tax' ? [
-        ['Name', 40, l => safeText(l.description)], ...(show.has('hsn') ? [['HSN', 22, l => safeText(l.hsn || '-')] as Column] : []), ['Qty (g)', 26, l => weight(l.netWeightMg)],
-        ['Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
+        ['Name', 40, l => safeText(l.description)], ...(show.has('hsn') ? [['HSN', 22, l => safeText(l.hsn || '-')] as Column] : []), noWeight ? ['Pieces', 26, l => String(l.pieces || 0)] as Column : ['Qty (g)', 26, l => weight(l.netWeightMg)],
+        [noWeight ? 'Rate / piece' : 'Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
         ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
-        [`Weight (${unit})`, 18, l => wu(l.weightMg)],
-        ...(show.has('bags') ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${wu(l.bagWeightMg)}` : '-'] as Column] : []),
-        [`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)],
+        ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => wu(l.weightMg)] as Column]),
+        ...(show.has('bags') && !noWeight ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${wu(l.bagWeightMg)}` : '-'] as Column] : []),
+        ...(noWeight ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
         ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
-        [`Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
+        [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
       columns[0][1] += 176 - columns.reduce((t, c) => t + c[1], 0);
       y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: (record.lines || []).map(line => columns.map(c => c[2](line))),
@@ -482,6 +484,47 @@ function smallRackLabel(doc: jsPDF, qr: string, name: string, { w, h, m }: Label
   let pt = 61, lines: string[];
   do { doc.setFontSize(--pt); lines = doc.splitTextToSize(name, boxW); } while (pt > 5 && (words.some(word => doc.getTextWidth(word) > boxW) || lines.length * pt * 0.388 > boxH));
   doc.text(lines, x + boxW / 2, y + (boxH - lines.length * pt * 0.388) / 2 + pt * 0.29, { align: 'center', lineHeightFactor: 1.1 });
+}
+
+/** A product label made under Generate barcodes (ProductLabels.svelte): its QR code (the product's code with what the label holds,
+ * scan.ts labelCode), the name, a few short lines (touch, weights, size, box) and an optional symbol, text or a small image, in
+ * the top corner. copies: how many of it print. */
+export interface ProductLabelSpec { qr: string; name: string; lines: string[]; symbol?: { text?: string; image?: string }; copies: number }
+
+/** Product labels at the label size (Settings → Printing, per browser), one label a page, each as many times as its copies. On a
+ * wide label the QR code sits left and the text beside it; on a tall one the QR code is on top. Text shrinks until it fits. */
+export async function buildProductLabelsPDF(labels: ProductLabelSpec[], label: LabelSize, fonts?: PDFFonts): Promise<Printable> {
+  const size: [number, number] = [label.w, label.h], orientation = label.w > label.h ? 'landscape' : 'portrait';
+  const doc = withFonts(new jsPDF({ unit: 'mm', format: size, orientation, compress: true, putOnlyUsedFonts: true }), fonts || await loadFonts());
+  doc.setProperties({ title: 'Product labels', creator: 'AnnexOne' });
+  const { w, h, m } = label, wide = w >= h;
+  const pages = labels.flatMap(l => Array.from({ length: Math.max(1, Math.min(500, Math.round(l.copies) || 1)) }, () => l));
+  for (const [i, l] of pages.entries()) {
+    if (i) doc.addPage(size, orientation);
+    const side = wide ? Math.min(h - 2 * m, (w - 3 * m) * 0.45) : Math.min(w - 2 * m, (h - 3 * m) * 0.55);
+    drawQR(doc, l.qr, wide ? m : (w - side) / 2, wide ? (h - side) / 2 : m, side);
+    const x = wide ? 2 * m + side : m, top = wide ? m : 2 * m + side, boxW = w - m - x, boxH = h - m - top;
+    // The symbol takes the top right corner of the text box: an image as a square, or short bold text.
+    const sym = l.symbol?.image || l.symbol?.text ? Math.min(boxH * 0.4, boxW * 0.3, 8) : 0;
+    if (l.symbol?.image) { try { doc.addImage(l.symbol.image, 'PNG', x + boxW - sym, top, sym, sym); } catch { /* an image jsPDF cannot read prints none */ } }
+    else if (l.symbol?.text) { doc.setFont('Inter', 'bold'); doc.setTextColor(0); let pt = 12; do doc.setFontSize(--pt); while (pt > 4 && doc.getTextWidth(safeText(l.symbol.text)) > sym * 1.6); doc.text(safeText(l.symbol.text), x + boxW, top + pt * 0.33, { align: 'right' }); }
+    // The name in bold (two lines at most) over the lines, one each; both shrink together until everything fits the box.
+    const name = safeText(l.name), lines = l.lines.map(safeText).filter(Boolean);
+    let pt = 13, nameLines: string[] = [], rows: string[] = [];
+    for (; pt > 4; pt -= 0.5) {
+      doc.setFont('Inter', 'bold'); doc.setFontSize(pt); nameLines = doc.splitTextToSize(name, boxW - (sym ? sym + 0.8 : 0)).slice(0, 2);
+      doc.setFont('Inter', 'normal'); doc.setFontSize(pt * 0.82); rows = lines; // a line never breaks: a code split in two reads wrong
+      const tall = nameLines.length * pt * 0.42 + rows.length * pt * 0.82 * 0.42;
+      if (tall <= boxH && rows.every(r => doc.getTextWidth(r) <= boxW + 0.1)) break;
+    }
+    let y = top + pt * 0.33;
+    const at = wide ? x : w / 2, align = wide ? 'left' : 'center';
+    doc.setTextColor(0); doc.setFont('Inter', 'bold'); doc.setFontSize(pt);
+    for (const t of nameLines) { doc.text(t, at, y, { align }); y += pt * 0.42; }
+    doc.setFont('Inter', 'normal'); doc.setFontSize(pt * 0.82);
+    for (const t of rows) { doc.text(t, at, y, { align }); y += pt * 0.82 * 0.42; }
+  }
+  return { document: doc, filename: fileName(`labels-${todayFormat.format(new Date())}`) };
 }
 
 /** Rack labels at the size in Settings, one rack per page like the printed ones. A big label (4 × 6 inch, 101.6 × 152.4 mm,

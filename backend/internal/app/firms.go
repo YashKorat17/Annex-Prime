@@ -42,6 +42,10 @@ type Firm struct {
 	City  string `json:"city"`
 	Main  bool   `json:"main"` // the company the account registered: it also opens with the password
 	Pin   bool   `json:"pin"`  // this device keeps an M-Pin for it, so the switch can ask for it
+	// Password: it has a password of its own (privacy.go), with which the account's email signs in straight to it.
+	// Private: it is off the company switch (listed only while working in it) and has no M-Pin.
+	Password bool `json:"password"`
+	Private  bool `json:"private"`
 }
 
 // dropFirmPasswords takes the passwords firms had before they were locked with M-Pins, once at start-up.
@@ -60,7 +64,7 @@ func firmIDs(u User) []string { return append([]string{u.TenantID}, u.Firms...) 
 // firmCompanies reads the account's companies in order, the registered one first, with what the menu shows. A team
 // member's account has its one company.
 func (a *App) firmCompanies(ctx context.Context, u User) ([]Company, error) {
-	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, options.Find().SetProjection(bson.M{"name": 1, "gstin": 1, "city": 1}))
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, options.Find().SetProjection(bson.M{"name": 1, "gstin": 1, "city": 1, "priv": 1, "fpw_h": 1}))
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +106,12 @@ func (a *App) firmList(ctx context.Context, u User, s Session) []Firm {
 	}
 	pins := a.devicePins(ctx, u.ID, s.Device)
 	for _, f := range rows {
+		// A private company is listed only while the session works in it.
+		if f.Private && f.ID != s.TenantID {
+			continue
+		}
 		_, pin := pins[f.ID]
-		out = append(out, Firm{ID: f.ID, Name: f.Name, GSTIN: f.GSTIN, City: f.City, Main: f.ID == u.TenantID, Pin: pin})
+		out = append(out, Firm{ID: f.ID, Name: f.Name, GSTIN: f.GSTIN, City: f.City, Main: f.ID == u.TenantID, Pin: pin && !f.Private, Password: f.FirmPassword != "", Private: f.Private})
 	}
 	return out
 }
@@ -379,6 +387,10 @@ func (a *App) switchFirm(c *gin.Context) {
 	var company Company
 	if err := a.readCompany(ctx, id, &company); err != nil {
 		dbError(c, err)
+		return
+	}
+	if company.Private {
+		fail(c, 423, company.Name+" is private: sign out, then sign in with its own password")
 		return
 	}
 	switch {

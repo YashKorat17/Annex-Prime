@@ -69,6 +69,13 @@ type Company struct {
 	// Owner is the account a firm belongs to (see firms.go); blank (not stored) on a company registered on its
 	// own; the unique business email index covers those only (own: null).
 	Owner string `bson:"own,omitempty" json:"-"`
+	// Privacy (Settings → Companies; privacy.go). FirmPassword: a firm's own password (bcrypt), with which the account's
+	// email signs in straight to it. Private: off every other company's switch, no M-Pin, one device at a time; OnlyDevice:
+	// the one device it opens on (blank: any); PrivDevices: the devices that signed in to it lately, newest first.
+	FirmPassword string       `bson:"fpw_h,omitempty" json:"-"`
+	Private      bool         `bson:"priv,omitempty" json:"private,omitempty"`
+	OnlyDevice   string       `bson:"only_dev,omitempty" json:"-"`
+	PrivDevices  []PrivDevice `bson:"priv_dev,omitempty" json:"-"`
 }
 
 // RangeGroup is a named touch range of one metal, such as "Chain 50–60", holding the products chosen for it. Many
@@ -163,6 +170,9 @@ type MetalSetting struct {
 	Type     string `bson:"type,omitempty" json:"type"` // precious or imitation
 	Unit     string `bson:"unit,omitempty" json:"unit"`
 	Decimals int    `bson:"w_dec,omitempty" json:"decimals"`
+	// Qty is how an imitation metal (General) is counted on bills: blank by weight (in Unit), "pcs" by pieces, so its
+	// bill lines take pieces and a rate per piece and no weight. A precious metal is always weighed.
+	Qty string `bson:"qty,omitempty" json:"qty,omitempty"`
 	// The metal's default rates (₹ a gram) and wastages, for Statistics' profit where a product has none of its own.
 	SaleRatePaise      int64 `bson:"s_rate,omitempty" json:"saleRatePaise,omitempty"`
 	PurchaseRatePaise  int64 `bson:"p_rate,omitempty" json:"purchaseRatePaise,omitempty"`

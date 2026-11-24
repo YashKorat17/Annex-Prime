@@ -5,7 +5,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import QrScanner from './QrScanner.svelte';
  import RackItems from './RackItems.svelte';
- import { findCode, readPair, sendScan, type Scan } from '$lib/scan';
+ import { findLabel, readPair, sendScan, type Scan } from '$lib/scan';
  import { beep } from '$lib/tone';
  import { imageSrc, piecesOf, qtyLabel, stockChip, stockTotal, uid, type ERPRecord } from '$lib/types';
  // The phone side of scanning: scan the pairing code an invoice or rack page shows, then each product scanned here can be sent
@@ -19,7 +19,9 @@
  const note = (text: string, ok = true) => { log = [{ text, ok }, ...log].slice(0, 12); };
  function remember(code: string) { try { sessionStorage.setItem(key, code); } catch { /* no storage */ } }
  // What the window shows: the record scanned, and whether it is being sent or was just sent (the tick).
- let found = $state<ERPRecord>(); let open = $state(false); let sending = $state(false); let sent = $state('');
+ let found = $state<ERPRecord>();
+ // What a product's label says (touch, net weight, pieces), sent with it.
+ let extra = $state<Partial<Scan>>({}); let open = $state(false); let sending = $state(false); let sent = $state('');
  // While paired, this phone says hello so the computer can count it; a page that closed just stops answering.
  const device = uid();
  $effect(() => {
@@ -44,7 +46,8 @@
   const p = readPair(code);
   if (p) { beep(); pair = p; open = false; remember(code); note(`Paired with ${p.label}`); return; }
   if (!pair) { beep(false); note('Scan the pairing code on the invoice or rack page first.', false); return; }
-  const r = findCode(code, records);
+  const hit = findLabel(code, records), r = hit?.record;
+  extra = hit ? { touchBps: hit.touchBps, weightMg: hit.weightMg || undefined, pieces: hit.pieces || undefined } : {};
   if (!r) { beep(false); note(`No product or rack has the code “${code}”.`, false); return; }
   if (r.kind === 'racks' && pair.target === 'rack') { beep(false); note(`${r.name} is a rack; scan products for it.`, false); return; }
   beep(); show(r);
@@ -78,7 +81,7 @@
      {#if photo}<img src={imageSrc(photo)} alt={found.name} class="max-h-56 w-full rounded-md border object-contain"/>{:else}<div class="grid h-28 place-items-center rounded-md border bg-muted text-muted-foreground"><Package class="size-8"/></div>{/if}
      <div class="flex items-center justify-between gap-2"><span class="label">In stock</span><span class="font-semibold tabular-nums">{qtyLabel(stockTotal(found), piecesOf(found.stocks))}</span></div>
      {#if found.stocks.length}<div class="flex flex-wrap gap-1.5">{#each found.stocks as s}<span class="rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{/each}</div>{/if}
-     <Button size="lg" disabled={sending} onclick={()=>void send({ productId: found!.id }, found!.name)}><Send data-icon="inline-start"/>{sending ? 'Sending…' : `Send to ${pair?.label ?? 'the page'}`}</Button>
+     <Button size="lg" disabled={sending} onclick={()=>void send({ productId: found!.id, ...extra }, found!.name)}><Send data-icon="inline-start"/>{sending ? 'Sending…' : `Send to ${pair?.label ?? 'the page'}`}</Button>
     </div>
    {:else if found.box}
     <div class="grid gap-3">

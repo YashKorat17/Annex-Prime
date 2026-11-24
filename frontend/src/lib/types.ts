@@ -344,7 +344,8 @@ export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
 // Its default rates (paise a gram) and wastages count in Statistics' profit where a product has none of its own.
-export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number }
+// qty: how an imitation metal (General) is counted on bills: by weight (blank) or by pieces ('pcs': pieces and a rate per piece, no weight).
+export interface MetalSetting { name: string; type: 'precious'|'imitation'; unit: 'g'|'kg'; decimals: number; qty?: 'pcs'; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number }
 // The company's metals in its order; before they are first saved, Gold and Silver. Gold and Silver can be removed while nothing holds them. Mirrors the API's metalsOf.
 export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
  const saved = s?.metals ?? [], decimals = s?.weightDecimals ?? 3;
@@ -354,6 +355,8 @@ export function metalsOf(s?: Partial<Settings>): MetalSetting[] {
 export const metalSetting = (s: Settings, metal: string): MetalSetting => s.metals.find(m => m.name === metal) ?? { name: metal, type: 'precious', unit: 'g', decimals: s.weightDecimals };
 // An imitation metal has no touch, fine or range groups. Mirrors the API's isImitation.
 export const isImitation = (s: Settings, metal: string) => metalSetting(s, metal).type === 'imitation';
+// An imitation metal counted in pieces (Settings → Metal and weights): its bill lines take pieces and a rate per piece, no weight.
+export const countsPieces = (s: Settings, metal: string) => { const m = metalSetting(s, metal); return m.type === 'imitation' && m.qty === 'pcs'; };
 // The imitation metals the Settings page adds in one click.
 export const imitationMetals = ['Brass', 'Merable'];
 // A metal the company adds is named in letters, digits, spaces and hyphens. Mirrors the API's metalNamePattern.
@@ -437,7 +440,8 @@ export interface PublicTicket { code: string; topic: string; status: string; nam
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
 // One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered,
 // which also opens with the account's password. pin: this device keeps an M-Pin for it (Settings → Devices); every switch asks for it.
-export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; pin: boolean }
+// password: it has a password of its own (signs in straight to it); private: off the company switch, no M-Pin (privacy.go).
+export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; pin: boolean; password?: boolean; private?: boolean }
 export const maxFirms = 5;
 // The sign-in risk check's decisions on this account (the API's risk.go): each try's score (low passes, medium is checked, high is
 // dropped), what counted, and what became of it. wrongNow: wrong tries on its logins in the last 15 minutes.
@@ -943,7 +947,7 @@ export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineI
  const rupees = input.rateType === 'qty' || input.rateType === 'retail';
  const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(p?.metal || input.metal));
  const amountPaise = input.rateType === 'retail' ? Math.round(netWeightMg * retailRate(input) / 1000) + retailLabour({ netWeightMg, ratePaise: input.ratePaise })
-  : input.rateType === 'qty' ? Math.round(netWeightMg * input.ratePaise / 1000)
+  : input.rateType === 'qty' ? (netWeightMg === 0 && input.pieces > 0 ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000))
   : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000000);
  const [hsn, taxBps] = input.rateType === 'qty' ? [input.hsn ?? p?.hsn ?? '', input.taxBps ?? p?.taxBps ?? 0] : [p?.hsn ?? input.hsn ?? '', p?.taxBps ?? input.taxBps ?? 0];
  return { ...input, rackId: input.rackId ?? '', rackName: input.rackName ?? '', bags, weightMg, bagCount, bagWeightMg, productId: p?.id ?? '', description: p?.name ?? input.description ?? '', hsn, metal: p?.metal ?? input.metal ?? ('' as Metal), netWeightMg, fineMg, taxBps, amountPaise, taxPaise: Math.round(amountPaise * taxBps / 10000) };

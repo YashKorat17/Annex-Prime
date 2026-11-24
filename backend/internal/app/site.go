@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // The public site's data: what the web app's /plans and /downloads pages show anyone, signed in or not. The plans are
@@ -34,6 +37,48 @@ type sitePlan struct {
 	MaxUsers     int      `json:"maxUsers"`
 	MaxCompanies int      `json:"maxCompanies"`
 	Default      bool     `json:"default"`
+}
+
+// SiteFlags are the public site's switches, set in the root console (meta "site"). PlansPage shows the Plans page and the
+// links to it, in the site and the workspace; it is off until root turns it on, as no payment gateway takes a plan's price yet.
+type SiteFlags struct {
+	PlansPage bool `bson:"plans" json:"plansPage"`
+}
+
+func (a *App) siteFlags(ctx context.Context) SiteFlags {
+	var f SiteFlags
+	_ = a.db.Collection("meta").FindOne(ctx, bson.M{"_id": "site"}).Decode(&f)
+	return f
+}
+
+// siteInfo: GET /api/public/site, the site's switches, for anyone.
+func (a *App) siteInfo(c *gin.Context) {
+	c.Header("Cache-Control", "no-cache")
+	ok(c, 200, "Site", a.siteFlags(c.Request.Context()))
+}
+
+// saveSiteFlags: PUT /api/root/site {plansPage}, from the root console's Plans.
+func (a *App) saveSiteFlags(c *gin.Context) {
+	var in SiteFlags
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid site settings", err)
+		return
+	}
+	ctx := c.Request.Context()
+	before := a.siteFlags(ctx)
+	if _, err := a.db.Collection("meta").UpdateOne(ctx, bson.M{"_id": "site"}, bson.M{"$set": bson.M{"plans": in.PlansPage, "at": time.Now().UTC(), "by": actor(c).ID}}, options.UpdateOne().SetUpsert(true)); err != nil {
+		dbError(c, err)
+		return
+	}
+	words := "The Plans page is hidden"
+	if in.PlansPage {
+		words = "The Plans page is shown"
+	}
+	if err := a.auditChange(ctx, c, "changed site", "meta", "site", words, before, in); err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, words, in)
 }
 
 // sitePlans: GET /api/public/plans, the plans that can be given now (cheapest first), every feature a plan can open, and

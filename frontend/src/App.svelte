@@ -13,7 +13,8 @@
  import { route, go } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
- import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase } from '$lib/validate';
  import { afterSave, type AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
@@ -86,6 +87,10 @@
  // Switching metal on a record of the other metal goes to that module's list.
  function chooseMetal(m:Metal){store.setMetal(m);const ms=record?metalsOfRecord(record):[];if(record&&ms.length&&!ms.includes(m))go(`/${kindPath(record.kind)}`)}
  let user=$derived(store.user);
+ // An imitation metal (General, Brass) has no fine, so no metal stock: the page and its shortcut go while the app is in one.
+ $effect(()=>{gates.metalStock=!isImitation(store.settings,store.metal)});
+ // Metal stock asked for in a metal without it, or the Plans page while root keeps it hidden.
+ let gatedPage=$derived(('kind' in view&&view.kind==='commodities'&&!gates.metalStock)?`${store.metal} has no metal stock`:view.page==='site'&&view.site==='plans'&&gates.loaded&&!gates.plans?'Plans are not open yet':'');
  // The feature this page needs that the account's plan leaves out (root console → Plans), '' when it opens; the API refuses it anyway.
  let planLocked=$derived.by(()=>{const v=view;const f='kind' in v?kindFeatures[v.kind]??'':v.page==='process'?'processes':pageFeatures['/'+v.page]??'';return hasFeature(f)?'':f});
  // A suspended account (root console) opens Customer care alone, to report a problem; every other page says why.
@@ -114,6 +119,7 @@
  onMount(()=>{
   onSignedOut(()=>{if(store.user)void store.sessionLost().then(kept=>{if(!kept&&store.user){store.signedOut();toast.error('Your session ended. Please sign in again.')}})});
   start();
+  void loadSiteFlags();
   // Back to a tab showing the sign-in page: another tab may have signed in meanwhile.
   const back=()=>{if(document.visibilityState==='visible'&&ready&&!startError)void store.resume()};
   document.addEventListener('visibilitychange',back);
@@ -130,7 +136,7 @@
    }
    if(!e.altKey||e.ctrlKey||e.metaKey)return;
    // Alt+N: a new record of this module; Alt+I, P, O, M: invoices, payments, orders, metal stock.
-   const to=({KeyI:'/invoices',KeyP:'/payments',KeyO:'/orders',KeyM:'/metal-stock'} as Record<string,string>)[e.code];
+   const to=({KeyI:'/invoices',KeyP:'/payments',KeyO:'/orders',KeyM:gates.metalStock?'/metal-stock':''} as Record<string,string>)[e.code];
    const fresh='kind' in view&&canWrite(store.user.role,view.kind)?view.kind:newKind;
    if(to){e.preventDefault();go(to)}else if(e.code==='KeyN'&&fresh){e.preventDefault();go(`/${kindPath(fresh)}/new`)}
   };
@@ -166,7 +172,7 @@
  async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error((e as Error).message)}go('/login')}
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  const shortcuts:[string,[string,string][]][]=[
-  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],['Alt+M','Metal stock'],['/','Search this list'],['?','These shortcuts']]],
+  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
   ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+R','Add or remove'],['Alt+S','Save']]],
@@ -218,6 +224,7 @@
   {#if store.loadError}<Alert.Root variant="destructive" class="mb-4"><Alert.Title>Could not load the workspace</Alert.Title><Alert.Description><p>{store.loadError}</p><Button size="sm" variant="outline" onclick={()=>store.refresh().catch(()=>{/* the alert shows why */})}>Try again</Button></Alert.Description></Alert.Root>{/if}
   {#if store.access?.suspended&&view.page!=='care'}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">AnnexOne suspended this account</p><p>{store.access.suspended}</p><p class="label">Your data is kept. Report a problem to AnnexOne to sort it out; the answer shows under Customer care → Problems.</p><div class="flex flex-wrap justify-center gap-2"><Button onclick={()=>reporting=true}>Report a problem</Button><Button variant="outline" href="/care?tab=problems">Your reports</Button><Button variant="ghost" onclick={logout}>Log out</Button></div></div>
   {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexOne to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexOne</Button></div></div>
+  {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}<SitePlans access={store.access} signedIn/>{:else if view.site==='downloads'}<SiteDownloads root={!!user.root}/>{:else}<div class="mx-auto max-w-3xl"><SiteLegal page={view.site}/></div>{/if}</div>
   {:else if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
@@ -262,7 +269,7 @@
  <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexOne</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a><a href="/plans" class="hover:text-black">Plans</a><a href="/downloads" class="hover:text-black">AnnexOne Desktop</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/settings" class="hover:text-black">Settings</a>{#if gates.plans}<a href="/plans" class="hover:text-black">Plans</a>{/if}<a href="/downloads" class="hover:text-black">AnnexOne Desktop</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
   </div>
  </footer>
 </div>

@@ -2,7 +2,7 @@
  import { customerDues, payState, settledOf } from '$lib/algorithms';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { BadgeCheck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap } from '@lucide/svelte';
+ import { BadgeCheck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -31,11 +31,16 @@
  import { instantLabel, instantOff } from '$lib/printroute';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
+ import ProductLabels from './ProductLabels.svelte';
+ import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
  import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
+ // A product's page: Edit, Delete, PDF and Print (Instant print while AnnexOne Desktop is online) show; the rest is under More,
+ // with Generate barcodes (ProductLabels: labels with weight from the scale, without it, or for a box of pieces).
+ let labelsOpen=$state(false);
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
  let slipOpen=$state(false);
@@ -434,11 +439,11 @@
     />
    {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-    {#if r.kind==='products'}<Button onclick={()=>instantNow('tag')} disabled={instantBusy||!instantReady} title={instantReason||'Print the 50 × 25 mm tag at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>Instant print tag</Button><Button variant="outline" onclick={()=>instantNow('barcode')} disabled={instantBusy||!instantReady} title={instantReason||'Print the 50 × 25 mm barcode at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>Instant print barcode</Button>{#if r.phones?.length}<Button variant="outline" href={`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone data-icon="inline-start"/>Call</Button>{/if}
+    {#if r.kind==='products'}{#if instantReady}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant print'}</Button>{/if}
     {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
     <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
    {/if}
-   {#if qr}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
+   {#if qr&&r.kind!=='products'}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
   {/if}
   {#if r.kind==='employees'}<Button variant="outline" onclick={()=>slipOpen=true}><ReceiptText data-icon="inline-start"/>Pay slip</Button>{/if}
   {#if r.kind==='employees'&&writable}<Button href={`/works/new?employee=${r.id}`}><Hammer data-icon="inline-start"/>Add work</Button><Button href={`/wages/new?employee=${r.id}`}><Banknote data-icon="inline-start"/>Pay money</Button>{/if}
@@ -452,10 +457,21 @@
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}
    {#if r.kind==='orders'&&['open','in_progress','ready'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice step by step: stock in, owed to the supplier; the order is completed':'Makes a sales invoice step by step: stock out, the customer owes it; the order is completed'} onclick={()=>convertOpen=true}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
-   {#if r.kind==='products'}<Button variant="outline" onclick={()=>stockOpen=!stockOpen}><PackagePlus data-icon="inline-start"/>Adjust stock</Button>{/if}
    {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
    {#if canDelete(r)}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}
   {/if}
+  {#if r.kind==='products'}<DropdownMenu.Root>
+   <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} variant="outline"><Ellipsis data-icon="inline-start"/>More</Button>{/snippet}</DropdownMenu.Trigger>
+   <DropdownMenu.Content align="end" class="min-w-56">
+    <DropdownMenu.Item class="justify-start" onSelect={()=>labelsOpen=true}><Tag/>Generate barcodes</DropdownMenu.Item>
+    {#if writable}<DropdownMenu.Item class="justify-start" onSelect={()=>stockOpen=!stockOpen}><PackagePlus/>Adjust stock</DropdownMenu.Item>{/if}
+    <DropdownMenu.Separator/>
+    {#if instantReady}<DropdownMenu.Item class="justify-start" disabled={instantBusy} onSelect={()=>instantNow('barcode')}><Zap/>Instant print barcode</DropdownMenu.Item>{/if}
+    <DropdownMenu.Item class="justify-start" onSelect={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer/>Print label</DropdownMenu.Item>
+    {#if qr}<DropdownMenu.Item class="justify-start" onSelect={()=>{const a=Object.assign(document.createElement('a'),{href:qr,download:`${r.qrCode||r.code}-qr.png`});a.click()}}><QrCode/>Download QR code</DropdownMenu.Item>{/if}
+    {#if r.phones?.length}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
+   </DropdownMenu.Content>
+  </DropdownMenu.Root>{/if}
  </div>
  {#if writable&&deleteLock(r)}<p class="no-print label">{deleteLock(r)}.</p>{/if}
  {#if issueAsk&&issueShort.length}<div class="no-print grid gap-2"><StockShortages shortages={issueShort} unit={wUnit} imitation={imit} code={r.code} {store} editLabel="Edit invoice" onedit={()=>go(`/${kindPath(r.kind)}/${r.id}/edit`)}/><Button class="justify-self-start" variant="ghost" size="sm" onclick={()=>issueAsk=false}>Not now</Button></div>{/if}
@@ -472,6 +488,7 @@
 
 </div>
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay}/>{/if}
+{#if labelsOpen&&r.kind==='products'}<ProductLabels bind:open={labelsOpen} product={r} {store}/>{/if}
 {#if convertOpen}<OrderConvert {store} order={r} bind:open={convertOpen}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}
 {#if slipOpen}<PaySlips bind:open={slipOpen} {store} employees={[r.id]}/>{/if}

@@ -9,6 +9,7 @@
  import Downloads from './Downloads.svelte';
  import Legal from './Legal.svelte';
  import LanguageSwitch from '../LanguageSwitch.svelte';
+ import { gates, loadSiteFlags } from '$lib/gates.svelte';
  // The public site for someone signed out: the home page, plans, downloads, privacy and terms, each at its own address
  // (routes.ts). Signed in, plans, downloads and the legal pages open inside the workspace instead (App.svelte).
  let { page }: { page: SitePage | 'missing' } = $props();
@@ -16,7 +17,9 @@
  // The menu on a phone closes when the page changes.
  $effect(() => { void route.path; open = false; });
  // AnnexOne Desktop (/downloads) is open to anyone: the installer downloads without signing in.
- const links = [{ href: '/#features', label: 'Features' }, { href: '/#video', label: 'See it work' }, { href: '/plans', label: 'Plans' }, { href: '/downloads', label: 'AnnexOne Desktop', icon: true }];
+ // Plans shows only while root keeps the Plans page open (root console → Plans).
+ void loadSiteFlags();
+ const links = $derived([{ href: '/#features', label: 'Features' }, { href: '/#video', label: 'See it work' }, ...(gates.plans ? [{ href: '/plans', label: 'Plans' }] : []), { href: '/downloads', label: 'AnnexOne Desktop', icon: true }]);
  const current = (href: string) => href === route.path ? 'page' : undefined;
 </script>
 
@@ -43,7 +46,8 @@
 
  <main id="site-main" class="flex-1">
   {#if page === 'home'}<Landing/>
-  {:else if page === 'plans'}<div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16"><Plans/></div>
+  {:else if page === 'plans' && gates.plans}<div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16"><Plans/></div>
+  {:else if page === 'plans'}<div class="mx-auto grid max-w-xl justify-items-start gap-4 px-4 py-24 sm:px-6">{#if gates.loaded}<h1 class="text-xl font-semibold">Plans are not open yet</h1><p class="text-muted-foreground">AnnexOne does not take payments for plans yet. Create an account to start, or ask AnnexOne which plan suits your business.</p><div class="flex flex-wrap gap-2"><Button href="/register">Create account</Button><Button href="/" variant="outline">Home</Button></div>{/if}</div>
   {:else if page === 'downloads'}<div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16"><Downloads/></div>
   {:else if page === 'privacy' || page === 'terms'}<div class="mx-auto max-w-3xl px-4 py-12 sm:px-6 sm:py-16"><Legal {page}/></div>
   {:else}<div class="mx-auto grid max-w-xl justify-items-start gap-4 px-4 py-24 sm:px-6"><p class="text-5xl font-semibold tracking-tight tabular-nums">404</p><h1 class="text-xl font-semibold">This page does not exist</h1><p class="text-muted-foreground">The address may be mistyped, or the page moved. Pages of your company open after you sign in.</p><div class="flex flex-wrap gap-2"><Button href="/">Go to the home page</Button><Button href="/login" variant="outline">Sign in</Button></div></div>{/if}
@@ -55,7 +59,7 @@
     <a href="/" class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-6"/><span class="font-semibold">AnnexOne</span></a>
     <p class="max-w-xs text-sm text-muted-foreground">Stock, billing, payments and workshop books for jewellers, bullion dealers and makers.</p>
    </div>
-   <nav aria-label="Product" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Product</h2><a class="text-muted-foreground hover:text-black" href="/#features">Features</a><a class="text-muted-foreground hover:text-black" href="/#fine">Fine calculator</a><a class="text-muted-foreground hover:text-black" href="/plans">Plans</a><a class="text-muted-foreground hover:text-black" href="/downloads">AnnexOne Desktop</a></nav>
+   <nav aria-label="Product" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Product</h2><a class="text-muted-foreground hover:text-black" href="/#features">Features</a><a class="text-muted-foreground hover:text-black" href="/#fine">Fine calculator</a>{#if gates.plans}<a class="text-muted-foreground hover:text-black" href="/plans">Plans</a>{/if}<a class="text-muted-foreground hover:text-black" href="/downloads">AnnexOne Desktop</a></nav>
    <nav aria-label="Account" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Account</h2><a class="text-muted-foreground hover:text-black" href="/login">Sign in</a><a class="text-muted-foreground hover:text-black" href="/register">Create account</a><a class="text-muted-foreground hover:text-black" href="/forgot-password">Reset password</a></nav>
    <nav aria-label="Legal" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Legal</h2><a class="text-muted-foreground hover:text-black" href="/privacy">Privacy</a><a class="text-muted-foreground hover:text-black" href="/terms">Terms</a></nav>
   </div>

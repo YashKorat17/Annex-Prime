@@ -24,8 +24,8 @@
  import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
- import type { Scan } from '$lib/scan';
- import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
+ import { findLabel, type Scan } from '$lib/scan';
+ import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
  import { stockShortages } from '$lib/stockcheck';
@@ -50,6 +50,8 @@
  // An imitation metal (Brass) has no touch: no fine, wastage, stock per touch or range groups; stock and racks hold weight and pieces,
  // its payments are cash only and it has no retail bills. The form opens afresh when the metal changes, so this is fixed while it is open.
  const imit=(()=>isImitation(settingsOf(company),(editing&&start.metal?start.metal:metal) as Metal))();
+ // An imitation metal counted in pieces (General, Settings → Metal and weights): lines take pieces and a rate per piece, no weight or bags.
+ const byPiece=(()=>imit&&countsPieces(settingsOf(company),(editing&&start.metal?start.metal:metal) as Metal))();
  let hasMetal=$derived(metalKinds.includes(kind));
  let isDocument=$derived(kind==='invoices'||kind==='retail'||kind==='estimates'||kind==='orders');
  let lines=$state<Line[]>(start.lines.map(l=>({...l,bags:[...l.bags]})));let stockRows=$state<{touch?:number;weight?:number;pieces?:number}[]>(start.id&&start.stocks.length?start.stocks.map(s=>({touch:s.touchBps/100,weight:toUnit(s.weightMg,wUnit),pieces:s.pieces||undefined})):[{}]);let images=$state<string[]>([...start.images]);
@@ -110,7 +112,7 @@
  let lineProduct=$state('');let lineDescription=$state('');let lineWeight=$state<number|undefined>();let bagRows=$state<{count?:number;bag?:number}[]>([{}]);
  // editIndex: the line being changed in the line entry, or −1 while adding a new one.
  let editIndex=$state(-1);
- let lineTouch=$state<number|undefined>();let lineWastage=$state<number|undefined>();let lineRack=$state('');let lineRateType=$state<'weight'|'piece'>('weight');let lineRate=$state<number|undefined>();let linePieces=$state<number|undefined>();
+ let lineTouch=$state<number|undefined>();let lineWastage=$state<number|undefined>();let lineRack=$state('');let lineRateType=$state<'weight'|'piece'>(byPiece?'piece':'weight');let lineRate=$state<number|undefined>();let linePieces=$state<number|undefined>();
  // The purity the line's stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
  let lineStockTouch=$state<number|undefined>();
  // With Tax lines carry their own HSN and GST. Retail: the current fine rate stays for the next line, the day's rate being one.
@@ -439,7 +441,12 @@
   const paise=lastRate(product.id,rt)||(rt==='weight'?own*1000:0);lineRate=(rt==='weight'?rateToUnit(paise,wUnit):paise/100)||undefined}
  function typeProduct(text:string){lineProduct='';lineDescription=titleWords(text);formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
- function loadScan(s:Scan){lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}
+ function loadScan(s:Scan){lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
+  // A product's label brings its net weight (a weighed piece) or its pieces (a box of 12): the line takes them.
+  if(s.weightMg&&!byPiece)lineWeight=entry==='full'?toUnit(s.weightMg,wUnit):s.weightMg/1000;
+  if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg){lineRateType='piece';fillRate()}}}
+ // A label code typed by a barcode scanner into the product box (its code with *T, *W or *Q parts) fills the line as a scan does.
+ function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.weightMg&&!hit.pieces))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined});return true}
  // A box sells whole: scanning or picking it on a bill that takes stock out adds every line it holds, each taken off the box, at the product's
  // sale wastage and the rate last billed for that product (its sale rate on With Tax lines). Lines of a precious metal's box counted in pieces
  // alone wait in the scan queue for their weight. The API removes the box once a bill sells everything in it.
@@ -512,7 +519,7 @@
   if(imit?(!hasProd||input.weightMg<0||input.weightMg+input.pieces<1):(!hasProd||input.touchBps<1||input.touchBps>10000||input.weightMg<1)){formError=imit?`Choose or type a product, and a ${entry==='full'?'weight':'quantity'} or pieces.`:`Choose or type a product, a ${entry==='full'?'weight':'quantity'} and a touch of 0.01–100%.`;return}
   if(input.bags.some(b=>b.count<1||b.bagWeightMg<0)){formError='Each bag row needs a number of bags and a bag weight.';return}
   if(input.wastageBps<0||input.wastageBps>10000||input.ratePaise<0){formError='Wastage and rate cannot be negative.';return}
-  if(input.rateType==='piece'&&input.pieces<1){formError='Enter the number of pieces for a per-piece rate.';return}
+  if((input.rateType==='piece'||byPiece)&&input.pieces<1){formError='Enter the number of pieces for a per-piece rate.';return}
   if(entry==='tax'&&(input.ratePaise<1||!(input.taxBps!<=10000&&input.taxBps!>=0)||!new RegExp(`^(?:${patterns.hsn})?$`).test(input.hsn!))){formError='Enter a rate, an HSN code of 4–8 digits and a GST of 0–100%.';return}
   if(isRetail&&input.fineRatePaise!<1){formError='Enter the current fine rate per gram.';return}
   if(!hasProd)return;
@@ -640,7 +647,7 @@
 <!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
 {#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
-{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} free={typeProduct} onchange={pickLine}/></div>{/snippet}
+{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
 {#snippet rackField()}{#if kind==='invoices'&&!isRetail}<RackPicker label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
@@ -947,15 +954,16 @@
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
        {@render productField()}
        <label class="field"><span class="label">HSN code</span><Input maxlength={8} inputmode="numeric" pattern={patterns.hsn} title="4–8 digits" bind:value={lineHsn}/></label>
-       <label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
-       <label class="field"><span class="label">Rate (₹ / g)</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
+       {#if byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl}/></label>
+       {:else}<label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>{/if}
+       <label class="field"><span class="label">Rate (₹ / {byPiece?'piece':'g'})</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineGst}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
       </div>
       {@render touchChips()}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-       {#if imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={linePieces}/></label>
-       {:else}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch}/></label>{/if}
+       {#if imit&&!byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={linePieces}/></label>
+       {:else if !imit}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch}/></label>{/if}
        {@render rackField()}
       </div>
      {:else if entry==='retail'}
@@ -974,20 +982,21 @@
      {:else}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
        {@render productField()}
-       <label class="field"><span class="label flex items-center justify-between"><span>Weight ({wUnit})</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl}/></label>
-       {#if imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={linePieces}/></label>
+       {#if !byPiece}<label class="field"><span class="label flex items-center justify-between"><span>Weight ({wUnit})</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl}/></label>{/if}
+       {#if byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl}/></label>
+       {:else if imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={linePieces}/></label>
        {:else}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>{/if}
       </div>
       {@render touchChips()}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
        {#if !imit}{@render stockPurity()}{/if}
-       <label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></select></label>
+       {#if !byPiece}<label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></select></label>{/if}
        {#if lineRateType==='piece'&&!imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
        <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':wUnit})</span><Input type="number" min="0" step={lineRateType==='weight'&&wUnit==='g'?0.0001:0.01} list="line-rates" bind:value={lineRate}/></label>
        {@render rackField()}
       </div>
-      <details class="rounded-md border" data-bags bind:open={bagsOpen}>
+      {#if !byPiece}<details class="rounded-md border" data-bags bind:open={bagsOpen}>
        <summary class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 font-medium">Bags<span class="label font-normal tabular-nums">{draft?.bagCount?bagsLabel(draft):'Deducted from the weight'}</span></summary>
        <div class="grid gap-2 border-t p-3">
         {#each bagRows as b,i}<div class="grid grid-cols-[1fr_1fr_auto] items-center gap-2 sm:grid-cols-[1fr_1fr_6rem_auto]">
@@ -997,7 +1006,7 @@
          <Button type="button" variant="ghost" size="icon" aria-label={`Remove bag row ${i+1}`} disabled={bagRows.length===1} onclick={()=>bagRows.splice(i,1)}><Trash2/></Button></div>{/each}
         <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>bagRows.push({})}><Plus data-icon="inline-start"/>Add bag row</Button>
        </div>
-      </details>
+      </details>{/if}
      {/if}
      {#if kind==='orders'}<div class={['grid gap-2',imit?'sm:grid-cols-2':'sm:grid-cols-[1fr_10rem_1fr]']}><label class="field"><span class="label">Name for the party (optional)</span><Input maxlength={120} placeholder={product?.name||lineDescription||'Its own name'} bind:value={lineLabel}/></label>{#if !imit}<label class="field"><span class="label">Touch up to (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Blank: one touch" title="Asks for touch from the line's touch up to this" bind:value={lineTouchTo}/></label>{/if}<label class="field"><span class="label">Comment for the party (optional)</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch" bind:value={lineNote}/></label></div>{/if}
      {#if stockNote}<p class="text-destructive" role="alert">{stockNote}</p>{/if}
@@ -1012,7 +1021,7 @@
    </div>
    <aside class="form-card lg:sticky lg:top-20">{@render head(Wallet,'Summary')}
     <dl class="grid gap-1.5">
-     <div class="sum-row"><dt>{entry==='full'?'Net weight':'Total qty'}</dt><dd>{unitWeight(netTotal,entry==='full'?wUnit:'g')}</dd></div>
+     {#if !byPiece}<div class="sum-row"><dt>{entry==='full'?'Net weight':'Total qty'}</dt><dd>{unitWeight(netTotal,entry==='full'?wUnit:'g')}</dd></div>{/if}
      {#if entry==='full'&&!imit}<div class="sum-row"><dt>Fine {recordMetal.toLowerCase()}</dt><dd>{unitWeight(lineFine,wUnit)}</dd></div>{/if}
      {#if imit}<div class="sum-row"><dt>Pieces</dt><dd>{lines.reduce((s,l)=>s+l.pieces,0)}</dd></div>{/if}
      <div class="sum-row"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>

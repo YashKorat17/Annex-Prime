@@ -374,6 +374,9 @@ func priceLine(line *Line, p Record, imitation bool) error {
 			return businessError("HSN code must be 4–8 digits, and GST between 0 and 100 percent")
 		}
 		line.HSN, line.TaxBps, line.FineMg, per = hsn, gst, 0, 1000
+		if imitation && line.NetWeightMg == 0 { // a metal counted in pieces (General): its rate is a piece's
+			units, per = line.Pieces, 1
+		}
 	case "retail":
 		line.FineMg = 0
 		rate := retailRate(*line)

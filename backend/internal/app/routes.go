@@ -125,6 +125,7 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.GET("/shop-host", a.shopHost)
 	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
 	open.GET("/plans", a.sitePlans)
+	open.GET("/site", a.siteInfo)
 	open.GET("/downloads", a.siteDownloads)
 	open.GET("/downloads/:file", a.siteDownload)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
@@ -150,6 +151,10 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
 	api.POST("/firms/:id/switch", a.rateLimit("firm-switch", 30, time.Minute), a.ownData(ownFirm), a.switchFirm)
 	// Two steps, as deleting the account: the password alone emails a code; the password and the code delete the company.
+	// A firm's own password, and whether a company is private (privacy.go); the account's password confirms each change.
+	api.GET("/firms/:id/privacy", a.ownData(ownFirm), a.firmPrivacyOf)
+	api.POST("/firms/:id/password", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), a.firmPassword)
+	api.POST("/firms/:id/privacy", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), a.firmPrivacy)
 	api.POST("/firms/:id/delete", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), byPart(a.deleteFirmCode, part{key: "code", handle: a.deleteFirm}))
 	devices := api.Group("/devices")
 	devices.GET("", a.listDevices)
@@ -339,6 +344,8 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.POST("/plans", a.savePlanner)
 	root.PATCH("/plans/:id", a.savePlanner)
 	root.DELETE("/plans/:id", a.deletePlanner)
+	// Whether the public Plans page shows (site.go).
+	root.PUT("/site", a.saveSiteFlags)
 	root.GET("/problems", a.rootProblems)
 	// {status} moves a report along; {text} answers it.
 	root.PATCH("/problems/:id", byPart(a.setProblemStatus, part{key: "text", handle: a.answerProblem}))

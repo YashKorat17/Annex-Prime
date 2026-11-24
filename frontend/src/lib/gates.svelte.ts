@@ -1,0 +1,14 @@
+import { api, type Reply } from './api';
+// Pages that show or hide by what the business works in and by the site's switches, read wherever menus and links are drawn.
+// metalStock: the metal the app is in has fine, so it has metal stock (an imitation metal, such as General, has none);
+// plans: root shows the Plans page (root console → Plans; off while no payment gateway takes a plan's price). loaded: the
+// site's switches came back, so a hidden page can be turned away rather than flash.
+export const gates = $state({ metalStock: true, plans: false, loaded: false });
+let asked: Promise<void> | undefined;
+export function loadSiteFlags(again = false) {
+ if (asked && !again) return asked;
+ asked = api<Reply<{ plansPage: boolean }>>('/public/site').then(r => { gates.plans = !!r.data?.plansPage; }).catch(() => { /* the page stays hidden */ }).finally(() => { gates.loaded = true; });
+ return asked;
+}
+// A page that one of the switches hides: off the menus, search and footers, and turned away when opened.
+export const gatedOff = (href: string) => (href === '/metal-stock' && !gates.metalStock) || (href === '/plans' && !gates.plans);

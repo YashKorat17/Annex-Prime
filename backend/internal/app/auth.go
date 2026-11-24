@@ -239,6 +239,10 @@ func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 		fail(c, 503, "Cannot start a session; try signing in again")
 		return
 	}
+	// A private company is open on one device at a time (privacy.go).
+	if company.Private {
+		a.privateSignedIn(c.Request.Context(), u, company, sessionKey(token), s)
+	}
 	c.Set("session", s)
 	c.Set("user", u)
 	if err := a.auditChange(c.Request.Context(), c, "signed in", "users", u.ID, u.Name+" signed in on "+deviceName(s.Agent), nil, map[string]any{"userId": u.ID, "email": u.Email, "role": u.Role, "companyId": company.ID}); err != nil {
@@ -249,7 +253,7 @@ func (a *App) newSession(c *gin.Context, u User, company Company, home bool) {
 	// resume (set by login): the company worked in last, which the password does not open but this device keeps an
 	// M-Pin for. The app asks for it at once, so signing in comes back to it; it stays the company to start in until then.
 	resume := c.GetString("resume")
-	if u.Role == "owner" && u.LastFirm != company.ID && resume == "" {
+	if u.Role == "owner" && u.LastFirm != company.ID && resume == "" && !company.Private {
 		if _, err := a.db.Collection("users").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID}, bson.M{"$set": bson.M{"last_tid": company.ID}}); err != nil {
 			log.Printf("sign-in: could not remember the company of %s: %v", u.ID, err)
 		}
@@ -300,6 +304,7 @@ func (a *App) register(c *gin.Context) {
 		Slug         string `json:"slug"`
 		BusinessType string `json:"businessType"`
 		WorksIn      string `json:"worksIn"`
+		CountBy      string `json:"countBy"` // General only: g, kg or pcs
 		Phone        string `json:"phone"`
 		Address      string `json:"address"`
 		City         string `json:"city"`
@@ -323,6 +328,14 @@ func (a *App) register(c *gin.Context) {
 	in.Name = titleWords(in.Name)
 	company.WorksIn = strings.ToLower(strings.TrimSpace(in.WorksIn))
 	company.Settings = worksInSettings(company.WorksIn)
+	if company.Settings != nil && company.WorksIn == "general" {
+		switch m := &company.Settings.Metals[0]; in.CountBy {
+		case "kg":
+			m.Unit = "kg"
+		case "pcs":
+			m.Qty = "pcs"
+		}
+	}
 	switch {
 	case msg != "":
 		fail(c, 400, msg)
@@ -495,11 +508,20 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
-	// The account's password opens the company it registered (firms.go); the others open with their M-Pin on a device.
+	// The account's password opens the company it registered (firms.go); a firm opens with its own password, if it has
+	// one (privacy.go), or with its M-Pin on a device. The master console takes the account's password alone.
+	home := true
 	if !accountPassword(u, in.Password) {
-		a.countFail(c.Request.Context(), fails)
-		fail(c, 401, "Email, username or password is incorrect")
-		return
+		firm, found := Company{}, false
+		if !a.onMaster(c) {
+			firm, found = a.firmByPassword(c.Request.Context(), u, in.Password)
+		}
+		if !found {
+			a.countFail(c.Request.Context(), fails)
+			fail(c, 401, "Email, username or password is incorrect")
+			return
+		}
+		company, home = firm, false
 	}
 	// The master console (master.go) signs in the root account alone; anyone else hears what a wrong password hears.
 	if a.onMaster(c) && !u.Root {
@@ -514,8 +536,11 @@ func (a *App) login(c *gin.Context) {
 		return
 	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
+	if !a.privateGate(c, company) {
+		return
+	}
 	// The company left last, when this device keeps an M-Pin for it: the app asks for it next.
-	if !a.onMaster(c) && u.Role == "owner" && u.LastFirm != "" && u.LastFirm != u.TenantID && slices.Contains(firmIDs(u), u.LastFirm) {
+	if home && !a.onMaster(c) && u.Role == "owner" && u.LastFirm != "" && u.LastFirm != u.TenantID && slices.Contains(firmIDs(u), u.LastFirm) {
 		if _, here := a.devicePins(c.Request.Context(), u.ID, deviceOf(c))[u.LastFirm]; here {
 			c.Set("resume", u.LastFirm)
 		}
@@ -526,7 +551,7 @@ func (a *App) login(c *gin.Context) {
 	if old, e := c.Cookie("annexprime_session"); e == nil {
 		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
 	}
-	a.newSession(c, u, company, true)
+	a.newSession(c, u, company, home)
 }
 
 // resetPassword sets a new password once the emailed code is confirmed, and ends every session of that account.

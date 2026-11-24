@@ -29,7 +29,7 @@
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
- let biz=$state({company:'',slug:'',businessType:'Retailer',worksIn:'general',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
+ let biz=$state({company:'',slug:'',businessType:'Retailer',worksIn:'general',countBy:'g',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
  let slugEdited=$state(false);
  // What the business deals in: its one metal from the start (gold or silver), or General, neither: no touch or fine. More can be added in Settings.
  // General comes first and is chosen until the owner picks gold or silver.
@@ -91,7 +91,7 @@
     <p class="label text-center text-xs">Forgot it? Sign in with your password, then set a new one under Settings → Devices. Five wrong tries remove it from this device.</p>
     <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><button type="button" class="font-medium underline underline-offset-2" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</button><button type="button" class="label underline underline-offset-2" disabled={busy} onclick={forgetPin} title="Removes every M-Pin of this device; it then signs in with the password">Forget this device</button></div>
    {:else if mode==='login'}
-    <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password: it opens the company you registered. Your other companies open with the M-Pin each one has on this device; add them under Settings → Devices.</p></div>
+    <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password: it opens the company you registered. A company with a password of its own opens with that password; the others open with the M-Pin each one has on this device (Settings → Devices).</p></div>
     {#if device?.expired}<p class="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800" role="status">The M-Pin on this device expired: M-Pins are changed every 60 days. Sign in with your password, then set a new one under Settings → Devices.</p>{/if}
     <form class="grid gap-4" onsubmit={login}>
      <label class="grid gap-1.5"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocapitalize="none" autocomplete="username" autofocus/></label>
@@ -112,6 +112,8 @@
        <span class="label">Your business works in</span>
        <div class="grid grid-cols-3 gap-2">{#each worksIn as [value,label,hint] (value)}<button type="button" role="radio" aria-checked={biz.worksIn===value} class={['grid gap-0.5 rounded-lg border p-2.5 text-left transition hover:bg-muted',biz.worksIn===value&&'border-black ring-1 ring-black']} onclick={()=>{biz.worksIn=value;error=''}}><span class="flex items-center gap-1.5 font-medium"><span class={['metal-dot',value]}></span>{label}</span><span class="label text-xs leading-tight">{hint}</span></button>{/each}</div>
       </div>
+      <!-- General goods are counted by weight or by piece: bills follow it (Settings → Metal and weights changes it later). -->
+      {#if biz.worksIn==='general'}<label class="grid gap-1.5"><span class="label">Count your goods by</span><select class="select" bind:value={biz.countBy}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option><option value="pcs">Pieces (pcs): bills take pieces and a rate per piece</option></select></label>{/if}
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">Company ID (for sign-in links)</span><Input bind:value={biz.slug} oninput={()=>slugEdited=true} required pattern={patterns.slug} minlength={3} maxlength={50} autocapitalize="none" placeholder="annex-jewellers"/></label>
        <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" bind:value={biz.businessType}>{#each businessTypes as t}<option>{t}</option>{/each}</select></label>

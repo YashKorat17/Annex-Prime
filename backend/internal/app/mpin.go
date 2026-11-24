@@ -439,6 +439,9 @@ func (a *App) pinStatus(c *gin.Context) {
 	}
 	list := []PinCompany{}
 	for _, f := range companies {
+		if f.Private {
+			continue
+		}
 		if i := slices.IndexFunc(pins, func(p MPin) bool { return p.UserID == u.ID && p.TenantID == f.ID }); i >= 0 {
 			list = append(list, PinCompany{ID: f.ID, Name: f.Name, Main: f.ID == u.TenantID, ExpiresAt: pins[i].expiresAt()})
 		}
@@ -487,6 +490,11 @@ func (a *App) pinLogin(c *gin.Context) {
 	var company Company
 	if err := a.readCompany(ctx, in.Company, &company); err != nil {
 		dbError(c, err)
+		return
+	}
+	if company.Private {
+		a.dropPin(c, p, "An M-Pin of a private company was removed")
+		fail(c, 423, company.Name+" is private: sign in with its own password")
 		return
 	}
 	if !a.lockIn(c, &u, &company, in.Keep) {
@@ -558,6 +566,10 @@ func (a *App) setPin(c *gin.Context) {
 		i := slices.IndexFunc(companies, func(f Company) bool { return f.ID == id })
 		if i < 0 {
 			fail(c, 404, "A company you picked is not on your account")
+			return
+		}
+		if companies[i].Private {
+			fail(c, 409, companies[i].Name+" is private: it has no M-Pin and opens only with its own password")
 			return
 		}
 		if !slices.ContainsFunc(picked, func(f Company) bool { return f.ID == id }) {

@@ -190,6 +190,10 @@ func (a *App) listDevices(c *gin.Context) {
 	// companies: every company of the account, with the M-Pin this device keeps for it.
 	places := []PinPlace{}
 	for _, f := range companies {
+		// A private company has no M-Pin, so it is not offered (privacy.go).
+		if f.Private {
+			continue
+		}
 		place := PinPlace{ID: f.ID, Name: f.Name, Main: f.ID == u.TenantID}
 		if i := slices.IndexFunc(pins[this], func(p MPin) bool { return p.TenantID == f.ID }); this != "" && i >= 0 {
 			pin := pinOf(pins[this][i])
