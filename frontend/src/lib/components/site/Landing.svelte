@@ -5,7 +5,7 @@
  import { scrolled, pointer, seen, reducedMotion } from './motion';
  import Shot from './Shot.svelte';
  import Phone from './Phone.svelte';
- import BillVideo from './BillVideo.svelte';
+ import Recordings from './Recordings.svelte';
  import { shot, type ShotName } from './screens';
  // The home page of the public site. Its screens are screenshots of AnnexOne itself (screens.ts, a made-up sample company):
  // the overview rises flat as the page scrolls, the film plays a bill from the counter to the printer frame by frame, and the
@@ -210,14 +210,14 @@
  </div>{/each}
 </section>
 
-<!-- A real recording of a bill being made, start to finish. -->
+<!-- Real recordings: a bill being made, then a payment being taken, start to finish. -->
 <section id="video" class="scroll-mt-16">
  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:py-28">
   <div class="grid gap-4 lg:grid-cols-[1fr_1fr] lg:items-end">
-   <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Watch a bill being made.</h2>
-   <p class="max-w-md text-muted-foreground lg:justify-self-end">From the invoices list to a saved gold bill in under a minute, with the keyboard shortcuts a counter uses all day.</p>
+   <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Watch a bill made, then paid.</h2>
+   <p class="max-w-md text-muted-foreground lg:justify-self-end">A gold bill from the invoices list to saved in under a minute, then a customer settling up in UPI, old gold and a fine cut, with the keyboard shortcuts a counter uses all day.</p>
   </div>
-  <BillVideo/>
+  <Recordings/>
  </div>
 </section>
 
