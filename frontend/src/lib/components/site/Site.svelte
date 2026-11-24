@@ -16,7 +16,7 @@
  // The menu on a phone closes when the page changes.
  $effect(() => { void route.path; open = false; });
  // AnnexOne Desktop (/downloads) is open to anyone: the installer downloads without signing in.
- const links = [{ href: '/#features', label: 'Features' }, { href: '/#film', label: 'See it work' }, { href: '/plans', label: 'Plans' }, { href: '/downloads', label: 'AnnexOne Desktop', icon: true }];
+ const links = [{ href: '/#features', label: 'Features' }, { href: '/#video', label: 'See it work' }, { href: '/plans', label: 'Plans' }, { href: '/downloads', label: 'AnnexOne Desktop', icon: true }];
  const current = (href: string) => href === route.path ? 'page' : undefined;
 </script>
 
