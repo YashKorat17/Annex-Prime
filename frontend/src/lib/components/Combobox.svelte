@@ -28,7 +28,17 @@
  let top=$derived(shown[0]?.value??(freeText?freeValue:undefined));
  $effect(()=>{if(!top||!query.trim()||!open)return;const t=setTimeout(()=>box?.dispatchEvent(new Event('input',{bubbles:true})));return()=>clearTimeout(t)});
 
+ // A shortcut (a key with Alt, Ctrl or ⌘: Alt+2 adds a payment row, Alt+S saves) belongs to the page, not to the list. The
+ // library opens a closed list on any key, so it is kept shut for these; typing or pasting still opens it, through oninput.
+ // Alt+↓ and Alt+↑ are the list's own.
+ let shortcut=false;
+ function setOpen(v:boolean){if(v&&shortcut)return;open=v}
+ // The list also closes when focus moves on to another field (a shortcut can move it there), not only on a click outside.
+ let wrap=$state<HTMLDivElement|null>(null);let list=$state<HTMLElement|null>(null);
+ function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(open&&to&&!wrap?.contains(to)&&!list?.contains(to))open=false}
+
  function onInputKeyDown(e: KeyboardEvent) {
+  if ((e.altKey || e.ctrlKey || e.metaKey) && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { shortcut = true; queueMicrotask(() => { shortcut = false; }); }
   if ((e.key === 'Enter' && (e.shiftKey || e.altKey)) || ((e.code === 'KeyU' || e.key === 'u' || e.key === 'U') && e.altKey && !e.ctrlKey)) {
    const text = query.trim() || box?.value?.trim() || typed || '';
    if (free && text) {
@@ -51,9 +61,9 @@
   }
  }
 </script>
-<Combobox.Root type="single" bind:value bind:open items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim();query='';if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o)query=''}}>
- <div class="relative">
-  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;open=true}} onkeydown={onInputKeyDown}/>
+<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim();query='';if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o)query=''}}>
+ <div class="relative" bind:this={wrap}>
+  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
   {#if freeText}
    <button type="button" class="absolute top-1.5 right-8 flex h-6 items-center gap-1 rounded bg-muted px-1.5 text-xs font-medium text-foreground hover:bg-muted/80" title="Use typed custom name (Shift+Enter or Alt+U)" onclick={e=>{e.preventDefault();e.stopPropagation();applyFree()}}>
     <span class="max-w-20 truncate">Use “{freeText}”</span>
@@ -63,7 +73,7 @@
   <Combobox.Trigger class="text-muted-foreground absolute top-0 right-0 grid h-9 w-8 place-items-center" aria-label={`Show ${label} options`}><ChevronsUpDown class="size-4"/></Combobox.Trigger>
  </div>
  <Combobox.Portal>
-  <Combobox.Content sideOffset={4} class="z-50 max-h-72 w-(--bits-combobox-anchor-width) min-w-56 overflow-y-auto rounded-md border bg-white p-1 shadow-md">
+  <Combobox.Content bind:ref={list} sideOffset={4} class="z-50 max-h-72 w-(--bits-combobox-anchor-width) min-w-56 overflow-y-auto rounded-md border bg-white p-1 shadow-md">
    {#if freeText}
     <Combobox.Item value={freeValue} label={freeText} class="flex cursor-pointer items-center justify-between gap-2 rounded border-b bg-muted/40 px-2 py-1.5 data-highlighted:bg-muted">
      <span class="min-w-0">
