@@ -8,13 +8,13 @@
  import { dateLabel, kindLabels, money, type Kind } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // All data: every company on the server and what it keeps, read only. Pick a company (search by its name, owner, company ID or GSTIN),
- // then a kind: its customers, products, invoices and every other kind of record, its AnnexOne Shop listings and orders, and its activity
+ // then a kind: its customers, products, invoices and every other kind of record, and its activity
  // log: every person's entries in it. A row opens
  // to show everything it holds. Nothing here changes data (backend rootdata.go).
  let {store}:{store:WorkspaceStore}=$props();
  type Row=Record<string,any>;
  type Pick={id:string;name:string;slug:string;city:string;gstin:string;owner:string;email:string};
- const kinds:[string,string][]=[...(['customers','products','invoices','retail','estimates','orders','payments','expenses','racks','commodities','employees','works','wages'] as Kind[]).map(k=>[k,kindLabels[k].many] as [string,string]),['listings','Shop listings'],['shop-orders','Shop orders'],['activity','Activity log']];
+ const kinds:[string,string][]=[...(['customers','products','invoices','retail','estimates','orders','payments','expenses','racks','commodities','employees','works','wages'] as Kind[]).map(k=>[k,kindLabels[k].many] as [string,string]),['activity','Activity log']];
  const size=50;
  let q=$state('');let companies=$state<Pick[]>([]);let more=$state(false);let offset=$state(0);let finding=$state(true);
  let chosen=$state<Pick|null>(null);let info=$state<RootCompanyData|null>(null);
@@ -34,7 +34,7 @@
  function searchRows(){clearTimeout(findTimer);findTimer=setTimeout(()=>{page=1;void load()},300)}
  const pages=$derived(Math.max(1,Math.ceil(total/size)));
  const toggle=(id:string)=>open=open.includes(id)?open.filter(x=>x!==id):[...open,id];
- const searchable=$derived(kind!=='listings'&&kind!=='shop-orders');
+ const searchable=true;
  const searchHint=$derived(kind==='activity'?'Search person, action, details, address…':'Search name, number, phone…');
  // The columns each kind shows; a row's every field is a click away.
  const amount=(p:unknown)=>typeof p==='number'&&p?money(p):'—';
@@ -50,9 +50,7 @@
   case 'expenses':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(r.date??'')],['For',r=>text(r.name)],['Category',r=>text(r.category)],['Amount',r=>amount(r.amountPaise),true]];
   case 'payments':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(r.date??'')],['Party',r=>text(r.customerName)],['Method',r=>text(r.method)],['Amount',r=>amount(r.amountPaise),true]];
   case 'works':case 'wages':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(r.date??'')],['Employee',r=>text(r.customerName)],['Status',r=>text(r.status)],['Amount',r=>amount(r.amountPaise),true]];
-  case 'listings':return [['Title',r=>text(r.title)],['Category',r=>text([r.category,r.metal].filter(Boolean).join(' · '))],['Variants',r=>String((r.variants??[]).length)],['On the shop',r=>r.active?'Yes':'Paused'],['Orders',r=>String(r.stats?.orders??0)],['From',r=>amount(r.fromPaise),true]];
   case 'activity':return [['Time',r=>r.at?new Date(String(r.at)).toLocaleString('en-IN'):'—'],['Person',r=>text([r.actor,r.actorEmail].filter(Boolean).join(' · '))],['Action',r=>text(r.action)+(r.master?' (master)':'')],['Details',r=>text(r.detail)],['Address',r=>text(r.ip)]];
-  case 'shop-orders':return [['Number',r=>text(r.code)],['Date',r=>dateLabel(String(r.createdAt??''))],['Listing',r=>text(r.title)],['Seller → buyer',r=>`${r.sellerName} → ${r.buyerName}`],['Status',r=>text(r.status)],['Total',r=>amount(r.totalPaise),true]];
   default:return docs}});
  const countOf=(k:string)=>info?.counts?.[k];
 </script>
@@ -70,7 +68,7 @@
  </aside>
 
  <section class="grid min-w-0 content-start gap-3">
-  {#if !chosen}<div class="grid justify-items-center gap-2 rounded-xl border border-dashed py-16 text-center"><Database class="size-8 text-muted-foreground"/><p class="font-medium">Pick a company</p><p class="label max-w-sm">See its customers, products, invoices, payments, stock, workers and its AnnexOne Shop listings and orders. Read only.</p></div>
+  {#if !chosen}<div class="grid justify-items-center gap-2 rounded-xl border border-dashed py-16 text-center"><Database class="size-8 text-muted-foreground"/><p class="font-medium">Pick a company</p><p class="label max-w-sm">See its customers, products, invoices, payments, stock, workers and activity. Read only.</p></div>
   {:else}
    <div class="flex flex-wrap items-start gap-3 rounded-xl border p-4">
     <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-black text-white"><Building2 class="size-5"/></span>

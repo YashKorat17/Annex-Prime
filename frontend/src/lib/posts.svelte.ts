@@ -1,16 +1,21 @@
-import { api, sendFile, shrinkImage, thumbImage, type Reply } from './api';
-// Business profiles, as on Instagram (backend posts.go): photo posts (up to 10 at once), reels (short videos) and stories
-// (a photo or video for 24 hours), each with a caption and hashtags. A business sees its own and its network's: its customers on
-// AnnexOne and the businesses that have it as a customer. The overview shows the network's stories as a row of rings
-// (StoryBar), the customer list rings each customer whose story is live, and either opens the story viewer (StoryViewer,
-// mounted once in App) or the profile (/profile/<company>).
+import { api, sendFile, sendPart, shrinkImage, thumbImage, type Reply } from './api';
+// Business profiles, as on Instagram (backend posts.go): photo posts (up to 10 at once), reels (videos of any length) and stories
+// (photos and videos for 24 hours; a long video becomes one-minute parts), each with a caption and hashtags. Every business on
+// AnnexOne sees a public profile; a private one shows to its network (customers and suppliers on AnnexOne) and the businesses it
+// follows (follows.go). The overview shows the stories of the network and the businesses followed as a row of rings (StoryBar),
+// the customer list rings each customer whose story is live, and either opens the story viewer (StoryViewer, mounted once in
+// App) or the profile (/profile/<company>). Reels are ranked for the business (reels.go).
 
 export type PostKind = 'image' | 'reel' | 'story';
-export interface PostMedia { type: string; size: number; thumb: boolean; video: boolean }
-export interface Post { id: string; tid: string; kind: PostKind; media: PostMedia[]; caption: string; tags: string[]; at: string; expiresAt?: string; editedAt?: string; byName?: string; views?: number; mine?: boolean; seen?: boolean; company?: string; logo?: string }
-export interface CompanyCard { id: string; name: string; logo?: string; city?: string }
+export interface PostMedia { type: string; size: number; thumb: boolean; video: boolean; length?: number }
+// A story that is a part of a longer video plays clip (seconds of the file); part counts from 1 of parts.
+export interface Post { id: string; tid: string; kind: PostKind; media: PostMedia[]; caption: string; tags: string[]; at: string; expiresAt?: string; editedAt?: string; byName?: string; views?: number; mine?: boolean; seen?: boolean; company?: string; logo?: string; city?: string; clip?: { from: number; to: number }; part?: number; parts?: number; group?: string; following?: boolean; followsYou?: boolean }
+export interface CompanyCard { id: string; name: string; logo?: string; city?: string; state?: string }
+export interface Relation { following: boolean; followsYou: boolean; network: boolean }
+export interface BusinessCard extends CompanyCard, Relation { mine?: boolean }
 export interface StoryRing extends CompanyCard { mine: boolean; seen: boolean; latest: string; stories: Post[] }
-export interface Profile { company: CompanyCard; mine: boolean; canPost: boolean; posts: number; reels: number; stories: Post[]; items: Post[]; next: string; tags: { tag: string; n: number }[] }
+// locked: a private profile the business may not see yet; it shows who it is and its counts, and Follow.
+export interface Profile { company: CompanyCard; mine: boolean; canPost: boolean; canFollow: boolean; private: boolean; bio: string; followers: number; following: number; relation: Relation; locked?: boolean; posts: number; reels: number; stories: Post[]; items: Post[]; next: string; tags: { tag: string; n: number }[] }
 export interface Viewer { name: string; company: string; logo?: string; at: string }
 
 export const mediaSrc = (p: Post, n = 0, small = false) => `/api/posts/${p.id}/media/${n}${small && p.media[n]?.thumb ? '?size=thumb' : ''}`;
@@ -63,9 +68,23 @@ export const getProfile = (tid: string, q: { kind?: string; tag?: string; before
  return api<Reply<Profile>>(`/posts/profile/${tid}${params ? `?${params}` : ''}`).then(r => r.data);
 };
 export const getTag = (tag: string, before?: string) => api<Reply<{ tag: string; items: Post[]; next: string }>>(`/posts/tags/${encodeURIComponent(tag)}${before ? `?before=${encodeURIComponent(before)}` : ''}`).then(r => r.data);
-// The reels of the company and its network, newest first, a few at a time (the API sends six); before: the last one's time.
-// network: how many businesses the company's network holds, so an empty feed can say why.
-export const getReels = (before?: string) => api<Reply<{ items: Post[]; next: string; network: number }>>(`/posts/reels${before ? `?before=${encodeURIComponent(before)}` : ''}`).then(r => r.data);
+// Reels ranked for the business, a few at a time (the API sends six): cursor goes on through one ranking; first puts a reel sent
+// in a message at the top. network: how many businesses the business follows or trades with, so an empty feed can say why.
+export const getReels = (cursor?: string, first?: string) => {
+ const q = new URLSearchParams(Object.entries({ cursor, first }).filter(([, v]) => v) as [string, string][]).toString();
+ return api<Reply<{ items: Post[]; next: string; network: number }>>(`/posts/reels${q ? `?${q}` : ''}`).then(r => r.data);
+};
+// How long a reel was watched before it left the screen: it ranks the reel and teaches the business's taste.
+export const watched = (id: string, seconds: number, whole: boolean) => { void api(`/posts/${id}/watch`, 'POST', { seconds: Math.min(6 * 3600, Math.round(seconds * 10) / 10), whole }).catch(() => {}); };
+// Following (backend follows.go).
+export const follow = (tid: string) => api<Reply<Relation>>(`/posts/follow/${tid}`, 'POST');
+export const unfollow = (tid: string) => api<Reply<Relation>>(`/posts/follow/${tid}`, 'DELETE');
+export const removeFollower = (tid: string) => api<Reply>(`/posts/followers/${tid}`, 'DELETE');
+export const getFollows = (tid: string, list: 'followers' | 'following') => api<Reply<BusinessCard[]>>(`/posts/profile/${tid}/follows?list=${list}`).then(r => r.data);
+export const discover = (q = '') => api<Reply<BusinessCard[]>>(`/posts/discover${q ? `?q=${encodeURIComponent(q)}` : ''}`).then(r => r.data);
+export const saveProfile = (isPrivate: boolean, bio: string) => api<Reply<{ private: boolean; bio: string }>>('/posts/profile', 'PUT', { private: isPrivate, bio });
+// The button a business shows another: Follow, Follow back, or Following.
+export const followLabel = (r: Partial<Relation>) => r.following ? 'Following' : r.followsYou ? 'Follow back' : 'Follow';
 export const getViews = (id: string) => api<Reply<Viewer[]>>(`/posts/${id}/views`);
 export const editPost = (id: string, caption: string, tags: string) => api<Reply<Post>>(`/posts/${id}`, 'PATCH', { caption, tags });
 export const deletePost = (id: string) => api<Reply>(`/posts/${id}`, 'DELETE');
@@ -90,25 +109,58 @@ export function videoInfo(file: File): Promise<{ seconds: number; cover: Blob | 
  });
 }
 
-export const limits = { photos: 10, videoBytes: 60 << 20, storySeconds: 60, reelSeconds: 180, caption: 2200 };
+// Videos have no length limit, up to 2 GB a file; a story video longer than storyPart seconds becomes parts of that length.
+export const limits = { photos: 10, storyFiles: 10, videoBytes: 2 * 1024 ** 3, storyPart: 60, caption: 2200 };
+export const isVideoFile = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(f.name);
+// How many stories a list of files makes, a long video's parts counted.
+export const storyCount = (seconds: number[]) => seconds.reduce((n, s) => n + (s > limits.storyPart + 0.5 ? Math.ceil((s - 0.5) / limits.storyPart) : 1), 0);
 
-// publish sends a post: photos are shrunk here (1600 px JPEG) with a small copy each, a video goes as it is with its cover.
-export async function publish(kind: PostKind, files: File[], caption: string, tags: string, progress: (percent: number) => void) {
- const form = new FormData();
- form.set('kind', kind); form.set('caption', caption); form.set('tags', tags);
- for (const [i, file] of files.entries()) {
-  if (file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name)) {
-   if (file.size > limits.videoBytes) throw new Error(`${file.name} is over 60 MB. Trim it or send a shorter video.`);
-   const { seconds, cover } = await videoInfo(file);
-   const most = kind === 'story' ? limits.storySeconds : limits.reelSeconds;
-   if (seconds > most + 0.5) throw new Error(`A ${kind} video is up to ${most} seconds; this one is ${Math.round(seconds)}.`);
-   form.append('file', file, file.name);
-   if (cover) form.append('thumb', cover, `cover-${i}.jpg`);
-  } else {
-   const photo = await shrinkImage(file);
-   form.append('file', photo, `photo-${i}.jpg`);
-   form.append('thumb', await thumbImage(photo), `photo-${i}.thumb.jpg`);
+// upload sends one file in parts (backend uploads.go): through Cloudflare a request carries at most 100 MB, and a dropped
+// connection costs one part, tried again up to four times. progress gets the bytes sent so far. Gives the upload's ID.
+async function upload(blob: Blob, progress: (sent: number) => void): Promise<string> {
+ const start = await api<Reply<{ id: string; chunk: number }>>('/posts/uploads', 'POST', { size: blob.size });
+ const { id, chunk } = start.data;
+ let at = 0, tries = 0;
+ while (at < blob.size) {
+  const end = Math.min(blob.size, at + chunk);
+  try {
+   const r = await sendPart(`/posts/uploads/${id}?offset=${at}`, blob.slice(at, end), loaded => progress(at + loaded));
+   at = r.status === 409 ? r.received : end; tries = 0;
+   progress(at);
+  } catch (e) {
+   if (++tries > 4 || (e as { status?: number }).status && (e as { status: number }).status < 500) { void api(`/posts/uploads/${id}`, 'DELETE').catch(() => {}); throw e; }
+   await new Promise(r => setTimeout(r, 1000 * 2 ** tries));
   }
  }
- return sendFile<Reply<Post>>('/posts', form, progress);
+ return id;
+}
+
+// publish sends a post: photos are shrunk here (1600 px JPEG) with a small copy each, a video goes as it is with its cover and
+// its length (a story splits a long one by it). Every file goes up in parts first; the post then names the uploads.
+export async function publish(kind: PostKind, files: File[], caption: string, tags: string, progress: (percent: number) => void) {
+ const prepared: { blob: Blob; thumb: Blob | null; seconds: number }[] = [];
+ for (const file of files) {
+  if (isVideoFile(file)) {
+   if (file.size > limits.videoBytes) throw new Error(`${file.name} is over 2 GB. Trim it or send a shorter video.`);
+   const { seconds, cover } = await videoInfo(file);
+   prepared.push({ blob: file, thumb: cover, seconds });
+  } else {
+   const photo = await shrinkImage(file);
+   prepared.push({ blob: photo, thumb: await thumbImage(photo), seconds: 0 });
+  }
+ }
+ const total = prepared.reduce((n, p) => n + p.blob.size, 0) || 1;
+ let done = 0;
+ const form = new FormData();
+ form.set('kind', kind); form.set('caption', caption); form.set('tags', tags);
+ for (const [i, p] of prepared.entries()) {
+  const id = await upload(p.blob, sent => progress(Math.min(99, Math.round((done + sent) * 100 / total))));
+  done += p.blob.size;
+  form.append('upload', id);
+  form.append('seconds', p.seconds ? String(Math.round(p.seconds * 100) / 100) : '0');
+  if (p.thumb) form.append('thumb', p.thumb, `thumb-${i}.jpg`);
+  else form.append('thumb', new Blob([]), `none-${i}.jpg`);
+ }
+ progress(100);
+ return sendFile<Reply<Post>>('/posts', form, () => {});
 }

@@ -306,16 +306,6 @@ type User struct {
 	DeleteAt *time.Time `bson:"del_at,omitempty" json:"-"`
 	// Suspended: the root account stopped this owner's account, every company and the whole team (root.go, plans.go).
 	Suspended *Suspension `bson:"susp,omitempty" json:"-"`
-	// Intro: what the person answered the first time they came (onboarding.go); nil until then.
-	Intro *Intro `bson:"intro,omitempty" json:"intro,omitempty"`
-}
-
-// Intro is what a person answered on their first visit: whether they buy, sell or both on the AnnexOne Shop, and the
-// categories they need now. The shop opens on those categories.
-type Intro struct {
-	Side       string    `bson:"side" json:"side"` // buyer, seller or both
-	Categories []string  `bson:"cats,omitempty" json:"categories"`
-	At         time.Time `bson:"at" json:"at"`
 }
 
 // Session is one sign-in, kept in Redis. Device is the hash of the browser's device cookie; Agent, IP,

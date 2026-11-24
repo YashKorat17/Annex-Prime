@@ -1030,7 +1030,7 @@ func (a *App) createRecord(c *gin.Context) {
 		return
 	}
 	a.indexRecords(append(extra, r)...)
-	a.spawn("invoice notice", func() { a.shareNotice("", r) })
+	a.emitShared("", r)
 	a.spawn("customer check", func() { a.askCustomer(r) })
 	a.changed(seller, "records", "")
 	message := singular[kind] + " " + r.Code + " saved"
@@ -1408,8 +1408,8 @@ func (a *App) updateRecord(c *gin.Context) {
 		return
 	}
 	a.indexRecords(append(extra, saved)...)
-	a.spawn("invoice notice", func() { a.shareNotice(wasTo, saved) })
-	a.spawn("invoice notice", func() { a.sentNotice(context.Background(), reached.ID, sent) })
+	a.emitShared(wasTo, saved)
+	a.emitDelivered(reached.ID, sent)
 	if relinked {
 		a.spawn("customer check", func() { a.askCustomer(saved) })
 	}
@@ -1675,7 +1675,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 		return
 	}
 	a.indexRecords(append(extra, deleted)...)
-	a.spawn("invoice notice", func() { a.shareNotice(deleted.AESTo, deleted) })
+	a.emitShared(deleted.AESTo, deleted)
 	a.changed(seller, "records", "")
 	ok(c, 200, singular[kind]+" "+deleted.Code+" deleted"+message, nil)
 }
@@ -1732,7 +1732,7 @@ func (a *App) issueInvoice(c *gin.Context) {
 		return
 	}
 	a.indexRecords(commission...)
-	a.spawn("invoice notice", func() { a.shareNotice("", issued) })
+	a.emitShared("", issued)
 	ok(c, 200, "Invoice issued. Stock and the customer balance are posted.", nil)
 }
 func (a *App) dropEmptyStock(ctx context.Context, tid, id string) error {
@@ -1844,7 +1844,7 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		return
 	}
 	a.indexRecords(result)
-	a.spawn("invoice notice", func() { a.shareNotice("", result) })
+	a.emitShared("", result)
 	if result.Type == "purchase" {
 		ok(c, 201, "Purchase invoice "+result.Code+" issued. Stock and the supplier balance are posted.", result)
 		return

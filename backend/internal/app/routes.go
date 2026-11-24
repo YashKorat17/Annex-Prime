@@ -14,8 +14,9 @@ import (
 //	/api/printer/*              AnnexOne Desktop: printerAuth, entitled, rateLimit, ownBody, ownData
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
-//	/api/shop/*                 the AnnexOne Shop (package shop), signed in as below
-//	/api/posts/*                profiles, posts, reels and stories (posts.go), seen across a business's network
+//	/api/posts/*                profiles, posts, reels and stories (posts.go, reels.go, uploads.go) and follows
+//	                            (follows.go), seen by every business on AnnexOne unless a profile is private
+//	/api/chat/*                 messages between businesses (chat.go)
 //	/api/*                      the signed-in app: authenticate, rateLimit, entitled, ownBody, watchStock, announce,
 //	                            and per module permit, ownData, selfOnly
 //
@@ -54,9 +55,8 @@ func (a *App) Router() *gin.Engine {
 	a.linkRoutes(api)
 	a.problemRoutes(api)
 	a.postRoutes(api)
+	a.chatRoutes(api)
 	a.rootRoutes(api)
-	// The AnnexOne Shop (package shop, shophost.go): every business's listings, orders between them and their ratings.
-	a.shop.Routes(api.Group("/shop"))
 	if a.cfg.StaticDir != "" {
 		r.NoRoute(a.static)
 	}
@@ -141,8 +141,6 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	api.GET("/live", a.liveEvents)
 	account := api.Group("/account")
 	account.PATCH("", a.updateAccount)
-	// The first visit's questions (onboarding.go): buyer, seller or both, and the categories needed now.
-	account.POST("/intro", a.saveIntro)
 	account.GET("/safety", a.signInSafety)
 	// Two steps, one address: the passwords alone email a code; the passwords and the code change it.
 	account.POST("/password", a.rateLimit("password", 10, time.Minute), byPart(a.passwordCode, part{key: "code", handle: a.changePassword}))
@@ -371,10 +369,39 @@ func (a *App) postRoutes(api *gin.RouterGroup) {
 	posts.GET("/tags/:tag", a.tagPosts)
 	posts.GET("/reels", a.reelFeed)
 	posts.POST("", a.rateLimit("post-new", 60, time.Hour), a.createPost)
+	// Uploads in parts (uploads.go): a 2 GB video is 128 parts, so the parts have a limit of their own.
+	posts.POST("/uploads", a.rateLimit("upload-new", 120, time.Hour), a.startUpload)
+	posts.PUT("/uploads/:id", a.rateLimit("upload-part", 600, time.Minute), a.putChunk)
+	posts.DELETE("/uploads/:id", a.cancelUpload)
+	// Following (follows.go) and the profile's own settings.
+	posts.PUT("/profile", a.saveProfileSettings)
+	posts.GET("/profile/:tid/follows", a.followList)
+	posts.GET("/discover", a.rateLimit("discover", 120, time.Minute), a.discover)
+	posts.POST("/follow/:tid", a.rateLimit("follow", 200, time.Hour), a.follow)
+	posts.DELETE("/follow/:tid", a.unfollow)
+	posts.DELETE("/followers/:tid", a.removeFollower)
 	one := posts.Group("/:id")
 	one.PATCH("", a.editPost)
 	one.DELETE("", a.deletePost)
 	one.GET("/media/:n", a.postMedia)
 	one.POST("/seen", a.rateLimit("post-seen", 600, time.Minute), a.seePost)
+	one.POST("/watch", a.rateLimit("post-watch", 600, time.Minute), a.watchReel)
 	one.GET("/views", a.postViews)
+}
+
+// chatRoutes: messages between businesses (chat.go). A conversation is the signed-in company's with the business in
+// the path; the handlers check a message belongs to one of the company's conversations.
+func (a *App) chatRoutes(api *gin.RouterGroup) {
+	chat := api.Group("/chat")
+	chat.GET("", a.listChats)
+	chat.GET("/unread", a.unreadChats)
+	with := chat.Group("/with/:tid")
+	with.GET("", a.chatMessages)
+	with.POST("", a.rateLimit("chat-send", 120, time.Minute), a.sendMessage)
+	with.POST("/photo", a.rateLimit("chat-photo", 60, time.Minute), a.sendPhoto)
+	with.POST("/read", a.rateLimit("chat-read", 300, time.Minute), a.readChat)
+	msg := chat.Group("/messages/:id")
+	msg.POST("/react", a.rateLimit("chat-react", 120, time.Minute), a.reactMessage)
+	msg.DELETE("", a.unsendMessage)
+	msg.GET("/media", a.chatMedia)
 }

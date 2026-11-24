@@ -77,6 +77,30 @@ export function sendFile<T = Reply>(path: string, form: FormData, progress: (per
   request.send(form);
  });
 }
+// sendPart PUTs one part of an upload (posts' uploads in parts) with its progress. A 409 answers where the server is
+// (received), so the caller goes on from there; anything else not 2xx fails.
+export function sendPart(path: string, part: Blob, progress: (loaded: number) => void): Promise<{ status: number; received: number }> {
+ return new Promise((done, failed) => {
+  const request = new XMLHttpRequest();
+  request.open('PUT', `/api${path}`);
+  request.responseType = 'json';
+  request.setRequestHeader('X-CSRF-Token', csrf);
+  request.setRequestHeader('X-Tab', tabId);
+  request.setRequestHeader('Content-Type', 'application/octet-stream');
+  if (firm) request.setRequestHeader('X-Firm', firm);
+  request.upload.onprogress = e => progress(e.loaded);
+  request.onerror = () => failed(new Error('The connection dropped during the upload'));
+  request.ontimeout = () => failed(new Error('The upload timed out'));
+  request.onload = () => {
+   const r = request.response ?? {};
+   if (request.status >= 200 && request.status < 300) return done({ status: request.status, received: Number(r.data?.received ?? 0) });
+   if (request.status === 409) return done({ status: 409, received: Number(r.received ?? 0) });
+   if (request.status === 401) signedOut();
+   failed(failure(request.status, r.error));
+  };
+  request.send(part);
+ });
+}
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; }
 export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[] }> {
  // Every list API sends 15 rows unless asked for more (limit). Records come in pages of 500, each starting where the one before

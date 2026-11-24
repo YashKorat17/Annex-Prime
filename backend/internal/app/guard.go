@@ -56,7 +56,7 @@ const (
 	smallBody          = 1 << 20
 	printBody          = 16 << 20 // a 10 MB PDF in base64 and its job
 	maxInstallerUpload = 1 << 30  // 1 GB for desktop installer uploads (.msi, .exe)
-	maxPostUpload      = 72 << 20 // a 60 MB video and its cover, or ten 5 MB photos and their small copies
+	maxPostUpload      = 72 << 20 // the form: small files sent whole and the covers; big ones go up in parts (uploads.go)
 )
 
 // streams are the routes that stay open while their page or app does (each reconnects if one drops).
@@ -84,9 +84,9 @@ func (a *App) requestGuard(c *gin.Context) {
 	limit, timeout := int64(smallBody), 12*time.Second
 	p := c.Request.URL.Path
 	switch {
-	case strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images") || p == "/api/shop/images":
+	case strings.HasPrefix(p, "/api/backups") || strings.HasPrefix(p, "/api/images"):
 		limit, timeout = maxBackupUpload, 10*time.Minute
-		if strings.HasPrefix(p, "/api/images") || p == "/api/shop/images" {
+		if strings.HasPrefix(p, "/api/images") {
 			limit = maxImageBytes + 1<<20
 		}
 		rc := http.NewResponseController(c.Writer)
@@ -99,6 +99,16 @@ func (a *App) requestGuard(c *gin.Context) {
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 	case p == "/api/posts" && c.Request.Method == "POST":
 		limit, timeout = maxPostUpload, 10*time.Minute
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(p, "/api/posts/uploads/") && c.Request.Method == "PUT":
+		limit, timeout = uploadChunk+1<<20, 10*time.Minute
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(p, "/api/chat/with/") && strings.HasSuffix(p, "/photo"):
+		limit, timeout = maxPhotoBytes+maxThumbBytes+1<<20, 5*time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))

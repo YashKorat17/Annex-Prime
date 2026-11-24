@@ -275,10 +275,6 @@ func (a *App) deleteCompany(ctx context.Context, tid string) error {
 		}
 	}
 	log.Printf("account deletion: company %s deleted", tid)
-	// Its AnnexOne Shop listings and photos go too (their own database); orders stay as the other businesses' history.
-	if err := a.shop.DropSeller(ctx, tid); err != nil {
-		log.Printf("account deletion: removing company %s from the AnnexOne Shop failed: %v", tid, err)
-	}
 	// Its searchable copy goes too; Qdrant down meanwhile, the next resync removes it.
 	a.spawn("search cleanup", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

@@ -15,16 +15,11 @@ import (
 )
 
 // The root console's view of every company's own data (/api/root/companies/:tid/data), read only: the records of each
-// kind the company keeps (customers, products, invoices and the rest of kinds), and what it lists and orders on the
-// AnnexOne Shop. Deleted records stay out; settled ones are in, as the company's history. Nothing here changes data.
+// kind the company keeps (customers, products, invoices and the rest of kinds), and its activity log. Deleted records
+// stay out; settled ones are in, as the company's history. Nothing here changes data.
 
-// Shop kinds the root console reads beside the records: a company's listings, and the orders it placed or took.
-const (
-	rootShopListings = "listings"
-	rootShopOrders   = "shop-orders"
-	// rootActivity: the company's activity log, every person's entries, the master console's too.
-	rootActivity = "activity"
-)
+// rootActivity: the company's activity log, every person's entries, the master console's too.
+const rootActivity = "activity"
 
 // rootDataScope is every record of the company that is not deleted.
 func rootDataScope(tid string) bson.M { return bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}} }
@@ -60,12 +55,6 @@ func (a *App) rootCompanyData(c *gin.Context) {
 		}
 		counts[kind] = n
 	}
-	if _, n, err := a.shop.SellerListings(ctx, co.ID, 0, 1); err == nil {
-		counts[rootShopListings] = n
-	}
-	if _, n, err := a.shop.CompanyOrders(ctx, co.ID, 0, 1); err == nil {
-		counts[rootShopOrders] = n
-	}
 	if n, err := a.db.Collection("audit").CountDocuments(ctx, bson.M{"tid": co.ID}); err == nil {
 		counts[rootActivity] = n
 	}
@@ -73,7 +62,7 @@ func (a *App) rootCompanyData(c *gin.Context) {
 }
 
 // rootCompanyRecords: GET /root/companies/:tid/data/:kind?q=&page=&limit=, one kind of the company's records (or its
-// shop listings, or shop orders), newest first, a page at a time; q searches records as the company's own lists do.
+// activity log), newest first, a page at a time; q searches records as the company's own lists do.
 func (a *App) rootCompanyRecords(c *gin.Context) {
 	co, found := a.rootTenant(c)
 	if !found {
@@ -91,22 +80,6 @@ func (a *App) rootCompanyRecords(c *gin.Context) {
 		c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s", total, kind), "data": rows, "total": total, "page": page, "limit": limit})
 	}
 	switch kind {
-	case rootShopListings:
-		rows, total, err := a.shop.SellerListings(ctx, co.ID, skip, limit)
-		if err != nil {
-			dbError(c, err)
-			return
-		}
-		reply(rows, total)
-		return
-	case rootShopOrders:
-		rows, total, err := a.shop.CompanyOrders(ctx, co.ID, skip, limit)
-		if err != nil {
-			dbError(c, err)
-			return
-		}
-		reply(rows, total)
-		return
 	case rootActivity:
 		rows, total, err := a.activityPage(ctx, co.ID, c.Query("q"), skip, limit)
 		if err != nil {

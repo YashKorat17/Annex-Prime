@@ -15,7 +15,6 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"io"
 
-	"annexprime/backend/internal/shop"
 	"log"
 	"net/http"
 	"net/url"
@@ -38,7 +37,6 @@ type App struct {
 	memory   *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
 	live     *liveHub             // the one Redis subscription every live, shop and scan stream shares
 	index    *searchIndex
-	shop     *shop.Service                        // the AnnexOne Shop, on its own database (shophost.go)
 	indexQ   chan []Record                        // records waiting to reach the search copy
 	mail     func(to, subject, body string) error // sends one plain-text email
 	jobs     sync.WaitGroup                       // work running after its request ended
@@ -137,11 +135,6 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	if err = a.ensureIndexes(ctx); err != nil {
-		a.Close()
-		return nil, err
-	}
-	a.shop = shop.New(m.Database(cfg.ShopDatabase), cfg.ShopDir, a.shopBridge())
-	if err = a.shop.EnsureIndexes(ctx); err != nil {
 		a.Close()
 		return nil, err
 	}

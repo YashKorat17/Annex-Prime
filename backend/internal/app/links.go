@@ -1,7 +1,6 @@
 package app
 
 import (
-	"annexprime/backend/internal/shop"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -471,10 +470,10 @@ type shopProduct struct {
 	Notes         string      `json:"notes,omitempty"`
 	// The product's own description and variants for buyers (ProductSell); variants carry their prices only when the
 	// link shows the sale rate.
-	Blocks   []shop.Block   `json:"blocks,omitempty"`
-	Variants []shop.Variant `json:"variants,omitempty"`
-	Selling  int            `json:"selling,omitempty"`  // place among the link's top sellers, 1 the best (see placeSales)
-	Trending int            `json:"trending,omitempty"` // the same over the last 30 days
+	Blocks   []SellBlock   `json:"blocks,omitempty"`
+	Variants []SellVariant `json:"variants,omitempty"`
+	Selling  int           `json:"selling,omitempty"`  // place among the link's top sellers, 1 the best (see placeSales)
+	Trending int           `json:"trending,omitempty"` // the same over the last 30 days
 }
 
 // heldStock is stock promised to web orders not yet invoiced, by product: lines of orders waiting for an
@@ -638,7 +637,7 @@ func shownProduct(p Record, show []string, group string) shopProduct {
 			out.Blocks = nil
 			for _, b := range p.Sell.Blocks {
 				if b.Text != "" {
-					out.Blocks = append(out.Blocks, shop.Block{Text: b.Text})
+					out.Blocks = append(out.Blocks, SellBlock{Text: b.Text})
 				}
 			}
 		}

@@ -2,7 +2,7 @@ import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shr
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -51,7 +51,7 @@ export class WorkspaceStore {
  company = $state<Company>(noCompany());
  // The firms of an owner's account (empty for team members): switching works in another firm in every tab of this browser.
  firms = $state<Firm[]>([]);
- // AnnexOne's product categories (root console → Categories): product forms and the AnnexOne Shop pick from them.
+ // AnnexOne's product categories (root console → Categories): product forms pick from them.
  categories = $state<string[]>([]);
  // The company a switch waits on (FirmUnlock): every switch asks for the M-Pin this device keeps for it, or for the registered
  // company the account's password; a company not on this device is added under Settings → Devices first.
@@ -239,8 +239,6 @@ export class WorkspaceStore {
  }
  addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
- // The first visit's answers (Onboarding): buyer, seller or both, and the categories needed now.
- async saveIntro(side: 'buyer' | 'seller' | 'both', categories: string[]) { const reply = await api<Reply<Intro>>('/account/intro', 'POST', { side, categories }); if (this.user) this.user = { ...this.user, intro: reply.data }; return reply; }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out
  // the account's other devices (this one stays).

@@ -282,8 +282,8 @@ func (a *App) deleteFirmCode(c *gin.Context) {
 }
 
 // deleteFirm: POST /firms/:id/delete {password, code}, step two: the password again and the emailed code. The company
-// leaves the account at once and is deleted for good in the background: its records, team, M-Pins, files, backups and
-// AnnexOne Shop listings (deleteCompany). It cannot be undone; root's whole-database backups are the only copy left.
+// leaves the account at once and is deleted for good in the background: its records, team, M-Pins, files and backups
+// (deleteCompany). It cannot be undone; root's whole-database backups are the only copy left.
 func (a *App) deleteFirm(c *gin.Context) {
 	company, found := a.firmToDelete(c)
 	if !found {

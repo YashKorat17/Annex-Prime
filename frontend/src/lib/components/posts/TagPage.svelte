@@ -4,7 +4,7 @@
  import Avatar from './Avatar.svelte';
  import PostViewer from './PostViewer.svelte';
  import { getTag, mediaSrc, ago, type Post } from '$lib/posts.svelte';
- // A hashtag's page: the posts and reels that carry it from your company and your network, newest first.
+ // A hashtag's page: the posts and reels that carry it, of every business this one may see, newest first.
  let {tag,changes=0}:{tag:string;changes?:number}=$props();
  let items=$state<Post[]>([]);let next=$state('');let error=$state('');let loaded=$state(false);let more=$state(false);let open=$state<Post|null>(null);
  async function load(){error='';try{const r=await getTag(tag);items=r.items;next=r.next}catch(e){error=(e as Error).message}finally{loaded=true}}
@@ -13,7 +13,7 @@
  function changed(p:Post|null){if(p){const i=items.findIndex(x=>x.id===p.id);if(i>=0)items[i]={...p,company:items[i].company,logo:items[i].logo}}else void load()}
 </script>
 <div class="mx-auto max-w-4xl">
- <header class="flex items-center gap-4 border-b pb-5"><span class="grid size-16 place-items-center rounded-full border"><Hash class="size-7"/></span><div><h1 class="text-xl font-semibold" translate="no">#{tag}</h1><p class="label">{items.length}{next?'+':''} {items.length===1?'post':'posts'} from you and your customers and suppliers on AnnexOne</p></div></header>
+ <header class="flex items-center gap-4 border-b pb-5"><span class="grid size-16 place-items-center rounded-full border"><Hash class="size-7"/></span><div><h1 class="text-xl font-semibold" translate="no">#{tag}</h1><p class="label">{items.length}{next?'+':''} {items.length===1?'post':'posts'} from businesses on AnnexOne</p></div></header>
  {#if error}<p class="text-destructive mt-4" role="alert">{error}</p>{/if}
  {#if !loaded}<p class="label mt-4">Loading…</p>
  {:else}

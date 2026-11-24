@@ -4,7 +4,7 @@
  import Avatar from './Avatar.svelte';
  import Composer from './Composer.svelte';
  import { stories, loadStories, openStories } from '$lib/posts.svelte';
- // The overview's row of stories: the company's own first (its + adds one), then its network's, the ones not yet seen first.
+ // The overview's row of stories: the company's own first (its + adds one), then its network's and the businesses it follows, the ones not yet seen first.
  // A tap opens the story viewer; it plays every ring after it too.
  let {canPost=false}:{canPost?:boolean}=$props();
  let composing=$state(false);
@@ -26,7 +26,7 @@
     <button type="button" class="rounded-full" aria-label={`Stories of ${r.name}`} onclick={()=>open(r.id)}><Avatar name={r.name} logo={r.logo} size={64} ring={r.seen?'seen':'new'}/></button>
     <span class={['w-full truncate text-xs',r.seen?'text-muted-foreground':'font-medium']} translate="no">{r.name}</span>
    </li>{/each}
-   {#if !shown.filter(r=>!r.mine).length}<li class="label self-center px-2">Stories from your customers and suppliers on AnnexOne show here.</li>{/if}
+   {#if !shown.filter(r=>!r.mine).length}<li class="label self-center px-2">Stories from the businesses you follow, your customers and suppliers show here.</li>{/if}
   </ul>
  </section>
 {/if}

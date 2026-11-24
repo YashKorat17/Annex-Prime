@@ -39,7 +39,7 @@ export interface LogFile { day: string; size: number; updated: string }
 // Every company's activity log in one list, newest first (the master console's Usage → Activity); each entry names its company.
 export const rootActivity = (q: string, page: number, limit: number) => api<Reply<(Audit & { company?: string })[]> & { total: number }>(`/root/activity?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
 export const rootLogs = async () => (await api<Reply<{ files: LogFile[]; size: number }>>('/root/logs')).data;
-// All data: one company's own records of each kind, and its AnnexOne Shop listings and orders, read only (backend rootdata.go).
+// All data: one company's own records of each kind and its activity log, read only (backend rootdata.go).
 export interface RootCompanyData { company: Company; counts: Record<string, number> }
 export const rootCompanyData = async (tid: string) => (await api<Reply<RootCompanyData>>(`/root/companies/${encodeURIComponent(tid)}/data`)).data;
 export const rootCompanyRows = <T = Record<string, unknown>>(tid: string, kind: string, q: string, page: number, limit: number) =>

@@ -6,7 +6,8 @@
  import { viewer, closeStories, markSeen, mediaSrc, ago, captionParts, getViews, deletePost, loadStories, type Viewer } from '$lib/posts.svelte';
  // Stories full screen, as on Instagram: bars along the top, a photo for 5 seconds or a video for its length, then the next;
  // tap the right side for the next, the left for the one before; hold to pause; Escape closes. After a ring's last story the
- // next ring plays. Each story opened counts once for its owner; the owner sees who saw it.
+ // next ring plays. Each story opened counts once for its owner; the owner sees who saw it. A part of a long video plays its
+ // minute of the one file (clip) and moves on at its end.
  const photoMs=5000;
  let ring=$derived(viewer.ring>=0?viewer.rings[viewer.ring]:undefined);
  let story=$derived(ring?.stories[viewer.story]);
@@ -18,7 +19,9 @@
  // Each story starts its clock afresh and counts as seen.
  $effect(()=>{const s=story;if(!s)return;progress=0;elapsed=0;started=performance.now();seenBy=null;untrack(()=>markSeen(s))});
  function tick(now:number){frame=requestAnimationFrame(tick);if(!story||paused)return;
-  if(story.media[0]?.video){if(video&&video.duration)progress=video.currentTime/video.duration;return}
+  if(story.media[0]?.video){if(!video)return;const c=story.clip;
+   if(c){progress=Math.max(0,Math.min(1,(video.currentTime-c.from)/Math.max(0.1,c.to-c.from)));if(video.currentTime>=c.to-0.05&&!video.paused)next()}
+   else if(video.duration)progress=video.currentTime/video.duration;return}
   progress=Math.min(1,(elapsed+now-started)/photoMs);if(progress>=1)next()}
  $effect(()=>{if(viewer.ring<0)return;frame=requestAnimationFrame(tick);return()=>cancelAnimationFrame(frame)});
  function pause(on:boolean){if(on===paused)return;paused=on;if(on){elapsed+=performance.now()-started;video?.pause()}else{started=performance.now();void video?.play().catch(()=>{})}}
@@ -39,7 +42,7 @@
   <button type="button" class="absolute right-3 z-20 hidden size-10 place-items-center rounded-full bg-white/15 hover:bg-white/25 sm:grid" aria-label="Next" onclick={next}><ChevronRight/></button>
   <div class="relative h-full max-h-[min(100dvh,56rem)] w-full max-w-[calc(min(100dvh,56rem)*9/16)] overflow-hidden bg-neutral-900 sm:rounded-xl">
    {#key story.id}
-    {#if story.media[0]?.video}<!-- svelte-ignore a11y_media_has_caption --><video bind:this={video} src={mediaSrc(story)} poster={story.media[0].thumb?mediaSrc(story,0,true):undefined} class="absolute inset-0 size-full object-contain" autoplay playsinline {muted} onended={next}></video>
+    {#if story.media[0]?.video}<!-- svelte-ignore a11y_media_has_caption --><video bind:this={video} src={mediaSrc(story)+(story.clip?`#t=${story.clip.from},${story.clip.to}`:'')} poster={story.media[0].thumb&&!story.clip?.from?mediaSrc(story,0,true):undefined} class="absolute inset-0 size-full object-contain" autoplay playsinline {muted} onended={next} onloadedmetadata={e=>{const v=e.currentTarget as HTMLVideoElement;if(story?.clip&&Math.abs(v.currentTime-story.clip.from)>0.5)v.currentTime=story.clip.from}}></video>
     {:else}<img src={mediaSrc(story)} alt={story.caption||`Story of ${ring.name}`} class="absolute inset-0 size-full object-contain"/>{/if}
    {/key}
    <div class="absolute inset-0 z-10 select-none" role="presentation" onpointerdown={down} onpointerup={up} onpointerleave={()=>paused&&pause(false)}></div>
@@ -47,7 +50,7 @@
     <div class="flex gap-1">{#each ring.stories as s,i (s.id)}<span class="h-0.5 flex-1 overflow-hidden rounded bg-white/35"><span class="block h-full bg-white" style:width={`${i<viewer.story?100:i===viewer.story?progress*100:0}%`}></span></span>{/each}</div>
     <div class="pointer-events-auto mt-3 flex items-center gap-2">
      <a href={ring.mine?'/profile':`/profile/${ring.id}`} onclick={closeStories} class="flex min-w-0 items-center gap-2"><Avatar name={ring.name} logo={ring.logo} size={34}/>{#if ring.mine}<span class="truncate text-sm font-semibold">Your story</span>{:else}<span class="truncate text-sm font-semibold" translate="no">{ring.name}</span>{/if}</a>
-     <span class="text-xs text-white/70">{ago(story.at)}</span>
+     <span class="text-xs text-white/70">{ago(story.at)}{#if story.parts&&story.parts>1} · part {story.part}/{story.parts}{/if}</span>
      <span class="ml-auto flex items-center gap-1">
       <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-white/10" aria-label={paused?'Play':'Pause'} onclick={()=>pause(!paused)}>{#if paused}<Play class="size-4"/>{:else}<Pause class="size-4"/>{/if}</button>
       {#if story.media[0]?.video}<button type="button" class="grid size-8 place-items-center rounded-full hover:bg-white/10" aria-label={muted?'Sound on':'Sound off'} onclick={()=>muted=!muted}>{#if muted}<VolumeX class="size-4"/>{:else}<Volume2 class="size-4"/>{/if}</button>{/if}

@@ -333,7 +333,7 @@
      {#if !f.main&&f.id!==c.id&&firmDel.id!==f.id}<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={()=>openFirmDelete(f.id)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}</div>
     {#if firmDel.id===f.id}
      <form class="grid gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3" onsubmit={deleteFirmStep}>
-      <p class="text-sm"><span class="font-semibold text-destructive">Delete {f.name} for good?</span> Its records, team, M-Pins, files, backups and AnnexOne Shop listings go with it, and it cannot be undone. {firmDel.sent?`Enter the 6-digit code we emailed to ${store.user?.email??'your email'}.`:'Enter your account’s password: we email you a code to confirm.'}</p>
+      <p class="text-sm"><span class="font-semibold text-destructive">Delete {f.name} for good?</span> Its records, team, M-Pins, files and backups go with it, and it cannot be undone. {firmDel.sent?`Enter the 6-digit code we emailed to ${store.user?.email??'your email'}.`:'Enter your account’s password: we email you a code to confirm.'}</p>
       <fieldset class="grid gap-3 sm:grid-cols-2" disabled={firmDel.busy}>
        <label class="grid gap-1.5"><span class="label">Your password</span><Input type="password" bind:value={firmDel.password} required maxlength={72} autocomplete="current-password"/></label>
        {#if firmDel.sent}<label class="grid gap-1.5"><span class="label">Emailed code</span><Input bind:value={firmDel.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code" placeholder="6 digits"/></label>{/if}

@@ -4,7 +4,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- // Root console → Categories: AnnexOne's one list of product categories, for every company's products and the AnnexOne Shop. Only root
+ // Root console → Categories: AnnexOne's one list of product categories, for every company's products. Only root
  // changes it (the API checks). A category taken off stays on the products that have it until they are edited.
  let {store,locked}:{store:WorkspaceStore;locked:(e:unknown)=>boolean}=$props();
  let rows=$state<string[]>([...store.categories]);let fresh=$state('');let busy=$state(false);
@@ -15,7 +15,7 @@
 </script>
 
 <section class="grid max-w-2xl gap-4 rounded-lg border p-4 sm:p-5">
- <div><h3 class="font-semibold">Product categories</h3><p class="label">Every company picks its products' categories from this list, in this order, and the AnnexOne Shop files listings under it. Names keep the spelling typed here.</p></div>
+ <div><h3 class="font-semibold">Product categories</h3><p class="label">Every company picks its products' categories from this list, in this order. Names keep the spelling typed here.</p></div>
  <ul class="grid gap-2">
   {#each rows as _,i (i)}<li class="flex items-center gap-2">
    <span class="label w-6 text-right tabular-nums">{i+1}</span>

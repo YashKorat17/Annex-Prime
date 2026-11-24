@@ -1,0 +1,27 @@
+<script lang="ts">
+ import { toast } from 'svelte-sonner';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import { Button } from '$lib/components/ui/button';
+ import { Textarea } from '$lib/components/ui/textarea';
+ import { saveProfile } from '$lib/posts.svelte';
+ // Edit profile: a bio, and whether the profile is private (seen only by the business's customers and suppliers on AnnexOne and the
+ // businesses it follows) or public to every business. Name, picture and city are the business details in Settings → Business.
+ let {bio:start,private:wasPrivate,close,done}:{bio:string;private:boolean;close:()=>void;done:(bio:string,isPrivate:boolean)=>void}=$props();
+ // svelte-ignore state_referenced_locally
+ let bio=$state(start);
+ // svelte-ignore state_referenced_locally
+ let closed=$state(wasPrivate);
+ let busy=$state(false);
+ async function save(e:SubmitEvent){e.preventDefault();busy=true;try{const r=await saveProfile(closed,bio.trim());toast.success(r.message);done(r.data.bio,r.data.private)}catch(err){toast.error((err as Error).message)}finally{busy=false}}
+</script>
+<Dialog.Root open onOpenChange={o=>{if(!o&&!busy)close()}}>
+ <Dialog.Content class="sm:max-w-md">
+  <Dialog.Header><Dialog.Title>Edit profile</Dialog.Title><Dialog.Description>Name, picture and city are your business details in Settings → Business.</Dialog.Description></Dialog.Header>
+  <form class="grid gap-4" onsubmit={save}>
+   <label class="grid gap-1.5"><span class="label">Bio</span><Textarea bind:value={bio} rows={3} maxlength={300} placeholder="Wholesale 22k jewellery since 1998 · Rajkot"/><span class="label justify-self-end text-xs">{bio.length} / 300</span></label>
+   <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={closed}/><span><span class="font-medium">Private profile</span><span class="label block text-sm">Only your customers and suppliers on AnnexOne and the businesses you follow see your posts, reels and stories. Others see your name and Follow; following them back opens it to them.</span></span></label>
+   <Button href="/settings?tab=business" variant="link" class="justify-self-start px-0">Change name, picture or city</Button>
+   <Dialog.Footer><Button type="button" variant="ghost" disabled={busy} onclick={close}>Cancel</Button><Button type="submit" disabled={busy}>{busy?'Saving…':'Save'}</Button></Dialog.Footer>
+  </form>
+ </Dialog.Content>
+</Dialog.Root>

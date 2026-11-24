@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -46,9 +45,6 @@ type Config struct {
 	PinSecret string
 	// Version is the app's version (the VERSION file at the project's root, which the web app is built with too).
 	Version string
-	// The AnnexOne Shop (package shop) keeps its own database, SHOP_MONGODB_DATABASE (DEV_SHOP_MONGODB_DATABASE in
-	// development), on the same MongoDB, and its photos in SHOP_UPLOAD_DIR (UPLOAD_DIR/shop unless set).
-	ShopDatabase, ShopDir string
 }
 
 var collectionName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -91,7 +87,6 @@ func LoadConfig() (Config, error) {
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
-	c.ShopDatabase, c.ShopDir = env("SHOP_MONGODB_DATABASE", "annexone_shop"), env("SHOP_UPLOAD_DIR", filepath.Join(c.UploadDir, "shop"))
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
 		c.SMTPUser += "@gmail.com"
@@ -112,7 +107,6 @@ func LoadConfig() (Config, error) {
 	if !production {
 		c.Database, c.QdrantCollection, c.BackupDir = env("DEV_MONGODB_DATABASE", "annexprime_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
 		c.LogDir = env("DEV_LOG_DIR", "data/logs-dev")
-		c.ShopDatabase = env("DEV_SHOP_MONGODB_DATABASE", "annexone_shop_dev")
 	}
 	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.
 	for _, origin := range strings.Split(env("APP_ORIGIN", "http://localhost:5173"), ",") {

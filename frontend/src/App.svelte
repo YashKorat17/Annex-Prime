@@ -47,11 +47,7 @@
  import PlannerPage from '$lib/components/PlannerPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
- import Onboarding from '$lib/components/Onboarding.svelte';
  import { masterUrl } from '$lib/site';
- import ShopPage from '$lib/shop/ShopPage.svelte';
- import ShopStrip from '$lib/shop/ShopStrip.svelte';
- import { shopHost } from '$lib/shop/host';
  import ReportProblem from '$lib/components/ReportProblem.svelte';
  import Site from '$lib/components/site/Site.svelte';
  import SitePlans from '$lib/components/site/Plans.svelte';
@@ -59,12 +55,12 @@
  import SiteLegal from '$lib/components/site/Legal.svelte';
  import ProfilePage from '$lib/components/posts/ProfilePage.svelte';
  import ReelsPage from '$lib/components/posts/ReelsPage.svelte';
+ import ChatPage from '$lib/components/chat/ChatPage.svelte';
+ import { chatUnread, loadUnread } from '$lib/chat.svelte';
  import TagPage from '$lib/components/posts/TagPage.svelte';
  import StoryViewer from '$lib/components/posts/StoryViewer.svelte';
  import { loadStories, stories } from '$lib/posts.svelte';
  const store=new WorkspaceStore();
- // The AnnexOne Shop reads the workspace only through this (lib/shop/host.ts).
- const shop=shopHost(store);
  let ready=$state(false);let busy=$state(false);
  // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
  let startError=$state('');
@@ -105,7 +101,7 @@
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
   if(view.page==='profile')return view.tid?[{label:'Profile',href:'/profile'},{label:'Business profile'}]:[{label:'Profile'}];
   if(view.page==='tag')return [{label:'Profile',href:'/profile'},{label:`#${view.tag}`}];
-  if(view.page==='shop')return [{label:'AnnexOne Shop',href:'/shop'},...(view.edit?[{label:view.listing?'Edit listing':'New listing'}]:view.listing?[{label:'Listing'}]:[])];
+  if(view.page==='chat')return view.with?[{label:'Messages',href:'/chat'},{label:'Conversation'}]:[{label:'Messages'}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
   return [{label:pageTitles[view.page]}]});
@@ -146,7 +142,9 @@
  // A form lists customers, products and racks: it opens on fresh ones, never on any deleted elsewhere.
  $effect(()=>{if(view.page==='form')untrack(()=>store.sync())});
  // A post published or deleted in the company's network (live area "posts") reloads the story row, once it was loaded.
- $effect(()=>{if((store.changes.posts??0)>0&&untrack(()=>stories.loaded))void loadStories(true)});
+ $effect(()=>{if((store.changes.posts??0)+(store.changes.follows??0)>0&&untrack(()=>stories.loaded))void loadStories(true)});
+ // Conversations waiting unread, for the menu's badge: on signing in or switching company, and on every message heard (live area "chat").
+ $effect(()=>{void store.changes.chat;if(user&&store.company.id)void loadUnread()});
  // Settings has a menu of its own, so the app's sidebar narrows to icons there (unless opened by hand on that page); the choice
  // made elsewhere is kept as it was.
  let wideOnSettings=$state(false);
@@ -161,9 +159,7 @@
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply});
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
   go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
-  const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)
-  // A product listed on the AnnexOne Shop from its form keeps its listing in step (shop/sync.ts); one unticked is paused.
-  if(done&&kind==='products'&&(done.sell?.shop||editing)&&hasFeature('shop'))void import('$lib/shop/sync').then(m=>m.syncListing(store,done)).then(message=>{if(message)toast.success(message)}).catch(e=>toast.error(`AnnexOne Shop: ${(e as Error).message}`))}
+  const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
@@ -181,8 +177,6 @@
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 <PrintOptionsDialog/>
-<!-- The shop's first-visit questions: buyer, seller or both, and the categories needed now. Asked only on opening the AnnexOne Shop. -->
-{#if ready&&user&&view.page==='shop'}<Onboarding {store}/>{/if}
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
 {:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
@@ -227,8 +221,6 @@
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}<SitePlans access={store.access} signedIn/>{:else if view.site==='downloads'}<SiteDownloads root={!!user.root}/>{:else}<div class="mx-auto max-w-3xl"><SiteLegal page={view.site}/></div>{/if}</div>
   {:else if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
-   <!-- The AnnexOne Shop's navigation and trending products on the home page: every business can see the shop. -->
-   {#if hasFeature('shop')}<div class="mt-6">{#key store.company.id}<ShopStrip host={shop}/>{/key}</div>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}<RetailPage {store}/>
   {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
   {:else if view.page==='form'}
@@ -243,12 +235,12 @@
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={listHome.href}><ArrowLeft data-icon="inline-start"/>{listHome.label}</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}</section></div>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
-  {:else if view.page==='profile'}{#key view.tid}<ProfilePage tid={view.tid} changes={store.changes.posts??0}/>{/key}
+  {:else if view.page==='profile'}{#key view.tid}<ProfilePage tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}
   {:else if view.page==='tag'}{#key view.tag}<TagPage tag={view.tag} changes={store.changes.posts??0}/>{/key}
-  {:else if view.page==='reels'}<ReelsPage/>
+  {:else if view.page==='reels'}<ReelsPage canFollow={canWrite(user.role,'posts')}/>
+  {:else if view.page==='chat'}{#key store.company.id}<ChatPage with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
-  {:else if view.page==='shop'}<div class="mx-auto max-w-6xl">{#key store.company.id}<ShopPage host={shop} listing={view.listing} edit={!!view.edit}/>{/key}</div>
   {:else if view.page==='care'}<CareDesk {store}/>
   {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
@@ -276,7 +268,7 @@
 </div>
 {#if view.page!=='form'}
  <nav class="tab-bar no-print" aria-label="Quick links">
-  {#each tabBar(user) as t (t.href)}<a href={t.href} aria-current={(t.href==='/'?route.path==='/':route.path===t.href||route.path.startsWith(t.href+'/'))?'page':undefined}><t.icon class="size-5"/><span class="max-w-full truncate px-1">{t.label}</span></a>{/each}
+  {#each tabBar(user) as t (t.href)}<a href={t.href} class="relative" aria-current={(t.href==='/'?route.path==='/':route.path===t.href||route.path.startsWith(t.href+'/'))?'page':undefined}>{#if t.href==='/chat'&&chatUnread.chats}<span class="absolute top-0.5 left-1/2 ml-1.5 grid min-w-4 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-4 font-semibold text-white" aria-label={`${chatUnread.chats} unread`}>{chatUnread.chats}</span>{/if}<t.icon class="size-5"/><span class="max-w-full truncate px-1">{t.label}</span></a>{/each}
   <button type="button" aria-expanded={menu} aria-label="Open menu" onclick={()=>menu=true}><Menu class="size-5"/><span>Menu</span></button>
  </nav>
  {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}

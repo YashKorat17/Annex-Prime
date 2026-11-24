@@ -1,4 +1,4 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, ShoppingBasket, MonitorCog } from '@lucide/svelte';
+import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog } from '@lucide/svelte';
 import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -14,11 +14,11 @@ const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'w
 const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href)) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
- { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, { href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, moreApps] },
+ { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, { href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, { href: '/chat', label: 'Messages', icon: MessageCircle }, moreApps] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
  { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: Gem }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses', icon: ArrowDownLeft }] },
- { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }, { href: '/shop', label: 'AnnexOne Shop', icon: ShoppingBasket }] },
+ { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
 ]);
 // More apps: AI insights, Statistics, Scanner, Orders, Racks, Annex Reminder, Planner, all of Work, Online, Team, Backups and the Activity log.
@@ -45,9 +45,9 @@ export const tabBar = (user: User): MenuItem[] => [
  { href: '/invoices', label: 'Invoices', icon: ReceiptText },
  { href: '/customers', label: 'Customers', icon: Users },
  { href: '/products', label: 'Products', icon: Gem },
- // The AnnexOne Shop is every business's, whatever its role: always a tap away when the plan has it.
- ...(pageOpens('/shop') ? [{ href: '/shop', label: 'Shop', icon: ShoppingBasket }] : []),
-].filter(i => i.href === '/' || i.href === '/shop' || canRead(user.role, i.href.slice(1)));
+ // Messages are every business's, whatever its role: always a tap away.
+ { href: '/chat', label: 'Chat', icon: MessageCircle },
+].filter(i => i.href === '/' || i.href === '/chat' || canRead(user.role, i.href.slice(1)));
 // Pages global search finds that neither the sidebar nor More apps lists.
 export const searchPages: (MenuItem & { section: string })[] = [{ href: '/marginer', label: 'Cost marginer', icon: Calculator, section: 'Inventory' }];
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.

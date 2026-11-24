@@ -1940,7 +1940,7 @@ func (a *App) aiSendReorder(c *gin.Context) {
 	}
 	a.indexRecords(saved...)
 	for _, r := range saved {
-		a.spawn("invoice notice", func() { a.shareNotice("", r) })
+		a.emitShared("", r)
 	}
 	viaAES := 0
 	for _, s := range sent {

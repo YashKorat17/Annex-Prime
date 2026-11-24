@@ -1,4 +1,4 @@
-import type { Block as ShopBlock, Variant as ShopVariant } from './shop/types';
+import type { Block as SellBlock, Variant as SellVariant } from './sell/types';
 import type { LogoFit } from './logofit';
 export type Kind = 'customers' | 'products' | 'racks' | 'invoices' | 'retail' | 'estimates' | 'payments' | 'orders' | 'expenses' | 'commodities' | 'employees' | 'works' | 'wages';
 export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settings';
@@ -17,10 +17,9 @@ export interface Line { productId: string; description: string; hsn: string; met
  // low stock rows it was ordered for (range group ids, 'own' for the product's own minimum), the only rows it tags Ordered.
  label?: string; note?: string; touchToBps?: number; lowFor?: string[] }
 export interface Comment { id: string; text: string; by: string; at: string }
-// How a product shows to buyers (the API's ProductSell): noLinks keeps it off every shopping link (they show it unless so);
-// shop lists it on the AnnexOne Shop, the web app keeping a listing made from it in step (shop/sync.ts); blocks and variants are
-// the description and prices both show; photos maps the product's photos to their copies on the shop.
-export interface ProductSell { noLinks?: boolean; shop?: boolean; blocks?: ShopBlock[]; variants?: ShopVariant[]; photos?: Record<string, string> }
+// How a product shows to buyers on shopping links (the API's ProductSell): noLinks keeps it off every link (they show it unless so);
+// blocks and variants are the description and prices a link shows.
+export interface ProductSell { noLinks?: boolean; blocks?: SellBlock[]; variants?: SellVariant[]; photos?: Record<string, string> }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
 export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
@@ -57,7 +56,7 @@ export interface ERPRecord {
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
  rackQty?: ''|RackQty; box?: boolean; soldIn?: string;
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
- // Products: how they show on shopping links and on the AnnexOne Shop (sell.go): a description and variants as a shop listing has.
+ // Products: how they show on shopping links (sell.go): a description and variants.
  sell?: ProductSell;
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
  customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; method: string; status: string;
@@ -327,9 +326,7 @@ export function changeNotes(paise: number) {
 }
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; intro?: Intro }
-// What the person answered on their first visit (Onboarding): buyer, seller or both on the AnnexOne Shop, and the categories they need.
-export interface Intro { side: 'buyer' | 'seller' | 'both'; categories: string[]; at: string }
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
@@ -412,10 +409,10 @@ export const hasFeature = (f: string): boolean => {
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
 export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/shop':'shop', '/ai':'ai', '/scanner':'scanner' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links and shop', shop:'AnnexOne Shop', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
@@ -429,7 +426,7 @@ export const problemTopics: Record<string,string> = { bug:'Something does not wo
 export interface Block { id: string; kind: 'device'|'client'; ip: string; device: string; user: string; company: string; reasons: string[] | null; points: number; at: string; until?: string; liftedAt?: string; liftedBy?: string }
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
 // A product as a visitor gets it: only the fields its link shows are there at all.
-export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: ShopBlock[]; variants?: ShopVariant[]; selling?: number; trending?: number }
+export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: SellBlock[]; variants?: SellVariant[]; selling?: number; trending?: number }
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
 export interface Visitor { way: 'customer'|'annex'; name: string; match: string; buyer: WebBuyer }
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor }

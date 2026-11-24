@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { chatUnread } from '$lib/chat.svelte';
  import { X, Check, Building2, ChevronsUpDown, Plus, Settings, LogOut, LockKeyhole, KeyRound } from '@lucide/svelte';
  import { cn } from '$lib/utils';
  import { route } from '$lib/router.svelte';
@@ -55,7 +56,7 @@
  <nav class="flex-1 overflow-y-auto overscroll-contain px-3 py-2" aria-label="Main">
   {#each sections as s}
    {#if s.title}<div class={cn('label mt-4 mb-1 px-2.5 font-medium tracking-wide uppercase',collapsed&&'lg:hidden')}>{s.title}</div>{#if collapsed}<div class="my-2 hidden border-t lg:block"></div>{/if}{/if}
-   {#each s.items as item}<a href={item.href} onclick={close} title={collapsed?item.label:undefined} aria-current={active(item.href)?'page':undefined} class={cn('flex items-center gap-2.5 rounded-md px-2.5 py-2 hover:bg-muted pointer-coarse:py-2.5 pointer-coarse:text-[15px]',active(item.href)&&'bg-black text-white hover:bg-black',collapsed&&'lg:justify-center lg:px-0')}><item.icon class="size-4 shrink-0"/><span class={cn(collapsed&&'lg:hidden')}>{item.label}</span></a>{/each}
+   {#each s.items as item}<a href={item.href} onclick={close} title={collapsed?item.label:undefined} aria-current={active(item.href)?'page':undefined} class={cn('flex items-center gap-2.5 rounded-md px-2.5 py-2 hover:bg-muted pointer-coarse:py-2.5 pointer-coarse:text-[15px]',active(item.href)&&'bg-black text-white hover:bg-black',collapsed&&'lg:justify-center lg:px-0')}><item.icon class="size-4 shrink-0"/><span class={cn('flex-1',collapsed&&'lg:hidden')}>{item.label}</span>{#if item.href==='/chat'&&chatUnread.chats}<span class={cn('grid min-w-5 place-items-center rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white',collapsed&&'lg:hidden')} aria-label={`${chatUnread.chats} unread`}>{chatUnread.chats}</span>{/if}</a>{/each}
   {/each}
  </nav>
  <!-- Who is signed in, in one row: their initials and name (opening Your account) and a Log out button at the end. A collapsed

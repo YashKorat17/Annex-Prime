@@ -10,9 +10,9 @@
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
- import VariantsEditor, { toRow as variantRow, toVariant as rowVariant, type Row as VariantRow } from '$lib/shop/VariantsEditor.svelte';
- import BlocksEditor from '$lib/shop/BlocksEditor.svelte';
- import type { Block as ShopBlock } from '$lib/shop/types';
+ import VariantsEditor, { toRow as variantRow, toVariant as rowVariant, type Row as VariantRow } from '$lib/sell/VariantsEditor.svelte';
+ import BlocksEditor from '$lib/sell/BlocksEditor.svelte';
+ import type { Block as SellBlock } from '$lib/sell/types';
  import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
  import ProcessLink from './ProcessLink.svelte';
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
@@ -118,10 +118,9 @@
  let bagsOpen=$state(false);
  // rackAuto: the rack came with a suggested touch, so the suggestions stay on all the product's stock.
  let rackAuto=$state(false);
- // Products: how they show to buyers (Links & Shop), with a shop listing's description and variants. On links unless kept off;
- // on the AnnexOne Shop when ticked (App keeps its listing in step after the save, shop/sync.ts).
- let sellLinks=$state(!start.sell?.noLinks);let sellShop=$state(!!start.sell?.shop);let sellUploads=$state(0);
- let sellBlocks=$state<ShopBlock[]>((start.sell?.blocks??[]).map(b=>({...b})));let sellRows=$state<VariantRow[]>((start.sell?.variants??[]).map(variantRow));
+ // Products: how they show to buyers on shopping links, with a description and variants. On links unless kept off.
+ let sellLinks=$state(!start.sell?.noLinks);let sellUploads=$state(0);
+ let sellBlocks=$state<SellBlock[]>((start.sell?.blocks??[]).map(b=>({...b})));let sellRows=$state<VariantRow[]>((start.sell?.variants??[]).map(variantRow));
  // A first set of variants from the product: one for each touch in stock (one for a metal without touch), at its sale wastage.
  function seedVariants(){const touches=[...new Set((start.stocks??[]).map(x=>x.touchBps).filter(Boolean))];
   sellRows=(touches.length?touches:[0]).map(t=>({...variantRow({id:'',name:t?`${percent(t)} touch`:'Standard',touchBps:t,wastageBps:t?start.saleWastageBps:0,ratePaise:0,rateUnit:'',tiers:[],weightMg:0,pricePaise:0,minQty:0,inStock:true})}))}
@@ -568,8 +567,7 @@
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
    const variants=sellRows.filter(x=>x.name.trim()||x.rate||x.price||x.weight||x.touch).map(rowVariant);
    if(variants.some(v=>!v.name)){formError='Links & Shop: name every variant, or give it a touch or weight and the name fills itself in.';return}
-   if(sellShop&&!variants.length){formError='Links & Shop: add at least one variant (what a buyer picks) to list it on the AnnexOne Shop.';return}
-   r.sell={noLinks:!sellLinks,shop:sellShop,blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
+   r.sell={noLinks:!sellLinks,blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
 }
   if(kind==='racks'){
    r.rackQty=rackQty;r.box=isBox;
@@ -828,13 +826,12 @@
     </div>{#if uploading}<span class="label">Uploading…</span>{/if}
    </section>
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
-   <section class="form-card md:col-span-2">{@render head(Store,'Links & Shop','Where buyers see this product, with the same description and variants a listing on the AnnexOne Shop has. Its photos are the images above.')}
+   <section class="form-card md:col-span-2">{@render head(Store,'Links','Where buyers see this product on shopping links, with its description and variants. Its photos are the images above.')}
     <div class="grid gap-2 sm:grid-cols-2">
      <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Show on shopping links</span><span class="label block">Links that hold this product list it (Links). Untick to keep it off every link.</span></span></label>
-     {#if hasFeature('shop')}<label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellShop} onchange={()=>{if(sellShop&&!sellRows.length)seedVariants()}}/><span><span class="font-medium">List on the AnnexOne Shop</span><span class="label block">Other businesses find it there. Saving keeps its listing in step; untick to pause it.</span></span></label>{/if}
     </div>
    </section>
-   {#if sellLinks||sellShop}<div class="grid min-w-0 gap-4 md:col-span-2">
+   {#if sellLinks}<div class="grid min-w-0 gap-4 md:col-span-2">
     <BlocksEditor bind:blocks={sellBlocks} bind:uploading={sellUploads} src={imageSrc} upload={addImage}/>
     <VariantsEditor bind:rows={sellRows} min={0} note="One for each touch, weight or design a buyer can pick, each with its own price. None: links show the sale rate and touches as before."/>
     {#if !sellRows.length}<Button type="button" variant="outline" class="justify-self-start" onclick={seedVariants}><Layers data-icon="inline-start"/>Make variants from the stock touches</Button>{/if}

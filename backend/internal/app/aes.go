@@ -181,6 +181,22 @@ func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
 	return nil
 }
 
+// emitShared sends aes.shared for a saved invoice, payment or purchase order (kafka.go, topicAES), so the company it
+// reached, and any it left, hear of it (shareNotice) once the request has answered.
+func (a *App) emitShared(was string, r Record) {
+	if (r.Kind != "invoices" && r.Kind != "payments" && r.Kind != "orders") || (was == "" && r.AESTo == "") {
+		return
+	}
+	a.emit(topicAES, Event{Type: "aes.shared", TID: r.TenantID, ID: r.ID, Kind: r.Kind, Code: r.Code, To: r.AESTo, Was: was, Deleted: r.IsDelete})
+}
+
+// emitDelivered sends aes.delivered: n invoices reached a company at once (deliver).
+func (a *App) emitDelivered(to string, n int64) {
+	if n > 0 && to != "" {
+		a.emit(topicAES, Event{Type: "aes.delivered", TID: to, To: to, Count: int(n)})
+	}
+}
+
 // shareNotice tells the company a saved invoice reached, and any company it left, what happened to it.
 func (a *App) shareNotice(was string, r Record) {
 	if (r.Kind != "invoices" && r.Kind != "payments" && r.Kind != "orders") || (was == "" && r.AESTo == "") {
@@ -974,10 +990,10 @@ func (a *App) decideMatch(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
-	a.spawn("invoice notice", func() { a.sentNotice(context.Background(), to.ID, sent) })
+	a.emitDelivered(to.ID, sent)
 	if taken > 0 {
 		tid := tenant(c)
-		a.spawn("invoice notice", func() { a.takenNotice(tid, in.CompanyID, taken) })
+		a.emit(topicAES, Event{Type: "aes.withdrawn", TID: tid, To: in.CompanyID, Count: int(taken)})
 	}
 	ok(c, 200, map[bool]string{true: "Their invoices go to them now", false: "Nothing goes to this business"}[in.Send], nil)
 }

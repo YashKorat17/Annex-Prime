@@ -11,8 +11,8 @@
  import { grams, stateOf, money, percent, whenLabel, type LinkPage, type ShopProduct, type Visitor, type WebBuyer } from '$lib/types';
  import { patterns, title, upper, validEmail, validGSTIN, validPhone } from '$lib/validate';
  import { Magnifier } from '$lib/components/ui/magnifier';
- import { visible } from '$lib/shop/visible';
- import { unitLabel, unitPaise, type Variant } from '$lib/shop/types';
+ import { visible } from '$lib/sell/visible';
+ import { unitLabel, unitPaise, type Variant } from '$lib/sell/types';
  import Frame from './Frame.svelte';
  import Closed from './Closed.svelte';
  // A shopping link, as the business's own small website, under base (/s/<token>, or '' on its own web address): the products with

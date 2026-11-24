@@ -19,6 +19,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"annexprime/backend/internal/algorithms"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -29,18 +31,27 @@ import (
 // Profiles: every business has one, as on Instagram. It posts photos (up to ten at once, as a carousel), reels
 // (short videos) and stories (a photo or video that shows for 24 hours), each with a caption and hashtags.
 //
-// Who sees them: the business itself and its network on AnnexOne, which is its customers who are AnnexOne
-// businesses (named by their username, or by a GSTIN the business confirmed; aes.go) and the businesses that have
-// it as their customer. Stories show on the overview (a row of rings) and on the customer list, by each customer
-// who is in the network; a profile opens from either.
+// Who sees them: every business on AnnexOne, unless the profile is private; then its network on AnnexOne (its
+// customers who are AnnexOne businesses, named by their username or by a GSTIN the business confirmed, aes.go, and
+// the businesses that have it as their customer) and the businesses it follows (follows.go). Stories show on the
+// overview (a row of rings) from the network and the businesses followed, and on the customer list, by each
+// customer who is in the network; a profile opens from either. Reels are ranked for each viewer (reelFeed).
+//
+// Videos have no length limit and go up in parts (uploads.go), up to maxVideoBytes; a story video longer than
+// storyPart is split into parts of storyPart, as Instagram does, each its own story playing its part of the one file.
 //
 // Posting takes write access to posts (owners, admins and managers); anyone of the company reads. A new post
-// reaches the network's open pages through an event (kafka.go), as does a story seen, which its owner counts.
+// reaches the network's open pages through an event (kafka.go), as does a story seen, which its owner counts, and a
+// reel watched, which ranks it and teaches the viewer's taste.
 
 const (
 	storyLife     = 24 * time.Hour
-	maxVideoBytes = 60 << 20
+	maxVideoBytes = 2 << 30  // 2 GB a video, sent in parts
+	maxPhotoBytes = 20 << 20 // a photo, before the app shrinks it
 	maxPostImages = 10
+	maxStoryFiles = 10  // photos and videos added to a story at once
+	maxStoryParts = 100 // stories one upload may become, a long video's parts among them
+	storyPart     = 60.0
 	maxCaption    = 2200 // Instagram's own limit
 	maxTags       = 30
 	pageOfPosts   = 24
@@ -63,23 +74,46 @@ type Post struct {
 	Edited   *time.Time  `bson:"ed_at,omitempty" json:"editedAt,omitempty"`
 	// Views: how many people of other businesses opened it, counted by the story.seen event; its owner alone sees it.
 	Views int `bson:"views,omitempty" json:"views,omitempty"`
+	// A story that is a part of a longer video: the seconds of the file it plays, its place among the parts of one
+	// upload (Group), counted from 1.
+	Clip  *PostClip `bson:"clip,omitempty" json:"clip,omitempty"`
+	Group string    `bson:"grp,omitempty" json:"group,omitempty"`
+	Part  int       `bson:"part,omitempty" json:"part,omitempty"`
+	Parts int       `bson:"parts,omitempty" json:"parts,omitempty"`
+	// Reels' ranking (algorithms.Score): the heat of views, watch time and shares, views watched whole, seconds
+	// watched in all, and shares. Never sent.
+	Hot     float64 `bson:"hot,omitempty" json:"-"`
+	Whole   int     `bson:"whole,omitempty" json:"-"`
+	Watched float64 `bson:"watch_s,omitempty" json:"-"`
+	Shares  int     `bson:"shares,omitempty" json:"-"`
 	// Filled for the reader, never stored.
 	Mine    bool   `bson:"-" json:"mine,omitempty"`
 	Seen    bool   `bson:"-" json:"seen,omitempty"`
 	Company string `bson:"-" json:"company,omitempty"`
 	Logo    string `bson:"-" json:"logo,omitempty"`
+	City    string `bson:"-" json:"city,omitempty"`
+	// Reels: how the reader stands with its business.
+	Following bool `bson:"-" json:"following,omitempty"`
+	FollowsMe bool `bson:"-" json:"followsYou,omitempty"`
+}
+
+// PostClip is the part of a video a story plays, in seconds.
+type PostClip struct {
+	From float64 `bson:"from" json:"from"`
+	To   float64 `bson:"to" json:"to"`
 }
 
 // PostMedia is one file of a post: an image (JPEG, PNG or WebP) or a video (MP4, MOV or WebM), and a small copy
 // (a video's cover, a photo's thumbnail) when the app sent one.
 type PostMedia struct {
-	Type      string `bson:"type" json:"type"`
-	Path      string `bson:"path" json:"-"`
-	Size      int64  `bson:"size" json:"size"`
-	Thumb     string `bson:"thumb,omitempty" json:"-"`
-	ThumbType string `bson:"thumb_t,omitempty" json:"-"`
-	HasThumb  bool   `bson:"-" json:"thumb"`
-	Video     bool   `bson:"-" json:"video"`
+	Type      string  `bson:"type" json:"type"`
+	Path      string  `bson:"path" json:"-"`
+	Size      int64   `bson:"size" json:"size"`
+	Length    float64 `bson:"len,omitempty" json:"length,omitempty"` // a video's seconds, as the app read them
+	Thumb     string  `bson:"thumb,omitempty" json:"-"`
+	ThumbType string  `bson:"thumb_t,omitempty" json:"-"`
+	HasThumb  bool    `bson:"-" json:"thumb"`
+	Video     bool    `bson:"-" json:"video"`
 }
 
 func isVideo(kind string) bool { return strings.HasPrefix(kind, "video/") }
@@ -135,7 +169,9 @@ func (n postNetwork) has(tid string) bool {
 	return found
 }
 
-func (a *App) networkKey(tid string) string { return "annexprime:" + a.cfg.Database + ":network:" + tid }
+func (a *App) networkKey(tid string) string {
+	return "annexprime:" + a.cfg.Database + ":network:" + tid
+}
 
 // network is a company's network on AnnexOne (see the top of this file), kept in Redis for two minutes: a customer
 // added or changed reaches it by then.
@@ -247,21 +283,13 @@ func (a *App) network(ctx context.Context, tid string) (postNetwork, error) {
 	return n, nil
 }
 
-// canSee says whether reader's people may see owner's posts: their own, or a business in their network.
-func (a *App) canSee(ctx context.Context, reader, owner string) (bool, error) {
-	if reader == owner {
-		return true, nil
-	}
-	n, err := a.network(ctx, reader)
-	return err == nil && n.has(owner), err
-}
-
 // companyCard is what a ring or a profile shows of a business.
 type companyCard struct {
-	ID   string `bson:"_id" json:"id"`
-	Name string `bson:"name" json:"name"`
-	Logo string `bson:"logo_img,omitempty" json:"logo,omitempty"`
-	City string `bson:"city,omitempty" json:"city,omitempty"`
+	ID    string `bson:"_id" json:"id"`
+	Name  string `bson:"name" json:"name"`
+	Logo  string `bson:"logo_img,omitempty" json:"logo,omitempty"`
+	City  string `bson:"city,omitempty" json:"city,omitempty"`
+	State string `bson:"state,omitempty" json:"state,omitempty"`
 }
 
 func (a *App) companyCards(ctx context.Context, ids []string) (map[string]companyCard, error) {
@@ -270,7 +298,7 @@ func (a *App) companyCards(ctx context.Context, ids []string) (map[string]compan
 		return out, nil
 	}
 	var cards []companyCard
-	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"name": 1, "logo_img": 1, "city": 1}))
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"name": 1, "logo_img": 1, "city": 1, "state": 1}))
 	if err == nil {
 		err = cur.All(ctx, &cards)
 	}
@@ -317,18 +345,19 @@ type storyRing struct {
 	Stories []Post    `json:"stories"`
 }
 
-// storyRings: the overview's row. The company's own ring comes first (empty when it has no story), then its network's,
-// the ones with stories not yet opened first, latest first. parties says which customer is which company, so the
-// customer list rings the customers whose stories are live.
+// storyRings: the overview's row. The company's own ring comes first (empty when it has no story), then those of its
+// network and the businesses it follows, the ones with stories not yet opened first, latest first. parties says which
+// customer is which company, so the customer list rings the customers whose stories are live.
 func (a *App) storyRings(c *gin.Context) {
 	ctx, me, uid := c.Request.Context(), tenant(c), actor(c).ID
-	n, err := a.network(ctx, me)
+	x, err := a.audienceOf(ctx, me)
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	stories, err := a.findPosts(ctx, bson.M{"tid": bson.M{"$in": append([]string{me}, n.Companies...)}, "kind": "story", "exp": bson.M{"$gt": time.Now().UTC()}},
-		options.Find().SetSort(bson.D{{Key: "at", Value: 1}}).SetLimit(2000))
+	n := x.network
+	stories, err := a.findPosts(ctx, bson.M{"tid": bson.M{"$in": append([]string{me}, x.close()...)}, "kind": "story", "exp": bson.M{"$gt": time.Now().UTC()}},
+		options.Find().SetSort(bson.D{{Key: "at", Value: 1}, {Key: "part", Value: 1}}).SetLimit(3000))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -399,12 +428,9 @@ func (a *App) postProfile(c *gin.Context) {
 		fail(c, 404, "Profile not found")
 		return
 	}
-	if see, err := a.canSee(ctx, me, tid); err != nil || !see {
-		if err != nil {
-			dbError(c, err)
-		} else {
-			fail(c, 404, "This business’s profile is open to its customers and suppliers on AnnexOne")
-		}
+	x, err := a.audienceOf(ctx, me)
+	if err != nil {
+		dbError(c, err)
 		return
 	}
 	cards, err := a.companyCards(ctx, []string{tid})
@@ -415,6 +441,34 @@ func (a *App) postProfile(c *gin.Context) {
 	card, found := cards[tid]
 	if !found {
 		fail(c, 404, "Profile not found")
+		return
+	}
+	settings, err := a.profileSettings(ctx, tid)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	followers, following, err := a.followCounts(ctx, tid)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	head := gin.H{"company": card, "mine": tid == me, "canPost": tid == me && canWrite(actor(c).Role, "posts"), "canFollow": canWrite(actor(c).Role, "posts"),
+		"private": settings.Private, "bio": settings.Bio, "followers": followers, "following": following, "relation": x.relation(tid)}
+	// A private profile the reader may not see shows who it is and its counts, as Instagram does: following it asks
+	// for a follow back, which opens it.
+	if !x.sees(tid) {
+		head["locked"] = true
+		for _, k := range []string{"image", "reel"} {
+			n, e := a.db.Collection("posts").CountDocuments(ctx, bson.M{"tid": tid, "kind": k})
+			if e != nil {
+				dbError(c, e)
+				return
+			}
+			head[map[string]string{"image": "posts", "reel": "reels"}[k]] = n
+		}
+		head["stories"], head["items"], head["tags"], head["next"] = []Post{}, []Post{}, []tagCount{}, ""
+		ok(c, 200, card.Name, head)
 		return
 	}
 	filter := bson.M{"tid": tid, "kind": bson.M{"$in": []string{"image", "reel"}}}
@@ -444,7 +498,7 @@ func (a *App) postProfile(c *gin.Context) {
 	for i := range items {
 		items[i] = items[i].shown(me)
 	}
-	stories, err := a.findPosts(ctx, bson.M{"tid": tid, "kind": "story", "exp": bson.M{"$gt": time.Now().UTC()}}, options.Find().SetSort(bson.D{{Key: "at", Value: 1}}))
+	stories, err := a.findPosts(ctx, bson.M{"tid": tid, "kind": "story", "exp": bson.M{"$gt": time.Now().UTC()}}, options.Find().SetSort(bson.D{{Key: "at", Value: 1}, {Key: "part", Value: 1}}))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -478,11 +532,12 @@ func (a *App) postProfile(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	ok(c, 200, card.Name, gin.H{"company": card, "mine": tid == me, "canPost": tid == me && canWrite(actor(c).Role, "posts"), "posts": counts["image"], "reels": counts["reel"],
-		"stories": stories, "items": items, "next": next, "tags": tags})
+	head["posts"], head["reels"], head["stories"], head["items"], head["next"], head["tags"] = counts["image"], counts["reel"], stories, items, next, tags
+	ok(c, 200, card.Name, head)
 }
 
-// tagPosts: the posts and reels with a hashtag from the company and its network, newest first.
+// tagPosts: the posts and reels with a hashtag that the company may see (its own, its network's, the businesses it
+// follows and every public profile's), newest first.
 func (a *App) tagPosts(c *gin.Context) {
 	ctx, me := c.Request.Context(), tenant(c)
 	tag := strings.ToLower(strings.TrimPrefix(c.Param("tag"), "#"))
@@ -490,12 +545,12 @@ func (a *App) tagPosts(c *gin.Context) {
 		fail(c, 400, "A hashtag is letters, digits and underscores")
 		return
 	}
-	n, err := a.network(ctx, me)
+	x, err := a.audienceOf(ctx, me)
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	filter := bson.M{"tid": bson.M{"$in": append([]string{me}, n.Companies...)}, "tags": tag, "kind": bson.M{"$in": []string{"image", "reel"}}}
+	filter := bson.M{"tags": tag, "kind": bson.M{"$in": []string{"image", "reel"}}, "$or": x.visibleFilter()["$or"]}
 	if before, e := time.Parse(time.RFC3339Nano, c.Query("before")); e == nil {
 		filter["at"] = bson.M{"$lt": before}
 	}
@@ -525,51 +580,6 @@ func (a *App) tagPosts(c *gin.Context) {
 		items[i].Company, items[i].Logo = cards[items[i].TenantID].Name, cards[items[i].TenantID].Logo
 	}
 	ok(c, 200, "#"+tag, gin.H{"tag": tag, "items": items, "next": next})
-}
-
-// pageOfReels is how many reels the feed sends at a time: videos are heavy, so it loads a few and the next ones as
-// the person scrolls near the end.
-const pageOfReels = 6
-
-// reelFeed: the reels of the company and its network (its customers and suppliers on AnnexOne), newest first, a page
-// at a time (?before=<the last one's time>). Each says whose it is, with the business's picture.
-func (a *App) reelFeed(c *gin.Context) {
-	ctx, me := c.Request.Context(), tenant(c)
-	n, err := a.network(ctx, me)
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	filter := bson.M{"tid": bson.M{"$in": append([]string{me}, n.Companies...)}, "kind": "reel"}
-	if before, e := time.Parse(time.RFC3339Nano, c.Query("before")); e == nil {
-		filter["at"] = bson.M{"$lt": before}
-	}
-	items, err := a.findPosts(ctx, filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(pageOfReels+1))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	next := ""
-	if len(items) > pageOfReels {
-		items = items[:pageOfReels]
-		next = items[len(items)-1].At.Format(time.RFC3339Nano)
-	}
-	owners := []string{}
-	for _, p := range items {
-		if !slices.Contains(owners, p.TenantID) {
-			owners = append(owners, p.TenantID)
-		}
-	}
-	cards, err := a.companyCards(ctx, owners)
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	for i := range items {
-		items[i] = items[i].shown(me)
-		items[i].Company, items[i].Logo = cards[items[i].TenantID].Name, cards[items[i].TenantID].Logo
-	}
-	ok(c, 200, "Reels", gin.H{"items": items, "next": next, "network": len(n.Companies)})
 }
 
 // sniffMedia names an upload's type by its first bytes: an image of imageExt, or a video. HEIC and AVIF photos
@@ -607,17 +617,8 @@ func (a *App) storeMedia(header *multipart.FileHeader, rel func(ext string) stri
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(src, head)
 	kind, ext := sniffMedia(head[:n])
-	switch {
-	case kind == "":
-		return m, "Upload photos (JPEG, PNG or WebP) or videos (MP4, MOV or WebM)", nil
-	case isVideo(kind) && !videoOK:
-		return m, "This kind of post takes photos only", nil
-	case !isVideo(kind) && !imageOK:
-		return m, "A reel is a video", nil
-	case isVideo(kind) && header.Size > maxVideoBytes:
-		return m, "A video must be under 60 MB", nil
-	case !isVideo(kind) && header.Size > maxImageBytes:
-		return m, "A photo must be under 5 MB", nil
+	if problem = mediaProblem(kind, header.Size, videoOK, imageOK); problem != "" {
+		return m, problem, nil
 	}
 	m.Type, m.Size, m.Path = kind, header.Size, rel(ext)
 	if _, err = src.Seek(0, io.SeekStart); err != nil {
@@ -626,8 +627,11 @@ func (a *App) storeMedia(header *multipart.FileHeader, rel func(ext string) stri
 	return m, "", writeFile(a.uploadPath(m.Path), io.LimitReader(src, header.Size))
 }
 
-// createPost publishes a post, reel or story from a form: kind, caption, tags (typed beside the caption), file (one,
-// or up to ten photos for a post) and thumb (each file's small copy or a video's cover, in the same order; optional).
+// createPost publishes a post, reel or story from a form: kind, caption, tags (typed beside the caption), the files in
+// order (upload: the IDs of uploads in parts, uploads.go; or file: the files themselves, for small ones), seconds (each
+// video's length as the app read it, in the same order) and thumb (each file's small copy or a video's cover; optional).
+// A post takes up to ten photos; a reel one video of any length; a story up to ten photos and videos, each its own
+// story, and a video longer than a minute split into one-minute parts.
 func (a *App) createPost(c *gin.Context) {
 	if !requireWrite(c, "posts") {
 		return
@@ -642,13 +646,11 @@ func (a *App) createPost(c *gin.Context) {
 		fail(c, 400, "Send the post as a form with its files")
 		return
 	}
-	files, thumbs := form.File["file"], form.File["thumb"]
-	most := 1
-	if kind == "image" {
-		most = maxPostImages
-	}
-	if len(files) == 0 || len(files) > most {
-		fail(c, 400, map[string]string{"image": "Add 1 to 10 photos", "reel": "Add one video", "story": "Add one photo or video"}[kind])
+	files, uploads, thumbs, seconds := form.File["file"], form.Value["upload"], form.File["thumb"], form.Value["seconds"]
+	count := len(files) + len(uploads)
+	most := map[string]int{"image": maxPostImages, "reel": 1, "story": maxStoryFiles}[kind]
+	if count == 0 || count > most || (len(files) > 0 && len(uploads) > 0) {
+		fail(c, 400, map[string]string{"image": "Add 1 to 10 photos", "reel": "Add one video", "story": "Add 1 to 10 photos or videos"}[kind])
 		return
 	}
 	caption := strings.TrimSpace(c.PostForm("caption"))
@@ -657,24 +659,34 @@ func (a *App) createPost(c *gin.Context) {
 		return
 	}
 	u, now := actor(c), time.Now().UTC().Truncate(time.Millisecond)
-	p := Post{ID: uuid.NewString(), TenantID: tenant(c), By: u.ID, ByName: u.Name, Kind: kind, Caption: caption, Tags: postTags(caption, c.PostForm("tags")), At: now, Media: []PostMedia{}}
-	if kind == "story" {
-		end := now.Add(storyLife)
-		p.Expires = &end
-	}
-	removeFiles := func() {
-		for _, m := range p.Media {
+	tags := postTags(caption, c.PostForm("tags"))
+	p := Post{ID: uuid.NewString(), TenantID: tenant(c), By: u.ID, ByName: u.Name, Kind: kind, Caption: caption, Tags: tags, At: now, Media: []PostMedia{}}
+	removeFiles := func(media []PostMedia) {
+		for _, m := range media {
 			_ = os.Remove(a.uploadPath(m.Path))
 			if m.Thumb != "" {
 				_ = os.Remove(a.uploadPath(m.Thumb))
 			}
 		}
 	}
-	for i, header := range files {
+	for i := range count {
 		name := fmt.Sprintf("%s-%d", p.ID, i)
-		m, problem, err := a.storeMedia(header, func(ext string) string { return uploadRel(p.TenantID, "posts", name, ext, now) }, kind != "image", kind != "reel")
+		rel := func(ext string) string { return uploadRel(p.TenantID, "posts", name, ext, now) }
+		var m PostMedia
+		var problem string
+		if len(uploads) > 0 {
+			m, problem, err = a.takeUpload(c, uploads[i], rel, kind != "image", kind != "reel")
+		} else {
+			m, problem, err = a.storeMedia(files[i], rel, kind != "image", kind != "reel")
+		}
 		if problem != "" || err != nil {
-			removeFiles()
+			removeFiles(p.Media)
+			for _, id := range uploads[min(i+1, len(uploads)):] {
+				var rest PostUpload
+				if a.db.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": p.TenantID}).Decode(&rest) == nil {
+					a.dropUpload(c.Request.Context(), rest)
+				}
+			}
 			if problem != "" {
 				fail(c, 400, problem)
 			} else {
@@ -682,6 +694,11 @@ func (a *App) createPost(c *gin.Context) {
 				fail(c, 500, "The post could not be stored")
 			}
 			return
+		}
+		if i < len(seconds) && isVideo(m.Type) {
+			if s, e := strconv.ParseFloat(seconds[i], 64); e == nil && s > 0 && s < 24*3600 {
+				m.Length = s
+			}
 		}
 		p.Media = append(p.Media, m)
 		if i < len(thumbs) && thumbs[i].Size <= maxThumbBytes {
@@ -691,20 +708,51 @@ func (a *App) createPost(c *gin.Context) {
 			}
 		}
 	}
+	// A story is one post a file, a long video's parts each their own, in order a millisecond apart.
+	posts := []Post{p}
+	if kind == "story" {
+		posts = []Post{}
+		end := now.Add(storyLife)
+		for _, m := range p.Media {
+			parts := [][2]float64{{0, 0}}
+			if isVideo(m.Type) && m.Length > storyPart+0.5 {
+				parts = algorithms.StoryParts(m.Length, storyPart, maxStoryParts)
+			}
+			for j, part := range parts {
+				if len(posts) >= maxStoryParts {
+					break
+				}
+				s := Post{ID: uuid.NewString(), TenantID: p.TenantID, By: u.ID, ByName: u.Name, Kind: kind, Caption: caption, Tags: tags, Media: []PostMedia{m},
+					At: now.Add(time.Duration(len(posts)) * time.Millisecond), Expires: &end, Group: p.ID}
+				if len(parts) > 1 {
+					s.Clip, s.Part, s.Parts = &PostClip{From: part[0], To: part[1]}, j+1, len(parts)
+				}
+				posts = append(posts, s)
+			}
+		}
+	}
 	what := map[string]string{"image": "post", "reel": "reel", "story": "story"}[kind]
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
-		if _, e := a.db.Collection("posts").InsertOne(ctx, p); e != nil {
+		docs := []any{}
+		for _, x := range posts {
+			docs = append(docs, x)
+		}
+		if _, e := a.db.Collection("posts").InsertMany(ctx, docs); e != nil {
 			return e
 		}
-		return a.auditChange(ctx, c, "published "+what, "posts", p.ID, fmt.Sprintf("%s · %d file(s)%s", what, len(p.Media), tagLine(p.Tags)), nil, p)
+		return a.auditChange(ctx, c, "published "+what, "posts", p.ID, fmt.Sprintf("%s · %d file(s)%s", what, len(p.Media), tagLine(p.Tags)), nil, posts[0])
 	})
 	if err != nil {
-		removeFiles()
+		removeFiles(p.Media)
 		dbError(c, err)
 		return
 	}
-	a.emit(topicPosts, Event{Type: "post.published", TID: p.TenantID, UID: u.ID, ID: p.ID, Kind: kind, Tags: p.Tags})
-	ok(c, 201, map[string]string{"image": "Posted", "reel": "Reel posted", "story": "Added to your story for 24 hours"}[kind], p.shown(p.TenantID))
+	a.emit(topicPosts, Event{Type: "post.published", TID: p.TenantID, UID: u.ID, ID: posts[0].ID, Kind: kind, Tags: p.Tags})
+	message := map[string]string{"image": "Posted", "reel": "Reel posted", "story": "Added to your story for 24 hours"}[kind]
+	if len(posts) > 1 {
+		message = fmt.Sprintf("Added to your story as %d parts for 24 hours", len(posts))
+	}
+	ok(c, 201, message, posts[0].shown(p.TenantID))
 }
 
 func tagLine(tags []string) string {
@@ -776,6 +824,13 @@ func (a *App) removePost(ctx context.Context, p Post) error {
 		return err
 	}
 	for _, m := range p.Media {
+		// A long story video's parts share its file: the last part removed takes it.
+		if n, err := a.db.Collection("posts").CountDocuments(ctx, bson.M{"tid": p.TenantID, "media.path": m.Path}); err != nil || n > 0 {
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		for _, f := range []string{m.Path, m.Thumb} {
 			if f != "" && validUpload(p.TenantID, f) {
 				if err := os.Remove(a.uploadPath(f)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -996,6 +1051,7 @@ func (a *App) autoExpireStories() {
 	time.Sleep(time.Minute)
 	for {
 		safely("story clean-up", a.expireStories)
+		safely("upload clean-up", a.expireUploads)
 		select {
 		case <-a.quit:
 			return
