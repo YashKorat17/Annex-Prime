@@ -3,19 +3,13 @@
  import { Bell, Boxes, Coins, Gem, Hammer, History, KeyRound, LifeBuoy, Link2, MonitorDown, Network, Package, Pause, Play, Printer, QrCode, ReceiptText, Scale, ScanLine, ShieldCheck, Smartphone, Sparkles, Store, Users, Wallet, Warehouse, Building2, Scissors, ChartColumn } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { scrolled, pointer, seen, reducedMotion } from './motion';
- import Scaled from './live/Scaled.svelte';
- import Browser from './live/Browser.svelte';
- import OverviewScreen from './live/OverviewScreen.svelte';
- import InvoiceScreen from './live/InvoiceScreen.svelte';
- import PaymentScreen from './live/PaymentScreen.svelte';
- import StockScreen from './live/StockScreen.svelte';
- import WorkScreen from './live/WorkScreen.svelte';
- import PrintScreen from './live/PrintScreen.svelte';
- import PhoneScan from './live/PhoneScan.svelte';
- // The home page of the public site. Its screens are the app itself, drawn live (live/): the overview rises flat as the page
- // scrolls, the film plays a bill from the counter to the printer, and the story pins the screen while the counter, the stock
- // room and the workshop pass by. The hero's background moves in layers with the scroll and the pointer (motion.ts). With
- // reduced motion everything stands still at its end, and the film plays only when asked.
+ import Shot from './Shot.svelte';
+ import Phone from './Phone.svelte';
+ import { shot, type ShotName } from './screens';
+ // The home page of the public site. Its screens are screenshots of AnnexOne itself (screens.ts, a made-up sample company):
+ // the overview rises flat as the page scrolls, the film plays a bill from the counter to the printer frame by frame, and the
+ // story pins the screen while the counter, the stock room and the workshop pass by. The hero's background moves in layers
+ // with the scroll and the pointer (motion.ts). With reduced motion everything stands still, and the film plays only when asked.
 
  let still = $state(false);
  onMount(() => { still = reducedMotion(); });
@@ -35,14 +29,34 @@
   { icon: Warehouse, x: 76, y: 45, d: 0.35, r: -6, fx: 'bob', label: '14 racks' },
  ];
 
- // The film: four scenes at the counter, each a few seconds of its own clock. It plays when it comes into view (not with
- // reduced motion) and stops when it leaves; the chapters jump to a scene.
- const scenes = [
-  { key: 'bill', title: 'Make the bill', about: 'Customer with F4, products with F2, weight, touch and wastage; each line’s fine works itself out.', path: 'invoices/new', seconds: 9 },
-  { key: 'pay', title: 'Take the payment', about: 'Cash, UPI and the rest as a fine cut at the day’s rate. The balance runs to nothing.', path: 'payments/new/inv-0412', seconds: 6 },
-  { key: 'stock', title: 'Check the stock', about: 'Racks by weight at every touch, a rack scanned from the phone, and the order for what runs out first.', path: 'racks', seconds: 6 },
-  { key: 'print', title: 'Print it at once', about: 'AnnexOne Desktop prints the bill, the receipt and a rack label on the right printers, with no print dialog.', path: '', seconds: 6 },
- ] as const;
+ // The film: four scenes at the counter, each a few screenshots of the app shown in turn, slowly zooming to what matters
+ // (focus, as parts of the width and height). It plays when it comes into view (not with reduced motion) and stops when it
+ // leaves; the chapters jump to a scene.
+ type Frame = { name: ShotName; path: string; note: string; focus: [number, number] };
+ const perFrame = 3; // seconds
+ const raw: { key: string; title: string; about: string; frames: Frame[] }[] = [
+  { key: 'bill', title: 'Make the bill', about: 'Customer with F4, products with F2, then weight, touch and wastage: each line’s fine and the customer’s balance work themselves out.', frames: [
+   { name: 'bill-1', path: 'invoices/new', note: 'Joshi Jewellers picked; the second line typed in', focus: [0.25, 0.75] },
+   { name: 'bill-2', path: 'invoices/new', note: 'Three lines: 57.853 g of fine and ₹27,489', focus: [0.45, 0.6] },
+   { name: 'bill-3', path: 'invoices/inv-2efe73f6', note: 'Saved: the stock and the customer’s balance moved', focus: [0.55, 0.8] },
+  ] },
+  { key: 'pay', title: 'Take the payment', about: 'Cash by UPI and fine gold by weight and purity, on one payment. The rupee and the fine balance both come down.', frames: [
+   { name: 'pay-1', path: 'payments/new/inv-2efe73f6', note: '₹27,489 by UPI and 58.140 g of gold at 99.5%', focus: [0.5, 0.75] },
+   { name: 'pay-2', path: 'customers/joshi-jewellers', note: 'The customer’s page: balance, credit score and dues', focus: [0.6, 0.5] },
+  ] },
+  { key: 'stock', title: 'Check the stock', about: 'Racks by weight at every touch, a product’s stock and the racks that hold it, and low stock ranked by what runs out first.', frames: [
+   { name: 'stock-1', path: 'racks', note: 'Every rack with what sits on it, by touch and weight', focus: [0.5, 0.3] },
+   { name: 'stock-2', path: 'products/chain-22k', note: 'Chain 22k: its stock at each touch and its racks', focus: [0.6, 0.8] },
+   { name: 'stock-3', path: 'products?tab=low', note: 'Low stock, the most urgent first, with an order to the vendor', focus: [0.4, 0.35] },
+  ] },
+  { key: 'print', title: 'Print it', about: 'Print, Instant Print through AnnexOne Desktop, or save the PDF, with the logo sized under Settings → Business.', frames: [
+   { name: 'print-1', path: 'invoices/inv-2efe73f6', note: 'Print, Instant Print or Save PDF', focus: [0.25, 0.85] },
+   { name: 'invoice-pdf', path: 'invoices/inv-2efe73f6', note: 'The bill as it prints', focus: [0.5, 0.2] },
+   { name: 'print-2', path: 'settings?tab=business', note: 'The logo, sized for every printout', focus: [0.45, 0.65] },
+  ] },
+ ];
+ const scenes = raw.map(x => ({ ...x, seconds: x.frames.length * perFrame }));
+ const frames = scenes.flatMap(x => x.frames);
  const total = scenes.reduce((s, x) => s + x.seconds, 0);
  let clock = $state(0); // seconds into the film
  let playing = $state(false);
@@ -66,6 +80,9 @@
  function toggle() { asked = true; if (!started) { started = true; clock = 0; } playing = !playing; }
  function chapter(i: number) { asked = true; started = true; clock = startOf(i) + (still ? scenes[i].seconds - 0.001 : 0); playing = !still && inView; }
  const time = (s: number) => `0:${String(Math.floor(s)).padStart(2, '0')}`;
+ // The frame on screen, across all scenes, and how far through it the film is (0–1), which drives its slow zoom.
+ let at = $derived(Math.min(frames.length - 1, Math.floor(clock / perFrame)));
+ let k = $derived(Math.min(1, clock / perFrame - at));
  // Shown at its end before it first plays, so the screen is never empty.
  onMount(() => { clock = startOf(0) + scenes[0].seconds * 0.999; });
 
@@ -94,8 +111,7 @@
  let f = $state(0);
  const storyAt = (_p: number, q: number) => { f = Math.min(areas.length - 1, Math.max(0, q * areas.length - 0.5)); };
  let active = $derived(Math.round(f));
- // A step's own clock: 0 as it comes in, 1 a little before the next takes over; at the end of the page each stands finished.
- const localT = (i: number) => (still ? 1 : Math.min(1, Math.max(0, (f - i + 0.5) / 0.85)));
+ const storyShots: [ShotName, string, string][] = [['invoices', 'invoices', 'The invoices list: each bill’s fine, amount, the balance before and after, and whether it is paid'], ['stock-1', 'racks', 'Racks: what sits on each, by product, touch and weight'], ['works', 'works', 'Works: metal given to karigars and brought back, late work first']];
 
  // The marquee: what the books keep, in two rows that run opposite ways.
  const rowA: [typeof Coins, string][] = [[ReceiptText, 'GST invoices'], [Coins, 'Fine on every line'], [Scale, 'Touch and wastage'], [QrCode, 'Racks with QR codes'], [Hammer, 'Karigar work'], [Boxes, 'Metal stock book'], [Scissors, 'Fine cut at the day’s rate'], [Bell, 'Low stock alerts']];
@@ -171,15 +187,14 @@
 
   <!-- The overview, tilted back at first and flat once the page scrolls; the phone and the bill float in front at their own depths. -->
   <div class="stage relative mt-6 mb-10 sm:mt-10 lg:mb-20">
-   <figure class="screen relative mx-auto" aria-label="The AnnexOne overview: today's sales, fine gold in stock, what customers owe, low stock, the week's sales and the latest bills, with sample figures.">
-    <Scaled class="rounded-[14px]"><Browser path=""><OverviewScreen playing={!still}/></Browser></Scaled>
+   <figure class="screen relative mx-auto">
+    <Shot name="overview" path="" eager alt="AnnexOne's overview for a sample gold business: sales, what customers owe, fine gold in stock, recent invoices, orders due and low stock."/>
    </figure>
-   <div class="phone absolute -right-1 bottom-[-6%] w-[21%] max-w-[210px] min-w-[92px] sm:right-[-2%]">
-    <Scaled width={300} height={620}><PhoneScan playing={!still}/></Scaled>
+   <div class="phone absolute -right-1 bottom-[-8%] w-[19%] max-w-[200px] min-w-[84px] sm:right-[-2%]">
+    <Phone name="phone-overview" eager sizes="200px" alt="The same overview on a phone, with the tab bar at the bottom."/>
    </div>
-   <div class="slip absolute bottom-[8%] left-[-3%] hidden w-[19%] max-w-[200px] rounded-lg bg-white p-3 text-[10px] shadow-[0_30px_60px_-25px_rgba(0,0,0,.5)] ring-1 ring-black/5 sm:block lg:text-[11px]" aria-hidden="true" translate="no">
-    <div class="flex items-center justify-between border-b border-black pb-1.5 font-semibold"><span>Payment receipt</span><span class="text-[#b8902f]">PAY-0214</span></div>
-    <div class="mt-1.5 grid gap-1 tabular-nums"><span class="flex justify-between"><span class="text-neutral-500">Cash</span>₹1,50,000</span><span class="flex justify-between"><span class="text-neutral-500">UPI</span>₹1,00,000</span><span class="flex justify-between"><span class="text-neutral-500">Fine cut</span>27.439 g</span><span class="mt-1 flex justify-between border-t pt-1 font-semibold"><span>Balance</span>₹0</span></div>
+   <div class="slip absolute bottom-[6%] left-[-3%] hidden w-[17%] max-w-[190px] overflow-hidden rounded-xl bg-white shadow-[0_30px_60px_-25px_rgba(0,0,0,.5)] ring-1 ring-black/10 sm:block">
+    <img src={shot('summary').src} srcset={shot('summary').srcset} sizes="190px" width="304" height="606" loading="eager" decoding="async" class="block h-auto w-full" alt="A bill's summary: net weight, fine gold, the total and the customer's balance before and after."/>
    </div>
   </div>
  </div>
@@ -199,13 +214,22 @@
  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-20 sm:px-6 lg:py-28">
   <div class="grid gap-4 lg:grid-cols-[1fr_1fr] lg:items-end">
    <h2 class="text-3xl font-semibold tracking-tight text-balance sm:text-5xl">A bill, from the counter to the printer.</h2>
-   <p class="max-w-md text-white/65 lg:justify-self-end">Twenty-seven seconds of a sale at a jeweller’s counter, made, paid, checked and printed in AnnexOne. Every figure works out as the app works it.</p>
+   <p class="max-w-md text-white/65 lg:justify-self-end">Thirty seconds of a sale at a jeweller’s counter, made, paid, checked and printed in AnnexOne. Every screen is the app itself; every figure is the app’s own sum.</p>
   </div>
   <div class="grid gap-5">
-   <div class="film relative overflow-hidden rounded-[16px] bg-neutral-900 ring-1 ring-white/10">
-    {#each scenes as s, i (s.key)}<div class={['scene', i === scene.i ? 'on' : i < scene.i ? 'past' : 'next']} aria-hidden={i !== scene.i}>
-     <Scaled>{#if s.key === 'print'}<PrintScreen t={i === scene.i ? scene.t : i < scene.i ? 1 : 0}/>{:else}<Browser path={s.path}>{#if s.key === 'bill'}<InvoiceScreen t={i === scene.i ? scene.t : i < scene.i ? 1 : 0}/>{:else if s.key === 'pay'}<PaymentScreen t={i === scene.i ? scene.t : i < scene.i ? 1 : 0}/>{:else}<StockScreen t={i === scene.i ? scene.t : i < scene.i ? 1 : 0}/>{/if}</Browser>{/if}</Scaled>
-    </div>{/each}
+   <div class="film overflow-hidden rounded-[10px] bg-neutral-900 ring-1 ring-white/10 sm:rounded-[14px]">
+    <div class="flex h-6 items-center gap-2 border-b border-white/10 px-2.5 sm:h-9 sm:gap-3 sm:px-4" aria-hidden="true">
+     <span class="flex gap-1 sm:gap-1.5"><span class="size-1.5 rounded-full bg-[#ff5f57] sm:size-2.5"></span><span class="size-1.5 rounded-full bg-[#febc2e] sm:size-2.5"></span><span class="size-1.5 rounded-full bg-[#28c840] sm:size-2.5"></span></span>
+     <span class="mx-auto flex h-4 w-1/2 max-w-[26rem] items-center justify-center truncate rounded bg-white/10 text-[8px] text-white/70 sm:h-6 sm:text-xs">one.anxme.in/{frames[at].path}</span>
+     <span class="w-6 sm:w-12"></span>
+    </div>
+    <div class="relative aspect-[1440/900] overflow-hidden bg-white">
+     {#each frames as fr, n (fr.name)}{@const img = shot(fr.name)}<div class={['frame absolute inset-0', n === at && 'on']} style:--k={n < at ? 1 : n === at ? k : 0} style:--fx={fr.focus[0]} style:--fy={fr.focus[1]} aria-hidden={n !== at}>
+      {#if fr.name === 'invoice-pdf'}<div class="grid size-full justify-items-center overflow-hidden bg-neutral-200 pt-[4%]"><img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 520px, 45vw" width="1240" height="1753" loading="lazy" decoding="async" alt={n === at ? 'The saved bill as a PDF: the logo, business details, three lines with weight, touch, wastage and fine, totals and the party balance.' : ''} class="paper w-[46%] shadow-2xl"/></div>
+      {:else}<img src={img.src} srcset={img.srcset} sizes="(min-width: 1200px) 1100px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt={n === at ? fr.note : ''} class="kb block size-full object-cover object-top"/>{/if}
+     </div>{/each}
+     {#key at}<p class="note absolute bottom-2 left-2 z-10 max-w-[80%] rounded-md bg-black/80 px-2 py-1 text-[11px] text-white backdrop-blur sm:bottom-4 sm:left-4 sm:px-3 sm:py-1.5 sm:text-sm" aria-live="off">{frames[at].note}</p>{/key}
+    </div>
    </div>
    <div class="flex items-center gap-4">
     <button type="button" class="grid size-12 shrink-0 place-items-center rounded-full bg-white text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e6c56c]" aria-label={playing ? 'Pause the film' : 'Play the film'} onclick={toggle}>{#if playing}<Pause class="size-5"/>{:else}<Play class="size-5 translate-x-px"/>{/if}</button>
@@ -240,11 +264,11 @@
     </li>{/each}
    </ol>
   </div>
-  <div class="deck relative" aria-hidden="true">
-   {#each areas as a, i (a.title)}{@const d = Math.max(-1.2, Math.min(1.2, f - i))}<div class="card absolute inset-0 origin-bottom" style:--d={d} style:z-index={10 - Math.round(Math.abs(d) * 4)}>
-    <Scaled><Browser path={['invoices/new', 'racks', 'works'][i]}>{#if i === 0}<InvoiceScreen t={localT(0)}/>{:else if i === 1}<StockScreen t={localT(1)}/>{:else}<WorkScreen t={localT(2)}/>{/if}</Browser></Scaled>
+  <div class="deck relative">
+   {#each storyShots as [name, path, alt], i (name)}{@const d = Math.max(-1.2, Math.min(1.2, f - i))}<div class="card absolute inset-x-0 top-0 origin-bottom" style:--d={d} style:z-index={10 - Math.round(Math.abs(d) * 4)} aria-hidden={i !== active}>
+    <Shot {name} {path} alt={i === active ? alt : ''} sizes="(min-width: 1024px) 640px, 92vw"/>
    </div>{/each}
-   <Scaled class="invisible"><div></div></Scaled>
+   <Shot name={storyShots[0][0]} alt="" class="invisible" sizes="(min-width: 1024px) 640px, 92vw"/>
   </div>
  </div>
 </section>
@@ -297,9 +321,9 @@
    <p class="max-w-md text-white/65 lg:justify-self-end">The same books open in any browser. A phone becomes a scanner, and one Windows PC prints everything without a print dialog.</p>
   </div>
   <div class="collage relative mx-auto mb-10 w-full max-w-5xl sm:mb-16" aria-hidden="true">
-   <div class="layer pc relative w-[78%]"><Scaled class="rounded-[14px]"><Browser path="" dark><OverviewScreen playing={false}/></Browser></Scaled></div>
-   <div class="layer win absolute right-0 bottom-[-4%] w-[52%] overflow-hidden rounded-xl shadow-[0_40px_80px_-20px_rgba(0,0,0,.8)] ring-1 ring-white/15"><Scaled><PrintScreen t={1}/></Scaled></div>
-   <div class="layer ph absolute right-[44%] bottom-[-14%] w-[17%] min-w-[84px]"><Scaled width={300} height={620}><PhoneScan playing={!still}/></Scaled></div>
+   <div class="layer pc relative w-[80%]"><Shot name="bill-2" path="invoices/new" dark alt="Billing on the counter PC: three lines of a gold bill with weight, touch, wastage, fine and the customer's balance." sizes="(min-width: 1200px) 820px, 80vw"/></div>
+   <div class="layer win absolute right-[2%] bottom-[-10%] w-[30%]"><img src={shot('invoice-pdf').src} srcset={shot('invoice-pdf').srcset} sizes="(min-width: 1200px) 320px, 30vw" width="1240" height="1753" loading="lazy" decoding="async" class="block h-auto w-full rounded-sm shadow-[0_40px_80px_-20px_rgba(0,0,0,.8)]" alt="The same bill printed as a PDF, with the business's logo."/></div>
+   <div class="layer ph absolute right-[34%] bottom-[-16%] w-[16%] min-w-[78px]"><Phone name="phone-rack" sizes="170px" alt="A rack on a phone: its weight, products and QR code."/></div>
   </div>
   <div class="mt-10 grid gap-8 sm:grid-cols-3 sm:gap-6">
    <div class="grid content-start gap-2"><h3 class="flex items-center gap-2 font-semibold"><Store class="size-4 text-[#e6c56c]"/>Counter PC</h3><p class="text-sm text-white/65">Keyboard shortcuts for billing: F2 for a product, F4 for the customer, Alt+S to save.</p></div>
@@ -385,11 +409,12 @@
  @keyframes run { to { transform: translateX(-50%); } }
 
  /* ---------- Film: scenes cross over, the old one sinking back, the new one coming forward. ---------- */
- .film { aspect-ratio: 1200 / 750; }
- .scene { position: absolute; inset: 0; transition: opacity .6s ease, transform .8s cubic-bezier(.2,.8,.2,1); }
- .scene.on { opacity: 1; transform: none; }
- .scene.past { opacity: 0; transform: scale(.94) translateY(-3%); pointer-events: none; }
- .scene.next { opacity: 0; transform: scale(1.05) translateY(3%); pointer-events: none; }
+ .frame { opacity: 0; transition: opacity .7s ease; }
+ .frame.on { opacity: 1; }
+ /* Each frame zooms slowly toward its focus while it shows; the PDF's page slides up instead. */
+ .kb { transform-origin: calc(var(--fx) * 100%) calc(var(--fy) * 100%); transform: scale(calc(1 + var(--k) * .12)); }
+ .paper { transform: translateY(calc(var(--k) * -22%)); }
+ .note { animation: enter .5s cubic-bezier(.2,.8,.2,1) both; }
 
  /* ---------- Story: three screens in a deck; --d is how far each is from the one shown (-1 next, 1 gone by). ---------- */
  .story { height: calc(var(--n) * 100svh + 20svh); }
@@ -426,6 +451,7 @@
   .orb, .streak, .floater .bob, .fx :global(svg), .fx, .fx::after, .dl, .intro > :global(*), .screen, .phone, .slip, .track, :global([data-seen]) .metal, .trade:hover .metal, .rest:global([data-seen]) .more { animation: none !important; }
   .streak { stroke-dashoffset: 0; }
   .safety :global(.draw svg *) { stroke-dashoffset: 0; animation: none !important; }
-  .scene, .trade { transition: none; }
+  .frame, .trade { transition: none; }
+  .kb, .paper { transform: none; }
  }
 </style>
