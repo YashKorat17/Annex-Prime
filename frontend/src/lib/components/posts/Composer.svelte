@@ -51,7 +51,7 @@
    </label>{/if}
    <label class="grid gap-1.5"><span class="label">Caption</span><Textarea bind:value={caption} rows={3} maxlength={limits.caption} placeholder="Write a caption… #newarrivals #gold" disabled={busy}/><span class="label justify-self-end">{caption.length} / {limits.caption}</span></label>
    <label class="grid gap-1.5"><span class="label">More hashtags</span><Input bind:value={tags} placeholder="wedding, bridal, 22k" disabled={busy}/></label>
-   {#if found.length}<div class="flex flex-wrap gap-1.5">{#each found as t}<span class="inline-flex items-center gap-0.5 rounded-full bg-muted px-2 py-0.5 text-xs"><Hash class="size-3"/>{t}</span>{/each}</div>{/if}
+   {#if found.length}<div class="flex flex-wrap gap-1.5" translate="no">{#each found as t}<span class="inline-flex items-center gap-0.5 rounded-full bg-muted px-2 py-0.5 text-xs"><Hash class="size-3"/>{t}</span>{/each}</div>{/if}
    {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
    {#if busy}<div class="grid gap-1"><div class="h-1.5 overflow-hidden rounded bg-muted"><div class="h-full bg-foreground transition-[width]" style:width={`${percent}%`}></div></div><span class="label">{percent<100?`Uploading… ${percent}%`:'Saving…'}</span></div>{/if}
    <Dialog.Footer><Button type="button" variant="ghost" disabled={busy} onclick={close}>Cancel</Button><Button type="submit" disabled={busy||!files.length}>{busy?'Sharing…':kind==='story'?'Add to story':'Share'}</Button></Dialog.Footer>

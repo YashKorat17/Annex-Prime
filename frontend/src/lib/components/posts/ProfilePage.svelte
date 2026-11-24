@@ -31,18 +31,19 @@
     <Avatar name={profile.company.name} logo={profile.company.logo} size={112} ring={profile.stories.length?(ring?.seen?'seen':'new'):'none'}/>
    </button>
    <div class="grid min-w-0 flex-1 gap-3">
-    <div class="flex flex-wrap items-center gap-3"><h1 class="truncate text-xl font-semibold">{profile.company.name}</h1>
+    <div class="flex flex-wrap items-center gap-3"><h1 class="truncate text-xl font-semibold" translate="no">{profile.company.name}</h1>
      {#if profile.canPost}<Button size="sm" onclick={()=>composing='image'}><Plus data-icon="inline-start"/>New post</Button><Button size="sm" variant="outline" onclick={()=>composing='reel'}><Clapperboard data-icon="inline-start"/>Reel</Button><Button size="sm" variant="outline" onclick={()=>composing='story'}>Add story</Button>{/if}
     </div>
-    <ul class="flex gap-6 text-sm"><li><b class="tabular-nums">{profile.posts}</b> posts</li><li><b class="tabular-nums">{profile.reels}</b> reels</li><li><b class="tabular-nums">{profile.stories.length}</b> {profile.stories.length===1?'story':'stories'} today</li></ul>
-    {#if profile.company.city}<p class="label">{profile.company.city}</p>{/if}
-    {#if profile.tags.length}<div class="flex flex-wrap gap-1.5">{#each profile.tags as t (t.tag)}<button type="button" class={['inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-xs',tag===t.tag?'border-foreground bg-foreground text-background':'hover:bg-muted']} onclick={()=>setTag(tag===t.tag?'':t.tag)}><Hash class="size-3"/>{t.tag}<span class="opacity-60">{t.n}</span></button>{/each}</div>{/if}
+    <!-- Posts counts every tile of the grid, reels among them, as Instagram does. -->
+    <ul class="flex flex-wrap gap-x-6 gap-y-1 text-sm"><li><b class="tabular-nums">{profile.posts+profile.reels}</b> {profile.posts+profile.reels===1?'post':'posts'}</li><li><b class="tabular-nums">{profile.reels}</b> {profile.reels===1?'reel':'reels'}</li><li><b class="tabular-nums">{profile.stories.length}</b> {profile.stories.length===1?'story':'stories'} today</li></ul>
+    {#if profile.company.city}<p class="label" translate="no">{profile.company.city}</p>{/if}
+    {#if profile.tags.length}<div class="flex flex-wrap gap-1.5">{#each profile.tags as t (t.tag)}<button type="button" class={['inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-xs',tag===t.tag?'border-foreground bg-foreground text-background':'hover:bg-muted']} onclick={()=>setTag(tag===t.tag?'':t.tag)}><Hash class="size-3"/><span translate="no">{t.tag}</span><span class="opacity-60">{t.n}</span></button>{/each}</div>{/if}
    </div>
   </header>
   <nav class="flex justify-center gap-8 border-b text-sm" aria-label="Show">
    {#each tabs as [value,label,Icon] (value)}<button type="button" class={['-mb-px flex items-center gap-1.5 border-t-2 px-2 py-3 font-medium uppercase tracking-wide',tab===value?'border-foreground':'border-transparent text-muted-foreground hover:text-foreground']} aria-pressed={tab===value} onclick={()=>tab=value}><Icon class="size-4"/>{label}</button>{/each}
   </nav>
-  {#if tag}<div class="flex items-center gap-2 py-3"><span class="font-medium">#{tag}</span><Button size="sm" variant="ghost" onclick={()=>setTag('')}><X data-icon="inline-start"/>All posts</Button><a class="label ml-auto hover:underline" href={`/tags/${encodeURIComponent(tag)}`}>#{tag} across your network</a></div>{/if}
+  {#if tag}<div class="flex items-center gap-2 py-3"><span class="font-medium" translate="no">#{tag}</span><Button size="sm" variant="ghost" onclick={()=>setTag('')}><X data-icon="inline-start"/>All posts</Button><a class="label ml-auto hover:underline" href={`/tags/${encodeURIComponent(tag)}`}>#{tag} across your network</a></div>{/if}
   <ul class={['mt-1 grid gap-1',tab==='reel'?'grid-cols-3 sm:grid-cols-4':'grid-cols-3']}>
    {#each profile.items as p (p.id)}<li>
     <button type="button" class={['group relative block w-full overflow-hidden bg-muted',p.kind==='reel'&&tab==='reel'?'aspect-[9/16]':'aspect-square']} onclick={()=>open=p} aria-label={p.caption||`${p.kind==='reel'?'Reel':'Post'} ${p.id.slice(0,6)}`}>

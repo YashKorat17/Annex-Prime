@@ -32,8 +32,9 @@
 </script>
 <svelte:window onkeydown={key}/>
 {#if ring&&story}
- <div class="fixed inset-0 z-[60] grid place-items-center bg-black/95 text-white" role="dialog" aria-modal="true" aria-label={`Stories of ${ring.name}`}>
-  <button type="button" class="absolute top-3 right-3 z-20 grid size-10 place-items-center rounded-full hover:bg-white/10" aria-label="Close" onclick={closeStories}><X/></button>
+ <div class="fixed inset-0 z-[60] grid place-items-center bg-neutral-950 text-white" role="dialog" aria-modal="true" aria-label={`Stories of ${ring.name}`}>
+  <!-- Beside the frame on wider screens; on a phone the frame fills the screen and Close sits in its top row. -->
+  <button type="button" class="absolute top-3 right-3 z-20 hidden size-10 place-items-center rounded-full hover:bg-white/10 sm:grid" aria-label="Close" onclick={closeStories}><X/></button>
   {#if viewer.ring>0||viewer.story>0}<button type="button" class="absolute left-3 z-20 hidden size-10 place-items-center rounded-full bg-white/15 hover:bg-white/25 sm:grid" aria-label="Previous" onclick={prev}><ChevronLeft/></button>{/if}
   <button type="button" class="absolute right-3 z-20 hidden size-10 place-items-center rounded-full bg-white/15 hover:bg-white/25 sm:grid" aria-label="Next" onclick={next}><ChevronRight/></button>
   <div class="relative h-full max-h-[min(100dvh,56rem)] w-full max-w-[calc(min(100dvh,56rem)*9/16)] overflow-hidden bg-neutral-900 sm:rounded-xl">
@@ -45,17 +46,18 @@
    <div class="pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/60 to-transparent px-3 pt-3 pb-8">
     <div class="flex gap-1">{#each ring.stories as s,i (s.id)}<span class="h-0.5 flex-1 overflow-hidden rounded bg-white/35"><span class="block h-full bg-white" style:width={`${i<viewer.story?100:i===viewer.story?progress*100:0}%`}></span></span>{/each}</div>
     <div class="pointer-events-auto mt-3 flex items-center gap-2">
-     <a href={ring.mine?'/profile':`/profile/${ring.id}`} onclick={closeStories} class="flex min-w-0 items-center gap-2"><Avatar name={ring.name} logo={ring.logo} size={34}/><span class="truncate text-sm font-semibold">{ring.mine?'Your story':ring.name}</span></a>
+     <a href={ring.mine?'/profile':`/profile/${ring.id}`} onclick={closeStories} class="flex min-w-0 items-center gap-2"><Avatar name={ring.name} logo={ring.logo} size={34}/>{#if ring.mine}<span class="truncate text-sm font-semibold">Your story</span>{:else}<span class="truncate text-sm font-semibold" translate="no">{ring.name}</span>{/if}</a>
      <span class="text-xs text-white/70">{ago(story.at)}</span>
      <span class="ml-auto flex items-center gap-1">
       <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-white/10" aria-label={paused?'Play':'Pause'} onclick={()=>pause(!paused)}>{#if paused}<Play class="size-4"/>{:else}<Pause class="size-4"/>{/if}</button>
       {#if story.media[0]?.video}<button type="button" class="grid size-8 place-items-center rounded-full hover:bg-white/10" aria-label={muted?'Sound on':'Sound off'} onclick={()=>muted=!muted}>{#if muted}<VolumeX class="size-4"/>{:else}<Volume2 class="size-4"/>{/if}</button>{/if}
+      <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-white/10 sm:hidden" aria-label="Close" onclick={closeStories}><X class="size-5"/></button>
      </span>
     </div>
    </div>
    {#if story.caption||story.mine}
     <div class="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/70 to-transparent px-4 pt-10 pb-4">
-     {#if story.caption}<p class="text-sm leading-snug break-words whitespace-pre-line">{#each captionParts(story.caption) as part}{#if part.tag}<a class="font-semibold text-sky-300 hover:underline" href={`/tags/${encodeURIComponent(part.tag)}`} onclick={closeStories}>{part.text}</a>{:else}{part.text}{/if}{/each}</p>{/if}
+     {#if story.caption}<p class="text-sm leading-snug break-words whitespace-pre-line" translate="no">{#each captionParts(story.caption) as part}{#if part.tag}<a class="font-semibold text-sky-300 hover:underline" href={`/tags/${encodeURIComponent(part.tag)}`} onclick={closeStories}>{part.text}</a>{:else}{part.text}{/if}{/each}</p>{/if}
      {#if story.mine}<div class="mt-3 flex items-center gap-2">
       <button type="button" class="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25" onclick={showViews}><Eye class="size-4"/>Seen by {story.views??0}</button>
       <button type="button" class="ml-auto flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25" disabled={busy} onclick={remove}><Trash2 class="size-4"/>{busy?'Deleting…':'Delete'}</button>
@@ -65,7 +67,7 @@
    {#if seenBy}
     <div class="absolute inset-x-0 bottom-0 z-20 max-h-[60%] overflow-y-auto rounded-t-xl bg-white p-4 text-black">
      <div class="mb-2 flex items-center justify-between"><h3 class="font-semibold">Seen by {seenBy.length}</h3><button type="button" class="grid size-8 place-items-center rounded-full hover:bg-black/5" aria-label="Close the list" onclick={()=>{seenBy=null;pause(false)}}><X class="size-4"/></button></div>
-     <ul class="grid gap-2">{#each seenBy as v}<li class="flex items-center gap-2"><Avatar name={v.company} logo={v.logo} size={32}/><span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium">{v.company}</span><span class="block truncate text-xs text-neutral-500">{v.name}</span></span><span class="text-xs text-neutral-500">{ago(v.at)}</span></li>{:else}<li class="text-sm text-neutral-500">Nobody yet. Customers and suppliers on AnnexOne see your story on their overview for 24 hours.</li>{/each}</ul>
+     <ul class="grid gap-2">{#each seenBy as v}<li class="flex items-center gap-2"><Avatar name={v.company} logo={v.logo} size={32}/><span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium" translate="no">{v.company}</span><span class="block truncate text-xs text-neutral-500" translate="no">{v.name}</span></span><span class="text-xs text-neutral-500">{ago(v.at)}</span></li>{:else}<li class="text-sm text-neutral-500">Nobody yet. Customers and suppliers on AnnexOne see your story on their overview for 24 hours.</li>{/each}</ul>
     </div>
    {/if}
   </div>

@@ -102,7 +102,7 @@
   if(!user&&route.path!=='/'&&isWorkspacePath(route.path))go(`/login?next=${encodeURIComponent(here)}`,true);
   else if(user&&authMode)go(nextPath(route.query.get('next')),true)});
  let crumbs=$derived.by(()=>{const c:{label:string;href?:string}[]=[];if(view.page==='overview')return [{label:'Overview'}];if(view.page==='missing')return [{label:'Not found'}];if(view.page==='site')return [{label:siteTitles[view.site]}];
-  if(view.page==='profile')return view.tid?[{label:'Profile',href:'/profile'},{label:'Business'}]:[{label:'Profile'}];
+  if(view.page==='profile')return view.tid?[{label:'Profile',href:'/profile'},{label:'Business profile'}]:[{label:'Profile'}];
   if(view.page==='tag')return [{label:'Profile',href:'/profile'},{label:`#${view.tag}`}];
   if(view.page==='shop')return [{label:'AnnexOne Shop',href:'/shop'},...(view.edit?[{label:view.listing?'Edit listing':'New listing'}]:view.listing?[{label:'Listing'}]:[])];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}

@@ -24,7 +24,7 @@
    </li>{/if}
    {#each shown.filter(r=>!r.mine) as r (r.id)}<li class="grid w-18 shrink-0 justify-items-center gap-1 text-center">
     <button type="button" class="rounded-full" aria-label={`Stories of ${r.name}`} onclick={()=>open(r.id)}><Avatar name={r.name} logo={r.logo} size={64} ring={r.seen?'seen':'new'}/></button>
-    <span class={['w-full truncate text-xs',r.seen?'text-muted-foreground':'font-medium']}>{r.name}</span>
+    <span class={['w-full truncate text-xs',r.seen?'text-muted-foreground':'font-medium']} translate="no">{r.name}</span>
    </li>{/each}
    {#if !shown.filter(r=>!r.mine).length}<li class="label self-center px-2">Stories from your customers and suppliers on AnnexOne show here.</li>{/if}
   </ul>
