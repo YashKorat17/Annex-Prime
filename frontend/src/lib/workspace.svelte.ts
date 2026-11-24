@@ -2,7 +2,7 @@ import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shr
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Intro, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -23,7 +23,7 @@ export class WorkspaceStore {
  weightFormat = $derived.by(() => { const m = metalSetting(this.settings, this.metal); return `${m.decimals}${m.unit}`; });
  // Every company the API returns passes here, so its weight decimals and metal apply at once.
  // A saved choice of a metal that was since removed falls back to the company's.
- private setCompany(c: Company) { this.company = c; const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); }
+ private setCompany(c: Company) { this.company = c; const s = settingsOf(c), saved = savedMetal(); this.metal = !s.oneMetal && saved && s.metals.some(m => m.name === saved) ? saved : s.metal; setWeightFormat(metalSetting(s, this.metal)); setFineSteps(s); }
  devices = $state<Devices | null>(null);
  printingDevices = $state<PrintingDevice[]>([]);
  backups = $state<Backup[]>([]);
@@ -295,6 +295,8 @@ export class WorkspaceStore {
  async saveMarginers(product: ERPRecord, marginers: Marginer[]) { const reply = await api<Reply<ERPRecord>>(`/records/products/${product.id}/marginers`, 'PUT', { marginers: marginers.map(m => ({ ...m, updatedAt: m.updatedAt || undefined })) }); this.put(reply.data); return reply; }
  // An employee's cost estimates, saved apart from the employee like a product's marginer.
  async saveEmployeeCosts(employee: ERPRecord, costs: EmployeeCost[]) { const reply = await api<Reply<ERPRecord>>(`/records/employees/${employee.id}/costs`, 'PUT', { costs: costs.map(e => ({ ...e, updatedAt: e.updatedAt || undefined })) }); this.put(reply.data); return reply; }
+ // Fine of a metal's open bills, payments and opening fines to its decimals now (entries made before fine was kept to them).
+ async roundOpenFine(metal: Metal) { const reply = await api<Reply<{ changed: number }>>('/company/fine-decimals', 'POST', { metal }); if (reply.data.changed) this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  async updateSettings(input: Settings) { const reply = await api<Reply<Company>>('/company', 'PATCH', { settings: input }); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } this.setCompany(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
  // Backups hold the whole database (the root account alone): back it up now, or upload a downloaded backup, both on POST /backups.
  async loadBackups() { this.opened.add('backups'); this.backups = (await api<Reply<Backup[]>>('/backups?limit=200')).data; }

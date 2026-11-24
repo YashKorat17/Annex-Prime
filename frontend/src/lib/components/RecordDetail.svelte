@@ -23,6 +23,7 @@
  import ProcessJobs from './ProcessJobs.svelte';
  import OrderConvert from './OrderConvert.svelte';
  import Owed from './Owed.svelte';
+ import CustomerPosts from './posts/CustomerPosts.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -213,6 +214,8 @@
     <div class="grid content-start gap-2 rounded-lg border bg-background p-4"><div class="label">Credit score · {metal.toLowerCase()}</div><CreditScore score={credit}/><p class="label text-xs">Average days from a sales bill to its last rupee and gram paid. Green 30 days or less, black up to 60, red more.</p></div>
    </div>
   </div>
+  <!-- Their posts and reels, when they are a business on AnnexOne in the company's network and have posted any. -->
+  <CustomerPosts customerId={r.id}/>
   <!-- Dues in the working metal: what is owed (bills less payments, as the balance holds it), its last bill and payment (the days count
        from the last payment; with none yet, the first bill), and the
        bills still open as the payments settle them (lib/algorithms.ts); red when Settings → Notifications → Customer dues would notify. -->

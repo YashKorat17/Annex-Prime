@@ -63,6 +63,9 @@ export const getProfile = (tid: string, q: { kind?: string; tag?: string; before
  return api<Reply<Profile>>(`/posts/profile/${tid}${params ? `?${params}` : ''}`).then(r => r.data);
 };
 export const getTag = (tag: string, before?: string) => api<Reply<{ tag: string; items: Post[]; next: string }>>(`/posts/tags/${encodeURIComponent(tag)}${before ? `?before=${encodeURIComponent(before)}` : ''}`).then(r => r.data);
+// The reels of the company and its network, newest first, a few at a time (the API sends six); before: the last one's time.
+// network: how many businesses the company's network holds, so an empty feed can say why.
+export const getReels = (before?: string) => api<Reply<{ items: Post[]; next: string; network: number }>>(`/posts/reels${before ? `?before=${encodeURIComponent(before)}` : ''}`).then(r => r.data);
 export const getViews = (id: string) => api<Reply<Viewer[]>>(`/posts/${id}/views`);
 export const editPost = (id: string, caption: string, tags: string) => api<Reply<Post>>(`/posts/${id}`, 'PATCH', { caption, tags });
 export const deletePost = (id: string) => api<Reply>(`/posts/${id}`, 'DELETE');

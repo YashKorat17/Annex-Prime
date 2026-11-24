@@ -171,6 +171,8 @@ func (a *App) companyRoutes(api *gin.RouterGroup) {
 		part{key: "printRoutes", inner: true, handle: a.updatePrintRoutes}, part{key: "settings", inner: true, handle: a.updateSettings},
 		part{key: "templates", handle: a.saveWorkTemplates}, part{key: "processTypes", handle: a.saveProcessTypes},
 		part{key: "rangeGroup", handle: a.saveRangeGroup}, part{key: "dropRangeGroup", handle: a.saveRangeGroup}))
+	// Fine of a metal's open bills and payments to its decimals, for entries made before it was kept to them (finedecimals.go).
+	api.POST("/company/fine-decimals", a.rateLimit("fine-decimals", 10, time.Minute), a.roundOpenFine)
 }
 
 // recordRoutes: every kind of record (/records/:kind) and settlements. The role must be allowed the kind (permit),
@@ -367,6 +369,7 @@ func (a *App) postRoutes(api *gin.RouterGroup) {
 	posts.GET("/stories", a.storyRings)
 	posts.GET("/profile/:tid", a.postProfile)
 	posts.GET("/tags/:tag", a.tagPosts)
+	posts.GET("/reels", a.reelFeed)
 	posts.POST("", a.rateLimit("post-new", 60, time.Hour), a.createPost)
 	one := posts.Group("/:id")
 	one.PATCH("", a.editPost)

@@ -358,7 +358,7 @@ func priceLine(line *Line, p Record, imitation bool) error {
 	if line.NetWeightMg < 0 || (line.NetWeightMg == 0 && (!imitation || line.Pieces < 1)) {
 		return businessError("Net weight must be more than zero; check the bags and bag weight")
 	}
-	line.FineMg = (line.NetWeightMg*(line.TouchBps+line.WastageBps) + 5000) / 10000
+	line.FineMg = rawFine(*line)
 	if line.RateType != "retail" {
 		line.FineRatePaise = 0
 	}
@@ -390,6 +390,15 @@ func priceLine(line *Line, p Record, imitation bool) error {
 	}
 	line.AmountPaise = (units*line.RatePaise + per/2) / per
 	return nil
+}
+
+// rawFine is a line's fine to the milligram: net weight × (touch + wastage). With Tax and retail lines are priced in
+// rupees and hold none, and an imitation metal's line has no touch. priceLines rounds it to the metal's decimals.
+func rawFine(l Line) int64 {
+	if l.RateType == "qty" || l.RateType == "retail" {
+		return 0
+	}
+	return (l.NetWeightMg*(l.TouchBps+l.WastageBps) + 5000) / 10000
 }
 
 // retailRate is what one gram of a retail line costs before labour: fine rate × (touch + wastage).
@@ -438,7 +447,7 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		}
 	}
 	r.IGST = !r.NoTax && r.Kind != "retail" && interState(company, party)
-	imitation := isImitation(settingsOf(company), r.Metal)
+	imitation, step := isImitation(settingsOf(company), r.Metal), fineStep(settingsOf(company), r.Metal)
 	if imitation && r.Type == "retail" {
 		return businessError(string(r.Metal) + " has no touch, so it has no retail invoices; use a sales invoice")
 	}
@@ -519,6 +528,9 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		if err = priceLine(line, p, imitation); err != nil {
 			return err
 		}
+		// The fine kept is the one the bill shows: to the metal's decimals, so its lines add up to its total and the
+		// party's balance moves by what they see.
+		line.FineMg = roundFine(line.FineMg, step)
 		if line.StockTouchBps < 0 || line.StockTouchBps > 10000 {
 			return businessError("Stock purity must be between 0.01 and 100%")
 		}
@@ -876,6 +888,7 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 		if kind == "customers" {
 			r.ClosingFine = maps.Clone(r.OpeningFine) // without the imitation metals' fine checkMetal took out
+			r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningFineGoldMg, r.OpeningFineSilverMg // to the decimals checkMetal rounded them to
 		}
 		if kind == "employees" {
 			var e error

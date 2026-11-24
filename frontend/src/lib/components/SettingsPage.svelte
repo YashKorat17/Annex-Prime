@@ -59,6 +59,9 @@
  let pass=$state({...noPass});let passBusy=$state(false);let passError=$state('');
  async function changePassword(e:SubmitEvent){e.preventDefault();passError='';if(pass.next!==pass.again){passError='The two new passwords do not match.';return}passBusy=true;try{if(!pass.sent){toast.success((await store.passwordCode(pass.current,pass.next)).message);pass.sent=true}else{toast.success((await store.changePassword(pass.current,pass.next,pass.code)).message);pass={...noPass}}}catch(err){passError=(err as Error).message}finally{passBusy=false}}
  let c=$derived(store.company);
+ // Rounds the fine of one metal's open entries to its saved decimals (the API's /company/fine-decimals); rounding: the metal at work.
+ let rounding=$state('');
+ async function roundFine(metal:string){rounding=metal;try{toast.success((await store.roundOpenFine(metal)).message)}catch(err){toast.error((err as Error).message)}finally{rounding=''}}
  // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books.
  // Only the registered company has a password (the account's). Every company opens on a device with the M-Pin that device keeps for
  // it, set only under Devices; every switch asks for it.
@@ -391,7 +394,9 @@
      </tr>{/each}
     </tbody></table></div>
     <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
-    <span class="label">Decimals and unit change only how weights show on screen; entries, stock and PDFs stay in grams and keep every milligram.</span>
+    <span class="label">Decimals and unit set how weights show on screen. Weights as weighed and stock keep every milligram.</span>
+    <span class="label">Fine is kept to these decimals: each bill line and payment row rounds its fine, so bills, statements and balances add up to what they show. Changing them works out the fine of open bills and payments again from their weights, and balances follow; settled ones stay as they were.</span>
+    {#if canEdit}{@const fine=store.settings.metals.filter(m=>m.type!=='imitation')}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
    </section>
    <section class={card}>
     {@render head('The metal switch',mode==='both'?'The metal switch in the header changes the metal for that browser tab.':`The app always works in ${mode.toLowerCase()}, without the metal switch.`)}

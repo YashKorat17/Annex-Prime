@@ -33,6 +33,34 @@ func metalsOf(s Settings) []MetalSetting {
 	return out
 }
 
+// fineStep is the smallest fine a metal's bills, payments and balances keep, in milligrams: one of the last decimal
+// Settings shows its weights to (3 decimals of a gram: 1 mg; 0 decimals of a gram: 1 g; 0 decimals of a kg: 1 kg).
+// Weights as weighed (gross, bags, net, stock) stay to the milligram; only fine, which is owed, is rounded.
+func fineStep(s Settings, m Metal) int64 {
+	for _, x := range metalsOf(s) {
+		if x.Name != string(m) {
+			continue
+		}
+		step := int64(1000)
+		if x.Unit == "kg" {
+			step = 1000000
+		}
+		for range min(max(x.Decimals, 0), 3) {
+			step /= 10
+		}
+		return step
+	}
+	return 1
+}
+
+// roundFine rounds a fine to its metal's step (fineStep), half away from zero, so a minus row rounds as its plus row does.
+func roundFine(mg, step int64) int64 {
+	if step <= 1 {
+		return mg
+	}
+	return halfAway(mg, step) * step
+}
+
 func knownMetal(s Settings, m Metal) bool {
 	return slices.ContainsFunc(metalsOf(s), func(x MetalSetting) bool { return x.Name == string(m) })
 }
@@ -104,8 +132,11 @@ func purityRules(s Settings, r *Record) error {
 		for m := range r.OpeningFine {
 			if isImitation(s, Metal(m)) {
 				delete(r.OpeningFine, m)
+			} else {
+				r.OpeningFine[m] = roundFine(r.OpeningFine[m], fineStep(s, Metal(m))) // to the metal's decimals, as bills keep fine
 			}
 		}
+		r.OpeningFineGoldMg, r.OpeningFineSilverMg = roundFine(r.OpeningFineGoldMg, fineStep(s, "Gold")), roundFine(r.OpeningFineSilverMg, fineStep(s, "Silver"))
 		return nil
 	}
 	imitation := isImitation(s, r.Metal)

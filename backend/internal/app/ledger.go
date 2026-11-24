@@ -324,7 +324,9 @@ func halfAway(n, d int64) int64 {
 // cut fine and amount (each row's fine × rate per gram). Requests without rows (older clients) send
 // one total of each, which become rows. A row may be minus: it goes the other way, as when a customer
 // paid too much and part is given back on the same payment (cash received 10,000 and −500).
-func sumPayment(r *Record) error {
+// Each fine and fine cut row keeps its fine to the metal's decimals (step, fineStep), as the payment shows it, and a
+// fine cut is priced on that fine.
+func sumPayment(r *Record, step int64) error {
 	if len(r.Parts) == 0 {
 		if r.AmountPaise > 0 {
 			method := r.Method
@@ -365,6 +367,11 @@ func sumPayment(r *Record) error {
 					return businessError("A fine or fine cut row with a weight needs its purity too, up to 100%")
 				}
 				p.FineMg = halfAway(p.WeightMg*p.TouchBps, 10000)
+			}
+			if typed := p.FineMg; typed != 0 {
+				if p.FineMg = roundFine(typed, step); p.FineMg == 0 {
+					return businessError("A fine row of " + fineText(typed) + " is less than the smallest fine " + string(r.Metal) + " keeps (" + fineText(step) + ", Settings → Metal and weights)")
+				}
 			}
 			if p.Mode == "cut" {
 				// A rate a kg (metal weighed in kg) prices the row exactly; a rate a gram is the older and gram metals' way.
@@ -448,11 +455,11 @@ func (a *App) postPayment(ctx context.Context, c *gin.Context, r *Record) (*Reco
 	if sign == 0 {
 		return nil, businessError("Choose received or paid")
 	}
-	if e := sumPayment(r); e != nil {
-		return nil, e
-	}
 	s, e := a.settingsFor(ctx, tenant(c))
 	if e != nil {
+		return nil, e
+	}
+	if e := sumPayment(r, fineStep(s, r.Metal)); e != nil {
 		return nil, e
 	}
 	if e = purityRules(s, r); e != nil {

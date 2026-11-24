@@ -1128,13 +1128,13 @@ func (a *App) updateSettings(c *gin.Context) {
 		return
 	}
 	var after Company
-	wasOff := false
+	wasOff, reworked := false, 0
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
 		var before Company
 		if e := a.readCompany(ctx, tenant(c), &before); e != nil {
 			return e
 		}
-		after, wasOff = before, settingsOf(before).AESReceiveOff
+		after, wasOff, reworked = before, settingsOf(before).AESReceiveOff, 0
 		// A metal that is renamed or taken out of the list must not leave records, balances or stock behind
 		// in it, and one in use keeps its type: precious stock is by touch, imitation stock by weight and pieces.
 		for _, m := range metalsOf(settingsOf(before)) {
@@ -1152,6 +1152,19 @@ func (a *App) updateSettings(c *gin.Context) {
 				}
 				return businessError(m.Name + " holds products, racks, documents, balances or metal stock, deleted ones too, so it cannot be renamed or removed")
 			}
+		}
+		// A metal shown to other decimals (or in another unit) keeps its open bills' and payments' fine to them, and
+		// its balances follow (finedecimals.go), so what every page shows still adds up.
+		for _, m := range in.Metals {
+			name := Metal(m.Name)
+			if !knownMetal(settingsOf(before), name) || fineStep(settingsOf(before), name) == fineStep(in, name) {
+				continue
+			}
+			n, e := a.reworkFine(ctx, c, in, name)
+			if e != nil {
+				return e
+			}
+			reworked += n
 		}
 		after.Settings = &in
 		if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tenant(c)}, bson.M{"$set": bson.M{"set": in}}); e != nil {
@@ -1174,6 +1187,10 @@ func (a *App) updateSettings(c *gin.Context) {
 	message := "Settings saved"
 	if removed > 0 {
 		message = fmt.Sprintf("Settings saved. %d unused rack line%s removed", removed, map[bool]string{false: "s"}[removed == 1])
+	}
+	if reworked > 0 {
+		message += fmt.Sprintf(". Fine of open bills, payments and balances is now to the new decimals (%d changed)", reworked)
+		a.changed(after.ID, "records", "")
 	}
 	ok(c, 200, message, after)
 }

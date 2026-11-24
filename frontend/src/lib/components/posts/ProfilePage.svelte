@@ -1,5 +1,5 @@
 <script lang="ts">
- import { Grid3x3, Clapperboard, Plus, Hash, Play, Layers, X } from '@lucide/svelte';
+ import { Grid3x3, Clapperboard, Plus, Hash, Play, Layers, X, Pencil } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import Avatar from './Avatar.svelte';
  import Composer from './Composer.svelte';
@@ -32,6 +32,7 @@
    </button>
    <div class="grid min-w-0 flex-1 gap-3">
     <div class="flex flex-wrap items-center gap-3"><h1 class="truncate text-xl font-semibold" translate="no">{profile.company.name}</h1>
+     {#if profile.mine}<Button size="sm" variant="outline" href="/settings?tab=business" title="Name, picture and address: Settings → Business"><Pencil data-icon="inline-start"/>Edit profile</Button>{/if}
      {#if profile.canPost}<Button size="sm" onclick={()=>composing='image'}><Plus data-icon="inline-start"/>New post</Button><Button size="sm" variant="outline" onclick={()=>composing='reel'}><Clapperboard data-icon="inline-start"/>Reel</Button><Button size="sm" variant="outline" onclick={()=>composing='story'}>Add story</Button>{/if}
     </div>
     <!-- Posts counts every tile of the grid, reels among them, as Instagram does. -->

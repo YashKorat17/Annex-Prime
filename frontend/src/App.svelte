@@ -58,6 +58,7 @@
  import SiteDownloads from '$lib/components/site/Downloads.svelte';
  import SiteLegal from '$lib/components/site/Legal.svelte';
  import ProfilePage from '$lib/components/posts/ProfilePage.svelte';
+ import ReelsPage from '$lib/components/posts/ReelsPage.svelte';
  import TagPage from '$lib/components/posts/TagPage.svelte';
  import StoryViewer from '$lib/components/posts/StoryViewer.svelte';
  import { loadStories, stories } from '$lib/posts.svelte';
@@ -244,6 +245,7 @@
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='profile'}{#key view.tid}<ProfilePage tid={view.tid} changes={store.changes.posts??0}/>{/key}
   {:else if view.page==='tag'}{#key view.tag}<TagPage tag={view.tag} changes={store.changes.posts??0}/>{/key}
+  {:else if view.page==='reels'}<ReelsPage/>
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
   {:else if view.page==='shop'}<div class="mx-auto max-w-6xl">{#key store.company.id}<ShopPage host={shop} listing={view.listing} edit={!!view.edit}/>{/key}</div>

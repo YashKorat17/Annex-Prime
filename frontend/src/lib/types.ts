@@ -673,6 +673,14 @@ export const money = (paise: number) => moneyFormat.format(paise / 100);
 const decimalFormat = (d: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
 let weightUnit: 'g'|'kg' = 'g', weightFormat = decimalFormat(3);
 export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { weightUnit = m.unit; weightFormat = decimalFormat(m.decimals); };
+// Fine is kept to the decimals a metal's weights show (Settings → Metal and weights): 3 decimals of a gram is 1 mg, 0 decimals
+// of a gram 1 g, 0 decimals of a kg 1 kg. Bills and payments round each line's and row's fine to it, so what they show adds up
+// to their totals and to the balance. Mirrors the API's fineStep and roundFine; setFineSteps keeps the company's.
+export const fineStepOf = (m: Pick<MetalSetting,'decimals'|'unit'>) => (m.unit === 'kg' ? 1_000_000 : 1000) / 10 ** Math.min(3, Math.max(0, m.decimals || 0));
+let fineSteps: Record<string, number> = {};
+export const setFineSteps = (s: Settings) => { fineSteps = Object.fromEntries(s.metals.map(m => [m.name, fineStepOf(m)])); };
+export const fineStep = (metal?: string) => (metal && fineSteps[metal]) || 1;
+export const roundFine = (mg: number, step: number) => step <= 1 ? mg : Math.sign(mg) * Math.round(Math.abs(mg) / step) * step;
 const fixed = (n: number) => weightFormat.format(n);
 export const weightNumber = (mg: number) => fixed(mg / 1000);
 export const grams = (mg: number) => weightUnit === 'kg' ? `${fixed(mg / 1000000)} kg` : `${weightNumber(mg)} g`;
@@ -927,7 +935,7 @@ export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'ra
 export const retailRate = (l: Pick<Line,'fineRatePaise'|'touchBps'|'wastageBps'>) => Math.round((l.fineRatePaise ?? 0) * (l.touchBps + l.wastageBps) / 10000);
 export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'>) => Math.round(l.netWeightMg * l.ratePaise / 1000);
 // Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight;
-// net = weight − bag weight; fine = net × (touch + wastage);
+// net = weight − bag weight; fine = net × (touch + wastage), to the metal's decimals (roundFine);
 // amount = net × labour rate per kg, or pieces × rate per piece; With Tax and retail lines as Line says; tax from the product's slab.
 export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineInput): Line {
  const bags = input.bags ?? [];
@@ -936,7 +944,7 @@ export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineI
  const bagWeightMg = bags.reduce((s, b) => s + b.count * b.bagWeightMg, 0);
  const netWeightMg = weightMg - bagWeightMg;
  const rupees = input.rateType === 'qty' || input.rateType === 'retail';
- const fineMg = rupees ? 0 : Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000);
+ const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(p?.metal || input.metal));
  const amountPaise = input.rateType === 'retail' ? Math.round(netWeightMg * retailRate(input) / 1000) + retailLabour({ netWeightMg, ratePaise: input.ratePaise })
   : input.rateType === 'qty' ? Math.round(netWeightMg * input.ratePaise / 1000)
   : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000000);

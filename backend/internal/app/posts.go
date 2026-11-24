@@ -527,6 +527,51 @@ func (a *App) tagPosts(c *gin.Context) {
 	ok(c, 200, "#"+tag, gin.H{"tag": tag, "items": items, "next": next})
 }
 
+// pageOfReels is how many reels the feed sends at a time: videos are heavy, so it loads a few and the next ones as
+// the person scrolls near the end.
+const pageOfReels = 6
+
+// reelFeed: the reels of the company and its network (its customers and suppliers on AnnexOne), newest first, a page
+// at a time (?before=<the last one's time>). Each says whose it is, with the business's picture.
+func (a *App) reelFeed(c *gin.Context) {
+	ctx, me := c.Request.Context(), tenant(c)
+	n, err := a.network(ctx, me)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	filter := bson.M{"tid": bson.M{"$in": append([]string{me}, n.Companies...)}, "kind": "reel"}
+	if before, e := time.Parse(time.RFC3339Nano, c.Query("before")); e == nil {
+		filter["at"] = bson.M{"$lt": before}
+	}
+	items, err := a.findPosts(ctx, filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(pageOfReels+1))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	next := ""
+	if len(items) > pageOfReels {
+		items = items[:pageOfReels]
+		next = items[len(items)-1].At.Format(time.RFC3339Nano)
+	}
+	owners := []string{}
+	for _, p := range items {
+		if !slices.Contains(owners, p.TenantID) {
+			owners = append(owners, p.TenantID)
+		}
+	}
+	cards, err := a.companyCards(ctx, owners)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	for i := range items {
+		items[i] = items[i].shown(me)
+		items[i].Company, items[i].Logo = cards[items[i].TenantID].Name, cards[items[i].TenantID].Logo
+	}
+	ok(c, 200, "Reels", gin.H{"items": items, "next": next, "network": len(n.Companies)})
+}
+
 // sniffMedia names an upload's type by its first bytes: an image of imageExt, or a video. HEIC and AVIF photos
 // share the MP4 box format, so their brands are not videos.
 func sniffMedia(head []byte) (kind, ext string) {
