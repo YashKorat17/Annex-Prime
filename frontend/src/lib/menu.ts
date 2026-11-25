@@ -15,10 +15,12 @@ const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'w
 const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href) && !gatedOff(i.href)) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
- { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, { href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, { href: '/chat', label: 'Messages', icon: MessageCircle }, moreApps] },
+ { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
+ // AnnexMart (AM): the business's public profile, reels and messages between businesses.
+ { title: 'AnnexMart', items: [{ href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, { href: '/chat', label: 'Messages', icon: MessageCircle }] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
  { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: Gem }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
- { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses', icon: ArrowDownLeft }] },
+ { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
 ]);

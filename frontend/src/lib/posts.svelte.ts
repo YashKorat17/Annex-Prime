@@ -9,13 +9,15 @@ import { api, sendFile, sendPart, shrinkImage, thumbImage, type Reply } from './
 export type PostKind = 'image' | 'reel' | 'story';
 export interface PostMedia { type: string; size: number; thumb: boolean; video: boolean; length?: number }
 // A story that is a part of a longer video plays clip (seconds of the file); part counts from 1 of parts.
-export interface Post { id: string; tid: string; kind: PostKind; media: PostMedia[]; caption: string; tags: string[]; at: string; expiresAt?: string; editedAt?: string; byName?: string; views?: number; mine?: boolean; seen?: boolean; company?: string; logo?: string; city?: string; clip?: { from: number; to: number }; part?: number; parts?: number; group?: string; following?: boolean; followsYou?: boolean }
-export interface CompanyCard { id: string; name: string; logo?: string; city?: string; state?: string }
+export interface Post { id: string; tid: string; kind: PostKind; media: PostMedia[]; caption: string; tags: string[]; at: string; expiresAt?: string; editedAt?: string; byName?: string; views?: number; likes?: number; liked?: boolean; verified?: boolean; slug?: string; mine?: boolean; seen?: boolean; company?: string; logo?: string; city?: string; clip?: { from: number; to: number }; part?: number; parts?: number; group?: string; following?: boolean; followsYou?: boolean }
+// slug: the business's handle (its company ID), its public AnnexMart address /m/<slug>; verified: the badge root gives (annexmart.go).
+export interface CompanyCard { id: string; name: string; slug?: string; logo?: string; city?: string; state?: string; verified?: boolean }
 export interface Relation { following: boolean; followsYou: boolean; network: boolean }
-export interface BusinessCard extends CompanyCard, Relation { mine?: boolean }
+export interface BusinessCard extends CompanyCard, Relation { mine?: boolean; followers?: number }
 export interface StoryRing extends CompanyCard { mine: boolean; seen: boolean; latest: string; stories: Post[] }
 // locked: a private profile the business may not see yet; it shows who it is and its counts, and Follow.
-export interface Profile { company: CompanyCard; mine: boolean; canPost: boolean; canFollow: boolean; private: boolean; bio: string; followers: number; following: number; relation: Relation; locked?: boolean; posts: number; reels: number; stories: Post[]; items: Post[]; next: string; tags: { tag: string; n: number }[] }
+// link: one web address under the bio; products: how many products it shows; blocked: this business blocked it.
+export interface Profile { company: CompanyCard; mine: boolean; canPost: boolean; canFollow: boolean; private: boolean; bio: string; link?: string; products?: number; blocked?: boolean; followers: number; following: number; relation: Relation; locked?: boolean; posts: number; reels: number; stories: Post[]; items: Post[]; next: string; tags: { tag: string; n: number }[] }
 export interface Viewer { name: string; company: string; logo?: string; at: string }
 
 export const mediaSrc = (p: Post, n = 0, small = false) => `/api/posts/${p.id}/media/${n}${small && p.media[n]?.thumb ? '?size=thumb' : ''}`;
@@ -82,7 +84,7 @@ export const unfollow = (tid: string) => api<Reply<Relation>>(`/posts/follow/${t
 export const removeFollower = (tid: string) => api<Reply>(`/posts/followers/${tid}`, 'DELETE');
 export const getFollows = (tid: string, list: 'followers' | 'following') => api<Reply<BusinessCard[]>>(`/posts/profile/${tid}/follows?list=${list}`).then(r => r.data);
 export const discover = (q = '') => api<Reply<BusinessCard[]>>(`/posts/discover${q ? `?q=${encodeURIComponent(q)}` : ''}`).then(r => r.data);
-export const saveProfile = (isPrivate: boolean, bio: string) => api<Reply<{ private: boolean; bio: string }>>('/posts/profile', 'PUT', { private: isPrivate, bio });
+export const saveProfile = (isPrivate: boolean, bio: string, link = '') => api<Reply<{ private: boolean; bio: string; link: string }>>('/posts/profile', 'PUT', { private: isPrivate, bio, link });
 // The button a business shows another: Follow, Follow back, or Following.
 export const followLabel = (r: Partial<Relation>) => r.following ? 'Following' : r.followsYou ? 'Follow back' : 'Follow';
 export const getViews = (id: string) => api<Reply<Viewer[]>>(`/posts/${id}/views`);
@@ -163,4 +165,29 @@ export async function publish(kind: PostKind, files: File[], caption: string, ta
  }
  progress(100);
  return sendFile<Reply<Post>>('/posts', form, () => {});
+}
+
+// AnnexMart (backend annexmart.go): likes, blocks, products and contact of a profile, trending hashtags, the public address.
+export const like = (id: string, on: boolean) => api<Reply<{ liked: boolean; likes: number }>>(`/posts/${id}/like`, on ? 'POST' : 'DELETE').then(r => r.data);
+export async function toggleLike(p: Post) {
+ const on = !p.liked; p.liked = on; p.likes = Math.max(0, (p.likes ?? 0) + (on ? 1 : -1));
+ try { const r = await like(p.id, on); p.liked = r.liked; p.likes = r.likes; } catch (e) { p.liked = !on; p.likes = Math.max(0, (p.likes ?? 0) + (on ? -1 : 1)); throw e; }
+}
+export const block = (tid: string) => api<Reply>(`/posts/block/${tid}`, 'POST');
+export const unblock = (tid: string) => api<Reply>(`/posts/block/${tid}`, 'DELETE');
+export const blockedList = () => api<Reply<CompanyCard[]>>('/posts/blocked').then(r => r.data);
+export interface MartProduct { id: string; name: string; category?: string; metal?: string; purity?: string; notes?: string; images: string[]; inStock: boolean }
+export const profileProducts = (tid: string) => api<Reply<MartProduct[]>>(`/posts/profile/${tid}/products`).then(r => r.data);
+export interface Contact { name: string; phone: string; email: string; address: string; city: string; state: string; pincode: string; gstin: string; username: string; customerId: string }
+export const profileContact = (tid: string) => api<Reply<Contact>>(`/posts/profile/${tid}/contact`).then(r => r.data);
+export interface TagCount { tag: string; n: number }
+export const trending = () => api<Reply<TagCount[]>>('/posts/trending').then(r => r.data);
+// The public address of a profile, which anyone may open and search engines index.
+export const martUrl = (slug?: string) => `${location.origin}/m${slug ? `/${slug}` : ''}`;
+// Share a profile: the phone's share sheet where there is one, else the link is copied.
+export async function shareProfile(name: string, slug?: string) {
+ const url = martUrl(slug);
+ if (navigator.share) { try { await navigator.share({ title: `${name} on AnnexMart`, url }); return 'Shared'; } catch (e) { if ((e as Error).name === 'AbortError') return ''; } }
+ await navigator.clipboard?.writeText(url);
+ return 'Profile link copied';
 }

@@ -48,7 +48,7 @@ type App struct {
 	// pinSecret is the server key M-Pins are hashed under (mpin.go); pinSecretID names it on each M-Pin.
 	pinSecret   []byte
 	pinSecretID string
-	// started is when this API started; statusLast is the status page's last report (status.go).
+	// started is when this API started; statusLast is /api/status's last answer (status.go).
 	started    time.Time
 	statusLast statusCache
 	// kafka carries events (kafka.go); nil when USE_KAFKA is off, and the API handles them itself.
@@ -221,6 +221,10 @@ func (a *App) static(c *gin.Context) {
 		c.Header("X-Robots-Tag", "noindex, nofollow")
 	}
 	clean := path.Clean("/" + p)
+	// AnnexMart's public pages carry their own title, description and text for search engines (martpublic.go).
+	if c.Request.Method == "GET" && a.seoPage(c, clean) {
+		return
+	}
 	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(clean))
 	// Only plain names inside the folder are files. On Windows path.Clean does not see "..\" or a drive,
 	// so such a path would climb out to .env; ServeFile happens to refuse it, and this no longer relies on that.

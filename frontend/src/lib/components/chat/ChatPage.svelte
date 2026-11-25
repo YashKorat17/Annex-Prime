@@ -1,6 +1,6 @@
 <script lang="ts">
  import { tick } from 'svelte';
- import { ArrowLeft, ImagePlus, Send, Smile, Reply, Trash2, SmilePlus, X, SquarePen, Search, Play, Lock, Copy, Ellipsis, MessageCircle, UserRound } from '@lucide/svelte';
+ import { ArrowLeft, ImagePlus, Send, Smile, Reply, Trash2, SmilePlus, X, SquarePen, Search, Play, Lock, Copy, Ellipsis, MessageCircle, UserRound, FileText } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -17,10 +17,12 @@
  import * as ContextMenu from '$lib/components/ui/context-menu';
  import Discover from '$lib/components/posts/Discover.svelte';
  import BizAvatar from './BizAvatar.svelte';
+ import Verified from '$lib/components/posts/Verified.svelte';
  import EmojiPicker from './EmojiPicker.svelte';
  import { ago } from '$lib/posts.svelte';
- import { listChats, getConversation, sendText, sendPhoto, markRead, react, unsend, photoSrc, preview, bigEmoji, loadUnread, type ChatSummary, type Conversation, type Message } from '$lib/chat.svelte';
+ import { listChats, getConversation, sendText, sendPhoto, markRead, react, unsend, photoSrc, fileSrc, preview, bigEmoji, loadUnread, type ChatSummary, type Conversation, type Message } from '$lib/chat.svelte';
  import { cn } from '$lib/utils';
+ import { go } from '$lib/router.svelte';
  // Messages, as Instagram's, built from shadcn parts: the conversations on the left (on a phone, the list until one opens), the open
  // one on the right in a ScrollArea. A message is text with emoji (only emoji show large), a photo, or a post or reel sent on; each can
  // quote one it replies to, carry one reaction from each business (a Popover of emoji), and be unsent by its sender (a DropdownMenu
@@ -112,7 +114,7 @@
   {:else}
    <header class="flex items-center gap-3 border-b px-3 py-2.5">
     <Button size="icon" variant="ghost" class="lg:hidden" href="/chat" aria-label="Back to messages"><ArrowLeft/></Button>
-    <a href={`/profile/${conv.with.id}`} class="flex min-w-0 flex-1 items-center gap-3"><BizAvatar name={conv.with.name} logo={conv.with.logo} size="lg"/><span class="min-w-0"><span class="block truncate font-semibold" translate="no">{conv.with.name}</span><span class="text-muted-foreground block truncate text-xs">{relation(conv.with)||'View profile'}</span></span></a>
+    <a href={`/profile/${conv.with.id}`} class="flex min-w-0 flex-1 items-center gap-3"><BizAvatar name={conv.with.name} logo={conv.with.logo} size="lg"/><span class="min-w-0"><span class="flex items-center gap-1 truncate font-semibold" translate="no">{conv.with.name}{#if conv.with.verified}<Verified size={14}/>{/if}</span><span class="text-muted-foreground block truncate text-xs">{relation(conv.with)||'View profile'}</span></span></a>
     <Tooltip.Root><Tooltip.Trigger>{#snippet child({props})}<Button {...props} size="icon" variant="ghost" href={`/profile/${conv?.with.id}`} aria-label="View profile"><UserRound/></Button>{/snippet}</Tooltip.Trigger>{@render tip('View profile')}</Tooltip.Root>
    </header>
 
@@ -134,6 +136,7 @@
            {#if m.unsent}<p class="text-muted-foreground rounded-2xl border border-dashed px-3 py-1.5 text-sm italic">{m.mine?'You unsent a message':'Message unsent'}</p>
            {:else}
             {#if m.photo}<a href={photoSrc(m)} target="_blank" rel="noopener"><img src={photoSrc(m,true)} alt="" loading="lazy" class="max-h-72 rounded-2xl border object-cover"/></a>{/if}
+            {#if m.kind==='file'}<a href={fileSrc(m)} target="_blank" rel="noopener" class="hover:bg-muted flex max-w-64 items-center gap-2.5 rounded-2xl border px-3 py-2.5"><span class="grid size-9 shrink-0 place-items-center rounded-lg bg-red-500/10 text-red-700"><FileText class="size-5"/></span><span class="min-w-0"><span class="block truncate text-sm font-medium" translate="no">{m.fileName||'Document.pdf'}</span><span class="text-muted-foreground block text-xs">PDF · open</span></span></a>{/if}
             {#if m.shared}
              {#if m.shared.gone||m.shared.private||m.shared.expired}<p class="text-muted-foreground rounded-2xl border px-3 py-2 text-sm">{m.shared.gone?'This post was deleted':m.shared.expired?'This story has ended':`${m.shared.company}’s profile is private`}</p>
              {:else}<a href={sharedHref(m)} class="block w-52"><Card.Root size="sm" class="gap-0 overflow-hidden py-0">
@@ -200,7 +203,7 @@
  </section>
 </Card.Root>
 </Tooltip.Provider>
-{#if starting}<Discover close={()=>starting=false}/>{/if}
+{#if starting}<Discover title="New message" close={()=>starting=false} pick={c=>go(`/chat/${c.id}`)}/>{/if}
 <style>
  :global(.chat-shell){height:calc(100dvh - 8.5rem);min-height:28rem}
  @media (max-width:1023px){:global(.chat-shell){height:calc(100dvh - var(--tabbar-h,4rem) - 6rem)}}

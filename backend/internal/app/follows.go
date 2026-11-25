@@ -35,10 +35,12 @@ const (
 
 // ProfileSettings is a business's own profile settings; a business without a document is public with no bio.
 type ProfileSettings struct {
-	ID      string    `bson:"_id" json:"-"`
-	Private bool      `bson:"private,omitempty" json:"private"`
-	Bio     string    `bson:"bio,omitempty" json:"bio"`
-	At      time.Time `bson:"u_at,omitempty" json:"-"`
+	ID      string `bson:"_id" json:"-"`
+	Private bool   `bson:"private,omitempty" json:"private"`
+	Bio     string `bson:"bio,omitempty" json:"bio"`
+	// Link: one web address the profile shows under its bio (its website, a catalogue), http or https.
+	Link string    `bson:"link,omitempty" json:"link"`
+	At   time.Time `bson:"u_at,omitempty" json:"-"`
 }
 
 // Follow is one business following another (_id "<follower>/<followed>").
@@ -107,6 +109,8 @@ type audience struct {
 	following []string // reader follows them
 	followers []string // they follow reader
 	private   []string
+	blocking  []string // reader blocked them (annexmart.go)
+	blockedBy []string // they blocked reader
 }
 
 func (a *App) audienceOf(ctx context.Context, reader string) (audience, error) {
@@ -122,12 +126,19 @@ func (a *App) audienceOf(ctx context.Context, reader string) (audience, error) {
 	if x.followers, err = a.followers(ctx, reader); err != nil {
 		return x, err
 	}
-	x.private, err = a.privateProfiles(ctx)
+	if x.private, err = a.privateProfiles(ctx); err != nil {
+		return x, err
+	}
+	x.blocking, x.blockedBy, err = a.blocksOf(ctx, reader)
 	return x, err
 }
 
-// sees: its own, its network's, any public profile's, and a private one's that follows the reader.
+// sees: its own, its network's, any public profile's, and a private one's that follows the reader; never a business
+// that blocked it or that it blocked.
 func (x audience) sees(owner string) bool {
+	if owner != x.me && (has(x.blocking, owner) || has(x.blockedBy, owner)) {
+		return false
+	}
 	return owner == x.me || x.network.has(owner) || !has(x.private, owner) || has(x.followers, owner)
 }
 
@@ -146,7 +157,11 @@ func (x audience) close() []string {
 
 // visibleFilter limits a posts query to what the reader may see: its close ones, and every public profile.
 func (x audience) visibleFilter() bson.M {
-	return bson.M{"$or": bson.A{bson.M{"tid": bson.M{"$in": append(x.close(), x.me)}}, bson.M{"tid": bson.M{"$nin": x.private}}}}
+	out := bson.M{"$or": bson.A{bson.M{"tid": bson.M{"$in": append(x.close(), x.me)}}, bson.M{"tid": bson.M{"$nin": x.private}}}}
+	if hidden := append(slices.Clone(x.blocking), x.blockedBy...); len(hidden) > 0 {
+		out = bson.M{"$and": bson.A{out, bson.M{"tid": bson.M{"$nin": hidden}}}}
+	}
+	return out
 }
 
 // canSee says whether reader's people may see owner's profile and posts.
@@ -218,6 +233,7 @@ func (a *App) saveProfileSettings(c *gin.Context) {
 	var in struct {
 		Private bool   `json:"private"`
 		Bio     string `json:"bio"`
+		Link    string `json:"link"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid profile", err)
@@ -228,13 +244,18 @@ func (a *App) saveProfileSettings(c *gin.Context) {
 		fail(c, 400, "A bio is at most 300 characters")
 		return
 	}
+	link, good := cleanLink(in.Link)
+	if !good {
+		fail(c, 400, "The link is a web address such as https://example.com, up to 200 characters")
+		return
+	}
 	ctx, tid := c.Request.Context(), tenant(c)
 	before, err := a.profileSettings(ctx, tid)
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	after := ProfileSettings{ID: tid, Private: in.Private, Bio: in.Bio, At: time.Now().UTC().Truncate(time.Millisecond)}
+	after := ProfileSettings{ID: tid, Private: in.Private, Bio: in.Bio, Link: link, At: time.Now().UTC().Truncate(time.Millisecond)}
 	err = a.tx(ctx, func(ctx context.Context) error {
 		if _, e := a.db.Collection("profiles").ReplaceOne(ctx, bson.M{"_id": tid}, after, options.Replace().SetUpsert(true)); e != nil {
 			return e
@@ -270,7 +291,7 @@ func (a *App) follow(c *gin.Context) {
 		return
 	}
 	card, found := cards[to]
-	if !found {
+	if !found || a.blockedEither(ctx, me, to) {
 		fail(c, 404, "Business not found")
 		return
 	}
@@ -407,7 +428,13 @@ func (a *App) discover(c *gin.Context) {
 		}
 		pattern := regexMeta.ReplaceAllString(q, `\$0`)
 		found := []string{}
-		cur, err := a.db.Collection("companies").Find(ctx, bson.M{"$or": bson.A{bson.M{"name": bson.M{"$regex": pattern, "$options": "i"}}, bson.M{"city": bson.M{"$regex": "^" + pattern, "$options": "i"}}}},
+		// A business by its name, its city, its handle (the company ID, @slug) or its owner's username.
+		handle := regexMeta.ReplaceAllString(strings.TrimPrefix(strings.ToLower(q), "@"), `\$0`)
+		owners := []string{}
+		if handle != "" {
+			_ = a.db.Collection("users").Distinct(ctx, "tid", bson.M{"uname": bson.M{"$regex": "^" + handle, "$options": "i"}, "role": "owner"}).Decode(&owners)
+		}
+		cur, err := a.db.Collection("companies").Find(ctx, bson.M{"$or": bson.A{bson.M{"name": bson.M{"$regex": pattern, "$options": "i"}}, bson.M{"city": bson.M{"$regex": "^" + pattern, "$options": "i"}}, bson.M{"slug": bson.M{"$regex": "^" + handle, "$options": "i"}}, bson.M{"_id": bson.M{"$in": owners}}}},
 			options.Find().SetProjection(bson.M{"_id": 1}).SetLimit(200))
 		var rows []companyCard
 		if err == nil {

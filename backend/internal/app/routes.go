@@ -9,7 +9,7 @@ import (
 // The API, one module at a time. The paths are the ones the web app, AnnexOne Desktop and Caddy call (nothing
 // else is kept); each module puts its guards (guard.go) on its group, so a route inherits them:
 //
-//	/api/status                 open: the status page (status.go), HTML, or JSON when asked
+//	/api/status                 open: {"status":"ok"} or {"status":"down"} (status.go)
 //	/api/auth/*                 sign-in, codes, M-Pins: rateLimit, riskCheck
 //	/api/printer/*              AnnexOne Desktop: printerAuth, entitled, rateLimit, ownBody, ownData
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
@@ -38,6 +38,8 @@ func (a *App) Router() *gin.Engine {
 	// hostGate first: master.<DOMAIN> is the root console's own service (master.go), the same port, another API.
 	r.Use(recoverPanic(), a.hostGate, a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
 	r.GET("/api/status", a.status)
+	r.GET("/robots.txt", a.robots)
+	r.GET("/sitemap.xml", a.sitemap)
 	a.authRoutes(r)
 	a.printerRoutes(r)
 	a.publicRoutes(r)
@@ -131,6 +133,8 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
 	open.POST("/care/check", a.rateLimit("care-check", 30, time.Minute), a.checkLink)
 	open.GET("/care/:track", a.showTicket)
+	// Public AnnexMart profiles, hashtags and the directory (martpublic.go).
+	a.martRoutes(open)
 	open.POST("/care/:track", a.rateLimit("care-reply", 10, time.Minute), a.answerTicket)
 }
 
@@ -138,6 +142,7 @@ func (a *App) publicRoutes(r *gin.Engine) {
 // one of the account's; an M-Pin to remove, the person's own.
 func (a *App) accountRoutes(api *gin.RouterGroup) {
 	api.GET("/auth/me", a.me)
+	api.PUT("/auth/signature", a.saveSignature)
 	api.POST("/auth/logout", a.logout)
 	api.GET("/live", a.liveEvents)
 	account := api.Group("/account")
@@ -202,6 +207,8 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 	one.POST("/pay", a.payRetail)
 	one.DELETE("/pay/:pid", a.unpayRetail)
 	one.POST("/comments", a.addComment)
+	// The record's PDF by email (sendfile.go); the app draws it, as it prints.
+	one.POST("/email", a.rateLimit("record-email", 60, time.Hour), a.emailRecord)
 	settlements := api.Group("/settlements")
 	settlements.GET("", a.listSettlements)
 	settlements.GET("/:id", a.ownData(ownSettle), a.getSettlement)
@@ -241,8 +248,9 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	ai.GET("/works", a.aiWorks)
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)
-	// AnnexOne's product categories (categories.go); root changes them under /root/categories.
+	// The company's own product categories (categories.go).
 	api.GET("/categories", a.listCategories)
+	api.PUT("/categories", a.saveCategories)
 }
 
 // reminderRoutes: Annex Reminder (reminders.go) and the Planner (planner.go), whose milestones keep reminders.
@@ -294,6 +302,10 @@ func (a *App) aesRoutes(api *gin.RouterGroup) {
 	api.GET("/aes/find", a.rateLimit("aes-find", 60, time.Hour), a.findAES)
 	api.GET("/aes/matches", a.listMatches)
 	api.POST("/aes/added/:id", a.markAdded)
+	// Accepting what arrived (aesaccept.go); taking it back takes both businesses.
+	api.POST("/aes/accept/:id", a.rateLimit("aes-accept", 120, time.Minute), a.acceptAES)
+	api.POST("/aes/unaccept/:id", a.rateLimit("aes-accept", 120, time.Minute), a.unacceptAES)
+	api.DELETE("/aes/unaccept/:id", a.keepAccepted)
 	api.POST("/aes/matches", a.decideMatch)
 	api.GET("/notices", a.listNotices)
 	api.POST("/notices/read", a.readNotices)
@@ -340,10 +352,11 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.PUT("/accounts/:id/subscription", a.giveSubscription)
 	root.DELETE("/accounts/:id/subscription", a.endSubscription)
 	root.POST("/accounts/:id/suspend", a.suspendAccount)
-	root.GET("/plans", a.listPlanners)
-	root.POST("/plans", a.savePlanner)
-	root.PATCH("/plans/:id", a.savePlanner)
-	root.DELETE("/plans/:id", a.deletePlanner)
+	// Subscription plans (root.go), not the companies' own Planner (planner.go).
+	root.GET("/plans", a.listPlans)
+	root.POST("/plans", a.savePlan)
+	root.PATCH("/plans/:id", a.savePlan)
+	root.DELETE("/plans/:id", a.deletePlan)
 	// Whether the public Plans page shows (site.go).
 	root.PUT("/site", a.saveSiteFlags)
 	root.GET("/problems", a.rootProblems)
@@ -360,10 +373,11 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.DELETE("/blocks/:id", a.liftBlock)
 	root.POST("/downloads", a.uploadDownload)
 	root.DELETE("/downloads/:file", a.deleteDownload)
-	root.PUT("/categories", a.saveCategories)
 	// Every company's own data, read only (rootdata.go): its records of each kind, and its shop listings and orders.
 	root.GET("/companies/:tid/data", a.rootCompanyData)
 	root.GET("/companies/:tid/data/:kind", a.rootCompanyRecords)
+	// The AnnexMart verified badge (annexmart.go).
+	root.PUT("/companies/:tid/verified", a.setVerified)
 }
 
 // postRoutes: business profiles (posts.go): photo posts, reels and stories with captions and hashtags. A post is read by
@@ -387,6 +401,13 @@ func (a *App) postRoutes(api *gin.RouterGroup) {
 	posts.POST("/follow/:tid", a.rateLimit("follow", 200, time.Hour), a.follow)
 	posts.DELETE("/follow/:tid", a.unfollow)
 	posts.DELETE("/followers/:tid", a.removeFollower)
+	// AnnexMart (annexmart.go): blocks, products and contact on a profile, trending hashtags.
+	posts.GET("/blocked", a.blockedList)
+	posts.POST("/block/:tid", a.blockBusiness)
+	posts.DELETE("/block/:tid", a.unblockBusiness)
+	posts.GET("/profile/:tid/products", a.profileProducts)
+	posts.GET("/profile/:tid/contact", a.rateLimit("aes-find", 60, time.Hour), a.profileContact)
+	posts.GET("/trending", a.trendingTags)
 	one := posts.Group("/:id")
 	one.PATCH("", a.editPost)
 	one.DELETE("", a.deletePost)
@@ -394,6 +415,8 @@ func (a *App) postRoutes(api *gin.RouterGroup) {
 	one.POST("/seen", a.rateLimit("post-seen", 600, time.Minute), a.seePost)
 	one.POST("/watch", a.rateLimit("post-watch", 600, time.Minute), a.watchReel)
 	one.GET("/views", a.postViews)
+	one.POST("/like", a.rateLimit("post-like", 300, time.Minute), a.likePost)
+	one.DELETE("/like", a.likePost)
 }
 
 // chatRoutes: messages between businesses (chat.go). A conversation is the signed-in company's with the business in
@@ -406,6 +429,7 @@ func (a *App) chatRoutes(api *gin.RouterGroup) {
 	with.GET("", a.chatMessages)
 	with.POST("", a.rateLimit("chat-send", 120, time.Minute), a.sendMessage)
 	with.POST("/photo", a.rateLimit("chat-photo", 60, time.Minute), a.sendPhoto)
+	with.POST("/file", a.rateLimit("chat-photo", 60, time.Minute), a.sendChatFile)
 	with.POST("/read", a.rateLimit("chat-read", 300, time.Minute), a.readChat)
 	msg := chat.Group("/messages/:id")
 	msg.POST("/react", a.rateLimit("chat-react", 120, time.Minute), a.reactMessage)

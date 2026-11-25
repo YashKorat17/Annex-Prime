@@ -70,7 +70,7 @@ export class WorkspaceStore {
  }
  // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
  // nothing more: its page says why and offers to report a problem.
- async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) { quiet(this.loadCategories()); return; } if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or for the registered company the account's password.
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
@@ -95,7 +95,7 @@ export class WorkspaceStore {
  async deleteFirm(id: string, password: string, code: string) { const reply = await api<Reply>(`/firms/${id}/delete`, 'POST', { password, code }); await this.loadFirms(); return reply; }
  async loadCategories() { this.categories = (await api<Reply<string[]>>('/categories')).data ?? []; }
  // Root alone (the API checks): the list in its order.
- async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/root/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
+ async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
  async addFirm(input: Partial<Company>) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
  async signInSafety() { return (await api<Reply<SignInSafety>>('/account/safety')).data; }
@@ -197,7 +197,8 @@ export class WorkspaceStore {
  async after<T>(call: Promise<Reply<T>>) { const reply = await call; await this.refresh(); return reply; }
  // Saves and deletes show at once from the API's reply; the rest of the workspace (balances, stock) reloads behind them.
  private async quick<T>(call: Promise<Reply<T>>, show: (data: T) => void) { const reply = await call; show(reply.data); this.refresh().catch(() => { /* the next reload catches up */ }); return reply; }
- private put(r: ERPRecord) { const row = normalize(r); const i = this.data.records.findIndex(x => x.id === row.id); if (i < 0) this.data.records.unshift(row); else this.data.records[i] = row; }
+ // A product saved with a category new to the company adds it to the list (categories.go): the list reloads.
+ private put(r: ERPRecord) { if (r.kind === 'products' && r.category && !this.categories.includes(r.category)) quiet(this.loadCategories()); const row = normalize(r); const i = this.data.records.findIndex(x => x.id === row.id); if (i < 0) this.data.records.unshift(row); else this.data.records[i] = row; }
  private drop(id: string) { const r = this.data.records.find(x => x.id === id); if (r) r.is_delete = true; }
  create(kind: Kind, input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${kind}`, 'POST', body(input)), r => this.put(r)); }
  update(input: ERPRecord) { return this.quick<ERPRecord>(api(`/records/${input.kind}/${input.id}`, 'PATCH', body(input)), r => this.put(r)); }
@@ -307,6 +308,14 @@ export class WorkspaceStore {
  async findAes(q: string) { const reply = await api<Reply<ERPRecord>>(`/aes/find?q=${encodeURIComponent(q)}`); return { ...reply, data: normalize({ ...reply.data, kind: 'customers' }) }; }
  // Yes sends the customer's saved invoices to that company; no takes back any that went.
  // A received invoice or payment is in this company's own books (or not yet); until it is, a reminder comes after two days.
+ // A record's PDF by email (backend sendfile.go): the app draws it as it prints; to is up to five addresses.
+ emailRecord(r: ERPRecord, to: string, note: string, pdf: Blob, name: string) { const form = new FormData(); form.set('to', to); form.set('note', note); form.append('file', pdf, name); return sendFile<Reply>(`/records/${r.kind}/${r.id}/email`, form, () => {}); }
+ // Accepting what arrived on AES (aesaccept.go): with a click or a signature image; taking it back takes both businesses.
+ async acceptAes(id: string, sign = '') { const reply = await api<Reply>(`/aes/accept/${id}`, 'POST', { sign }); await this.loadAes(); return reply; }
+ async unacceptAes(id: string) { const reply = await api<Reply>(`/aes/unaccept/${id}`, 'POST'); await Promise.all([this.loadAes(), this.refresh()]); return reply; }
+ async keepAccepted(id: string) { const reply = await api<Reply>(`/aes/unaccept/${id}`, 'DELETE'); await Promise.all([this.loadAes(), this.refresh()]); return reply; }
+ // The person's own signature (an uploaded image's ID; blank removes it).
+ async saveSignature(image: string) { const reply = await api<Reply<{ signature: string }>>('/auth/signature', 'PUT', { image }); if (this.user) this.user.signature = image || undefined; return reply; }
  async markAesAdded(r: AesInvoice, added: boolean) { const reply = await api<Reply>(`/aes/added/${r.id}`, 'POST', { added }); await this.loadAes(); return reply; }
  async decideAes(m: AesMatch, send: boolean) { const reply = await this.after(api('/aes/matches', 'POST', { customerId: m.customer.id, companyId: m.company.id, send })); await this.loadAes(); return reply; }
  async loadNotices() { this.notices = (await api<Reply<Notice[]>>('/notices')).data; }

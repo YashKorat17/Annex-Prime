@@ -1,0 +1,128 @@
+package app
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+// A product's retail price (Products → Retail price): what a retail bill starts a line of it with. Its wastage goes on
+// the touch (the metal's value is the fine rate × (touch + wastage) a gram), and its rate counts one of three ways:
+//
+//	""      labour a gram, on top of the metal's value (net × rate)
+//	"pc"    labour a piece, on top of the metal's value (pieces × rate)
+//	"fixed" a fixed price a piece, the metal's value left out (pieces × rate)
+//
+// Variants (a size, a design) carry their own wastage, rate and way, and may name a weight. Statistics counts a retail
+// line's profit as what it sold for, less what it cost: the metal at the product's purchase wastage and its purchase rate.
+
+const (
+	maxRetailVariants = 50
+	maxVariantName    = 60
+)
+
+// RetailPrice is a product's retail price and its variants.
+type RetailPrice struct {
+	WastageBps int64           `bson:"wst,omitempty" json:"wastageBps"`
+	RatePaise  int64           `bson:"rate,omitempty" json:"ratePaise"`
+	Unit       string          `bson:"u,omitempty" json:"unit"`
+	Variants   []RetailVariant `bson:"vars,omitempty" json:"variants"`
+}
+
+// RetailVariant is one variant of a product's retail price.
+type RetailVariant struct {
+	ID         string `bson:"id" json:"id"`
+	Name       string `bson:"n" json:"name"`
+	WastageBps int64  `bson:"wst,omitempty" json:"wastageBps"`
+	RatePaise  int64  `bson:"rate,omitempty" json:"ratePaise"`
+	Unit       string `bson:"u,omitempty" json:"unit"`
+	WeightMg   int64  `bson:"wt,omitempty" json:"weightMg"`
+}
+
+func validRetailUnit(u string) bool { return u == "" || u == "pc" || u == "fixed" }
+
+// cleanRetailPrice checks a product's retail price; nothing set is none (nil).
+func cleanRetailPrice(in *RetailPrice) (*RetailPrice, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := RetailPrice{WastageBps: in.WastageBps, RatePaise: in.RatePaise, Unit: in.Unit, Variants: []RetailVariant{}}
+	check := func(wst, rate, wt int64, unit string) error {
+		if wst < 0 || wst > 10000 || rate < 0 || rate > maxMoney || wt < 0 || wt > maxWeight || !validRetailUnit(unit) {
+			return businessError("Retail price: wastage is 0–100%, a rate and weight zero or more, by the gram, the piece or a fixed price")
+		}
+		return nil
+	}
+	if err := check(out.WastageBps, out.RatePaise, 0, out.Unit); err != nil {
+		return nil, err
+	}
+	if len(in.Variants) > maxRetailVariants {
+		return nil, businessError("A product has up to 50 retail variants")
+	}
+	names := map[string]bool{}
+	for _, v := range in.Variants {
+		v.Name = strings.Join(strings.Fields(v.Name), " ")
+		if v.Name == "" && v.RatePaise == 0 && v.WastageBps == 0 && v.WeightMg == 0 {
+			continue
+		}
+		if v.Name == "" || utf8.RuneCountInString(v.Name) > maxVariantName {
+			return nil, businessError("Name each retail variant, in up to 60 characters")
+		}
+		if names[strings.ToLower(v.Name)] {
+			return nil, businessError("Two retail variants are named " + v.Name)
+		}
+		names[strings.ToLower(v.Name)] = true
+		if err := check(v.WastageBps, v.RatePaise, v.WeightMg, v.Unit); err != nil {
+			return nil, err
+		}
+		if _, err := uuid.Parse(v.ID); err != nil {
+			v.ID = uuid.NewString()
+		}
+		out.Variants = append(out.Variants, v)
+	}
+	if out.WastageBps == 0 && out.RatePaise == 0 && out.Unit == "" && len(out.Variants) == 0 {
+		return nil, nil
+	}
+	return &out, nil
+}
+
+// priceRetail prices a retail line: the metal's value (net × fine rate × (touch + wastage), none on a fixed price)
+// and its rate by the gram, the piece or a fixed price a piece (RetailUnit).
+func priceRetail(line *Line) error {
+	if !validRetailUnit(line.RetailUnit) {
+		line.RetailUnit = ""
+	}
+	rate := retailRate(*line)
+	metal := func() (int64, error) {
+		if rate > 0 && line.NetWeightMg > maxMoney*1000/rate {
+			return 0, businessError("Line total exceeds the supported amount")
+		}
+		return (line.NetWeightMg*rate + 500) / 1000, nil
+	}
+	switch line.RetailUnit {
+	case "pc", "fixed":
+		if line.Pieces < 1 {
+			return businessError("Enter the number of pieces for a rate a piece")
+		}
+		var value int64
+		if line.RetailUnit == "pc" {
+			v, err := metal()
+			if err != nil {
+				return err
+			}
+			value = v
+		}
+		if line.RatePaise > 0 && line.Pieces > (maxMoney-value)/line.RatePaise {
+			return businessError("Line total exceeds the supported amount")
+		}
+		line.AmountPaise = value + line.Pieces*line.RatePaise
+	default:
+		if rate+line.RatePaise > 0 && line.NetWeightMg > maxMoney*1000/(rate+line.RatePaise) {
+			return businessError("Line total exceeds the supported amount")
+		}
+		line.Pieces = max(line.Pieces, 0)
+		line.AmountPaise = (line.NetWeightMg*rate+500)/1000 + (line.NetWeightMg*line.RatePaise+500)/1000
+	}
+	return nil
+}

@@ -67,7 +67,8 @@ type ChatMessage struct {
 	From     string            `bson:"from" json:"from"`
 	By       string            `bson:"uid" json:"-"`
 	ByName   string            `bson:"by_n,omitempty" json:"byName,omitempty"`
-	Kind     string            `bson:"kind" json:"kind"` // text, photo or post
+	Kind     string            `bson:"kind" json:"kind"` // text, photo, post or file (a PDF, sendfile.go)
+	FileName string            `bson:"fname,omitempty" json:"fileName,omitempty"`
 	Sealed   []byte            `bson:"enc,omitempty" json:"-"`
 	Media    *PostMedia        `bson:"media,omitempty" json:"-"`
 	Post     string            `bson:"post,omitempty" json:"-"`
@@ -157,6 +158,11 @@ func (a *App) chatWith(c *gin.Context, start bool) (Chat, string, bool) {
 		fail(c, 404, "Conversation not found")
 		return Chat{}, "", false
 	}
+	// A business blocked, or that blocked this one, gets no new message (annexmart.go).
+	if start && a.blockedEither(ctx, me, other) {
+		fail(c, 403, "You cannot message this business")
+		return Chat{}, "", false
+	}
 	var ch Chat
 	err := a.db.Collection("chats").FindOne(ctx, bson.M{"_id": chatID(me, other)}).Decode(&ch)
 	if err == nil {
@@ -243,7 +249,11 @@ func (a *App) shownMessages(ctx context.Context, me string, msgs []ChatMessage) 
 			continue
 		}
 		m.Text = a.unseal(m.ID, m.Sealed)
-		m.Photo = m.Media != nil
+		// A text that no longer opens (sealed under another server key) says so, instead of an empty bubble.
+		if m.Text == "" && m.Kind == "text" && len(m.Sealed) > 0 {
+			m.Text = "This message can no longer be read"
+		}
+		m.Photo = m.Media != nil && m.Kind != "file"
 		if m.Post != "" {
 			p, found := posts[m.Post]
 			sp := &sharedPost{ID: m.Post, Gone: !found}
@@ -753,6 +763,10 @@ func (a *App) chatMedia(c *gin.Context) {
 		return
 	}
 	defer f.Close()
+	if m.Kind == "file" {
+		serveChatFile(c, m, f)
+		return
+	}
 	c.Header("Content-Type", kind)
 	c.Header("Cache-Control", "private, max-age=86400")
 	http.ServeContent(c.Writer, c.Request, "", m.At, f)

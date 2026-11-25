@@ -158,6 +158,8 @@ type RootCompany struct {
 	State     string    `json:"state"`
 	Main      bool      `json:"main"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Verified: the AnnexMart badge (annexmart.go); a root account's companies carry it always.
+	Verified bool `json:"verified,omitempty"`
 }
 
 type RootMember struct {
@@ -299,7 +301,7 @@ func (a *App) readAccounts(ctx context.Context) ([]RootAccount, error) {
 			if !found {
 				continue
 			}
-			x.Companies = append(x.Companies, RootCompany{ID: co.ID, Name: co.Name, Slug: co.Slug, GSTIN: co.GSTIN, City: co.City, State: co.State, Main: tid == o.TenantID, CreatedAt: co.CreatedAt})
+			x.Companies = append(x.Companies, RootCompany{ID: co.ID, Name: co.Name, Slug: co.Slug, GSTIN: co.GSTIN, City: co.City, State: co.State, Main: tid == o.TenantID, CreatedAt: co.CreatedAt, Verified: co.Verified || o.Root})
 			for _, m := range team[tid] {
 				x.Team = append(x.Team, RootMember{ID: m.ID, Name: m.Name, Email: m.Email, Username: m.Username, Role: m.Role, Active: m.Active, Company: co.Name, CreatedAt: m.CreatedAt})
 			}

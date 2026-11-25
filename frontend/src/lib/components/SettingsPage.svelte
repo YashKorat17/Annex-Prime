@@ -27,6 +27,7 @@
  import SignInSafety from './SignInSafety.svelte';
  import StatePicker from './StatePicker.svelte';
  import LogoFrame from './LogoFrame.svelte';
+ import Categories from './Categories.svelte';
  import type { LogoFit } from '$lib/logofit';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked. Each tab is a column of cards,
@@ -120,8 +121,6 @@
  // What this browser sees holding a saved metal: its records, a party's amount or fine in it, metal stock. The API also counts deleted records.
  const holds=(r:ERPRecord,name:string)=>r.metal===name||!!r.metals?.includes(name)||(r.kind==='customers'||r.kind==='employees')&&[fineOf(r,name),fineOf(r,name,true),r.openingAmounts?.[name],r.closingAmounts?.[name]].some(Boolean);
  const inUse=(name:string)=>saved.metals.some(m=>m.name===name)&&(metalStock(c,name)!==0||store.data.records.some(r=>holds(r,name)));
- // Each metal's default rates (₹ a gram) and wastages (%), for Statistics' profit where a product has none; stored in paise and hundredths of a percent.
- const profitKeys=[['saleRatePaise','Sale rate (₹ / g)'],['purchaseRatePaise','Purchase rate (₹ / g)'],['saleWastageBps','Sale wastage (%)'],['purchaseWastageBps','Purchase wastage (%)']] as const;
  function addImitation(){for(const n of imitationMetals)if(!metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))addMetal(n,'imitation')}
  // The working month and day a new employee cost estimate starts with; blank: 26 days and 8 hours.
  let workDays=$state<number|undefined>(saved.workDays||undefined);let workHours=$state<number|undefined>(saved.workMinutes?saved.workMinutes/60:undefined);
@@ -131,6 +130,10 @@
  let lowMail=$state(saved.lowStockMail);let mailTo=$state(saved.mailTo.join(', '));let setBusy=$state(false);let setError=$state('');
  // Annex Ecosystem: invoices go to and come from other companies on AnnexOne unless turned off.
  let aesSend=$state(!saved.aesSendOff);let aesReceive=$state(!saved.aesReceiveOff);
+ // How a received invoice is accepted: a click, or a signature (the person's saved one, else drawn there and then).
+ let aesAccept=$state<''|'sign'>(saved.aesAccept==='sign'?'sign':'');
+ // Retail bills: With tax or Without tax, where a new one starts.
+ let retailNoTax=$state(!!saved.retailNoTax);
  // Rack weights are typed in the unit of the metal the app is in (Settings → Metals), g or kg, as this page opened.
  const rackUnit=shownUnit();
  // Low rack alert: the default weight; blank is no alert.
@@ -153,7 +156,7 @@
  const logoDetails=$derived([c.address,[c.city,c.state].filter(Boolean).join(', '),c.phone?`Phone ${c.phone}`:'',c.gstin?`GSTIN ${c.gstin}`:''].filter(x=>x?.trim()).join(' · '));
  // A signature drawn on the pad is stored like an uploaded one and goes on documents at once.
  // padFor: whose pad is open, General's or a page's.
- let padFor=$state('');
+ let padFor=$state('');let mySignPad=$state(false);
  async function drawnSign(file:File,p:LookFields){p.signImage=await store.addImage(file,'signatures');padFor='';queuePrint()}
  async function savePrint(){printError='';printSaved=false;if(!ps.copies.length){printError=failed('Choose at least one copy to print.');return}
   const bare=printPages.find(x=>ps.pages[x.key].own&&!ps.pages[x.key].copies?.length);if(bare){printError=failed(`${bare.label}: choose at least one copy to print.`);return}
@@ -178,7 +181,7 @@
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){stop('Choose the metal the app opens in from the list.');return}
   setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
-   dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
+   dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail,retailNoTax,aesAccept}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
  const queueSettings=autosave(saveSettings);
  // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
  // They save by themselves when a field is left; a field not filled in right is named and nothing saves until it is.
@@ -412,12 +415,12 @@
     </div>{/if}
    </section>
    <section class={card}>
-    {@render head('Default rates for profit','Statistics works out this financial year’s profit from each product’s sale and purchase rates and wastages: fine from sale wastage − purchase wastage, the amount from sale rate − purchase rate, on the net weight sold. A product without a rate or wastage of its own uses its metal’s here.')}
-    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Metal</th>{#each profitKeys as [,label] (label)}<th>{label}</th>{/each}</tr></thead><tbody>
-     {#each metalRows as m,i (i)}<tr><td class="font-medium whitespace-nowrap">{m.name||'New metal'}</td>
-      {#each profitKeys as [key,label] (key)}<td>{#if m.type==='imitation'&&key.endsWith('Bps')}<span class="label">No touch</span>{:else}<Input class="min-w-24" type="number" min="0" max={key.endsWith('Bps')?100:undefined} step="0.01" inputmode="decimal" aria-label={`${m.name}: ${label}`} placeholder="0" value={m[key]?m[key]!/100:undefined} onchange={e=>m[key]=Math.round(Number(e.currentTarget.value||0)*100)}/>{/if}</td>{/each}
-     </tr>{/each}
-    </tbody></table></div>
+    {@render head('Product categories','Your own list, for products, bulk edits and shopping links. A category typed on a product joins it by itself.')}
+    <Categories {store} {canEdit}/>
+   </section>
+   <section class={card}>
+    {@render head('Retail bills','Each retail bill chooses With tax or Without tax; a new one starts with this.')}
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="New retail bills start">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={retailNoTax}/>{label}</label>{/each}</div>
    </section>
    <section class={card}>
     {@render head('Employee cost estimator','A new cost estimate of an employee (Cost marginer → Employees) starts with this working month and day; each estimate can change its own.')}
@@ -464,6 +467,13 @@
     <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesSend}/>Send my invoices to customers on AnnexOne</label>
     <label class="flex items-center gap-2"><input type="checkbox" bind:checked={aesReceive}/>Receive invoices from businesses on AnnexOne</label>
     <span class="label">Turning one off stops new invoices, and those you edit while it is off are taken back; the rest stay. With receiving off, other businesses cannot find you by username or GSTIN.</span>
+   </fieldset>
+  </section>
+  <section class={card}>
+   {@render head('Accepting invoices you receive','An invoice another business sends you waits under AES invoices until someone here accepts it. Accepted, it can be taken back only when both businesses agree: one asks, the other approves.')}
+   <fieldset class="grid gap-3" disabled={!canEdit} onchange={queueSettings}>
+    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Accept received invoices">{#each [['','With a click'],['sign','With a signature']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={aesAccept}/>{label}</label>{/each}</div>
+    <span class="label">{aesAccept==='sign'?'Accepting asks for a signature: the person’s own saved one (Your account), or one drawn on the pad there and then, which is kept with the invoice.':'Accepting takes one click, and who accepted and when are kept with the invoice.'}</span>
    </fieldset>
   </section>
   <section class={card}>
@@ -556,6 +566,13 @@
     {@render head('Signed in as')}
     <dl class="facts"><div><dt>Name</dt><dd translate="no">{store.user.name}</dd></div><div><dt>Email</dt><dd translate="no">{store.user.email}</dd></div><div><dt>Role</dt><dd class="capitalize">{store.user.role}</dd></div><div><dt>Username</dt><dd>{store.user.username||'Not set yet'}</dd></div></dl>
     <Button variant="outline" class="justify-self-start" onclick={logout}><LogOut data-icon="inline-start"/>Log out</Button>
+   </section>
+   <!-- The person's own signature: accepting an AES invoice with a signature uses it (AesAccept). -->
+   <section class={card}>
+    {@render head('Your signature','Used when you accept an invoice on AES with a signature. Draw it once; you can always draw a new one there.')}
+    {#if store.user.signature&&!mySignPad}<div class="flex flex-wrap items-center gap-3"><img src={imageSrc(store.user.signature)} alt="Your signature" class="h-16 rounded border bg-white object-contain p-1"/><Button variant="outline" size="sm" onclick={()=>mySignPad=true}>Draw a new one</Button><Button variant="ghost" size="sm" onclick={()=>store.saveSignature('').then(r=>toast.success(r.message)).catch(e=>toast.error((e as Error).message))}>Remove</Button></div>
+    {:else if mySignPad}<SignaturePad save={async f=>{const id=await store.addImage(f,'signatures');toast.success((await store.saveSignature(id)).message);mySignPad=false}} cancel={()=>mySignPad=false}/>
+    {:else}<Button variant="outline" class="justify-self-start" onclick={()=>mySignPad=true}>Draw your signature</Button>{/if}
    </section>
    <!-- The language of the app on this device (lib/i18n.svelte.ts); printed bills, statements and PDFs stay in English. -->
    <section class={card}>

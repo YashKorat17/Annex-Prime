@@ -142,10 +142,10 @@ function drawQR(doc: jsPDF, text: string, x: number, y: number, side: number) {
 interface Pen { doc: jsPDF; table: (options: UserOptions) => number; top: number; left: number; width: number; f: (pt: number) => number; gap: (mm: number) => number; w: (mm: number) => number; sign: (y: number) => number }
 
 /** Draws one copy of a document per entry of `copies` (Original, Duplicate…) at the company's page size, portrait or
- * landscape as the print settings say. Two copies a sheet always turn the sheet landscape and put them side by side (two A5
- * on an A4), with a cut line, while each copy fits on its half: a copy that runs past it (a bill with too many lines) prints
- * the whole document one a page, portrait. A copy that runs just past its page (onto a second) is drawn again with tighter
- * rows, which keeps it on one page when they fill it; when even those do not, it prints as first drawn. */
+ * landscape as the print settings say, however many lines it has: the settings alone choose the sheet. Two copies a sheet
+ * turn the sheet landscape and put them side by side (two A5 on an A4), with a cut line; a copy longer than its half runs on
+ * to the next sheet in the same place. A copy that runs just past its page (onto a second) is drawn again with tighter rows,
+ * which keeps it on one page when they fill it; when even those do not, it prints as first drawn. */
 async function render(company: Company, title: string, reference: string, status: string, demo: boolean, fonts: PDFFonts | undefined, copies: string[], body: (pen: Pen) => void) {
   const settings = printOf(company);
   const show = new Set(settings.show);
@@ -153,8 +153,8 @@ async function render(company: Company, title: string, reference: string, status
   const [pw, ph] = sheets[settings.pageSize] ?? sheets.A4;
   // The fonts and images load together (each only once a page load); the document is then drawn in one go, without waiting.
   const [face, sign, logo] = await Promise.all([fonts || loadFonts(), imageData(settings.show.includes('signature') ? settings.signImage : ''), imageData(logoOf(company), logoFit)]);
-  if (settings.perPage === 2) { const two = draw(2, ph, pw, false, true); if (two) return two.doc; }
-  const [W1, H1] = settings.perPage !== 2 && landscapeOf(settings) ? [ph, pw] : [pw, ph];
+  if (settings.perPage === 2) { const two = draw(2, ph, pw, false, false)!; return (two.pages === 2 && draw(2, ph, pw, true, true)?.doc) || two.doc; }
+  const [W1, H1] = landscapeOf(settings) ? [ph, pw] : [pw, ph];
   const loose = draw(1, W1, H1, false, false)!;
   return (loose.pages === 2 && draw(1, W1, H1, true, true)?.doc) || loose.doc;
 
@@ -283,7 +283,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   const settings = printOf(company);
   const show = new Set(settings.show);
   const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
-  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], retail: invoiceTitles.retail, estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY', works: 'WORK ENTRY', wages: 'WORK PAYMENT VOUCHER' };
+  const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], retail: invoiceTitles.retail, estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: record.direction === 'income' ? 'INCOME RECEIPT' : 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY', works: 'WORK ENTRY', wages: 'WORK PAYMENT VOUCHER' };
   const customer = records.find(row => ['customers', 'employees'].includes(row.kind) && row.id === record.customerId);
   const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);
   const vendor = (record.kind === 'invoices' && (record.type || '').startsWith('purchase')) || (record.kind === 'payments' && record.direction === 'paid');
@@ -323,16 +323,17 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       // A metal counted in pieces (General): lines with no weight leave the weight columns out.
       const noWeight = imitation && (record.lines || []).length > 0 && (record.lines || []).every(l => !l.weightMg);
       const columns: Column[] = style === 'retail' ? [
-        ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], ['Rate / g', 30, l => amount(retailRate(l))],
-        ['Labour', 30, l => amount(retailLabour(l))], ['Amount (INR)', 30, l => amount(l.amountPaise)],
+        ['Product', 40, l => safeText(l.description)], ['Qty (g)', 26, l => weight(l.netWeightMg)], ['Rate / g', 30, l => l.retailUnit === 'fixed' ? '-' : amount(retailRate(l))],
+        ['Labour', 30, l => l.retailUnit ? `${l.pieces} x ${amount(l.ratePaise)}\n= ${amount(retailLabour(l))}` : amount(retailLabour(l))], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : style === 'tax' ? [
         ['Name', 40, l => safeText(l.description)], ...(show.has('hsn') ? [['HSN', 22, l => safeText(l.hsn || '-')] as Column] : []), noWeight ? ['Pieces', 26, l => String(l.pieces || 0)] as Column : ['Qty (g)', 26, l => weight(l.netWeightMg)],
         [noWeight ? 'Rate / piece' : 'Rate / g', 26, l => amount(l.ratePaise)], ['GST', 16, l => pct(l.taxBps)], ['Amount (INR)', 30, l => amount(l.amountPaise)],
       ] : [
         ['Description', 36, l => safeText(`${l.label || l.description}${l.label ? ` (${l.description})` : ''}\n${l.metal}${show.has('hsn') && l.hsn ? ` / HSN ${l.hsn}` : ''}${l.note ? `\n${l.note}` : ''}`)],
-        ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => wu(l.weightMg)] as Column]),
-        ...(show.has('bags') && !noWeight ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${wu(l.bagWeightMg)}` : '-'] as Column] : []),
-        ...(noWeight ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
+        ...(noWeight ? [] : [[`Weight (${unit})`, 18, l => imitation && !l.weightMg ? '-' : wu(l.weightMg)] as Column]),
+        // A metal without touch (General) has no bags, so its lines print no bags and no net beside the weight.
+        ...(show.has('bags') && !imitation ? [['Bags', 20, l => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} / ${wu(l.bagWeightMg)}` : '-'] as Column] : []),
+        ...(imitation ? [] : [[`Net (${unit})`, 18, l => wu(l.netWeightMg || l.weightMg)] as Column]),
         ...(imitation ? [['Pieces', 18, l => l.pieces ? String(l.pieces) : '-'] as Column] : [['Touch + wstg', 24, l => `${pct(l.touchBps)}${l.touchToBps ? ` - ${pct(l.touchToBps)}` : ''} + ${pct(l.wastageBps)}`], [`Fine (${unit})`, 18, l => wu(l.fineMg)]] as Column[]),
         [noWeight ? 'Rate (INR)' : `Rate (INR / ${unit})`, 22, l => l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : unitRateText(l.ratePaise, unit)], ['Amount (INR)', 20, l => amount(l.amountPaise)],
       ];
@@ -400,7 +401,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
         ['Paid (INR)', amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)]] : []),
-      ] : [['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [['Payment method', safeText(record.method || '-')]] : [])];
+      ] : [...(record.kind === 'expenses' ? [['Type', record.direction === 'income' ? 'Income (received)' : 'Expense (paid)']] : []), ['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [[record.direction === 'income' ? 'Received by' : 'Payment method', safeText(record.method || '-')]] : [])];
       y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
     }
     if (record.notes && show.has('notes')) y = table({ startY: y + gap(9), head: [['NOTES']], body: [[safeText(record.notes)]], tableWidth: w(176) });

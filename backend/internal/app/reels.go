@@ -100,7 +100,7 @@ func (a *App) reelFeed(c *gin.Context) {
 		}
 		p = p.shown(me)
 		card := cards[p.TenantID]
-		p.Company, p.Logo, p.City = card.Name, card.Logo, card.City
+		p.Company, p.Logo, p.City, p.Verified = card.Name, card.Logo, card.City, card.Verified
 		r := x.relation(p.TenantID)
 		p.Following, p.FollowsMe = r.Following, r.FollowsMe
 		byID[p.ID] = p
@@ -110,6 +110,10 @@ func (a *App) reelFeed(c *gin.Context) {
 		if p, found := byID[id]; found {
 			out = append(out, p)
 		}
+	}
+	if err = a.markLiked(ctx, me, out); err != nil {
+		dbError(c, err)
+		return
 	}
 	next := ""
 	if end < len(order) {

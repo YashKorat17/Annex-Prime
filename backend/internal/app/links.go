@@ -216,8 +216,8 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 			return businessError("Every product on a " + string(in.Metal) + " link must be " + string(in.Metal) + "; " + p.Name + " is " + string(p.Metal))
 		}
 	}
-	// Categories are AnnexOne's (categories.go), in their spelling.
-	known, cats := a.categories(ctx), []string{}
+	// Categories are the company's (categories.go), in their spelling.
+	known, cats := a.categories(ctx, tid), []string{}
 	for _, raw := range in.Categories {
 		i := slices.IndexFunc(known, func(k string) bool { return strings.EqualFold(k, strings.TrimSpace(raw)) })
 		if i < 0 {

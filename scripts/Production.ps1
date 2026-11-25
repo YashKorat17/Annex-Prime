@@ -275,7 +275,7 @@ function Stop-KeepAlive($state) {
     $p = Get-Process -Id $state.KeepAlive -ErrorAction SilentlyContinue
     if ($p -and $p.ProcessName -eq 'wsl') { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 }
-# What /api/status says, as JSON (a browser opening it gets the HTML page). The certificate is this PC's own
+# What /api/status says: {"status":"ok"} or {"status":"down"}. The certificate is this PC's own
 # self-signed one, so only this call skips checking it.
 function Test-Health([int]$Port) {
     $ProgressPreference = 'SilentlyContinue'
@@ -295,16 +295,14 @@ function Test-Health([int]$Port) {
                 [Net.ServicePointManager]::SecurityProtocol = $protocol
             }
         }
-        $load = ''
-        if ($reply.computer -and $reply.computer.cpuPercent -ge 0) { $load = " (CPU $($reply.computer.cpuPercent)%)" }
-        return "ok: $($reply.message)$load"
+        return "$($reply.status)"
     }
     catch {
         $detail = $_.Exception.Message
         if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
-            # A 503 carries the whole report; its error says which service is down.
+            # A 503 says {"status":"down"}: MongoDB or Redis is not answering.
             $detail = $_.ErrorDetails.Message
-            try { $down = $detail | ConvertFrom-Json; if ($down.error) { $detail = $down.error } } catch { }
+            try { $down = $detail | ConvertFrom-Json; if ($down.status) { $detail = "$($down.status): MongoDB or Redis is not answering" } } catch { }
         }
         return "failing: $detail"
     }
@@ -407,7 +405,7 @@ function Start-Api([string]$Name, [string]$Db) {
     }
     Write-Host "AnnexOne is running release $Name." -ForegroundColor Green
     Write-Row 'Health' (Test-Health $port)
-    Write-Row 'Status page' "https://localhost$suffix/api/status"
+    Write-Row 'Status' "https://localhost$suffix/api/status"
     Write-Row 'This PC' "https://localhost$suffix"
     Write-Row 'Wi-Fi' "https://$hostIp$suffix  (phones and PCs on this network)"
     Write-Row 'Log' '.\scripts\Production.ps1 logs -f'
@@ -560,7 +558,7 @@ function Show-Status {
             $color = 'Gray'
             if ($health -notlike 'ok*') { $color = 'Red' }
             Write-Row 'Health' $health $color
-            Write-Row 'Status page' "https://localhost$suffix/api/status"
+            Write-Row 'Status' "https://localhost$suffix/api/status"
             Write-Row 'Addresses' "https://localhost$suffix   https://$(Get-HostIp $settings.HOST_IP)$suffix"
         }
         else { Write-Row 'Health' "starting: not answering on port $port yet" 'Yellow' }

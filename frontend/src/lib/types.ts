@@ -12,11 +12,19 @@ export interface Bag { count: number; bagWeightMg: number }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
 export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; discountPaise?: number;
+ // Retail lines: how the rate counts: '' labour a gram on the metal's value, 'pc' labour a piece on it, 'fixed' a fixed price a piece.
+ retailUnit?: RetailUnit;
  // Orders only: the name the party reads for the product (blank: its own) and a comment for them, on the order and its slip;
  // precious metals: the touch range asked for, touchBps up to touchToBps (none: touchBps exactly; fine goes by touchBps); and the
  // low stock rows it was ordered for (range group ids, 'own' for the product's own minimum), the only rows it tags Ordered.
  label?: string; note?: string; touchToBps?: number; lowFor?: string[] }
 export interface Comment { id: string; text: string; by: string; at: string }
+// A product's retail price (backend retailprice.go): wastage on the touch, and a rate by the gram ('', labour on the metal's
+// value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.
+export type RetailUnit = '' | 'pc' | 'fixed';
+export const retailUnits: [RetailUnit, string][] = [['', '₹ a gram'], ['pc', '₹ a piece'], ['fixed', 'Fixed price a piece']];
+export interface RetailVariant { id: string; name: string; wastageBps: number; ratePaise: number; unit: RetailUnit; weightMg: number }
+export interface RetailPrice { wastageBps: number; ratePaise: number; unit: RetailUnit; variants: RetailVariant[] }
 // How a product shows to buyers on shopping links (the API's ProductSell): noLinks keeps it off every link (they show it unless so);
 // blocks and variants are the description and prices a link shows.
 export interface ProductSell { noLinks?: boolean; blocks?: SellBlock[]; variants?: SellVariant[]; photos?: Record<string, string> }
@@ -43,7 +51,7 @@ export interface ERPRecord {
  // Retail bills (their own table, kind retail): the payments taken on the bill. Its buyer is on the bill: name, businessName, phones, city.
  pays?: RetailPay[];
  // Customers: who they are to the business; blank is both (saved before). Sales take customers and both, purchases vendors and both.
- partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string; aesConverted?: string; aesFrom?: string;
+ partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string; aesConverted?: string; aesFrom?: string; aesAccept?: AesAcceptance;
  // A new invoice made from an order (Convert to invoice, OrderConvert): sent, never stored; saving it completes the order.
  fromOrder?: string;
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
@@ -58,6 +66,10 @@ export interface ERPRecord {
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
  // Products: how they show on shopping links (sell.go): a description and variants.
  sell?: ProductSell;
+ // Products: how they sell on retail bills (Retail price).
+ retail?: RetailPrice;
+ // Products: shown on the business's AnnexMart profile, Products tab.
+ onProfile?: boolean;
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
  customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; method: string; status: string;
  // noTax: a without-tax invoice; igst: the party was in another state when the bill was saved. A payment's parts are rows of cash, fine and
@@ -326,7 +338,11 @@ export function changeNotes(paise: number) {
 }
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean }
+// signature: the person's own saved signature (an image ID), used to accept AES invoices with a signature.
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; signature?: string }
+// An AES acceptance (backend aesaccept.go): who accepted and when, the signature image when signed, and an open asking to take it back
+// (undoBy: the company that asked; the other one approves).
+export interface AesAcceptance { at: string; byName: string; sign?: string; undoBy?: string; undoByName?: string; undoAt?: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
 export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
@@ -339,7 +355,9 @@ export interface Company { id: string; name: string; slug: string; currency: str
 export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: number; metals: MetalSetting[]; lowStockMail: boolean; mailTo: string[]; rackClear: boolean; rackClearMg: number; rackClearAfter: number; rackClearUnit: 'months'|'days'; rackLowMg: number; aesSendOff: boolean; aesReceiveOff: boolean; workDays: number; workMinutes: number;
  // Customer dues (Settings → Notifications): a customer owing at least dueMinPaise and dueMinFineMg (0: any) whose last payment (with
  // none yet, its first bill) is more than dueDays old gives a notification (dueMail: and an email), again every dueDays. Mirrors the API's Settings.
- dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean }
+ dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean;
+ // retailNoTax: a new retail bill starts Without tax. aesAccept: how a received AES invoice is accepted, '' with a click, 'sign' with a signature.
+ retailNoTax?: boolean; aesAccept?: ''|'sign' }
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
@@ -415,12 +433,12 @@ export const kindFeatures: Record<string,string> = { planner:'reminders', invoic
 export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
-export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
+export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
-export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string }
+export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string ; verified?: boolean }
 export interface RootMember { id: string; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
 export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
 export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }
@@ -894,7 +912,8 @@ export const invoiceTypes: Record<string,string> = { sales:'Sales', retail:'Reta
 export const invoiceSign: Record<string,number> = { sales:1, retail:1, purchase:-1, sales_return:-1, purchase_return:1 };
 export const taxLabel = (r: ERPRecord) => r.noTax ? 'Without tax' : 'With tax';
 // How a bill's lines read: a retail bill, a With Tax bill (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag lines.
-export const lineStyle = (r: Pick<ERPRecord,'type'|'lines'>) => r.type === 'retail' ? 'retail' : r.lines.length && r.lines.every(l => l.rateType === 'qty') ? 'tax' : 'full';
+// A General (no touch) retail bill's lines go by weight or by piece, so they read as a full bill's.
+export const lineStyle = (r: Pick<ERPRecord,'type'|'lines'>) => r.type === 'retail' && r.lines.every(l => l.rateType === 'retail') ? 'retail' : r.lines.length && r.lines.every(l => l.rateType === 'qty') ? 'tax' : 'full';
 // A payment's rows: cash, fine metal, and fine cuts that turn fine into an amount.
 export const payModes: Record<PayPart['mode'],string> = { cash:'Cash', fine:'Fine', cut:'Fine cut' };
 // The fine of a weight at a touch, rounded to the milligram as the API does: 10 g at 91.6% is 9.160 g. A minus weight (given back)
@@ -931,10 +950,13 @@ export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverM
 export const amountOf = (c: Pick<ERPRecord,'kind'|'openingPaise'|'closingPaise'|'openingAmounts'|'closingAmounts'>, metal: string, opening = false) => c.kind === 'customers' ? ((opening ? c.openingAmounts : c.closingAmounts)?.[metal] ?? 0) : opening ? c.openingPaise : c.closingPaise;
 // The company's metal stock of one metal.
 export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
-export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
+export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'|'retailUnit'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
 // Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRate.
 export const retailRate = (l: Pick<Line,'fineRatePaise'|'touchBps'|'wastageBps'>) => Math.round((l.fineRatePaise ?? 0) * (l.touchBps + l.wastageBps) / 10000);
-export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'>) => Math.round(l.netWeightMg * l.ratePaise / 1000);
+// Its rate: labour a gram, a piece, or a fixed price a piece (retailUnit); and the metal's value, none on a fixed price.
+export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'> & { retailUnit?: RetailUnit; pieces?: number }) => l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? (l.pieces ?? 0) * l.ratePaise : Math.round(l.netWeightMg * l.ratePaise / 1000);
+export const retailMetal = (l: Pick<Line,'netWeightMg'|'fineRatePaise'|'touchBps'|'wastageBps'> & { retailUnit?: RetailUnit }) => l.retailUnit === 'fixed' ? 0 : Math.round(l.netWeightMg * retailRate(l) / 1000);
+export const retailUnitLabel = (u?: RetailUnit) => u === 'pc' ? 'piece' : u === 'fixed' ? 'piece, fixed' : 'g';
 // Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight;
 // net = weight − bag weight; fine = net × (touch + wastage), to the metal's decimals (roundFine);
 // amount = net × labour rate per kg, or pieces × rate per piece; With Tax and retail lines as Line says; tax from the product's slab.
@@ -946,7 +968,7 @@ export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineI
  const netWeightMg = weightMg - bagWeightMg;
  const rupees = input.rateType === 'qty' || input.rateType === 'retail';
  const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(p?.metal || input.metal));
- const amountPaise = input.rateType === 'retail' ? Math.round(netWeightMg * retailRate(input) / 1000) + retailLabour({ netWeightMg, ratePaise: input.ratePaise })
+ const amountPaise = input.rateType === 'retail' ? retailMetal({ ...input, netWeightMg }) + retailLabour({ netWeightMg, ratePaise: input.ratePaise, retailUnit: input.retailUnit, pieces: input.pieces })
   : input.rateType === 'qty' ? (netWeightMg === 0 && input.pieces > 0 ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000))
   : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000000);
  const [hsn, taxBps] = input.rateType === 'qty' ? [input.hsn ?? p?.hsn ?? '', input.taxBps ?? p?.taxBps ?? 0] : [p?.hsn ?? input.hsn ?? '', p?.taxBps ?? input.taxBps ?? 0];
@@ -1003,7 +1025,11 @@ export const canEdit = (r: ERPRecord) => !editLock(r);
 export const canDelete = (r: ERPRecord) => !deleteLock(r);
 // Issued invoices and payments changed stock and balances, which editing or deleting reverses.
 export const isPosted = (r: ERPRecord) => (r.kind === 'invoices' && r.status !== 'draft') || r.kind === 'payments';
-export const kindLabels: Record<Kind,{one:string;many:string}> = { retail:{one:'Retail invoice',many:'Retail invoices'}, customers:{one:'Customer',many:'Customers'}, products:{one:'Product',many:'Products'}, racks:{one:'Rack',many:'Racks'}, invoices:{one:'Invoice',many:'Invoices'}, estimates:{one:'Estimate',many:'Estimates'}, payments:{one:'Payment',many:'Payments'}, orders:{one:'Order',many:'Orders'}, expenses:{one:'Expense',many:'Expenses'}, commodities:{one:'Metal stock entry',many:'Metal stock'}, employees:{one:'Employee',many:'Employees'}, works:{one:'Work',many:'Works'}, wages:{one:'Work payment',many:'Work payments'} };
+// Expenses & Incomes (kind expenses): direction 'income' is money that came in, else money spent.
+export const expenseCategories = ['Rent', 'Salaries', 'Supplies', 'Utilities', 'Transport', 'Other'];
+export const incomeCategories = ['Sales', 'Services', 'Interest', 'Commission', 'Rent received', 'Refund', 'Other'];
+export const isIncome = (r: Pick<ERPRecord,'kind'|'direction'>) => r.kind === 'expenses' && r.direction === 'income';
+export const kindLabels: Record<Kind,{one:string;many:string}> = { retail:{one:'Retail invoice',many:'Retail invoices'}, customers:{one:'Customer',many:'Customers'}, products:{one:'Product',many:'Products'}, racks:{one:'Rack',many:'Racks'}, invoices:{one:'Invoice',many:'Invoices'}, estimates:{one:'Estimate',many:'Estimates'}, payments:{one:'Payment',many:'Payments'}, orders:{one:'Order',many:'Orders'}, expenses:{one:'Expense or income',many:'Expenses & Incomes'}, commodities:{one:'Metal stock entry',many:'Metal stock'}, employees:{one:'Employee',many:'Employees'}, works:{one:'Work',many:'Works'}, wages:{one:'Work payment',many:'Work payments'} };
 // URL path of each module; metal stock reads better than its stored kind.
 export const kindPath = (k: Kind) => k === 'commodities' ? 'metal-stock' : k;
 export const pathKind = (p: string): Kind | undefined => p === 'metal-stock' ? 'commodities' : (kinds as string[]).includes(p) && p !== 'commodities' ? p as Kind : undefined;
@@ -1169,8 +1195,9 @@ export type ReminderRepeat = 'once'|'daily'|'weekly'|'biweekly'|'monthly'|'bimon
 export type ReminderUnit = 'day'|'week'|'month'|'year';
 // expenseId: the expense the payment was filed as under Expenses (none: it was kept out).
 export interface ReminderPaid { dueDate: string; date: string; amountPaise: number; note?: string; by?: string; expenseId?: string }
-export interface Reminder { id: string; title: string; type: ReminderType; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[]; sourceKind?: 'orders'|'planners'; sourceId?: string }
-export type ReminderInput = Pick<Reminder,'title'|'type'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
+// flow: money the company pays ('') or receives ('receive'); a receiving reminder's payment goes into Expenses & Incomes as an income.
+export interface Reminder { id: string; title: string; type: ReminderType; flow?: ''|'receive'; amountPaise: number; dueDate: string; repeat: ReminderRepeat; every?: number; unit?: ReminderUnit; until?: string; times?: number; count: number; partyKind?: ''|'customers'|'employees'; partyId?: string; notes?: string; remindDays: number; mail: boolean; mailTo?: string[]; mailedAt?: string; done: boolean; paid?: ReminderPaid[]; sourceKind?: 'orders'|'planners'; sourceId?: string }
+export type ReminderInput = Pick<Reminder,'title'|'type'|'flow'|'amountPaise'|'dueDate'|'repeat'|'every'|'unit'|'until'|'times'|'partyKind'|'partyId'|'notes'|'remindDays'|'mail'|'mailTo'> & { done?: boolean };
 export const reminderTypes: Record<ReminderType,string> = { salary:'Salary', bill:'Vendor bill', purchase:'Purchase payment', rent:'Rent', loan:'Loan / EMI', tax:'Tax / GST', utility:'Electricity & utilities', other:'Other', order:'Order', milestone:'Milestone' };
 export const reminderRepeats: Record<ReminderRepeat,string> = { once:'Once', daily:'Every day', weekly:'Every week', biweekly:'Every 2 weeks', monthly:'Every month', bimonthly:'Every 2 months', quarterly:'Every 3 months', halfyearly:'Every 6 months', yearly:'Every year', custom:'Custom…' };
 export const reminderUnits: Record<ReminderUnit,[one: string, many: string]> = { day:['day','days'], week:['week','weeks'], month:['month','months'], year:['year','years'] };

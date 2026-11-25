@@ -9,26 +9,42 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Product categories are AnnexOne's own, one list for every company: Bangles, Kada, Ring… The root account changes
-// and adds them in its console (root console → Categories); everyone else picks from the list. A product saved before
-// the list keeps its category until it is changed, and the AnnexOne Shop files its listings under the same list.
-var defaultCategories = []string{"Bangles", "Kada", "Ring", "Chain", "Ear-Rings", "Raw Material", "Others"}
+// Product categories are each company's own: it makes them as it needs them (Bangles, Kada, Ring…). Typing a new one
+// on a product adds it to the company's list (Company.Categories), and Settings → Metal and weights → Product
+// categories renames their order, adds and removes them. A company that never saved a list starts with the categories
+// its products already carry. A category taken off the list stays on the products that have it until they are edited.
 
-const maxCategories = 100
+const (
+	maxCategories   = 200
+	maxCategoryName = 80
+)
 
-// categories is the list, in root's order (meta "categories"); none saved yet is defaultCategories.
-func (a *App) categories(ctx context.Context) []string {
-	var doc struct {
-		List []string `bson:"list"`
+// categories is the company's list, in its order: the saved one, or the categories of its products, sorted.
+func (a *App) categories(ctx context.Context, tid string) []string {
+	var co struct {
+		Categories []string `bson:"cats"`
+		Saved      bool     `bson:"cats_set"`
 	}
-	if err := a.db.Collection("meta").FindOne(ctx, bson.M{"_id": "categories"}).Decode(&doc); err != nil || len(doc.List) == 0 {
-		return slices.Clone(defaultCategories)
+	_ = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&co)
+	if co.Saved || len(co.Categories) > 0 {
+		return append([]string{}, co.Categories...)
 	}
-	return doc.List
+	used := []string{}
+	_ = a.col("products").Distinct(ctx, "cat", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&used)
+	out := []string{}
+	for _, c := range used {
+		if c = cleanCategory(c); c != "" && categoryOf(out, c) == "" {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(x, y string) int { return strings.Compare(strings.ToLower(x), strings.ToLower(y)) })
+	return out
 }
+
+// cleanCategory is a category name with its spaces tidied.
+func cleanCategory(name string) string { return strings.Join(strings.Fields(name), " ") }
 
 // categoryOf is the list's own spelling of a category ("ear-rings" → "Ear-Rings"); "" when it is not on the list.
 func categoryOf(list []string, name string) string {
@@ -41,33 +57,41 @@ func categoryOf(list []string, name string) string {
 	return ""
 }
 
-// pickCategory checks a product's category against the list. was is the category the product has now: one saved
-// before the list (or since taken off it by root) may stay as it is, but a product cannot move to one off the list.
-func (a *App) pickCategory(ctx context.Context, name, was string) (string, error) {
-	name = strings.TrimSpace(name)
+// pickCategory is a product's category in the list's spelling; one not on the list yet is added to it, as typed.
+func (a *App) pickCategory(ctx context.Context, tid, name string) (string, error) {
+	name = cleanCategory(name)
 	if name == "" {
 		return "", nil
 	}
-	list := a.categories(ctx)
+	if len(name) > maxCategoryName {
+		return "", businessError(fmt.Sprintf("A category name is at most %d characters", maxCategoryName))
+	}
+	list := a.categories(ctx, tid)
 	if c := categoryOf(list, name); c != "" {
 		return c, nil
 	}
-	if was != "" && strings.EqualFold(name, was) {
-		return was, nil
+	if len(list) >= maxCategories {
+		return "", businessError(fmt.Sprintf("Keep up to %d categories; remove some under Settings first", maxCategories))
 	}
-	return "", businessError("Choose a category from the list: " + strings.Join(list, ", "))
+	list = append(list, name)
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"cats": list, "cats_set": true}}); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
-// listCategories: GET /categories, the list every product form and the AnnexOne Shop offer.
+// listCategories: GET /categories, the company's list, which product forms, bulk edits and links offer.
 func (a *App) listCategories(c *gin.Context) {
-	list := a.categories(c.Request.Context())
+	list := a.categories(c.Request.Context(), tenant(c))
 	ok(c, 200, fmt.Sprintf("%d categories", len(list)), list)
 }
 
-// saveCategories: PUT /root/categories {categories}, root's list in its order. Names keep the spelling root types
-// (Ear-Rings); one listed twice, in any case, is kept once. A category taken off the list stays on the products that
-// have it until they are edited.
+// saveCategories: PUT /categories {categories}, the company's list in its order (write access to products). Names keep
+// the spelling typed (Ear-Rings); one listed twice, in any case, is kept once. An empty list is allowed.
 func (a *App) saveCategories(c *gin.Context) {
+	if !requireWrite(c, "products") {
+		return
+	}
 	var in struct {
 		Categories []string `json:"categories"`
 	}
@@ -77,27 +101,27 @@ func (a *App) saveCategories(c *gin.Context) {
 	}
 	list := []string{}
 	for _, name := range in.Categories {
-		name = strings.Join(strings.Fields(name), " ")
+		name = cleanCategory(name)
 		if name == "" || categoryOf(list, name) != "" {
 			continue
 		}
-		if len(name) > 80 {
-			fail(c, 400, "A category name is at most 80 characters")
+		if len(name) > maxCategoryName {
+			fail(c, 400, fmt.Sprintf("A category name is at most %d characters", maxCategoryName))
 			return
 		}
 		list = append(list, name)
 	}
-	if len(list) == 0 || len(list) > maxCategories {
-		fail(c, 400, fmt.Sprintf("Keep 1–%d categories", maxCategories))
+	if len(list) > maxCategories {
+		fail(c, 400, fmt.Sprintf("Keep up to %d categories", maxCategories))
 		return
 	}
-	ctx := c.Request.Context()
-	before := a.categories(ctx)
-	if _, err := a.db.Collection("meta").UpdateOne(ctx, bson.M{"_id": "categories"}, bson.M{"$set": bson.M{"list": list, "at": time.Now().UTC(), "by": actor(c).ID}}, options.UpdateOne().SetUpsert(true)); err != nil {
+	ctx, tid := c.Request.Context(), tenant(c)
+	before := a.categories(ctx, tid)
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"cats": list, "cats_set": true, "cats_at": time.Now().UTC()}}); err != nil {
 		dbError(c, err)
 		return
 	}
-	if err := a.auditChange(ctx, c, "changed categories", "meta", "categories", strings.Join(list, ", "), map[string]any{"categories": before}, map[string]any{"categories": list}); err != nil {
+	if err := a.auditChange(ctx, c, "changed categories", "companies", tid, strings.Join(list, ", "), map[string]any{"categories": before}, map[string]any{"categories": list}); err != nil {
 		dbError(c, err)
 		return
 	}

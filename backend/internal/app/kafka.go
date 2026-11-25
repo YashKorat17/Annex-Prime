@@ -251,18 +251,3 @@ func (a *App) closeKafka() {
 	a.kafka.consumer.Close()
 	a.kafka.producer.Close()
 }
-
-// kafkaStatus is Kafka's line on the status page.
-func (a *App) kafkaStatus(ctx context.Context) serviceStatus {
-	if a.kafka == nil {
-		return serviceStatus{Name: "Kafka", State: "off", Detail: "Not used (USE_KAFKA off): events are handled inside the API"}
-	}
-	return timed("Kafka", func() (string, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if err := a.kafka.producer.Ping(ctx); err != nil {
-			return "", fmt.Errorf("%v (events are handled inside the API meanwhile)", err)
-		}
-		return "Events: " + strings.Join(eventTopics, ", ") + " · group " + a.kafka.group, nil
-	})
-}

@@ -5,17 +5,20 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"math/big"
+	"mime"
 	"net"
 	"net/smtp"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -223,6 +226,27 @@ func (a *App) checkOTP(ctx context.Context, purpose, email, code string) error {
 // sendMail sends plain text over SMTP: STARTTLS on 587, TLS on 465. Without SMTP_HOST
 // (development only; production refuses to start) the message is printed in the API terminal.
 func (a *App) sendMail(to, subject, body string) error {
+	return a.deliverMail(to, subject, "Content-Type: text/plain; charset=UTF-8\r\n\r\n"+body)
+}
+
+// sendMailFile sends plain text with one file attached (a bill's PDF), as multipart/mixed.
+func (a *App) sendMailFile(to, subject, body, name, kind string, data []byte) error {
+	boundary := "annexone-" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	enc := base64.StdEncoding.EncodeToString(data)
+	var b strings.Builder
+	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n")
+	b.WriteString("--" + boundary + "\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body + "\r\n")
+	b.WriteString("--" + boundary + "\r\nContent-Type: " + kind + "; name=\"" + name + "\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"" + name + "\"\r\n\r\n")
+	for len(enc) > 76 {
+		b.WriteString(enc[:76] + "\r\n")
+		enc = enc[76:]
+	}
+	b.WriteString(enc + "\r\n--" + boundary + "--\r\n")
+	return a.deliverMail(to, subject, b.String())
+}
+
+// deliverMail sends one message whose content headers and body are given.
+func (a *App) deliverMail(to, subject, content string) error {
 	cfg := a.cfg
 	if cfg.SMTPHost == "" {
 		log.Printf("SMTP is not configured; email to %s: %s", to, subject)
@@ -269,7 +293,7 @@ func (a *App) sendMail(to, subject, body string) error {
 		return err
 	}
 	// to is a validated address and subject is ours, so no header can be injected.
-	msg := "From: AnnexOne <" + cfg.SMTPFrom + ">\r\nTo: " + to + "\r\nSubject: " + subject + "\r\nDate: " + time.Now().Format(time.RFC1123Z) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body
+	msg := "From: AnnexOne <" + cfg.SMTPFrom + ">\r\nTo: " + to + "\r\nSubject: " + mime.QEncoding.Encode("utf-8", subject) + "\r\nDate: " + time.Now().Format(time.RFC1123Z) + "\r\nMIME-Version: 1.0\r\n" + content
 	if _, err = w.Write([]byte(msg)); err != nil {
 		return err
 	}

@@ -5,8 +5,9 @@ import { startLang } from './lib/i18n.svelte'
 import { desktopFrame } from './lib/desktop'
 
 // A customer opening a link loads only its pages: /s a shopping link, /c a customer link, /t an order, /help customer care,
-// and every page of a shop's own web address.
-const isPublic = !!shopSlug || /^\/(s|c|t|help)(\/|$)/.test(location.pathname)
+// /m public AnnexMart profiles, and every page of a shop's own web address.
+// /m is public AnnexMart: anyone sees a business's profile, signed in or not.
+const isPublic = !!shopSlug || /^\/(s|c|t|help|m)(\/|$)/.test(location.pathname)
 const root: Promise<{ default: Component }> = isPublic ? import('./lib/components/public/Public.svelte') : import('./App.svelte')
 
 // Hindi or Gujarati, when this device chose one: its words load alongside the page, before the page first draws.

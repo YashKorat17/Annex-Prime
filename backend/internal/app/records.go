@@ -51,6 +51,14 @@ func (a *App) partyIn(ctx context.Context, tid, id string, m Metal) error {
 }
 
 // singular names a kind in messages: "Customer saved".
+// labelOf is a record's kind in words: an expense entry that came in is an Income.
+func labelOf(r Record) string {
+	if r.Kind == "expenses" && r.Direction == "income" {
+		return "Income"
+	}
+	return singular[r.Kind]
+}
+
 var singular = map[string]string{"retail": "Retail invoice", "customers": "Customer", "products": "Product", "racks": "Rack", "invoices": "Invoice", "estimates": "Estimate", "payments": "Payment", "orders": "Order", "expenses": "Expense", "commodities": "Metal stock entry", "employees": "Employee", "works": "Work", "wages": "Work payment"}
 
 // partyOf is the kind of party a record belongs to: work and work payments to employees, the rest to customers.
@@ -275,6 +283,10 @@ func validateRecord(r Record) error {
 	if (r.Kind == "expenses" || r.Kind == "wages") && r.AmountPaise <= 0 {
 		return businessError("Amount must be greater than zero")
 	}
+	// Expenses & Incomes: an entry is money spent (Direction "", or "expense") or money that came in ("income").
+	if r.Kind == "expenses" && r.Direction != "" && r.Direction != "income" {
+		return businessError("Choose expense or income")
+	}
 	if r.Kind == "wages" && !slices.Contains(payMethods, r.Method) {
 		return businessError("Choose how it was paid")
 	}
@@ -360,7 +372,7 @@ func priceLine(line *Line, p Record, imitation bool) error {
 	}
 	line.FineMg = rawFine(*line)
 	if line.RateType != "retail" {
-		line.FineRatePaise = 0
+		line.FineRatePaise, line.RetailUnit = 0, ""
 	}
 	units, per := line.NetWeightMg, int64(1000000) // rate is per kg; weight is in mg
 	switch line.RateType {
@@ -379,12 +391,7 @@ func priceLine(line *Line, p Record, imitation bool) error {
 		}
 	case "retail":
 		line.FineMg = 0
-		rate := retailRate(*line)
-		if rate+line.RatePaise > 0 && line.NetWeightMg > maxMoney*1000/(rate+line.RatePaise) {
-			return businessError("Line total exceeds the supported amount")
-		}
-		line.AmountPaise = (line.NetWeightMg*rate+500)/1000 + (line.NetWeightMg*line.RatePaise+500)/1000
-		return nil
+		return priceRetail(line)
 	default:
 		line.RateType, line.Pieces = "weight", max(line.Pieces, 0)
 	}
@@ -522,7 +529,10 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		if line.LowFor, err = lowPlaces(line.LowFor); err != nil {
 			return err
 		}
-		if (r.Type == "retail") != (line.RateType == "retail") {
+		// A metal without touch (General) has no retail lines (fine rate × touch + wastage): its retail bills take
+		// lines by weight or by piece, priced as on any other bill.
+		retailLine := line.RateType == "retail" || (imitation && r.Type == "retail" && (line.RateType == "weight" || line.RateType == "piece"))
+		if (r.Type == "retail") != retailLine {
 			return businessError("A retail invoice takes retail lines, and only a retail invoice does")
 		}
 		if r.NoTax && line.RateType == "qty" {
@@ -758,7 +768,7 @@ func (a *App) createRecord(c *gin.Context) {
 	if kind != "works" {
 		r.ReturnMg, r.NetMg = 0, 0
 	}
-	if kind != "invoices" {
+	if kind != "invoices" && kind != "retail" {
 		r.NoTax = false
 		if kind != "retail" {
 			r.DiscountPaise = 0
@@ -792,9 +802,9 @@ func (a *App) createRecord(c *gin.Context) {
 		}
 		r.State = st
 	}
-	// A product's category is one of AnnexOne's (categories.go), in the list's spelling.
+	// A product's category is one of the company's (categories.go), in the list's spelling; a new one joins the list.
 	if kind == "products" {
-		cat, e := a.pickCategory(c.Request.Context(), r.Category, "")
+		cat, e := a.pickCategory(c.Request.Context(), tenant(c), r.Category)
 		if e != nil {
 			operationError(c, e)
 			return
@@ -883,14 +893,17 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 			r.Sell = sell
+			if r.Retail, e = cleanRetailPrice(r.Retail); e != nil {
+				return e
+			}
 		} else {
-			r.Sell = nil
+			r.Sell, r.Retail, r.OnProfile = nil, nil, false
 		}
 		if e := a.checkMetal(ctx, tenant(c), &r); e != nil {
 			return e
 		}
 		if kind == "customers" {
-			r.ClosingFine = maps.Clone(r.OpeningFine) // without the imitation metals' fine checkMetal took out
+			r.ClosingFine = maps.Clone(r.OpeningFine)                                               // without the imitation metals' fine checkMetal took out
 			r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningFineGoldMg, r.OpeningFineSilverMg // to the decimals checkMetal rounded them to
 		}
 		if kind == "employees" {
@@ -1004,8 +1017,12 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 		} else {
-			fine := r.FineMg // a difference work's weight − return
+			fine := r.FineMg    // a difference work's weight − return
+			flow := r.Direction // Expenses & Incomes keep whether money went out or came in
 			r.Direction, r.Parts, r.Cash, r.ReturnPaise, r.FineMg, r.CutFineMg, r.CutPaise = "", nil, nil, 0, 0, 0, 0
+			if kind == "expenses" && flow == "income" {
+				r.Direction = flow
+			}
 			if kind == "works" {
 				r.FineMg = fine
 			}
@@ -1036,7 +1053,7 @@ func (a *App) createRecord(c *gin.Context) {
 	a.emitShared("", r)
 	a.spawn("customer check", func() { a.askCustomer(r) })
 	a.changed(seller, "records", "")
-	message := singular[kind] + " " + r.Code + " saved"
+	message := labelOf(r) + " " + r.Code + " saved"
 	if kind == "invoices" {
 		message += ". Stock and the party balance are posted."
 	} else if kind == "retail" {
@@ -1071,6 +1088,9 @@ func (a *App) updateRecord(c *gin.Context) {
 		}
 		before := r
 		wasTo = r.AESTo
+		if e = aesLocked(r); e != nil {
+			return e
+		}
 		in.Name, in.BusinessName, in.Category = titleWords(in.Name), titleWords(in.BusinessName), titleWords(in.Category)
 		// A record keeps its date unless a new one is sent.
 		in.Date = cmp.Or(in.Date, r.Date)
@@ -1213,7 +1233,7 @@ func (a *App) updateRecord(c *gin.Context) {
 					return e
 				}
 			}
-			if in.Category, e = a.pickCategory(ctx, in.Category, r.Category); e != nil {
+			if in.Category, e = a.pickCategory(ctx, tenant(c), in.Category); e != nil {
 				return e
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images, r.Phones = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images, cleanList(in.Phones)
@@ -1221,6 +1241,10 @@ func (a *App) updateRecord(c *gin.Context) {
 			if r.Sell, e = a.cleanSell(ctx, tenant(c), in.Sell); e != nil {
 				return e
 			}
+			if r.Retail, e = cleanRetailPrice(in.Retail); e != nil {
+				return e
+			}
+			r.OnProfile = in.OnProfile
 			// Stock groups and the product's own group stay as stored: range groups replaced them both.
 			if r.QRCode == "" {
 				r.QRCode = r.Code
@@ -1283,7 +1307,7 @@ func (a *App) updateRecord(c *gin.Context) {
 				r = next
 			}
 		case "expenses":
-			r.Name, r.Category, r.AmountPaise, r.Method, r.Date, r.Notes = in.Name, in.Category, in.AmountPaise, in.Method, in.Date, in.Notes
+			r.Name, r.Category, r.AmountPaise, r.Method, r.Date, r.Notes, r.Direction = in.Name, in.Category, in.AmountPaise, in.Method, in.Date, in.Notes, in.Direction
 		case "payments":
 			// The old payment is reversed and the corrected one posted, in this one transaction.
 			removed, e := a.unpostPayment(ctx, c, r)
@@ -1416,7 +1440,7 @@ func (a *App) updateRecord(c *gin.Context) {
 	if relinked {
 		a.spawn("customer check", func() { a.askCustomer(saved) })
 	}
-	ok(c, 200, singular[kind]+" "+saved.Code+" updated", a.named(c.Request.Context(), saved))
+	ok(c, 200, labelOf(saved)+" "+saved.Code+" updated", a.named(c.Request.Context(), saved))
 }
 
 // bulkEdit is one change for many products: fields left out stay as they are on each product.
@@ -1471,8 +1495,8 @@ func (a *App) bulkUpdate(c *gin.Context) {
 	} else if in.Group != nil { // products are grouped in range groups now (Products → Range groups)
 		fail(c, 400, "Products are grouped under Products → Range groups")
 		return
-	} else if in.Category != nil { // a new category for them all is one of the list's; blank clears it
-		cat, e := a.pickCategory(c.Request.Context(), *in.Category, "")
+	} else if in.Category != nil { // a new category for them all is the list's spelling, or joins it; blank clears it
+		cat, e := a.pickCategory(c.Request.Context(), tenant(c), *in.Category)
 		if e != nil {
 			operationError(c, e)
 			return
@@ -1548,6 +1572,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 		}
 		if !canSoftDelete(r) {
 			return businessError("This metal stock entry was made by a fine payment; delete or edit the payment instead")
+		}
+		if e = aesLocked(r); e != nil {
+			return e
 		}
 		// Posted records are reversed first: an issued invoice's stock and balance, a payment's balance, invoice and metal stock.
 		switch {
@@ -1680,7 +1707,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 	a.indexRecords(append(extra, deleted)...)
 	a.emitShared(deleted.AESTo, deleted)
 	a.changed(seller, "records", "")
-	ok(c, 200, singular[kind]+" "+deleted.Code+" deleted"+message, nil)
+	ok(c, 200, labelOf(deleted)+" "+deleted.Code+" deleted"+message, nil)
 }
 func (a *App) issueInvoice(c *gin.Context) {
 	if c.Param("kind") != "invoices" {

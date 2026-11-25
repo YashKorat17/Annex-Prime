@@ -242,7 +242,7 @@
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={listHome.href}><ArrowLeft data-icon="inline-start"/>{listHome.label}</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}</section></div>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
-  {:else if view.page==='profile'}{#key view.tid}<ProfilePage tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}
+  {:else if view.page==='profile'}{#key view.tid}<ProfilePage {store} tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}
   {:else if view.page==='tag'}{#key view.tag}<TagPage tag={view.tag} changes={store.changes.posts??0}/>{/key}
   {:else if view.page==='reels'}<ReelsPage canFollow={canWrite(user.role,'posts')}/>
   {:else if view.page==='chat'}{#key store.company.id}<ChatPage with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}

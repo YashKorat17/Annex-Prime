@@ -51,14 +51,14 @@
 
  // Add or edit. ends: never, on a date (until) or after so many payments (times).
  type Ends = 'never' | 'date' | 'times';
- type Form = { title: string; type: ReminderType; amount?: number; dueDate: string; repeat: ReminderRepeat; every: number; unit: ReminderUnit; ends: Ends; until: string; times?: number; partyKind: '' | 'customers' | 'employees'; partyId: string; notes: string; remindDays: number; mail: boolean; mailTo: string };
- const blank = (): Form => ({ title: '', type: 'salary', amount: undefined, dueDate: day, repeat: 'monthly', every: 10, unit: 'day', ends: 'never', until: '', times: undefined, partyKind: 'employees', partyId: '', notes: '', remindDays: 3, mail: false, mailTo: '' });
+ type Form = { title: string; type: ReminderType; flow: '' | 'receive'; amount?: number; dueDate: string; repeat: ReminderRepeat; every: number; unit: ReminderUnit; ends: Ends; until: string; times?: number; partyKind: '' | 'customers' | 'employees'; partyId: string; notes: string; remindDays: number; mail: boolean; mailTo: string };
+ const blank = (): Form => ({ title: '', type: 'salary', flow: '', amount: undefined, dueDate: day, repeat: 'monthly', every: 10, unit: 'day', ends: 'never', until: '', times: undefined, partyKind: 'employees', partyId: '', notes: '', remindDays: 3, mail: false, mailTo: '' });
  // Where its emails go when it names no address of its own.
  let companyMail = $derived(settingsOf(store.company).mailTo.length ? settingsOf(store.company).mailTo.join(', ') : store.company.email || 'no address yet');
  let form = $state<Form>(blank()); let editing = $state<Reminder | null>(null); let formOpen = $state(false); let busy = $state(false); let error = $state('');
  function openForm(r?: Reminder) {
   editing = r ?? null; error = '';
-  form = r ? { title: r.title, type: r.type, amount: r.amountPaise ? r.amountPaise / 100 : undefined, dueDate: r.dueDate, repeat: r.repeat, every: r.every || 10, unit: r.unit || 'day', ends: r.times ? 'times' : r.until ? 'date' : 'never', until: r.until ?? '', times: r.times || undefined, partyKind: r.partyKind ?? '', partyId: r.partyId ?? '', notes: r.notes ?? '', remindDays: r.remindDays, mail: r.mail, mailTo: (r.mailTo ?? []).join(', ') } : blank();
+  form = r ? { title: r.title, type: r.type, flow: r.flow ?? '', amount: r.amountPaise ? r.amountPaise / 100 : undefined, dueDate: r.dueDate, repeat: r.repeat, every: r.every || 10, unit: r.unit || 'day', ends: r.times ? 'times' : r.until ? 'date' : 'never', until: r.until ?? '', times: r.times || undefined, partyKind: r.partyKind ?? '', partyId: r.partyId ?? '', notes: r.notes ?? '', remindDays: r.remindDays, mail: r.mail, mailTo: (r.mailTo ?? []).join(', ') } : blank();
   formOpen = true;
  }
  // A type brings whom it is usually for: a salary an employee, a bill a supplier; the person picked goes when that changes.
@@ -79,7 +79,7 @@
   if (mailTo.length > 5) { error = 'A reminder emails up to 5 addresses.'; return; }
   // A blank name is the type and the person: "Salary Ramesh Patel", "Vendor Bill Shreeji Traders".
   const title = form.title.trim() || [reminderTypes[form.type], form.partyId ? nameOf(form.partyId) : ''].filter(Boolean).join(' ');
-  const input: ReminderInput = { title, type: form.type, amountPaise, dueDate: form.dueDate, repeat: form.repeat, every: custom ? every : 0, unit: custom ? form.unit : undefined, until: repeating && form.ends === 'date' ? form.until : '', times: repeating && form.ends === 'times' ? times : 0, partyKind: form.partyId ? form.partyKind : '', partyId: form.partyId, notes: form.notes, remindDays: Number(form.remindDays) || 0, mail: form.mail, mailTo, ...(reopen ? { done: false } : {}) };
+  const input: ReminderInput = { title, type: form.type, flow: form.flow, amountPaise, dueDate: form.dueDate, repeat: form.repeat, every: custom ? every : 0, unit: custom ? form.unit : undefined, until: repeating && form.ends === 'date' ? form.until : '', times: repeating && form.ends === 'times' ? times : 0, partyKind: form.partyId ? form.partyKind : '', partyId: form.partyId, notes: form.notes, remindDays: Number(form.remindDays) || 0, mail: form.mail, mailTo, ...(reopen ? { done: false } : {}) };
   busy = true; error = '';
   try { toast.success((await store.saveReminder(input, editing?.id)).message); formOpen = false; } catch (err) { error = (err as Error).message; } finally { busy = false; }
  }
@@ -128,14 +128,14 @@
       <div class="label">{reminderTypes[r.type]} · <span class="inline-flex items-center gap-1"><Repeat class="size-3"/>{reminderRepeatLabel(r)}</span>{#if r.mail} · <span class="inline-flex items-center gap-1" title={`Emails ${r.mailTo?.length ? r.mailTo.join(', ') : companyMail}${r.mailedAt ? `; last on ${dateLabel(r.mailedAt.slice(0, 10))}` : ''}`}><Mail class="size-3"/>Email</span>{/if}{#if r.partyId} · {#if r.partyKind === 'employees'}<a class="hover:underline" href={`/employees/${r.partyId}`}>{nameOf(r.partyId)}</a>{:else}<a class="hover:underline" href={`/customers/${r.partyId}`}>{nameOf(r.partyId)}</a>{/if}{/if}</div>
       {#if r.notes}<p class="label mt-0.5 line-clamp-2">{r.notes}</p>{/if}
      </div>
-     <div class="text-right"><div class="font-semibold tabular-nums">{r.amountPaise ? money(r.amountPaise) : '—'}</div><div class="label">{r.done ? 'Closed' : dateLabel(r.dueDate)}</div></div>
+     <div class="text-right"><div class={['font-semibold tabular-nums', r.flow === 'receive' && 'text-emerald-700']}>{r.amountPaise ? `${r.flow === 'receive' ? '+' : ''}${money(r.amountPaise)}` : '—'}</div><div class="label text-xs">{r.flow === 'receive' ? 'To receive' : 'To pay'}</div><div class="label">{r.done ? 'Closed' : dateLabel(r.dueDate)}</div></div>
     </div>
     <div class="flex flex-wrap items-center gap-1 sm:pl-13">
      {#if r.sourceKind}
       {#if writable && !r.done}<Button size="sm" variant={st === 'later' ? 'outline' : 'default'} disabled={busy} onclick={() => markDone(r)}><CircleCheck data-icon="inline-start"/>Mark done</Button>{/if}
       <Button size="sm" variant="ghost" href={reminderSourceHref(r)}><Link2 data-icon="inline-start"/>Open {sourceName(r)}</Button>
      {:else}
-      {#if writable && !r.done}<Button size="sm" variant={st === 'later' ? 'outline' : 'default'} disabled={busy} onclick={() => openPay(r)}><CircleCheck data-icon="inline-start"/>Mark paid</Button>{/if}
+      {#if writable && !r.done}<Button size="sm" variant={st === 'later' ? 'outline' : 'default'} disabled={busy} onclick={() => openPay(r)}><CircleCheck data-icon="inline-start"/>{r.flow === 'receive' ? 'Mark received' : 'Mark paid'}</Button>{/if}
       {#if !r.done}<Button size="sm" variant="ghost" href={payHref(r)}><ExternalLink data-icon="inline-start"/>{r.partyKind === 'employees' ? 'Work payment' : 'Payment'}</Button>{/if}
      {/if}
      {#if writable && !r.done}<Button size="sm" variant="ghost" disabled={busy} title={`Email it now to ${r.mailTo?.length ? r.mailTo.join(', ') : companyMail}`} onclick={() => emailNow(r)}><Send data-icon="inline-start"/>Email now</Button>{/if}
@@ -165,6 +165,7 @@
     <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Person">{#each [['', 'No one'], ['employees', 'Employee'], ['customers', 'Customer or supplier']] as [value, label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} checked={form.partyKind === value} onchange={() => setFor(value as Form['partyKind'])}/>{label}</label>{/each}</div>
     {#if form.partyKind}{#key form.partyKind}<Combobox label={form.partyKind === 'employees' ? 'Employee' : 'Customer or supplier'} placeholder={form.partyKind === 'employees' ? 'Search an employee' : 'Search a customer or supplier'} options={partyOptions} bind:value={form.partyId}/>{/key}{/if}
    </div>
+   <div class="field sm:col-span-2"><span class="label">Money</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Pay or receive">{#each [['', 'I pay it'], ['receive', 'I receive it']] as [value, label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={form.flow}/>{label}</label>{/each}</div></div>
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={form.amount} placeholder="0"/></label>
    <label class="field"><span class="label">Due on</span><Input type="date" required bind:value={form.dueDate}/></label>
    <label class="field"><span class="label">Repeat</span><select class="select" bind:value={form.repeat}>{#each Object.entries(reminderRepeats) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
@@ -191,19 +192,19 @@
 </Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!paying} onOpenChange={o => { if (!o) paying = null; }}><Dialog.Content class="sm:max-w-md">
- <Dialog.Header><Dialog.Title>Mark {paying?.title} paid</Dialog.Title><Dialog.Description>{paying?.repeat === 'once' ? 'The reminder closes.' : `It moves to its next date (${paying ? reminderRepeatLabel(paying).toLowerCase() : ''})${paying?.until || paying?.times ? ', or closes after its last one' : ''}.`} {pay.expense ? `The payment goes into Expenses as ${paying ? reminderTypes[paying.type] : ''}.` : 'Nothing goes into Expenses.'}{paying?.partyId ? ` A balance with ${nameOf(paying.partyId)} moves only by a payment entered under ${paying.partyKind === 'employees' ? 'Work payments' : 'Payments'}.` : ''}</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title>Mark {paying?.title} {paying?.flow === 'receive' ? 'received' : 'paid'}</Dialog.Title><Dialog.Description>{paying?.repeat === 'once' ? 'The reminder closes.' : `It moves to its next date (${paying ? reminderRepeatLabel(paying).toLowerCase() : ''})${paying?.until || paying?.times ? ', or closes after its last one' : ''}.`} {pay.expense ? `The payment goes into Expenses as ${paying ? reminderTypes[paying.type] : ''}.` : 'Nothing goes into Expenses.'}{paying?.partyId ? ` A balance with ${nameOf(paying.partyId)} moves only by a payment entered under ${paying.partyKind === 'employees' ? 'Work payments' : 'Payments'}.` : ''}</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={markPaid}>
   <div class="grid gap-3 sm:grid-cols-2">
-   <label class="field"><span class="label">Paid on</span><Input type="date" required bind:value={pay.date}/></label>
+   <label class="field"><span class="label">{paying?.flow === 'receive' ? 'Received on' : 'Paid on'}</span><Input type="date" required bind:value={pay.date}/></label>
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={pay.amount} placeholder="0"/></label>
    <label class="field sm:col-span-2"><span class="label">Note (optional)</span><Input maxlength={200} bind:value={pay.note} placeholder="UPI ref, cheque number…"/></label>
    <div class="field sm:col-span-2 rounded-md border p-3">
-    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4" bind:checked={pay.expense}/><span><span class="flex items-center gap-1.5 font-medium"><Wallet class="size-4"/>Add to Expenses</span><span class="label block">As {paying ? reminderTypes[paying.type] : 'an expense'} named {paying?.title}, in the {store.metal} book. Taking the payment back takes it off.</span></span></label>
-    {#if pay.expense}<label class="field mt-2"><span class="label">Paid by</span><select class="select" bind:value={pay.method}>{#each payMethods as m (m)}<option value={m}>{m}</option>{/each}</select></label>{/if}
+    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4" bind:checked={pay.expense}/><span><span class="flex items-center gap-1.5 font-medium"><Wallet class="size-4"/>Add to Expenses & Incomes</span><span class="label block">As {paying?.flow === 'receive' ? 'an income' : 'an expense'}, {paying ? reminderTypes[paying.type] : ''}, named {paying?.title}, in the {store.metal} book. Taking the payment back takes it off.</span></span></label>
+    {#if pay.expense}<label class="field mt-2"><span class="label">{paying?.flow === 'receive' ? 'Received by' : 'Paid by'}</span><select class="select" bind:value={pay.method}>{#each payMethods as m (m)}<option value={m}>{m}</option>{/each}</select></label>{/if}
    </div>
   </div>
   {#if error && paying}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
-  <Dialog.Footer class="gap-2">{#if paying}<Button type="button" variant="ghost" href={payHref(paying)}><ExternalLink data-icon="inline-start"/>Enter the payment</Button>{/if}<Button type="submit" disabled={busy}><CircleCheck data-icon="inline-start"/>{busy ? 'Saving…' : 'Mark paid'}</Button></Dialog.Footer>
+  <Dialog.Footer class="gap-2">{#if paying}<Button type="button" variant="ghost" href={payHref(paying)}><ExternalLink data-icon="inline-start"/>Enter the payment</Button>{/if}<Button type="submit" disabled={busy}><CircleCheck data-icon="inline-start"/>{busy ? 'Saving…' : paying?.flow === 'receive' ? 'Mark received' : 'Mark paid'}</Button></Dialog.Footer>
  </form>
 </Dialog.Content></Dialog.Root>
 

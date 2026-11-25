@@ -1,4 +1,6 @@
 <script lang="ts">
+ import AesAccept from './AesAccept.svelte';
+ import SendDocument from './SendDocument.svelte';
  import { customerDues, payState, settledOf } from '$lib/algorithms';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
@@ -41,7 +43,7 @@
  // A product's page: Edit, Delete, PDF and Print (Instant print while AnnexOne Desktop is online) show; the rest is under More,
  // with Generate barcodes (ProductLabels: labels with weight from the scale, without it, or for a box of pieces).
  let labelsOpen=$state(false);
- let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let commentText=$state('');
+ let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let sending=$state(false);let commentText=$state('');
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
  let slipOpen=$state(false);
  // A retail bill's save lands here with ?pay=1 to take its payment.
@@ -368,6 +370,7 @@
    {#if r.kind==='orders'&&r.remind&&r.dueDate}<div><dt>Reminder</dt><dd><a class="hover:underline" href="/reminders">Annex Reminder, due {dateLabel(r.dueDate)}</a></dd></div>{/if}
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {percent(r.affiliateBps??0)} = {money(Math.abs(r.affiliatePaise??0))}{(r.affiliatePaise??0)<0?' taken back':''}</dd></div>{/if}</dl>
+  {#if r.aesTo&&store&&(r.kind==='invoices'||r.kind==='orders')}<AesAccept {store} id={r.id} code={r.code} accept={r.aesAccept} buyer={false} other={r.aesName||r.customerName} {writable}/>{/if}
   {#if hasLines}<div class="overflow-x-auto rounded-md border px-2"><LineTable lines={r.lines} style={lineStyle(r)} unit={unitOf(settings,r.metal)}/></div>
   <dl class="ml-auto grid w-full max-w-xs gap-1 tabular-nums">
    {#if fine}<div class="flex justify-between"><dt>Fine</dt><dd>{fine}</dd></div>{/if}
@@ -397,6 +400,7 @@
    <div><dt>Source</dt><dd>{#if payment}Fine payment <a class="hover:underline" href={`/payments/${payment.id}`}>{payment.code}</a> · {r.customerName}{:else if r.paymentId}Fine payment · {r.customerName}{:else}Entered by hand{/if}</dd></div>
    <div><dt>{r.metal} in metal stock now</dt><dd>{grams(metalStock(company,r.metal))}</dd></div></dl>
  {:else if r.kind==='payments'}
+  {#if r.aesTo&&store}<AesAccept {store} id={r.id} code={r.code} accept={r.aesAccept} buyer={false} other={r.aesName||r.customerName} {writable}/>{/if}
   <div class="grid gap-3 sm:grid-cols-3">
    {@render stat('Cash',r.amountPaise?money(r.amountPaise):'—',r.amountPaise?r.method:undefined)}
    {#if !imit}{@render stat(`Fine ${r.metal.toLowerCase()}`,r.fineMg?grams(r.fineMg):'—',r.fineMg?`${r.direction==='paid'?'Removed from':'Added to'} metal stock`:undefined,r.metal)}
@@ -426,6 +430,7 @@
    <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the label at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>
    <Button variant="outline" onclick={rackPDF} disabled={pdfBusy}><FileStack data-icon="inline-start"/>{pdfBusy?'Preparing…':'Label PDF'}</Button>
   {:else}
+   {#if store&&printsPDF(r)}<Button variant="outline" onclick={()=>sending=true}><Mail data-icon="inline-start"/>Email or message</Button>{/if}
    {#if r.kind==='invoices'||r.kind==='retail'||r.kind==='payments'}
     <PrintMenuButton
      onPrint={printNow}
@@ -492,3 +497,4 @@
 {#if convertOpen}<OrderConvert {store} order={r} bind:open={convertOpen}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}
 {#if slipOpen}<PaySlips bind:open={slipOpen} {store} employees={[r.id]}/>{/if}
+{#if store}<SendDocument {store} record={r} bind:open={sending}/>{/if}

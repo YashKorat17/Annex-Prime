@@ -47,3 +47,5 @@ export interface RootCompanyData { company: Company; counts: Record<string, numb
 export const rootCompanyData = async (tid: string) => (await api<Reply<RootCompanyData>>(`/root/companies/${encodeURIComponent(tid)}/data`)).data;
 export const rootCompanyRows = <T = Record<string, unknown>>(tid: string, kind: string, q: string, page: number, limit: number) =>
  api<Omit<Reply<T[]>, 'total'> & { total: number; page: number; limit: number }>(`/root/companies/${encodeURIComponent(tid)}/data/${encodeURIComponent(kind)}?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
+// The AnnexMart verified badge of a company (backend annexmart.go).
+export const setVerified = (tid: string, verified: boolean) => api<Reply<{ verified: boolean }>>(`/root/companies/${tid}/verified`, 'PUT', { verified });

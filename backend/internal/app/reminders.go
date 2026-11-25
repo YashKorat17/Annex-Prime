@@ -17,12 +17,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Annex Reminder (More apps): what the company has to pay and when — salaries, vendor and purchase bills, rent,
+// Annex Reminder (More apps): what the company has to pay or receive (Flow) and when — salaries, vendor and purchase bills, rent,
 // loan instalments, tax, utilities — each due on a date, once or again (every day, week, 2 weeks, month, 2, 3 or
 // 6 months, year, or every N days, weeks, months or years), until a date or for a number of times if it ends,
 // optionally for an employee or a customer/supplier. Marking one paid keeps the payment in its history and moves a
 // repeating reminder to its next date; a one-time reminder, or one past its end, closes. A payment marked on a
-// reminder (a bill, a salary, rent, anything) goes into Expenses by itself, as an expense of its type that names the
+// reminder (a bill, a salary, rent, anything) goes into Expenses & Incomes by itself, as an expense (an income, on a receiving reminder) of its type that names the
 // reminder (Record.ReminderID), unless the person unticks it; taking the payment back takes that expense off too.
 // Reminders post nothing to any party's balance: a payment to a supplier or for an employee's work is still entered
 // under Payments or Work payments.
@@ -56,10 +56,13 @@ var ist = time.FixedZone("IST", 19800)
 // was marked paid in all (Paid keeps only the newest). Mail: it emails MailTo, or the company's notification
 // addresses; MailFor and MailStep say which email (1 reminding, 2 due day, 3 overdue) went for which due date.
 type Reminder struct {
-	ID          string         `bson:"_id" json:"id"`
-	TenantID    string         `bson:"tid" json:"-"`
-	Title       string         `bson:"title" json:"title"`
-	Type        string         `bson:"type" json:"type"`
+	ID       string `bson:"_id" json:"id"`
+	TenantID string `bson:"tid" json:"-"`
+	Title    string `bson:"title" json:"title"`
+	Type     string `bson:"type" json:"type"`
+	// Flow: money the company pays ("") or receives ("receive"): a rent coming in, a customer's instalment. A payment
+	// marked on a receiving reminder goes into Expenses & Incomes as an income.
+	Flow        string         `bson:"flow,omitempty" json:"flow"`
 	AmountPaise int64          `bson:"amt,omitempty" json:"amountPaise"`
 	DueDate     string         `bson:"due" json:"dueDate"`
 	Day         int            `bson:"day,omitempty" json:"-"`
@@ -106,6 +109,7 @@ var reminderTypeNames = map[string]string{"salary": "Salary", "bill": "Vendor Bi
 type reminderInput struct {
 	Title       string   `json:"title"`
 	Type        string   `json:"type"`
+	Flow        string   `json:"flow"`
 	AmountPaise int64    `json:"amountPaise"`
 	DueDate     string   `json:"dueDate"`
 	Repeat      string   `json:"repeat"`
@@ -182,6 +186,9 @@ func nextDue(r Reminder) string {
 func (a *App) cleanReminder(ctx context.Context, tid string, in *reminderInput) error {
 	in.Title = titleWords(in.Title)
 	in.Notes = strings.TrimSpace(in.Notes)
+	if in.Flow != "receive" {
+		in.Flow = ""
+	}
 	in.Until = strings.TrimSpace(in.Until)
 	if in.Repeat != "custom" {
 		in.Every, in.Unit = 0, ""
@@ -293,7 +300,7 @@ func (a *App) saveReminder(c *gin.Context) {
 			} else if n >= maxReminders {
 				return businessError("A company keeps up to 1,000 reminders; delete old ones first")
 			}
-			saved = Reminder{ID: uuid.NewString(), TenantID: tenant(c), Title: in.Title, Type: in.Type, AmountPaise: in.AmountPaise, DueDate: in.DueDate, Day: day.Day(), Repeat: in.Repeat, Every: in.Every, Unit: in.Unit, Until: in.Until, Times: in.Times, PartyKind: in.PartyKind, PartyID: in.PartyID, Notes: in.Notes, RemindDays: in.RemindDays, Mail: in.Mail, MailTo: in.MailTo, CreatedAt: now, CreatedBy: actor(c).ID, UpdatedAt: now}
+			saved = Reminder{ID: uuid.NewString(), TenantID: tenant(c), Title: in.Title, Type: in.Type, Flow: in.Flow, AmountPaise: in.AmountPaise, DueDate: in.DueDate, Day: day.Day(), Repeat: in.Repeat, Every: in.Every, Unit: in.Unit, Until: in.Until, Times: in.Times, PartyKind: in.PartyKind, PartyID: in.PartyID, Notes: in.Notes, RemindDays: in.RemindDays, Mail: in.Mail, MailTo: in.MailTo, CreatedAt: now, CreatedBy: actor(c).ID, UpdatedAt: now}
 			if _, e := a.db.Collection("reminders").InsertOne(ctx, saved); e != nil {
 				return e
 			}
@@ -307,9 +314,11 @@ func (a *App) saveReminder(c *gin.Context) {
 		if before.SrcKind != "" {
 			// Its order or planner keeps the name, type, date, repeat and person: only when to remind and the emails change here.
 			saved.Notes, saved.RemindDays, saved.Mail, saved.MailTo, saved.UpdatedAt = in.Notes, in.RemindDays, in.Mail, in.MailTo, now
+			saved.Flow = in.Flow
 		} else {
 			saved.Title, saved.Type, saved.AmountPaise, saved.Repeat, saved.Every, saved.Unit, saved.Until, saved.Times = in.Title, in.Type, in.AmountPaise, in.Repeat, in.Every, in.Unit, in.Until, in.Times
 			saved.PartyKind, saved.PartyID, saved.Notes, saved.RemindDays, saved.Mail, saved.MailTo, saved.UpdatedAt = in.PartyKind, in.PartyID, in.Notes, in.RemindDays, in.Mail, in.MailTo, now
+			saved.Flow = in.Flow
 			if in.DueDate != before.DueDate {
 				saved.DueDate, saved.Day = in.DueDate, day.Day()
 			}
@@ -522,16 +531,20 @@ func (a *App) reminderExpense(ctx context.Context, c *gin.Context, r Reminder, p
 		notes = append(notes, "For "+party)
 	}
 	notes = append(notes, "From Annex Reminder, due "+paid.DueDate)
+	direction, done := "", "paid on reminder "
+	if r.Flow == "receive" {
+		direction, done = "income", "received on reminder "
+	}
 	id, now := uuid.NewString(), time.Now().UTC().Truncate(time.Millisecond)
 	e := Record{ID: id, TenantID: tenant(c), Kind: "expenses", Code: kinds["expenses"] + "-" + strings.ToUpper(id[:8]), Name: name, Category: cmp.Or(reminderTypeNames[r.Type], "Other"),
-		AmountPaise: paid.AmountPaise, Method: cmp.Or(method, "Cash"), Date: paid.Date, Notes: strings.Join(notes, " · "), Metal: m, Status: "recorded", ReminderID: r.ID, CreatedAt: now, UpdatedAt: now}
+		AmountPaise: paid.AmountPaise, Method: cmp.Or(method, "Cash"), Date: paid.Date, Notes: strings.Join(notes, " · "), Metal: m, Status: "recorded", ReminderID: r.ID, Direction: direction, CreatedAt: now, UpdatedAt: now}
 	if err = validateRecord(e); err != nil {
 		return nil, err
 	}
 	if err = a.saveRecord(ctx, e); err != nil {
 		return nil, err
 	}
-	return &e, a.auditChange(ctx, c, "created expenses", "expenses", e.ID, e.Code+" · paid on reminder "+r.Title, nil, e)
+	return &e, a.auditChange(ctx, c, "created expenses", "expenses", e.ID, e.Code+" · "+done+r.Title, nil, e)
 }
 
 // dropReminderExpense takes off the expense a reminder payment added, when the payment is taken back. One already

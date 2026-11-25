@@ -1152,6 +1152,10 @@ func (a *App) updateSettings(c *gin.Context) {
 		fail(c, 400, "For customer dues, enter 1 to 3650 days and an amount and fine of zero or more")
 		return
 	}
+	if in.AESAccept != "" && in.AESAccept != "sign" {
+		fail(c, 400, "Accept received invoices with a click or with a signature")
+		return
+	}
 	var after Company
 	wasOff, reworked := false, 0
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {

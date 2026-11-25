@@ -6,7 +6,7 @@ import type { BusinessCard, PostKind } from './posts.svelte';
 
 export interface SharedPost { id: string; kind: PostKind; tid: string; company: string; logo?: string; caption?: string; thumb: boolean; video: boolean; gone?: boolean; private?: boolean; expired?: boolean }
 export interface Message {
- id: string; from: string; byName?: string; kind: 'text' | 'photo' | 'post'; text: string; photo?: boolean; mine: boolean; at: string; unsent?: boolean;
+ id: string; from: string; byName?: string; kind: 'text' | 'photo' | 'post' | 'file'; fileName?: string; text: string; photo?: boolean; mine: boolean; at: string; unsent?: boolean;
  shared?: SharedPost; replyTo?: string; reply?: { id: string; mine: boolean; text: string }; reactions?: Record<string, string>;
 }
 export interface ChatSummary { with: BusinessCard; last?: Message; at: string; unread: number }
@@ -27,6 +27,14 @@ export async function sendPhoto(tid: string, file: File, text: string, replyTo?:
  if (replyTo) form.set('replyTo', replyTo);
  return sendFile<Reply<Message>>(`/chat/with/${tid}/photo`, form, () => {});
 }
+// A PDF (a bill, a statement) in the conversation, with an optional message (backend sendfile.go).
+export function sendDocument(tid: string, pdf: Blob, name: string, text = '') {
+ const form = new FormData();
+ form.append('file', pdf, name);
+ form.set('text', text);
+ return sendFile<Reply<Message>>(`/chat/with/${tid}/file`, form, () => {});
+}
+export const fileSrc = (m: Message) => `/api/chat/messages/${m.id}/media`;
 export const markRead = (tid: string) => api(`/chat/with/${tid}/read`, 'POST').catch(() => {});
 export const react = (id: string, emoji: string) => api(`/chat/messages/${id}/react`, 'POST', { emoji });
 export const unsend = (id: string) => api<Reply>(`/chat/messages/${id}`, 'DELETE');
@@ -36,7 +44,7 @@ export const photoSrc = (m: Message, small = false) => `/api/chat/messages/${m.i
 export function preview(m?: Message) {
  if (!m) return '';
  if (m.unsent) return m.mine ? 'You unsent a message' : 'A message was unsent';
- const what = m.text || (m.kind === 'photo' ? '📷 Photo' : m.kind === 'post' ? (m.shared?.kind === 'reel' ? '🎬 Reel' : '🖼\ufe0f Post') : '');
+ const what = m.text || (m.kind === 'file' ? `📄 ${m.fileName || 'PDF'}` : m.kind === 'photo' ? '📷 Photo' : m.kind === 'post' ? (m.shared?.kind === 'reel' ? '🎬 Reel' : '🖼\ufe0f Post') : '');
  return (m.mine ? 'You: ' : '') + what;
 }
 // Only emoji (up to six), shown large as Instagram does.

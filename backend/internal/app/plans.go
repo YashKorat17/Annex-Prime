@@ -45,7 +45,7 @@ var featureList = []Feature{
 	{"racks", "Racks", "Inventory", "What sits on each rack, low rack alerts"},
 	{"processes", "Processes", "Inventory", "Making steps on products and jobs for customers"},
 	{"marginer", "Cost marginer", "Inventory", "Product cost estimates and employee costs"},
-	{"expenses", "Expenses", "Finance", "What the business spends"},
+	{"expenses", "Expenses & Incomes", "Finance", "What the business spends and takes in"},
 	{"reminders", "Annex Reminder", "Finance", "Salaries, vendor bills and payments due"},
 	{"work", "Employees and works", "Work", "Workers, work given out and work payments"},
 	{"aes", "Annex Ecosystem", "Online", "Invoices between companies on AnnexOne"},

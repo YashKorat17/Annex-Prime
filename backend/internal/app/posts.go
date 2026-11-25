@@ -74,6 +74,9 @@ type Post struct {
 	Edited   *time.Time  `bson:"ed_at,omitempty" json:"editedAt,omitempty"`
 	// Views: how many people of other businesses opened it, counted by the story.seen event; its owner alone sees it.
 	Views int `bson:"views,omitempty" json:"views,omitempty"`
+	// Likes: how many businesses like it (post_likes, annexmart.go); Liked is the reader's own, never stored.
+	Likes int  `bson:"likes,omitempty" json:"likes,omitempty"`
+	Liked bool `bson:"-" json:"liked,omitempty"`
 	// A story that is a part of a longer video: the seconds of the file it plays, its place among the parts of one
 	// upload (Group), counted from 1.
 	Clip  *PostClip `bson:"clip,omitempty" json:"clip,omitempty"`
@@ -87,11 +90,13 @@ type Post struct {
 	Watched float64 `bson:"watch_s,omitempty" json:"-"`
 	Shares  int     `bson:"shares,omitempty" json:"-"`
 	// Filled for the reader, never stored.
-	Mine    bool   `bson:"-" json:"mine,omitempty"`
-	Seen    bool   `bson:"-" json:"seen,omitempty"`
-	Company string `bson:"-" json:"company,omitempty"`
-	Logo    string `bson:"-" json:"logo,omitempty"`
-	City    string `bson:"-" json:"city,omitempty"`
+	Mine     bool   `bson:"-" json:"mine,omitempty"`
+	Seen     bool   `bson:"-" json:"seen,omitempty"`
+	Company  string `bson:"-" json:"company,omitempty"`
+	Verified bool   `bson:"-" json:"verified,omitempty"`
+	Slug     string `bson:"-" json:"slug,omitempty"`
+	Logo     string `bson:"-" json:"logo,omitempty"`
+	City     string `bson:"-" json:"city,omitempty"`
 	// Reels: how the reader stands with its business.
 	Following bool `bson:"-" json:"following,omitempty"`
 	FollowsMe bool `bson:"-" json:"followsYou,omitempty"`
@@ -283,13 +288,17 @@ func (a *App) network(ctx context.Context, tid string) (postNetwork, error) {
 	return n, nil
 }
 
-// companyCard is what a ring or a profile shows of a business.
+// companyCard is what a ring or a profile shows of a business: its handle (Slug, the company ID, the AnnexMart
+// address /m/<slug>) and its verified badge (annexmart.go).
 type companyCard struct {
-	ID    string `bson:"_id" json:"id"`
-	Name  string `bson:"name" json:"name"`
-	Logo  string `bson:"logo_img,omitempty" json:"logo,omitempty"`
-	City  string `bson:"city,omitempty" json:"city,omitempty"`
-	State string `bson:"state,omitempty" json:"state,omitempty"`
+	ID       string `bson:"_id" json:"id"`
+	Name     string `bson:"name" json:"name"`
+	Slug     string `bson:"slug,omitempty" json:"slug,omitempty"`
+	Logo     string `bson:"logo_img,omitempty" json:"logo,omitempty"`
+	City     string `bson:"city,omitempty" json:"city,omitempty"`
+	State    string `bson:"state,omitempty" json:"state,omitempty"`
+	Verified bool   `bson:"verified,omitempty" json:"verified,omitempty"`
+	Owner    string `bson:"own,omitempty" json:"-"`
 }
 
 func (a *App) companyCards(ctx context.Context, ids []string) (map[string]companyCard, error) {
@@ -298,11 +307,13 @@ func (a *App) companyCards(ctx context.Context, ids []string) (map[string]compan
 		return out, nil
 	}
 	var cards []companyCard
-	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"name": 1, "logo_img": 1, "city": 1, "state": 1}))
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"name": 1, "slug": 1, "logo_img": 1, "city": 1, "state": 1, "verified": 1, "own": 1}))
 	if err == nil {
 		err = cur.All(ctx, &cards)
 	}
+	roots := a.rootTenants(ctx)
 	for _, c := range cards {
+		c.Verified = c.Verified || roots[c.ID] || (c.Owner != "" && roots["user:"+c.Owner])
 		out[c.ID] = c
 	}
 	return out, err
@@ -454,7 +465,12 @@ func (a *App) postProfile(c *gin.Context) {
 		return
 	}
 	head := gin.H{"company": card, "mine": tid == me, "canPost": tid == me && canWrite(actor(c).Role, "posts"), "canFollow": canWrite(actor(c).Role, "posts"),
-		"private": settings.Private, "bio": settings.Bio, "followers": followers, "following": following, "relation": x.relation(tid)}
+		"private": settings.Private, "bio": settings.Bio, "link": settings.Link, "followers": followers, "following": following, "relation": x.relation(tid),
+		"blocked": has(x.blocking, tid)}
+	if has(x.blockedBy, tid) {
+		fail(c, 404, "Profile not found")
+		return
+	}
 	// A private profile the reader may not see shows who it is and its counts, as Instagram does: following it asks
 	// for a follow back, which opens it.
 	if !x.sees(tid) {
@@ -498,6 +514,10 @@ func (a *App) postProfile(c *gin.Context) {
 	for i := range items {
 		items[i] = items[i].shown(me)
 	}
+	if err = a.markLiked(ctx, me, items); err != nil {
+		dbError(c, err)
+		return
+	}
 	stories, err := a.findPosts(ctx, bson.M{"tid": tid, "kind": "story", "exp": bson.M{"$gt": time.Now().UTC()}}, options.Find().SetSort(bson.D{{Key: "at", Value: 1}, {Key: "part", Value: 1}}))
 	if err != nil {
 		dbError(c, err)
@@ -532,7 +552,12 @@ func (a *App) postProfile(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	head["posts"], head["reels"], head["stories"], head["items"], head["next"], head["tags"] = counts["image"], counts["reel"], stories, items, next, tags
+	shown, err := a.col("products").CountDocuments(ctx, bson.M{"tid": tid, "on_prof": true, "is_delete": bson.M{"$ne": true}})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	head["posts"], head["reels"], head["stories"], head["items"], head["next"], head["tags"], head["products"] = counts["image"], counts["reel"], stories, items, next, tags, shown
 	ok(c, 200, card.Name, head)
 }
 
@@ -577,8 +602,9 @@ func (a *App) tagPosts(c *gin.Context) {
 	}
 	for i := range items {
 		items[i] = items[i].shown(me)
-		items[i].Company, items[i].Logo = cards[items[i].TenantID].Name, cards[items[i].TenantID].Logo
+		items[i].Company, items[i].Logo, items[i].Verified = cards[items[i].TenantID].Name, cards[items[i].TenantID].Logo, cards[items[i].TenantID].Verified
 	}
+	_ = a.markLiked(ctx, me, items)
 	ok(c, 200, "#"+tag, gin.H{"tag": tag, "items": items, "next": next})
 }
 
@@ -821,6 +847,9 @@ func (a *App) removePost(ctx context.Context, p Post) error {
 		return err
 	}
 	if _, err := a.db.Collection("post_views").DeleteMany(ctx, bson.M{"tid": p.TenantID, "pid": p.ID}); err != nil {
+		return err
+	}
+	if _, err := a.db.Collection("post_likes").DeleteMany(ctx, bson.M{"pid": p.ID}); err != nil {
 		return err
 	}
 	for _, m := range p.Media {

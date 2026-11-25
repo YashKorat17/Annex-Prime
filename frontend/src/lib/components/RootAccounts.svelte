@@ -1,13 +1,13 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { Ban, ChevronDown, ChevronRight, Gift, Search, UserCheck, XCircle } from '@lucide/svelte';
+ import { BadgeCheck, Ban, ChevronDown, ChevronRight, Gift, Search, UserCheck, XCircle } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
- import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, suspendAccount, type GiveInput } from '$lib/root';
+ import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, suspendAccount, setVerified, type GiveInput } from '$lib/root';
  import { accessLabel, dateLabel, money, type Plan, type RootAccount, type RootOverview } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Users and accounts: every account on the server (its owner, companies and team) with its plan. Give a plan or full access, free of
@@ -80,7 +80,7 @@
      {/if}</div></td>
     </tr>
     {#if expanded.includes(x.id)}<tr><td></td><td colspan="6"><div class="grid gap-3 py-2 md:grid-cols-2">
-     <div><h4 class="label mb-1 font-medium uppercase">Companies</h4>{#each x.companies??[] as co (co.id)}<div class="border-b py-1 last:border-0"><span class="font-medium">{co.name}</span>{#if co.main}<span class="label"> · registered</span>{/if}<div class="label">{co.slug}{co.gstin?` · ${co.gstin}`:''}{co.city?` · ${co.city}, ${co.state}`:''} · since {dateLabel(co.createdAt)}</div></div>{/each}</div>
+     <div><h4 class="label mb-1 font-medium uppercase">Companies</h4>{#each x.companies??[] as co (co.id)}<div class="border-b py-1 last:border-0"><span class="font-medium">{co.name}</span>{#if co.verified}<BadgeCheck class="ml-1 inline size-4 fill-sky-600 text-white" aria-label="Verified"/>{/if}{#if co.main}<span class="label"> · registered</span>{/if}{#if !x.root}<Button size="sm" variant="ghost" class="ml-1 h-6 px-2 text-xs" disabled={busy} onclick={()=>run(async()=>{const r=await setVerified(co.id,!co.verified);co.verified=r.data.verified;return r})}>{co.verified?'Take off the badge':'Give the verified badge'}</Button>{:else}<span class="label"> · verified as root's</span>{/if}<div class="label">{co.slug}{co.gstin?` · ${co.gstin}`:''}{co.city?` · ${co.city}, ${co.state}`:''} · since {dateLabel(co.createdAt)}</div></div>{/each}</div>
      <div><h4 class="label mb-1 font-medium uppercase">Team</h4>{#each x.team??[] as m (m.id)}<div class="border-b py-1 last:border-0"><span class="font-medium">{m.name}</span><span class="label capitalize"> · {m.role}{m.active?'':' · off'}</span><div class="label">{m.email} · {m.company}</div></div>{:else}<p class="label">The owner alone.</p>{/each}</div>
      {#if x.subscription}<p class="label md:col-span-2">Subscription since {dateLabel(x.subscription.startsAt)}, given by {x.subscription.by}{x.subscription.note?`: ${x.subscription.note}`:''}</p>{/if}
      {#if x.access.suspended}<p class="md:col-span-2">Suspended: {x.access.suspended}</p>{/if}

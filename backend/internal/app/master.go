@@ -14,7 +14,7 @@ import (
 //
 //   - its own frontend: master.html (frontend/src/master.ts), the root console and backups, never the workspace
 //   - its own API surface: signing in (the password, then a 10-digit code emailed to the root account), the session,
-//     live updates, categories, backups and /api/root/*; every other /api path is Not found there. No main device:
+//     live updates, backups and /api/root/*; every other /api path is Not found there. No main device:
 //     the emailed code is what proves the browser, every time it signs in
 //   - its own sessions: a session made on master carries Master, works only on master, and only the root account
 //     signs in there; a session from the app's own address never opens master, and the other way round
@@ -48,7 +48,7 @@ func (a *App) onMaster(c *gin.Context) bool { return bareHost(c.Request.Host) ==
 // masterAPI is every API path the master console has; the rest of the API is not there.
 func masterAPI(method, p string) bool {
 	switch {
-	case p == "/api/status", p == "/api/auth/me", p == "/api/live", p == "/api/categories":
+	case p == "/api/status", p == "/api/auth/me", p == "/api/live":
 		return method == "GET"
 	// The installers the public site offers: the root console's Printing app tab lists and downloads them here, beside
 	// uploading and deleting them (/api/root/downloads). Without this the tab answered "Not found".

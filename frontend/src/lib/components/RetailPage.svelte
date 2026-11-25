@@ -18,8 +18,8 @@
  let imit = $derived(isImitation(settingsOf(store.company), store.metal));
  type Paid = 'all' | 'unpaid' | 'part' | 'paid';
  const paidOf = (r: ERPRecord): Exclude<Paid, 'all'> => r.paidPaise >= r.amountPaise ? 'paid' : r.paidPaise > 0 ? 'part' : 'unpaid';
- const tabs: [Paid, string][] = [['all', 'All'], ['unpaid', 'Not paid'], ['part', 'Part paid'], ['paid', 'Paid']];
- let view = $state('bills'); let tab = $state<Paid>('all'); let q = $state(''); let limit = $state(50);
+ const tabs: [Paid, string][] = [['unpaid', 'Not paid'], ['part', 'Part paid'], ['paid', 'Paid'], ['all', 'All']];
+ let view = $state('bills'); let tab = $state<Paid>('unpaid'); let q = $state(''); let limit = $state(50);
  type Sort = 'new' | 'old' | 'big' | 'due';
  let sort = $state<Sort>('new');
 

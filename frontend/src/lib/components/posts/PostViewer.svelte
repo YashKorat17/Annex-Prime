@@ -1,13 +1,14 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { ChevronLeft, ChevronRight, Eye, Pencil, Trash2, X } from '@lucide/svelte';
+ import { ChevronLeft, ChevronRight, Eye, Pencil, Trash2, X, Heart } from '@lucide/svelte';
+ import Verified from './Verified.svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import Avatar from './Avatar.svelte';
- import { mediaSrc, ago, captionParts, editPost, deletePost, getViews, markSeen, limits, type Post, type CompanyCard, type Viewer } from '$lib/posts.svelte';
+ import { mediaSrc, ago, captionParts, editPost, deletePost, getViews, markSeen, limits, toggleLike, type Post, type CompanyCard, type Viewer } from '$lib/posts.svelte';
  // One post or reel open: its photos one by one (a carousel) or its video, the caption with its hashtags, and for its own company
  // who saw it, a caption to change and Delete.
  let {post,company,close,changed}:{post:Post;company:CompanyCard;close:()=>void;changed:(p:Post|null)=>void}=$props();
@@ -37,7 +38,7 @@
     {/if}
    </div>
    <div class="grid content-start gap-3 p-4">
-    <a href={post.mine?'/profile':`/profile/${post.tid}`} onclick={close} class="flex items-center gap-2 border-b pb-3"><Avatar name={company.name} logo={company.logo} size={36}/><span class="min-w-0"><span class="block truncate font-semibold" translate="no">{company.name}</span><span class="label block">{post.kind==='reel'?'Reel':'Post'} · {ago(post.at)}{post.editedAt?' · edited':''}{post.mine&&post.byName?` · by ${post.byName}`:''}</span></span></a>
+    <a href={post.mine?'/profile':`/profile/${post.tid}`} onclick={close} class="flex items-center gap-2 border-b pb-3"><Avatar name={company.name} logo={company.logo} size={36}/><span class="min-w-0"><span class="flex items-center gap-1 truncate font-semibold" translate="no">{company.name}{#if company.verified}<Verified/>{/if}</span><span class="label block">{post.kind==='reel'?'Reel':'Post'} · {ago(post.at)}{post.editedAt?' · edited':''}{post.mine&&post.byName?` · by ${post.byName}`:''}</span></span></a>
     {#if editing}
      <form class="grid gap-2" onsubmit={save}>
       <Textarea bind:value={caption} rows={5} maxlength={limits.caption} disabled={busy}/>
@@ -48,6 +49,8 @@
      {#if post.caption}<p class="text-sm leading-relaxed break-words whitespace-pre-line" translate="no">{#each captionParts(post.caption) as part}{#if part.tag}<a class="font-medium text-blue-700 hover:underline" href={`/tags/${encodeURIComponent(part.tag)}`} onclick={close}>{part.text}</a>{:else}{part.text}{/if}{/each}</p>{:else}<p class="label">No caption.</p>{/if}
      {#if post.tags.filter(t=>!post.caption.toLowerCase().includes('#'+t)).length}<div class="flex flex-wrap gap-1.5" translate="no">{#each post.tags.filter(t=>!post.caption.toLowerCase().includes('#'+t)) as t}<a class="text-sm font-medium text-blue-700 hover:underline" href={`/tags/${encodeURIComponent(t)}`} onclick={close}>#{t}</a>{/each}</div>{/if}
     {/if}
+    <!-- Likes: one a business; a tap likes or takes it back. -->
+    <div class="flex items-center gap-2 border-t pt-3"><Button size="sm" variant="ghost" aria-pressed={!!post.liked} onclick={()=>toggleLike(post).catch(e=>toast.error((e as Error).message))}><Heart data-icon="inline-start" class={post.liked?'fill-red-500 text-red-500':''}/>{post.liked?'Liked':'Like'}</Button><span class="label">{post.likes??0} like{post.likes===1?'':'s'}</span></div>
     {#if post.mine&&!editing}
      <div class="flex flex-wrap gap-2 border-t pt-3">
       <Button size="sm" variant="outline" onclick={views}><Eye data-icon="inline-start"/>Seen by {post.views??0}</Button>

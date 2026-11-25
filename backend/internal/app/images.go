@@ -131,6 +131,15 @@ func (a *App) getImage(c *gin.Context) {
 			err = a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
 		}
 	}
+	// The signature an AES acceptance was signed with shows to both businesses of that record (aesaccept.go).
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		for _, kind := range aesKinds {
+			if n, e := a.col(kind).CountDocuments(ctx, bson.M{"aes_accept.sign": c.Param("id"), "$or": bson.A{bson.M{"tid": tenant(c)}, bson.M{"aes_to": tenant(c)}}}, options.Count().SetLimit(1)); e == nil && n > 0 {
+				err = a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
+				break
+			}
+		}
+	}
 	if err != nil {
 		dbError(c, err)
 		return

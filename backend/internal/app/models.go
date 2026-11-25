@@ -76,6 +76,15 @@ type Company struct {
 	Private      bool         `bson:"priv,omitempty" json:"private,omitempty"`
 	OnlyDevice   string       `bson:"only_dev,omitempty" json:"-"`
 	PrivDevices  []PrivDevice `bson:"priv_dev,omitempty" json:"-"`
+	// Categories are the company's own product categories, in its order (categories.go); CategoriesSet: a list was
+	// saved, so an empty one stays empty instead of offering the products' own categories.
+	Categories    []string   `bson:"cats,omitempty" json:"-"`
+	CategoriesSet bool       `bson:"cats_set,omitempty" json:"-"`
+	CategoriesAt  *time.Time `bson:"cats_at,omitempty" json:"-"`
+	// Verified: the AnnexMart badge beside the business's name (annexmart.go), given or taken by the root account on
+	// the master console; the root account's own companies carry it always. VerifiedAt: when it was given.
+	Verified   bool       `bson:"verified,omitempty" json:"verified,omitempty"`
+	VerifiedAt *time.Time `bson:"verified_at,omitempty" json:"-"`
 }
 
 // RangeGroup is a named touch range of one metal, such as "Chain 50–60", holding the products chosen for it. Many
@@ -213,6 +222,11 @@ type Settings struct {
 	DueMinPaise  int64 `bson:"due_amt,omitempty" json:"dueMinPaise"`
 	DueMinFineMg int64 `bson:"due_fine,omitempty" json:"dueMinFineMg"`
 	DueMail      bool  `bson:"due_ml,omitempty" json:"dueMail"`
+	// RetailNoTax: a new retail bill starts Without tax (Settings → Metal and weights → Retail bills); each bill can
+	// still choose. AESAccept is how an invoice received on AES is accepted (aes.go): "" with a click, "sign" with
+	// a signature (the person's own saved one, or drawn on the pad there and then).
+	RetailNoTax bool   `bson:"rt_ntx,omitempty" json:"retailNoTax"`
+	AESAccept   string `bson:"aes_acc,omitempty" json:"aesAccept"`
 }
 
 // PrintSettings: page size, which way the sheet lies, how many copies share one sheet, which copies print (Original,
@@ -296,11 +310,14 @@ type BankDetails struct {
 	Branch  string `bson:"branch,omitempty" json:"branch"`
 }
 type User struct {
-	ID           string    `bson:"_id,omitempty" json:"id"`
-	TenantID     string    `bson:"tid,omitempty" json:"-"`
-	Name         string    `bson:"name,omitempty" json:"name"`
-	Email        string    `bson:"email,omitempty" json:"email"`
-	Username     string    `bson:"uname,omitempty" json:"username"` // required to register; signs in like the email, and stays with one account for good
+	ID       string `bson:"_id,omitempty" json:"id"`
+	TenantID string `bson:"tid,omitempty" json:"-"`
+	Name     string `bson:"name,omitempty" json:"name"`
+	Email    string `bson:"email,omitempty" json:"email"`
+	Username string `bson:"uname,omitempty" json:"username"` // required to register; signs in like the email, and stays with one account for good
+	// Signature is the person's own saved signature (an uploaded image's ID, Settings → Your account): accepting an
+	// AES invoice with a signature uses it, or one drawn on the pad there and then.
+	Signature    string    `bson:"sign,omitempty" json:"signature,omitempty"`
 	PasswordHash string    `bson:"pwd_h,omitempty" json:"-"`
 	Role         string    `bson:"role,omitempty" json:"role"`
 	Active       bool      `bson:"active,omitempty" json:"active"`
@@ -488,7 +505,10 @@ type Line struct {
 	// The touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 	StockTouchBps int64 `bson:"s_touch,omitempty" json:"stockTouchBps,omitempty"`
 	FineRatePaise int64 `bson:"f_rate,omitempty" json:"fineRatePaise,omitempty"` // retail lines: the current fine rate per gram
-	DiscountPaise int64 `bson:"disc,omitempty" json:"discountPaise,omitempty"`   // this line's share of the bill's discount; tax falls on what is left
+	// Retail lines: how RatePaise counts: "" labour a gram on the metal's value, "pc" labour a piece on it, "fixed" a
+	// fixed price a piece with no metal value (retailprice.go).
+	RetailUnit    string `bson:"r_u,omitempty" json:"retailUnit,omitempty"`
+	DiscountPaise int64  `bson:"disc,omitempty" json:"discountPaise,omitempty"` // this line's share of the bill's discount; tax falls on what is left
 	// Orders only: the name the party reads for the product (blank: the product's own) and a comment for them, such as
 	// "plain finish, 18 inch", both printed on the order and its slip.
 	Label string `bson:"lbl,omitempty" json:"label,omitempty"`
@@ -639,6 +659,11 @@ type Record struct {
 	RackItems          []RackItem   `bson:"r_items,omitempty" json:"rackItems,omitempty"`
 	// Products: how they show on shopping links and on the AnnexOne Shop (sell.go).
 	Sell *ProductSell `bson:"sell,omitempty" json:"sell,omitempty"`
+	// Products: how they sell on retail bills (retailprice.go): wastage and rate, by the gram, by the piece or a fixed
+	// price a piece, and variants of their own. A retail line picks it (or a variant) to start with.
+	Retail *RetailPrice `bson:"rtl,omitempty" json:"retail,omitempty"`
+	// Products: shown on the business's AnnexMart profile, Products tab (annexmart.go).
+	OnProfile bool `bson:"on_prof,omitempty" json:"onProfile,omitempty"`
 	// Racks: what the rack counts (weight, piece or both; blank: weight, and pieces too on an imitation metal), and
 	// whether it is a box, sold whole by scanning it on a bill and removed when a sale empties it (SoldIn: that
 	// bill; reversing it brings the box back). See boxes.go.
@@ -755,8 +780,12 @@ type Record struct {
 	AESAt   time.Time `bson:"aes_at,omitempty" json:"-"`
 	// When the company it reached said it is in its own books (see markAdded), and when it was reminded it is not
 	// (see remindAES). Every save by the seller clears both, as the copy in the books may need changing.
-	AESAdded  *time.Time `bson:"aes_add,omitempty" json:"aesAdded,omitzero"`
-	AESRemind *time.Time `bson:"aes_rem,omitempty" json:"-"`
+	AESAdded *time.Time `bson:"aes_add,omitempty" json:"aesAdded,omitzero"`
+	// AESAccept: the receiving business accepted this invoice, payment or order on AES (aesaccept.go), with a click
+	// or a signature. Taking it back takes both businesses: one asks, the other approves. While it is accepted the
+	// sender cannot change or delete it.
+	AESAccept *AESAcceptance `bson:"aes_accept,omitempty" json:"aesAccept,omitempty"`
+	AESRemind *time.Time     `bson:"aes_rem,omitempty" json:"-"`
 	// The code of the bill the company it reached converted it into (Convert into my books, see aesConverted), shown
 	// on the seller's Sent tab. That bill's deletion, "not in my books" or the invoice going elsewhere takes it off.
 	AESConv string `bson:"aes_cv,omitempty" json:"aesConverted,omitempty"`

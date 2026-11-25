@@ -58,12 +58,13 @@ type RetailPay struct {
 	At          time.Time   `bson:"at" json:"at"`
 }
 
-// cleanRetail tidies a retail bill's buyer and fixes what a retail bill is: no customer, type retail, with tax,
-// no due date. The buyer's name and at least one phone number are required (like every customer); city is optional.
+// cleanRetail tidies a retail bill's buyer and fixes what a retail bill is: no customer, type retail, no due date;
+// with tax or without (NoTax, the bill's own choice; Settings.RetailNoTax is where a new one starts). The buyer's name
+// and at least one phone number are required; a business name and city are optional.
 func cleanRetail(r *Record) error {
 	r.Name, r.BusinessName, r.City = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.City)
 	r.Phones = cleanList(r.Phones)
-	r.CustomerID, r.Type, r.NoTax, r.DueDate, r.InvoiceID = "", "retail", false, "", ""
+	r.CustomerID, r.Type, r.DueDate, r.InvoiceID = "", "retail", "", ""
 	if len(r.Name) < 2 || len(r.Name) > 160 {
 		return businessError("Enter the buyer's name")
 	}
