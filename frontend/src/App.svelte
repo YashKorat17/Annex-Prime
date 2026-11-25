@@ -13,10 +13,10 @@
  import { route, go } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
- import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase } from '$lib/validate';
- import { afterSave, type AfterSave } from '$lib/rowmenu';
+ import { afterSave, deliveryRow, type AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
  import { outside, closeOnTabOut } from '$lib/outside';
  import Sidebar from '$lib/components/Sidebar.svelte';
@@ -159,10 +159,12 @@
  const keepSide=()=>{try{localStorage.setItem('annexprime-sidebar',collapsed?'collapsed':'open')}catch{/* no storage */}};
  function toggleSidebar(){if(view.page==='settings'){if(narrowSide){wideOnSettings=true;if(collapsed){collapsed=false;keepSide()}}else wideOnSettings=false;return}collapsed=!collapsed;keepSide()}
  // Runs an API call, shows its message, and returns whether it worked.
- async function run(call:()=>Promise<Reply|unknown>,fallback='Saved'){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback);return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
+ async function run(call:()=>Promise<Reply|unknown>,fallback='Saved',action?:(r:Reply|unknown)=>{label:string;onClick:()=>void}|undefined){busy=true;try{const r=await call();toast.success((r as Reply)?.message||fallback,{action:action?.(r)});return true}catch(e){toast.error((e as Error).message);throw e}finally{busy=false}}
  // after: Save & Print, Save & Instant Print or Save & PDF on an invoice or payment, done once it is saved.
  async function save(r:ERPRecord|ERPRecord[],after?:AfterSave){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
-  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply});
+  // A saved invoice or retail bill that hands goods over offers its delivery slip (Settings → Printing → Delivery slip).
+  const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true})}};
+  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply},'Saved',slip);
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
   go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
   const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)}

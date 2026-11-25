@@ -4,7 +4,7 @@
  import { customerDues, payState, settledOf } from '$lib/algorithms';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { BadgeCheck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode } from '@lucide/svelte';
+ import { BadgeCheck, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -37,7 +37,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page: Edit, Delete, PDF and Print (Instant print while AnnexOne Desktop is online) show; the rest is under More,
@@ -131,6 +131,8 @@
  // Convert to invoice on an order goes step by step (OrderConvert); an estimate converts at once.
  let convertOpen=$state(false);
  async function run(name:Action,body?:unknown){error='';try{await action(name,body);stockOpen=false;archiveOpen=false;if(name==='shift')shiftOpen=false}catch(e){error=(e as Error).message}}
+ // The delivery slip of an invoice or retail bill (Settings → Printing → Delivery slip), in this browser's print dialog.
+ async function deliverySlip(){pdfBusy=true;error='';try{const {printDeliverySlip}=await import('$lib/pdf');await printDeliverySlip(r,company,records)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function downloadPDF(){pdfBusy=true;error='';try{const {exportRecordPDF}=await import('$lib/pdf');await exportRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Documents print as their PDF, with the print settings (page size, copies, details, signature); customers and products print the page.
  // Print is always this browser's print dialog.
@@ -436,6 +438,8 @@
      onPrint={printNow}
      onInstant={()=>instantNow()}
      onPdf={downloadPDF}
+     onSlip={hasDeliverySlip(r)?deliverySlip:undefined}
+     slipLabel="Print delivery slip"
      instantEnabled={instantReady}
      instantDisabledReason={instantReason}
      busy={busy}
@@ -460,6 +464,7 @@
    {#if (r.kind==='invoices'||r.kind==='retail')&&['issued','partial'].includes(r.status)}{#if r.type==='retail'}<Button onclick={()=>payOpen=true}><Banknote data-icon="inline-start"/>Take payment</Button>{:else}<Button href={`/payments/new/${r.id}`}><ArrowDownLeft data-icon="inline-start"/>Record payment</Button>{/if}{/if}
    {#if r.kind==='estimates'&&r.status==='draft'}<Button disabled={busy} onclick={()=>run('convert')}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&r.lines.length}<Button variant="outline" onclick={()=>slipNow(false)}><ReceiptText data-icon="inline-start"/>Order slip</Button>{/if}
+   {#if hasDeliverySlip(r)}<Button variant="outline" onclick={deliverySlip} disabled={pdfBusy}><Truck data-icon="inline-start"/>Delivery slip</Button>{/if}
    {#if r.kind==='orders'&&['open','in_progress','ready'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice step by step: stock in, owed to the supplier; the order is completed':'Makes a sales invoice step by step: stock out, the customer owes it; the order is completed'} onclick={()=>convertOpen=true}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
    {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
@@ -492,7 +497,7 @@
  </form>{/if}
 
 </div>
-{#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay}/>{/if}
+{#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay} {company}/>{/if}
 {#if labelsOpen&&r.kind==='products'}<ProductLabels bind:open={labelsOpen} product={r} {store}/>{/if}
 {#if convertOpen}<OrderConvert {store} order={r} bind:open={convertOpen}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}

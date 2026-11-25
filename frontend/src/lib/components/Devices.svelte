@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { LogOut, ShieldCheck, Mail, KeyRound, Trash2, Building2, Plus, ShieldAlert } from '@lucide/svelte';
+ import { LogOut, ShieldCheck, Mail, KeyRound, Trash2, Building2, Plus, ShieldAlert, ArrowRightLeft } from '@lucide/svelte';
  import { api, sessionEnded, type Reply } from '$lib/api';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -12,9 +12,10 @@
  // The browsers signed in to your account. Once one is your main device (a code sent to your email makes it
  // so), only it signs out the others and changes the password; any device can sign itself out.
  // M-Pins are set here and nowhere else: each company of the account may be added to this device with a 6-digit M-Pin of its own
- // (all of them, or only the ones this device needs). It signs in to that company on this device and opens it on every switch. Adding
- // or changing one takes only the account's password; it is tied to this browser's device key. Signing a device out from here removes
- // its M-Pins too; a device signed out on its own keeps them, and stays listed until they are removed.
+ // (all of them, or only the ones this device needs), each from inside itself: the company worked in adds or changes its own, and
+ // another is switched to first (with the account's password while it has no M-Pin here). It signs in to that company on this device
+ // and opens it on every switch. Adding or changing one takes only the account's password; it is tied to this browser's device key.
+ // Signing a device out from here removes its M-Pins too; a device signed out on its own keeps them, and stays listed until they are removed.
  let {store, logout}:{store:WorkspaceStore;logout:()=>void}=$props();
  let error=$state('');let busy=$state('');let codeSent=$state(false);let code=$state('');
  let d=$derived(store.devices);
@@ -34,44 +35,42 @@
  async function signOutAll(keepThis:boolean){busy='all';error='';try{const r=await api<Reply<{signedOut:number;keptThis:boolean}>>('/devices/sign-out-all','POST',{keepThis});toast.success(r.message);everywhere=null;if(!keepThis){sessionEnded();return}await store.loadDevices()}catch(e){error=(e as Error).message}finally{busy=''}}
  async function sendCode(){if(await act('code',()=>store.mainDeviceCode()))codeSent=true}
  async function confirm(e:SubmitEvent){e.preventDefault();if(await act('main',()=>store.setMainDevice(code.trim()))){codeSent=false;code=''}}
- // The M-Pin form: the companies it is for (ticked), the account's password and the new M-Pin twice.
- let form=$state<{open:boolean;companies:string[];password:string;pin:string;again:string;error:string}>({open:false,companies:[],password:'',pin:'',again:'',error:''});
+ // The M-Pin form, for the company worked in: the account's password and the new M-Pin twice.
+ let form=$state<{open:boolean;password:string;pin:string;again:string;error:string}>({open:false,password:'',pin:'',again:'',error:''});
  let places=$derived(d?.companies??[]);
- let missing=$derived(places.filter(p=>!p.pin));
- const openForm=(ids:string[])=>{form={open:true,companies:ids,password:'',pin:'',again:'',error:''};error=''};
- const closeForm=()=>{form={open:false,companies:[],password:'',pin:'',again:'',error:''}};
- const tickCompany=(id:string,on:boolean)=>form.companies=on?[...new Set([...form.companies,id])]:form.companies.filter(x=>x!==id);
- // ?add=<company>: the company switch sent you here to add that company to this device.
- $effect(()=>{const id=route.query.get('add');if(id&&places.some(p=>p.id===id)){openForm([id]);go('/settings?tab=devices',true)}});
+ let here=$derived(store.company.id);
+ let herePlace=$derived(places.find(p=>p.id===here));
+ const openForm=()=>{form={open:true,password:'',pin:'',again:'',error:''};error=''};
+ const closeForm=()=>{form={open:false,password:'',pin:'',again:'',error:''}};
+ // ?add=<company>: a switch into a company not on this device (or Settings → Companies) sent you here to add it.
+ $effect(()=>{const id=route.query.get('add');if(id&&id===here&&places.some(p=>p.id===id)){openForm();go('/settings?tab=devices',true)}});
+ async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){error=(err as Error).message}}
  async function savePin(e:SubmitEvent){e.preventDefault();form.error='';
-  if(!form.companies.length){form.error='Tick at least one company.';return}
   const problem=pinProblem(form.pin);if(problem){form.error=problem;return}
   if(form.pin!==form.again){form.error='The two M-Pins do not match.';return}
-  busy='pin';try{toast.success((await store.setPin(form.companies,form.pin,form.password)).message);closeForm()}catch(err){form.error=(err as Error).message}finally{busy=''}}
+  busy='pin';try{toast.success((await store.setPin([here],form.pin,form.password)).message);closeForm()}catch(err){form.error=(err as Error).message}finally{busy=''}}
 </script>
 {#if error}<p class="text-destructive mb-3" role="alert">{error}</p>{/if}
 {#if d}
  <section class="mb-6 grid gap-3 rounded-lg border p-3 sm:p-4">
   <div><h3 class="flex items-center gap-2 font-medium"><KeyRound class="size-4"/>M-Pins on this device</h3>
-   <p class="label mt-1">Add each company this device needs, with a 6-digit M-Pin of its own. This device then signs in to it with that M-Pin instead of the password, and every switch to it asks for the M-Pin; companies you leave out are not offered here. It works on this device only and is tied to this browser’s own key. Adding or changing one takes only your account’s password. Five wrong tries remove it; each expires 60 days after it is set (or after 90 days unused), so change it before then with new digits; your email hears of each one saved.</p></div>
+   <p class="label mt-1">Each company is added to this device from inside itself, with a 6-digit M-Pin of its own: add the company you are working in here, and switch to another (with your account’s password while it is not on this device) to add that one. This device then signs in to it with that M-Pin instead of the password, and every switch to it asks for the M-Pin. It works on this device only and is tied to this browser’s own key. Adding or changing one takes only your account’s password. Five wrong tries remove it; each expires 60 days after it is set (or after 90 days unused), so change it before then with new digits; your email hears of each one saved.</p></div>
   {#if !keyReady()}<p class="text-destructive">This browser cannot keep a device key here: open the app over HTTPS to use M-Pins.</p>
   {:else if !d.canPin}<p class="label">Sign out and in again on this device to add M-Pins here.</p>
   {:else}
    <ul class="grid gap-2">{#each places as p (p.id)}<li class="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2">
     <Building2 class="text-muted-foreground size-5 shrink-0"/>
-    <div class="min-w-48 flex-1"><div class="truncate font-medium">{p.name}{p.main?' · registered first':''}</div>
-     <div class="label">{#if p.pin}{@const left=daysLeft(p.pin.expiresAt)}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{#if left!==null} · <span class={left<=7?'font-medium text-amber-700':''}>{expiryText(p.pin.expiresAt)}{left<=7?': change it now':''}</span>{/if}{:else}Not on this device{p.main?': it opens with your account’s password':''}{/if}</div></div>
+    <div class="min-w-48 flex-1"><div class="truncate font-medium">{p.name}{p.main?' · registered first':''}{#if p.id===here}<span class="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-xs font-normal">Working in it</span>{/if}</div>
+     <div class="label">{#if p.pin}{@const left=daysLeft(p.pin.expiresAt)}M-Pin saved {when(p.pin.savedAt)} · last used {when(p.pin.usedAt)}{#if left!==null} · <span class={left<=7?'font-medium text-amber-700':''}>{expiryText(p.pin.expiresAt)}{left<=7?`: ${p.id===here?'change it now':'switch to it to change it'}`:''}</span>{/if}{:else}Not on this device: it opens with your account’s password{p.id===here?'':' until you add it from inside it'}{/if}</div></div>
     <div class="flex flex-wrap gap-1.5">
-     <Button size="sm" variant={p.pin?'ghost':'outline'} disabled={!!busy} onclick={()=>openForm([p.id])}>{#if p.pin}<KeyRound data-icon="inline-start"/>Change M-Pin{:else}<Plus data-icon="inline-start"/>Add with M-Pin{/if}</Button>
+     {#if p.id===here}<Button size="sm" variant={p.pin?'ghost':'outline'} disabled={!!busy} onclick={openForm}>{#if p.pin}<KeyRound data-icon="inline-start"/>Change M-Pin{:else}<Plus data-icon="inline-start"/>Add with M-Pin{/if}</Button>
+     {:else}<Button size="sm" variant="ghost" disabled={!!busy} title={`A company is added to this device from inside it: switch to ${p.name}, then ${p.pin?'change':'add'} its M-Pin here`} onclick={()=>switchTo(p.id)}><ArrowRightLeft data-icon="inline-start"/>Switch to {p.pin?'change':'add'} it</Button>{/if}
      {#if p.pin}{@const id=p.pin.id}<Button size="sm" variant="ghost" disabled={!!busy} title={`${p.name} then opens on this device ${p.main?'with the password only':'only once it is added again'}`} onclick={()=>removePin(id)}><Trash2 data-icon="inline-start"/>{busy===`pin-${id}`?'Removing…':'Remove'}</Button>{/if}
     </div>
    </li>{/each}</ul>
-   {#if !form.open&&missing.length>1}<Button variant="outline" class="justify-self-start" disabled={!!busy} onclick={()=>openForm(missing.map(p=>p.id))}><Plus data-icon="inline-start"/>Add all {missing.length} with one M-Pin</Button>{/if}
-   {#if form.open}
+   {#if form.open&&herePlace}
     <form class="grid gap-3 border-t pt-3" onsubmit={savePin}>
-     <fieldset class="grid gap-1.5"><legend class="label mb-1">For these companies on this device</legend>
-      <div class="flex flex-wrap gap-2">{#each places as p (p.id)}<label class="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"><input type="checkbox" checked={form.companies.includes(p.id)} onchange={e=>tickCompany(p.id,e.currentTarget.checked)}/>{p.name}{#if p.pin}<span class="label">(has one)</span>{/if}</label>{/each}</div>
-     </fieldset>
+     <p class="text-sm font-medium">{herePlace.pin?'Change the M-Pin of':'Add'} {herePlace.name} {herePlace.pin?'on':'to'} this device</p>
      <label class="grid gap-1.5 sm:max-w-sm"><span class="label">Your account’s password</span><Input type="password" bind:value={form.password} required maxlength={72} autocomplete="current-password"/></label>
      <div class="grid grid-cols-2 gap-3 sm:max-w-sm">
       <label class="grid gap-1.5"><span class="label">New M-Pin (6 digits)</span><Input type="password" bind:value={form.pin} required inputmode="numeric" pattern={'[0-9]{6}'} minlength={6} maxlength={6} autocomplete="off" class="text-center tracking-[0.4em]"/></label>
@@ -79,7 +78,7 @@
      </div>
      <p class="label">Only your account’s password is needed, not the old M-Pin. Not a run like 123456, a repeat like 121212, or one of the most guessed.</p>
      {#if form.error}<p class="text-destructive" role="alert">{form.error}</p>{/if}
-     <div class="flex flex-wrap gap-2"><Button type="submit" disabled={!!busy}>{busy==='pin'?'Saving…':form.companies.length>1?`Save M-Pin for ${form.companies.length} companies`:'Save M-Pin'}</Button><Button type="button" variant="ghost" disabled={!!busy} onclick={closeForm}>Cancel</Button></div>
+     <div class="flex flex-wrap gap-2"><Button type="submit" disabled={!!busy}>{busy==='pin'?'Saving…':'Save M-Pin'}</Button><Button type="button" variant="ghost" disabled={!!busy} onclick={closeForm}>Cancel</Button></div>
     </form>
    {/if}
   {/if}

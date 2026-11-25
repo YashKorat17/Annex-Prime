@@ -532,10 +532,12 @@ func (a *App) forgetPin(c *gin.Context) {
 	ok(c, 200, "This device is forgotten: it signs in with the password now", nil)
 }
 
-// setPin: POST /devices/mpin {companies, mpin, password, key, nonce, sig}, adds the companies to this device with one
-// new M-Pin, or changes theirs, once the account's password checks out (the password is all it takes, not the old
-// M-Pin). key is this browser's device key, and the signed challenge shows the browser holds its private half. M-Pins
-// on this device of another account, or under another device key (the browser lost its key), go.
+// setPin: POST /devices/mpin {companies, mpin, password, key, nonce, sig}, adds the company worked in to this device
+// with a new M-Pin, or changes its, once the account's password checks out (the password is all it takes, not the old
+// M-Pin). A company adds only itself: another of the account's companies is added from inside it, once switched to
+// (switchFirm takes the account's password while it has no M-Pin here). key is this browser's device key, and the
+// signed challenge shows the browser holds its private half. M-Pins on this device of another account, or under
+// another device key (the browser lost its key), go.
 func (a *App) setPin(c *gin.Context) {
 	var in struct {
 		PinTry
@@ -570,6 +572,10 @@ func (a *App) setPin(c *gin.Context) {
 		}
 		if companies[i].Private {
 			fail(c, 409, companies[i].Name+" is private: it has no M-Pin and opens only with its own password")
+			return
+		}
+		if id != s.TenantID {
+			fail(c, 409, "Switch to "+companies[i].Name+" first: a company is added to this device from inside it")
 			return
 		}
 		if !slices.ContainsFunc(picked, func(f Company) bool { return f.ID == id }) {

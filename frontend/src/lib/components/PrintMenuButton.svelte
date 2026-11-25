@@ -1,7 +1,8 @@
 <script lang="ts">
-	// Menu button for Invoice and Payment pages: Print, Instant Print and Save PDF options with shortcut keys.
-	// If AnnexOne Desktop is not set up (no computer signed in for printing), Instant Print is off.
-	import { Printer, Zap, FileDown, ChevronDown } from '@lucide/svelte';
+	// Menu button for Invoice and Payment pages: Print, Instant Print and Save PDF options with shortcut keys, and on an invoice or
+	// retail bill its delivery slip (onSlip; Alt+Shift+D). If AnnexOne Desktop is not set up (no computer signed in for printing),
+	// Instant Print is off.
+	import { Printer, Zap, FileDown, ChevronDown, Truck } from '@lucide/svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '$lib/components/ui/button';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -10,6 +11,8 @@
 		onPrint,
 		onInstant,
 		onPdf,
+		onSlip,
+		slipLabel = 'Delivery slip',
 		instantEnabled = false,
 		instantDisabledReason = 'AnnexOne Desktop not set up',
 		busy = false,
@@ -23,6 +26,8 @@
 		onPrint: () => void;
 		onInstant: () => void;
 		onPdf: () => void;
+		onSlip?: () => void;
+		slipLabel?: string;
 		instantEnabled?: boolean;
 		instantDisabledReason?: string;
 		busy?: boolean;
@@ -53,8 +58,21 @@
 		onPdf();
 	}
 
+	function handleSlip() {
+		if (busy || pdfBusy || !onSlip) return;
+		onSlip();
+	}
+
 	function onWindowKeydown(e: KeyboardEvent) {
 		const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+
+		// Alt+Shift+D -> Delivery slip
+		if (onSlip && e.altKey && e.shiftKey && !isCtrlOrMeta && (e.code === 'KeyD' || e.key === 'D' || e.key === 'd')) {
+			e.preventDefault();
+			e.stopPropagation();
+			handleSlip();
+			return;
+		}
 
 		// Ctrl+P (without Shift) -> Print
 		if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
@@ -134,5 +152,16 @@
 			</div>
 			<kbd class="rounded border bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground">Ctrl+Shift+S</kbd>
 		</DropdownMenu.Item>
+
+		{#if onSlip}
+			<DropdownMenu.Separator />
+			<DropdownMenu.Item onSelect={handleSlip} disabled={busy || pdfBusy} class="flex items-center justify-between gap-3 py-2">
+				<div class="flex items-center gap-2">
+					<Truck class="size-4 text-muted-foreground" />
+					<span class="font-medium">{slipLabel}</span>
+				</div>
+				<kbd class="rounded border bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground">Alt+Shift+D</kbd>
+			</DropdownMenu.Item>
+		{/if}
 	</DropdownMenu.Content>
 </DropdownMenu.Root>

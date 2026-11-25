@@ -327,15 +327,7 @@ func (a *App) register(c *gin.Context) {
 	company.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
 	in.Name = titleWords(in.Name)
 	company.WorksIn = strings.ToLower(strings.TrimSpace(in.WorksIn))
-	company.Settings = worksInSettings(company.WorksIn)
-	if company.Settings != nil && company.WorksIn == "general" {
-		switch m := &company.Settings.Metals[0]; in.CountBy {
-		case "kg":
-			m.Unit = "kg"
-		case "pcs":
-			m.Qty = "pcs"
-		}
-	}
+	company.Settings = worksInSettings(company.WorksIn, in.CountBy)
 	switch {
 	case msg != "":
 		fail(c, 400, msg)
@@ -389,8 +381,8 @@ var businessTypes = []string{"Retailer", "Wholesaler", "Manufacturer", "Refiner"
 const generalMetal = "General"
 
 // worksInSettings is a new company's settings from what it works in: that one metal only, with no metal switch;
-// nil for anything else.
-func worksInSettings(worksIn string) *Settings {
+// nil for anything else. General is counted by countBy: weight in g (blank) or kg, or pieces (pcs).
+func worksInSettings(worksIn, countBy string) *Settings {
 	m := map[string]MetalSetting{
 		"gold":    {Name: "Gold", Type: "precious", Unit: "g", Decimals: 3},
 		"silver":  {Name: "Silver", Type: "precious", Unit: "g", Decimals: 3},
@@ -398,6 +390,14 @@ func worksInSettings(worksIn string) *Settings {
 	}[worksIn]
 	if m.Name == "" {
 		return nil
+	}
+	if worksIn == "general" {
+		switch countBy {
+		case "kg":
+			m.Unit = "kg"
+		case "pcs":
+			m.Qty = "pcs"
+		}
 	}
 	return &Settings{Metal: Metal(m.Name), OneMetal: true, WeightDecimals: 3, LowStockMail: true, MailTo: []string{}, Metals: []MetalSetting{m}}
 }
@@ -870,7 +870,7 @@ func cleanLogoFit(f *LogoFit) (*LogoFit, string) {
 var (
 	pageSizes  = []string{"A4", "A5", "Letter", "Legal"}
 	copyNames  = []string{"Original", "Duplicate", "Triplicate"}
-	printParts = []string{"businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan", "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags", "balance", "notes", "comments", "signature", "amountWords", "upiQr"}
+	printParts = []string{"businessType", "companyAddress", "companyPhone", "companyEmail", "companyGstin", "companyPan", "partyBusiness", "partyAddress", "partyPhone", "partyEmail", "partyGstin", "hsn", "bags", "balance", "notes", "comments", "signature", "amountWords", "upiQr", "slipTouch", "slipRates", "slipReceiver"}
 	// The colours a printout's title, rules and table heads can take.
 	printAccents = []string{"black", "blue", "green", "maroon", "gold", "purple"}
 	// The text sizes a printout can take besides normal (blank), smallest first.

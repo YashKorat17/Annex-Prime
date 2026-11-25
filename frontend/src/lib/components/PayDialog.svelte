@@ -1,12 +1,15 @@
 <script lang="ts">
- import { Banknote } from '@lucide/svelte';
+ import QRCode from 'qrcode';
+ import { Banknote, QrCode } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
- import { blankRecord, changeNotes, money, noteValues, notesLabel, today, type ERPRecord, type PayPart } from '$lib/types';
+ import { blankRecord, changeNotes, money, noteValues, notesLabel, today, upiLink, type Company, type ERPRecord, type PayPart } from '$lib/types';
  // Taking payment for a bill: cash, UPI or both. The cash counter adds up the notes taken and works out the change;
  // what the bill needs is paid and the rest goes back. Taking less leaves the rest on the customer's balance.
- let {open=$bindable(),invoice,pay}:{open:boolean;invoice:ERPRecord;pay:(payment:ERPRecord)=>Promise<unknown>}=$props();
+ // Paid by UPI, the dialog shows a QR code for the UPI amount, paid into the business's UPI ID (Settings → Business), for the
+ // buyer to scan with any UPI app; with no UPI ID saved it says where to add one.
+ let {open=$bindable(),invoice,pay,company}:{open:boolean;invoice:ERPRecord;pay:(payment:ERPRecord)=>Promise<unknown>;company:Company}=$props();
  let due=$derived(invoice.amountPaise-invoice.paidPaise);
  let mode=$state<'cash'|'upi'|'both'>('cash');let upi=$state<number|undefined>();let other=$state<number|undefined>();
  let counts=$state<Record<number,number|undefined>>({});
@@ -18,6 +21,9 @@
  let change=$derived(counted-cashPaise);
  let left=$derived(due-upiPaise-cashPaise);
  let back=$derived(changeNotes(change));
+ let upiId=$derived((company.upi??'').trim());
+ let qr=$state('');
+ $effect(()=>{const link=mode!=='cash'&&upiId&&upiPaise>0?upiLink(upiId,company.name,upiPaise,invoice.code):'';if(!link){qr='';return}let live=true;void QRCode.toDataURL(link,{width:320,margin:1,errorCorrectionLevel:'M'}).then(x=>{if(live)qr=x}).catch(()=>{if(live)qr=''});return()=>{live=false}});
  // Enter moves down the counter, so a pile of notes can be typed without the mouse.
  function nextField(e:KeyboardEvent){if(e.key!=='Enter')return;e.preventDefault();const all=[...(e.currentTarget as HTMLElement).closest('form')!.querySelectorAll<HTMLInputElement>('input[type=number]')];all[all.indexOf(e.currentTarget as HTMLInputElement)+1]?.focus()}
  const row=(amountPaise:number,method:string):PayPart=>({mode:'cash',amountPaise,method,fineMg:0,ratePaise:0});
@@ -31,7 +37,15 @@
  <form class="grid gap-4" onsubmit={take}>
   <div class="sum-row rounded-md bg-muted px-3 py-2.5"><span>Due on this bill</span><strong class="text-xl">{money(due)}</strong></div>
   <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Pay by">{#each [['cash','Cash'],['upi','UPI'],['both','Cash and UPI']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={mode}/>{label}</label>{/each}</div>
-  {#if mode!=='cash'}<label class="field"><span class="label">UPI amount (₹)</span><Input type="number" min="0" max={due/100} step="0.01" placeholder={mode==='upi'?String(due/100):'0.00'} bind:value={upi} onkeydown={nextField}/></label>{/if}
+  {#if mode!=='cash'}<label class="field"><span class="label">UPI amount (₹)</span><Input type="number" min="0" max={due/100} step="0.01" placeholder={mode==='upi'?String(due/100):'0.00'} bind:value={upi} onkeydown={nextField}/></label>
+   {#if !upiId}<p class="label flex items-center gap-2 rounded-md border border-dashed px-3 py-2 text-sm"><QrCode class="size-4 shrink-0"/>Add your UPI ID under Settings → Business to show a QR code the buyer can scan here.</p>
+   {:else if upiPaise>0}<div class="grid justify-items-center gap-1.5 rounded-md border px-3 py-3 text-center">
+    {#if qr}<img src={qr} alt={`UPI QR code to pay ${money(upiPaise)} to ${company.name}`} class="size-48 sm:size-56" width="224" height="224"/>{:else}<div class="size-48 animate-pulse rounded bg-muted sm:size-56"></div>{/if}
+    <p class="font-semibold tabular-nums">Scan to pay {money(upiPaise)}</p>
+    <p class="label text-xs break-all">{upiId} · any UPI app · {invoice.code}</p>
+    <p class="label text-xs">Check the money reached you, then take it here.</p>
+   </div>{/if}
+  {/if}
   {#if mode!=='upi'}<fieldset class="grid gap-2"><legend class="label mb-1.5">Cash counter: how many of each note</legend>
    <div class="grid gap-x-5 gap-y-2 sm:grid-cols-2">
     {#each noteValues as n}<label class="grid grid-cols-[3.5rem_1fr_6rem] items-center gap-2"><span class="font-medium tabular-nums">₹{n}</span><Input aria-label={`Number of ₹${n}`} type="number" min="0" step="1" placeholder="0" bind:value={counts[n]} onkeydown={nextField}/><span class="label text-right tabular-nums">{counts[n]?money(Math.round(counts[n]!)*n*100):''}</span></label>{/each}

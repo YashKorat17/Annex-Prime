@@ -15,7 +15,7 @@
  import { printing } from '$lib/printready.svelte';
  import { desktop } from '$lib/desktop';
  import { untrack } from 'svelte';
- import { shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printAccents, imitationMetals, metalName, metalStock, fineOf, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
+ import { shownUnit, toUnit, fromUnit, unitStep, hasFeature, accessLabel, dateLabel as dayOf, featureLabels, blankRecord, businessTypes, maxFirms, grams, imageSrc, printOf, statementPrintOf, textSizes, pageSizes, copyNames, printAccents, imitationMetals, metalName, metalStock, fineOf, slipDefaults, type ERPRecord, type LabelSize, type Metal, type MetalSetting, type PrintAccent } from '$lib/types';
  import { patterns, upper, validPhone, validGSTIN, validEmail, title, titleWords } from '$lib/validate';
  import { autosave } from '$lib/autosave';
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
@@ -24,7 +24,6 @@
  import PrintingDevices from './PrintingDevices.svelte';
  import PrintRoutesCard from './PrintRoutesCard.svelte';
  import SignaturePad from './SignaturePad.svelte';
- import SignInSafety from './SignInSafety.svelte';
  import StatePicker from './StatePicker.svelte';
  import LogoFrame from './LogoFrame.svelte';
  import Categories from './Categories.svelte';
@@ -65,10 +64,13 @@
  // Rounds the fine of one metal's open entries to its saved decimals (the API's /company/fine-decimals); rounding: the metal at work.
  let rounding=$state('');
  async function roundFine(metal:string){rounding=metal;try{toast.success((await store.roundOpenFine(metal)).message)}catch(err){toast.error((err as Error).message)}finally{rounding=''}}
- // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books.
- // Only the registered company has a password (the account's). Every company opens on a device with the M-Pin that device keeps for
- // it, set only under Devices; every switch asks for it.
+ // Companies (owner only): register another company on this account; each has its own GSTIN, details, settings, team and books,
+ // and works in gold, silver or general (no touch), as a company registered on its own does. Only the registered company has a
+ // password (the account's). A company opens on a device with the M-Pin that device keeps for it, added under Devices from inside
+ // that company; while it has none on this device, the switch takes the account's password.
  let firmBusy=$state(false);let firmError=$state('');
+ const worksInChoices=[['general','General','Any goods, by weight or piece'],['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles']] as const;
+ let firmWorksIn=$state<''|'general'|'gold'|'silver'>('');let firmCountBy=$state<'g'|'kg'|'pcs'>('g');
  async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
  // Deleting a company the account added (never the registered one, nor the one open now): the account's password emails a code, and the
  // password with that code deletes it and all its data for good. Only from the registered company or a sign-in with the password.
@@ -81,7 +83,8 @@
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
   if(!stateOf(f.state)){firmError='State: choose the state from the list.';return}
-  firmBusy=true;try{const reply=await store.addFirm(f);for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';toast.success(reply.message,{action:{label:'Add to this device',onClick:()=>go(`/settings?tab=devices&add=${encodeURIComponent(reply.data.id)}`)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
+  if(!firmWorksIn){firmError='Choose what the company works in: general, gold or silver.';return}
+  firmBusy=true;try{const reply=await store.addFirm({...f,worksIn:firmWorksIn,...(firmWorksIn==='general'?{countBy:firmCountBy}:{})});for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmWorksIn='';firmCountBy='g';const id=reply.data.id;toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void switchTo(id)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
  // Statements have their own sheet (statement), A4 portrait unless changed: the bills' sheet never turns them.
  // pages: each print page's own settings (Settings → Printing's sidebar), every page present so the form can bind to it.
@@ -97,7 +100,7 @@
  // Its own settings start as a copy of what the page printed with until now: General, on the statements' sheet for a statement.
  function setOwn(key:PrintPage,on:boolean){const pg=ps.pages[key];
   if(on&&!pg.own){const co={...c,print:{...printInput(),pages:undefined}};const eff=printPages.find(x=>x.key===key)?.statement?statementSheet(co).print!:printOf(co);
-   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:[...eff.show],accent:eff.accent??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??''})}
+   Object.assign(pg,{pageSize:eff.pageSize,orientation:eff.perPage===2?'landscape':eff.orientation??'',perPage:eff.perPage,margin:eff.margin??'',textSize:eff.textSize??'',copies:[...eff.copies],show:key==='delivery'?[...new Set([...eff.show,...slipDefaults])]:[...eff.show],accent:eff.accent??'',signImage:eff.signImage??'',signLabel:eff.signLabel??'',terms:eff.terms??'',footer:eff.footer??''})}
   pg.own=on;queuePrint()}
  // Layouts AnnexOne Desktop made (and the built-in labels), for a page's Instant Print; they reload when the company's printing changes.
  let layouts=$state<PrintLayout[]>([]);let layoutsLoaded=$state(false);
@@ -332,10 +335,10 @@
  <Tabs.Content value="companies" class="grid min-w-0 gap-4">
   {@render top('Companies',`Your account runs up to ${maxFirms} companies, each with its own GSTIN, business details, logo, settings, team and books. The company you registered opens with your account's password; any other opens with a password of its own, if you give it one below, and every company that is not private opens with the M-Pin it has on a device, set under Devices and safety.`)}
   <section class={card}>
-   {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password). Add a company to a device, and set or change its M-Pin, under Devices and safety: each device has only the companies you add to it.')}
+   {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password); a company not on this device yet opens with your account’s password. Add a company to a device, and set or change its M-Pin, under Devices and safety while working in it: each device has only the companies you add to it.')}
    <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
-    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Opens with its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
-     {#if f.private}<span class="label inline-flex items-center gap-1" title="Off the company switch, no M-Pin: it opens with its own password">Private</span>{:else if !f.pin}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
+    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Not on this device · opens with your account’s or its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device · opens with your account’s password{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
+     {#if f.private}<span class="label inline-flex items-center gap-1" title="Off the company switch, no M-Pin: it opens with its own password">Private</span>{:else if !f.pin&&f.id===c.id}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
      {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}
      {#if !f.main&&f.id!==c.id&&firmDel.id!==f.id}<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={()=>openFirmDelete(f.id)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}</div>
     {#if firmDel.id===f.id}
@@ -354,10 +357,15 @@
   <CompanyPrivacy {store}/>
   <section class={card}>
    {#if store.firms.length<maxFirms}
-    {@render head('Register another company','It starts empty with the default settings. Add it to this device with an M-Pin under Devices and safety, then switch to it to add its logo, settings, team and records.')}
+    {@render head('Register another company','It starts empty, working in the metal you choose. Switch to it with your account’s password, add it to this device with an M-Pin under Devices and safety, then add its logo, settings, team and records.')}
     <form class="grid gap-4" onsubmit={register}>
      <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
+      <div class="grid gap-1.5 sm:col-span-2" role="radiogroup" aria-label="Works in"><span class="label">Company type: what it works in</span>
+       <div class="grid grid-cols-3 gap-2">{#each worksInChoices as [value,label,hint] (value)}<button type="button" role="radio" aria-checked={firmWorksIn===value} class={['grid gap-0.5 rounded-lg border p-2.5 text-left transition hover:bg-muted',firmWorksIn===value&&'border-black ring-1 ring-black']} onclick={()=>{firmWorksIn=value;firmError=''}}><span class="flex items-center gap-1.5 font-medium"><span class={['metal-dot',value]}></span>{label}</span><span class="label text-xs leading-tight">{hint}</span></button>{/each}</div>
+       {#if firmWorksIn==='general'}<p class="label text-xs">General has no touch or fine: bills take a weight or pieces only.</p>{/if}
+      </div>
+      {#if firmWorksIn==='general'}<label class="grid gap-1.5 sm:col-span-2"><span class="label">Count its goods by</span><select class="select" bind:value={firmCountBy}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option><option value="pcs">Pieces (pcs): bills take pieces and a rate per piece</option></select></label>{/if}
       <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" name="businessType">{#each businessTypes as t}<option selected={t===c.businessType}>{t}</option>{/each}</select></label>
       <label class="grid gap-1.5"><span class="label">Business email (yours, or one only this company uses)</span><Input name="email" type="email" required maxlength={254} value={store.user?.email??''}/></label>
       <label class="grid gap-1.5"><span class="label">Phone</span><Input name="phone" type="tel" required pattern={patterns.phone} value={c.phone??''}/></label>
@@ -401,7 +409,7 @@
       <td>{#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use</span>{:else}<Button type="button" size="sm" variant="ghost" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>{metalRows.splice(i,1);queueSettings()}}>Remove</Button>{/if}</td>
      </tr>{/each}
     </tbody></table></div>
-    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
+    <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}{#if !metalNames.some(x=>x.toLowerCase()==='general')}<Button type="button" variant="outline" title="Any goods, with no touch or fine: bills take a weight or pieces" onclick={()=>{addMetal('General','imitation');queueSettings()}}>Add General</Button>{/if}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
     <span class="label">Decimals and unit set how weights show on screen. Weights as weighed and stock keep every milligram.</span>
     <span class="label">Fine is kept to these decimals: each bill line and payment row rounds its fine, so bills, statements and balances add up to what they show. Changing them works out the fine of open bills and payments again from their weights, and balances follow; settled ones stay as they were.</span>
     {#if canEdit}{@const fine=store.settings.metals.filter(m=>m.type!=='imitation')}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
@@ -543,7 +551,7 @@
        {:else}<p class="label">AnnexOne Desktop is not in your plan: Print and PDF use the design above.</p>{/if}
       </section>
      </fieldset>
-     {#if ['invoice-tax','invoice','retail','estimates','orders','payments','statement','employee'].includes(meta.key)}<div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview(meta.key)} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':`Preview a sample ${meta.label.toLowerCase()}`}</Button></div>{/if}
+     {#if ['invoice-tax','invoice','retail','delivery','estimates','orders','payments','statement','employee'].includes(meta.key)}<div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview(meta.key)} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':`Preview a sample ${meta.label.toLowerCase()}`}</Button></div>{/if}
     {/if}
    </div>
   </div>
@@ -628,9 +636,8 @@
  </Tabs.Content>
 
  <Tabs.Content value="devices" class="grid min-w-0 gap-4">
-  {@render top('Devices and safety','Where your account is signed in, the M-Pins kept on each device, and how sign-ins to it are checked.')}
+  {@render top('Devices and safety','Where your account is signed in and the M-Pins kept on each device.')}
   <section class={card}><Devices {store} {logout}/></section>
-  <section class={card}><SignInSafety {store}/></section>
  </Tabs.Content>
  </div>
 </Tabs.Root>

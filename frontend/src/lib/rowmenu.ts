@@ -2,13 +2,13 @@
 // do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexOne Desktop prints the same PDF at once; a product
 // its tag or barcode, a rack its label), its PDF, and Delete.
 import type { Users } from '@lucide/svelte';
-import { Barcode, ClipboardList, Eye, FileDown, Pencil, Phone, Printer, Tag, Trash2, Zap } from '@lucide/svelte';
+import { Barcode, ClipboardList, Eye, FileDown, Pencil, Phone, Printer, Tag, Trash2, Truck, Zap } from '@lucide/svelte';
 import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
 import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
 import { instantLabel, instantOff } from './printroute';
 import { askPrintOptions } from './printoptions.svelte';
-import { deleteLock, editLock, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
+import { deleteLock, editLock, hasDeliverySlip, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
 
 // One choice: it runs, or opens href. disabled: greyed out (a string says why, as its tooltip). separator: a line above it.
 export interface MenuChoice { label: string; icon?: typeof Users; run?: () => unknown; href?: string; disabled?: boolean | string; danger?: boolean; separator?: boolean }
@@ -55,9 +55,19 @@ export async function slipRow(r: ERPRecord, c: RecordMenu, download: boolean) {
   try { const pdf = await import('./pdf'); await (download ? pdf.exportOrderSlipPDF : pdf.printOrderSlip)(r, c.company, c.records); } catch (e) { fail(e); }
 }
 
-/** What Save & Print, Save & Instant Print and Save & PDF on an invoice or payment form do once it is saved. */
-export type AfterSave = 'print' | 'instant' | 'pdf';
-export const afterSave = (r: ERPRecord, c: RecordMenu, after: AfterSave) => after === 'print' ? printRow(r, c) : after === 'instant' ? instantRow(r, c) : pdfRow(r, c);
+/** An invoice's or retail bill's delivery slip (Settings → Printing → Delivery slip): printed in this browser's print dialog,
+ * downloaded, or sent to AnnexOne Desktop. */
+export async function deliveryRow(r: ERPRecord, c: RecordMenu, how: 'print' | 'pdf' | 'instant' = 'print') {
+  try {
+    const pdf = await import('./pdf');
+    if (how === 'instant') toast.success(await pdf.instantDeliverySlip(r, c.company, c.records));
+    else await (how === 'pdf' ? pdf.exportDeliverySlipPDF : pdf.printDeliverySlip)(r, c.company, c.records);
+  } catch (e) { fail(e); }
+}
+
+/** What Save & Print, Save & Instant Print, Save & PDF and Save & Delivery slip on an invoice or payment form do once it is saved. */
+export type AfterSave = 'print' | 'instant' | 'pdf' | 'slip';
+export const afterSave = (r: ERPRecord, c: RecordMenu, after: AfterSave) => after === 'print' ? printRow(r, c) : after === 'instant' ? instantRow(r, c) : after === 'slip' ? deliveryRow(r, c) : pdfRow(r, c);
 
 /** A record's menu; extra choices (Take payment, say) come after Edit. */
 export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): MenuList {
@@ -88,6 +98,9 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
     // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.
     r.kind === 'orders' && { label: 'Print order slip', icon: ClipboardList, run: () => slipRow(r, c, false) },
     r.kind === 'orders' && { label: 'Order slip PDF', icon: FileDown, run: () => slipRow(r, c, true) },
+    // An invoice's or retail bill's delivery slip: the goods handed over, as Settings → Printing → Delivery slip sets it.
+    hasDeliverySlip(r) && { label: 'Print delivery slip', icon: Truck, run: () => deliveryRow(r, c) },
+    hasDeliverySlip(r) && { label: 'Delivery slip PDF', icon: FileDown, run: () => deliveryRow(r, c, 'pdf') },
     c.remove && { label: 'Delete', icon: Trash2, danger: true, separator: true, run: () => c.remove!(r), disabled: locked(deleteLock(r), 'delete') },
   ];
 }

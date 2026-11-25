@@ -24,6 +24,7 @@ var printPages = map[string]string{
 	"invoice-tax": "invoice", // invoices with tax (the layout type each page's layouts are made for)
 	"invoice":     "invoice", // invoices without tax
 	"retail":      "invoice",
+	"delivery":    "invoice", // delivery slips of invoices and retail bills
 	"estimates":   "invoice",
 	"orders":      "invoice",
 	"payments":    "payment",

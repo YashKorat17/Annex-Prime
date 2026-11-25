@@ -329,6 +329,8 @@ export const partyOption = (c: ERPRecord) => ({ value: c.id, label: c.name + (c.
 // A fine cut's rate is ratePaise a gram, or rateKgPaise a kg when its metal is weighed in kg (ratePaise then holds it a gram, rounded).
 export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; rateKgPaise?: number; weightMg?: number; touchBps?: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
+// The UPI link a QR code pays with: the business's UPI ID, its name, the amount and the bill's reference (printed bills, the counter).
+export const upiLink = (upi: string, name: string, paise: number, reference: string) => `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(name.slice(0, 50))}${paise > 0 ? `&am=${(paise / 100).toFixed(2)}` : ''}&cu=INR&tn=${encodeURIComponent(reference)}`;
 // One row of a cash counter: how many notes or coins of one value; "other" cash is one row of its amount.
 export interface NoteCount { valuePaise: number; count: number }
 export const noteValues = [500,200,100,50,20,10,5,2,1];
@@ -479,10 +481,6 @@ export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:
 // password: it has a password of its own (signs in straight to it); private: off the company switch, no M-Pin (privacy.go).
 export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; pin: boolean; password?: boolean; private?: boolean }
 export const maxFirms = 5;
-// The sign-in risk check's decisions on this account (the API's risk.go): each try's score (low passes, medium is checked, high is
-// dropped), what counted, and what became of it. wrongNow: wrong tries on its logins in the last 15 minutes.
-export interface RiskEvent { at: string; action: string; decision: 'signed in'|'went through'|'wrong'|'challenged'|'dropped'|'locked'; level: 'low'|'medium'|'high'; score: number; ip: string; device: string; reasons?: string[] }
-export interface SignInSafety { events: RiskEvent[]; wrongNow: number; medium: number; high: number; lockAt: number }
 // How documents print, shared by the company: page size and orientation (blank: portrait; two copies on one sheet are always
 // landscape), copies on one sheet, which copies, which details, the signature. accent: the colour of the title, rules and table
 // heads; textSize and margin scale the page; terms (and the UPI QR code, show upiQr) print on bills, estimates and orders; footer
@@ -498,13 +496,14 @@ export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientati
 // own. Any page may name a layout AnnexOne Desktop made for its kind (layoutId: Instant Print prints with it in place of the
 // PDF), the computer and printer Instant Print sends it to (deviceId, printer; blank: the document's route) and how many times
 // it prints (prints).
-export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'estimates'|'orders'|'payments'|'works'|'statement'|'employee';
+export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'delivery'|'estimates'|'orders'|'payments'|'works'|'statement'|'employee';
 export type PagePrint = Partial<Omit<PrintSettings,'statement'|'pages'|'page'>> & { own?: boolean; layoutId?: string; deviceId?: string; printer?: string; prints?: number };
 // Each page: its label, what it prints, the layout type its layouts are made for, and whether it lies on the statements' sheet.
 export const printPages: { key: PrintPage; label: string; note: string; layout: string; statement?: boolean }[] = [
  { key:'invoice-tax', label:'Invoice · with tax', note:'Tax invoices, purchases and returns with GST', layout:'invoice' },
  { key:'invoice', label:'Invoice · without tax', note:'Sales and purchase invoices without tax', layout:'invoice' },
  { key:'retail', label:'Retail bill', note:'Retail invoices', layout:'invoice' },
+ { key:'delivery', label:'Delivery slip', note:'The delivery slip of a saved invoice or retail bill: the goods handed over, for the party to sign', layout:'invoice' },
  { key:'estimates', label:'Estimate', note:'Estimates', layout:'invoice' },
  { key:'orders', label:'Order', note:'Orders and order slips', layout:'invoice' },
  { key:'payments', label:'Payment', note:'Payment receipts and vouchers', layout:'payment' },
@@ -519,7 +518,7 @@ export const pageOfRecord = (r: Pick<ERPRecord,'kind'|'noTax'>): PrintPage | '' 
 export function forPage(c: Company, page: PrintPage | ''): Company {
  if (!page || c.print?.page) return c;
  const base = printOf(c), own = c.print?.pages?.[page];
- if (!own?.own) return { ...c, print: { ...base, page } };
+ if (!own?.own) return { ...c, print: { ...base, page, show: page === 'delivery' ? [...new Set([...base.show, ...slipDefaults])] : base.show } };
  const p: PrintSettings = { ...base, page, pageSize: own.pageSize ?? 'A4', orientation: own.perPage === 2 ? 'landscape' : own.orientation ?? '', perPage: own.perPage === 2 ? 2 : 1, copies: own.copies?.length ? own.copies : ['Original'], show: own.show ?? [],
   signImage: own.signImage ?? '', signLabel: own.signLabel ?? '', logoImage: own.logoImage ?? '', accent: own.accent ?? '', textSize: own.textSize ?? '', margin: own.margin ?? '', terms: own.terms ?? '', footer: own.footer ?? '' };
  if (printPages.find(x => x.key === page)?.statement) p.statement = { pageSize: p.pageSize, orientation: p.orientation ?? '', margin: p.margin ?? '', perPage: p.perPage, textSize: p.textSize || 'normal' };
@@ -548,25 +547,31 @@ export const printParts: [group: string, parts: [key: string, label: string][]][
  ['Business', [['businessType','Business type'],['companyAddress','Address, city, state, PIN'],['companyPhone','Phone'],['companyEmail','Email'],['companyGstin','GSTIN'],['companyPan','PAN']]],
  ['Customer or supplier', [['partyBusiness','Business name'],['partyAddress','Address'],['partyPhone','Phone numbers'],['partyEmail','Email'],['partyGstin','GSTIN']]],
  ['Document', [['hsn','HSN codes'],['bags','Bag details'],['balance','Balance before and after'],['notes','Notes'],['comments','Comments'],['signature','Authorised signature'],['amountWords','Total in words'],['upiQr','UPI QR code to pay what is due']]],
+ ['Delivery slip', [['slipTouch','Touch and fine'],['slipRates','Rates and amounts'],['slipReceiver','Receiver’s signature']]],
 ];
+// What a delivery slip shows while its page follows General (General has no delivery slip details): the receiver's signature.
+export const slipDefaults = ['slipReceiver'];
+const slipParts = ['slipTouch','slipRates','slipReceiver'];
 // The details each print page prints (pdf.ts draws them so): the business's on every page; the party's where the page names
 // one (a retail bill prints its buyer's business, phones and city; an employee has no business or GSTIN); the rest only on the
 // documents that carry them. General lists them all, as every page follows it. Settings → Printing shows a page only its own.
-const allParts = printParts.flatMap(([, parts]) => parts.map(([key]) => key));
+// A company that never saved its print settings shows every detail, but a delivery slip's touch and rates only once chosen.
+const allParts = printParts.flatMap(([, parts]) => parts.map(([key]) => key)).filter(key => key !== 'slipTouch' && key !== 'slipRates');
 const business = ['businessType','companyAddress','companyPhone','companyEmail','companyGstin','companyPan'], party = ['partyBusiness','partyAddress','partyPhone','partyEmail','partyGstin'];
 const billParts = ['hsn','bags','notes','comments','signature','amountWords','upiQr'];
 export const pageParts: Record<PrintPage, string[]> = {
  'invoice-tax': [...business, ...party, ...billParts, 'balance'], invoice: [...business, ...party, ...billParts, 'balance'],
  retail: [...business, 'partyBusiness', 'partyAddress', 'partyPhone', 'notes', 'comments', 'signature', 'amountWords', 'upiQr'],
+ delivery: [...business, ...party, 'hsn', 'bags', 'notes', 'signature', ...slipParts],
  estimates: [...business, ...party, ...billParts], orders: [...business, ...party, ...billParts],
  payments: [...business, ...party, 'balance', 'notes', 'comments', 'signature', 'amountWords'],
  works: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'notes', 'comments', 'signature'],
  statement: [...business, ...party, 'signature'], employee: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'signature'],
 };
 /** The details a page (or General, every one) can show, grouped as printParts groups them. */
-export const printPartsFor = (page: PrintPage | 'general'): typeof printParts => page === 'general' ? printParts : printParts.map(([group, parts]) => [group, parts.filter(([key]) => pageParts[page].includes(key))] as [string, [string, string][]]).filter(([, parts]) => parts.length);
+export const printPartsFor = (page: PrintPage | 'general'): typeof printParts => page === 'general' ? printParts.filter(([group]) => group !== 'Delivery slip') : printParts.map(([group, parts]) => [group, parts.filter(([key]) => pageParts[page].includes(key))] as [string, [string, string][]]).filter(([, parts]) => parts.length);
 // What else a page prints: copies (Original, Duplicate…) only on bills and payments given to a party; terms on bills, estimates and orders.
-export const pageCopies = (page: PrintPage | 'general') => page === 'general' || ['invoice-tax','invoice','retail','estimates','orders','payments'].includes(page);
+export const pageCopies = (page: PrintPage | 'general') => page === 'general' || ['invoice-tax','invoice','retail','delivery','estimates','orders','payments'].includes(page);
 export const pageTerms = (page: PrintPage | 'general') => page === 'general' || ['invoice-tax','invoice','retail','estimates','orders'].includes(page);
 // The business's logo (Settings → Business), on every page; one kept in the print settings before v1.15 until the API moves it.
 export const logoOf = (c: Company) => c.logo ?? c.print?.logoImage ?? '';
@@ -928,6 +933,8 @@ export const rackHolds = (r: Pick<ERPRecord,'rackQty'>, imitation: boolean) => {
 export const invoiceTypes: Record<string,string> = { sales:'Sales', retail:'Retail', purchase:'Purchase', sales_return:'Sales return', purchase_return:'Purchase return' };
 // +1: the party owes us more and stock goes out; −1: the reverse. Matches the API's invoiceSign.
 export const invoiceSign: Record<string,number> = { sales:1, retail:1, purchase:-1, sales_return:-1, purchase_return:1 };
+// A delivery slip goes with goods handed over: a retail bill, or an invoice that takes stock out (a sale, a purchase return), with lines.
+export const hasDeliverySlip = (r: Pick<ERPRecord,'kind'|'type'|'lines'>) => (r.kind === 'retail' || (r.kind === 'invoices' && invoiceSign[r.type] === 1)) && (r.lines?.length ?? 0) > 0;
 export const taxLabel = (r: ERPRecord) => r.noTax ? 'Without tax' : 'With tax';
 // How a bill's lines read: a retail bill, a With Tax bill (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag lines.
 // A General (no touch) retail bill's lines go by weight or by piece, so they read as a full bill's.

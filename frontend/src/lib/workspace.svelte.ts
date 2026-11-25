@@ -2,7 +2,7 @@ import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shr
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Marginer, type EmployeeCost, type SignInSafety, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -72,7 +72,8 @@ export class WorkspaceStore {
  // nothing more: its page says why and offers to report a problem.
  async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
- // company's M-Pin on this device, signed with the device key, or for the registered company the account's password.
+ // company's M-Pin on this device, signed with the device key, or the account's password for the registered company and for a
+ // company not on this device yet. Opened with the password while not on this device, the company goes on to Devices to add its M-Pin.
  async switchFirm(id: string, unlock?: { password?: string; mpin?: string }) {
   if (id === this.company.id) return;
   const firm = this.firms.find(f => f.id === id);
@@ -87,7 +88,7 @@ export class WorkspaceStore {
   }
   this.unlocking = null;
   try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ }
-  location.assign('/');
+  location.assign(unlock.password && firm && !firm.pin && !firm.main ? `/settings?tab=devices&add=${encodeURIComponent(id)}` : '/');
  }
  async loadFirms() { this.firms = (await api<Reply<Firm[]>>('/firms')).data; }
  // Deleting one of the account's companies: the password emails a code; the password and the code delete it for good.
@@ -96,9 +97,8 @@ export class WorkspaceStore {
  async loadCategories() { this.categories = (await api<Reply<string[]>>('/categories')).data ?? []; }
  // Root alone (the API checks): the list in its order.
  async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
- async addFirm(input: Partial<Company>) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
+ async addFirm(input: Partial<Company> & { worksIn?: string; countBy?: string }) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
- async signInSafety() { return (await api<Reply<SignInSafety>>('/account/safety')).data; }
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
  // components that load their own (notifications). Lists a page loads itself reload only once it opened them.

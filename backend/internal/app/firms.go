@@ -26,9 +26,10 @@ import (
 // firm it left is turned back by the X-Firm check in authenticate.
 //
 // Only the registered company has a password: the account's. A company opens on a device with the M-Pin that device
-// keeps for it (mpin.go), added under Settings → Devices with the account's password; a device may have all of the
-// account's companies, or only some. Every switch asks again: the M-Pin of the company switched to, or for the
-// registered company the account's password. Signing in with the password starts in the registered company; when the
+// keeps for it (mpin.go), added under Settings → Devices with the account's password while working in that company (a
+// company adds only itself); a device may have all of the account's companies, or only some. Every switch asks again:
+// the M-Pin of the company switched to, or the account's password for the registered company and for a company this
+// device has no M-Pin for yet (a company just registered, or a new device), which is then added from inside it. Signing in with the password starts in the registered company; when the
 // company worked in last is another one this device has an M-Pin for, the app asks for it at once (resume). The
 // account itself (registering companies, backups) is for a sign-in that proved the account: the password, or the
 // registered company's M-Pin (Session.Home).
@@ -169,8 +170,8 @@ func (a *App) listFirms(c *gin.Context) {
 }
 
 // createFirm: POST /firms, another company registered on the owner's account from Settings → Companies, with its
-// own business details. It starts with the default settings and no records; the owner adds it to a device with an
-// M-Pin (Settings → Devices) and switches to it from the sidebar.
+// own business details and what it works in (gold, silver or general, as on registering: worksInSettings). It starts
+// with no records; the owner switches to it with the account's password, then adds it to the device with an M-Pin.
 func (a *App) createFirm(c *gin.Context) {
 	u := actor(c)
 	if u.Role != "owner" {
@@ -181,7 +182,10 @@ func (a *App) createFirm(c *gin.Context) {
 		fail(c, 403, "Switch to the company you registered (its M-Pin or your account's password) to register another company")
 		return
 	}
-	var in Company
+	var in struct {
+		Company
+		CountBy string `json:"countBy"` // General only: g, kg or pcs
+	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid company details", err)
 		return
@@ -189,6 +193,12 @@ func (a *App) createFirm(c *gin.Context) {
 	firm, msg := cleanCompany(Company{Name: in.Name, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
 	if msg != "" {
 		fail(c, 400, msg)
+		return
+	}
+	// What it works in: gold, silver or general, as a company registered on its own chooses.
+	firm.WorksIn = strings.ToLower(strings.TrimSpace(in.WorksIn))
+	if firm.Settings = worksInSettings(firm.WorksIn, in.CountBy); firm.Settings == nil {
+		fail(c, 400, "Choose what the company works in: gold, silver or general")
 		return
 	}
 	if len(firmIDs(u)) >= maxFirms {
@@ -237,7 +247,7 @@ func (a *App) createFirm(c *gin.Context) {
 	a.forgetUser(ctx, u.ID)
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
-	ok(c, 201, firm.Name+" registered. Add it to this device with an M-Pin under Settings → Devices, then switch to it.", firm)
+	ok(c, 201, firm.Name+" registered. Switch to it with your account's password, then add it to this device with an M-Pin under Settings → Devices.", firm)
 }
 
 // firmToDelete checks a company may be deleted from the account (Settings → Companies → Delete): one the owner added,
@@ -365,8 +375,8 @@ func (a *App) saveSession(ctx context.Context, c *gin.Context, s Session) error 
 
 // switchFirm: POST /firms/:id/switch {mpin, nonce, sig} or {password}, the session works in another of the account's
 // companies from now on. Every switch asks: the M-Pin this device keeps for the company (signed with the device key;
-// 422 on a wrong one, never 401, which would sign out), or for the registered company the account's password. The
-// account remembers it as the company to start in.
+// 422 on a wrong one, never 401, which would sign out), or the account's password for the registered company and for
+// a company this device keeps no M-Pin for. The account remembers it as the company to start in.
 func (a *App) switchFirm(c *gin.Context) {
 	u := actor(c)
 	id := c.Param("id")
@@ -393,6 +403,9 @@ func (a *App) switchFirm(c *gin.Context) {
 		fail(c, 423, company.Name+" is private: sign out, then sign in with its own password")
 		return
 	}
+	// A company this device has no M-Pin for yet opens with the account's password, so a company just registered (or
+	// a new device) is reached at once and adds its M-Pin from inside (setPin).
+	_, hasPin := a.devicePins(ctx, u.ID, s.Device)[id]
 	switch {
 	case in.Pin != "":
 		if s.Device == "" || deviceOf(c) != s.Device {
@@ -408,7 +421,7 @@ func (a *App) switchFirm(c *gin.Context) {
 			fail(c, 410, "This M-Pin belongs to another account and is removed. Add "+company.Name+" to this device again.")
 			return
 		}
-	case in.Password != "" && id == u.TenantID:
+	case in.Password != "" && (id == u.TenantID || !hasPin):
 		fails := failKey(c.ClientIP(), "firm:"+u.ID)
 		if a.lockedOut(ctx, fails) {
 			fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
@@ -423,12 +436,16 @@ func (a *App) switchFirm(c *gin.Context) {
 	case id == u.TenantID:
 		fail(c, 423, company.Name+" opens with its M-Pin on this device or your account's password.")
 		return
+	case !hasPin:
+		fail(c, 423, company.Name+" is not on this device yet: it opens with your account's password.")
+		return
 	default:
 		fail(c, 423, "Enter the M-Pin of "+company.Name+" to switch to it.")
 		return
 	}
 	s.TenantID = id
-	if id == u.TenantID {
+	// The account's password proves the account, as in the registered company.
+	if id == u.TenantID || in.Password != "" {
 		s.Home = true
 	}
 	if err := a.saveSession(ctx, c, s); err != nil {

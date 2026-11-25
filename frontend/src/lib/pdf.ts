@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -48,8 +48,6 @@ function indianWords(n: number): string {
   return parts.join(' ');
 }
 export const amountInWords = (paise: number) => { const p = Math.abs(Math.round(paise)), r = Math.floor(p / 100), q = p % 100; return `${paise < 0 ? 'Minus ' : ''}Rupees ${indianWords(r)}${q ? ` and ${below100(q)} Paise` : ''} Only`; };
-// The UPI link a QR code pays with: the business's UPI ID, its name, the amount and the bill's reference.
-const upiLink = (upi: string, name: string, paise: number, reference: string) => `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(name.slice(0, 50))}${paise > 0 ? `&am=${(paise / 100).toFixed(2)}` : ''}&cu=INR&tn=${encodeURIComponent(reference)}`;
 // A work field in a PDF: figures without signs, as in the other tables, and INR for the rupee.
 const workShow = { date, grams: weight, rupees: amount };
 // A work's figures in one line (a statement's particulars): with their units, as the line has no column heads.
@@ -428,7 +426,8 @@ export async function previewPrintPDF(company: Company, metal: Metal, tab: Windo
     parts: [{ mode: 'cash', method: 'Cash', amountPaise: 2500000, fineMg: 0, ratePaise: 0 }, { mode: 'fine', method: '', amountPaise: 0, fineMg: 10000, ratePaise: 0, weightMg: 10917, touchBps: 9160 }], notes: 'This is a preview of the print settings.' };
   const employee: ERPRecord = { ...blankRecord('employees'), id: 'preview-employee', code: 'EMP-PREVIEW', name: 'Sample Employee', phones: ['98765 43211'] };
   const { document: doc, filename } = page === 'statement' ? await buildCustomerStatementPDF(customer, company, [customer, record], {}, metal)
-    : page === 'employee' ? await buildEmployeeStatementPDF(employee, company, [employee]) : page === 'payments' ? await buildRecordPDF(payment, company, [customer], metal) : await buildRecordPDF(record, company, [customer], metal);
+    : page === 'employee' ? await buildEmployeeStatementPDF(employee, company, [employee]) : page === 'payments' ? await buildRecordPDF(payment, company, [customer], metal)
+    : page === 'delivery' ? await buildDeliverySlipPDF({ ...record, code: 'INV-PREVIEW' }, company, [customer]) : await buildRecordPDF(record, company, [customer], metal);
   if (!tab) { doc.save(filename); return; }
   tab.location.href = URL.createObjectURL(doc.output('blob'));
 }
@@ -859,6 +858,88 @@ export async function exportOrderSlipPDF(order: ERPRecord, company: Company, rec
 /** Print: the order slip in this browser's print dialog. */
 export async function printOrderSlip(order: ERPRecord, company: Company, records: ERPRecord[]) {
   await printDocument(() => buildOrderSlipPDF(order, company, records));
+}
+
+/** A delivery slip for a saved invoice or retail bill: the goods handed over, for the party to check and sign. It prints on its own page
+ * in Settings → Printing (Delivery slip: sheet, copies, colour, details, signature, footer), which says what it shows: each line's name
+ * (HSN and bags when chosen), weight, net weight and pieces always; touch and fine (slipTouch) and rates and amounts (slipRates) only
+ * when chosen; then the totals, the notes, the receiver's signature (slipReceiver) and the business's. */
+export async function buildDeliverySlipPDF(record: ERPRecord, company: Company, records: ERPRecord[], demo = false, fonts?: PDFFonts) {
+  company = forPage(company, 'delivery');
+  const settings = printOf(company), show = new Set(settings.show);
+  const retail = record.kind === 'retail';
+  const customer = retail ? undefined : records.find(r => r.kind === 'customers' && r.id === record.customerId);
+  const imitation = isImitation(settingsOf(company), record.metal);
+  const unit = unitOf(settingsOf(company), record.metal);
+  const wu = (mg: number) => weightIn(mg, unit);
+  const lines = record.lines || [];
+  const noWeight = imitation && lines.length > 0 && lines.every(l => !l.weightMg);
+  const counted = imitation || lines.some(l => (l.pieces || 0) > 0);
+  const touch = show.has('slipTouch') && !imitation, rates = show.has('slipRates');
+  const party = retail ? safeText([record.name, show.has('partyBusiness') ? record.businessName : '', show.has('partyPhone') ? (record.phones ?? []).join(', ') : '', show.has('partyAddress') ? record.city : ''].filter(Boolean).join('\n'))
+    : partyLines(customer, record.customerName, show);
+  const copies = settings.copies?.length ? settings.copies : ['Original'];
+  const document = await render(company, 'DELIVERY SLIP', record.code, `Delivered ${date(record.date)}`, demo, fonts, copies, ({ doc, table, top, left, f, gap, w, sign }) => {
+    let y = table({ startY: top, head: [[record.type === 'purchase_return' ? 'RETURNED TO' : 'DELIVER TO', 'SLIP DETAILS']],
+      body: [[party, [`${retail ? 'Retail bill' : 'Invoice'}: ${record.code}`, `Date: ${date(record.date)}`, record.metal ? `Metal: ${record.metal}` : '', `Items: ${countFormat.format(lines.length)}`].filter(Boolean).join('\n')]],
+      columnStyles: { 0: { cellWidth: w(100) }, 1: { cellWidth: w(76) } } });
+    type Column = [head: string, width: number, cell: (l: ERPRecord['lines'][number]) => string, total?: string];
+    const sum = (pick: (l: ERPRecord['lines'][number]) => number) => lines.reduce((t, l) => t + (pick(l) || 0), 0);
+    const columns: Column[] = [
+      ['#', 8, l => String(lines.indexOf(l) + 1), ''],
+      ['Item', 40, l => safeText(`${l.label || l.description || 'Item'}${l.label && l.description ? ` (${l.description})` : ''}${show.has('hsn') && l.hsn ? `\nHSN ${l.hsn}` : ''}`), 'Total'],
+      ...(noWeight ? [] : [[`Weight (${unit})`, 22, l => imitation && !l.weightMg ? '-' : wu(l.weightMg), wu(sum(l => l.weightMg))] as Column]),
+      ...(show.has('bags') && !imitation ? [['Bags', 22, l => l.bagCount ? `${l.bagCount} / ${wu(l.bagWeightMg)}` : '-', String(sum(l => l.bagCount) || '-')] as Column] : []),
+      ...(noWeight || imitation ? [] : [[`Net (${unit})`, 22, l => wu(l.netWeightMg || l.weightMg), wu(sum(l => l.netWeightMg || l.weightMg))] as Column]),
+      ...(counted ? [['Pieces', 16, l => l.pieces ? countFormat.format(l.pieces) : '-', sum(l => l.pieces) ? countFormat.format(sum(l => l.pieces)) : '-'] as Column] : []),
+      ...(touch ? [['Touch', 18, l => l.touchBps ? pct(l.touchBps) : '-', '']] as Column[] : []),
+      // Retail and With Tax lines are in rupees and carry no fine, so the column shows only when a line has some.
+      ...(touch && lines.some(l => l.fineMg) ? [[`Fine (${unit})`, 20, l => wu(l.fineMg), wu(sum(l => l.fineMg))]] as Column[] : []),
+      ...(rates ? [['Rate (INR)', 22, l => l.rateType === 'retail' ? (l.retailUnit === 'fixed' ? `${l.pieces} x ${amount(l.ratePaise)}` : amount(retailRate(l))) : l.rateType === 'piece' ? `${l.pieces} pc x ${amount(l.ratePaise)}` : amount(l.ratePaise), ''], ['Amount (INR)', 24, l => amount(l.amountPaise), amount(sum(l => l.amountPaise))]] as Column[] : []),
+    ];
+    // The item takes what the figures leave, at least 34 mm of A4: with many columns chosen, the figures narrow to make room.
+    const figures = columns.reduce((t, c, i) => i === 1 ? t : t + c[1], 0), room = 176 - 34;
+    if (figures > room) for (const [i, c] of columns.entries()) if (i !== 1) c[1] = c[1] * room / figures;
+    columns[1][1] = 176 - columns.reduce((t, c, i) => i === 1 ? t : t + c[1], 0);
+    const body = lines.map(l => columns.map(c => c[2](l)));
+    y = table({ startY: y + gap(9), head: [columns.map(c => c[0])], body: [...body, columns.map(c => c[3] ?? '')],
+      styles: { fontSize: f(8.5), cellPadding: { top: gap(3), right: 1.8, bottom: gap(3), left: 1.8 } },
+      columnStyles: Object.fromEntries(columns.map((c, i) => [i, { cellWidth: w(c[1]), halign: i > 1 ? 'right' : 'left' }])),
+      didParseCell: ({ section, column, row, cell }) => { if (section === 'head' && column.index > 1) cell.styles.halign = 'right'; if (section === 'body' && row.index === body.length) { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
+    if (rates) {
+      const totals = [...(record.discountPaise ? [['Discount', `- ${amount(record.discountPaise)}`]] : []), ...(record.noTax ? [] : gstRows(lines, record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
+      y = table({ startY: y + gap(5), body: totals, tableWidth: w(86), margin: { left: left + w(90) }, pageBreak: 'avoid',
+        columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(42), halign: 'right' } },
+        didParseCell: ({ row, cell }) => { if (String(row.raw && (row.raw as string[])[0]) === 'Total (INR)') { cell.styles.fontStyle = 'bold'; cell.styles.fillColor = 245; } } });
+    }
+    if (show.has('notes') && record.notes) y = table({ startY: y + gap(8), head: [['NOTES']], body: [[safeText(record.notes)]], tableWidth: w(176) });
+    // The receiver signs at the left for the goods; the business signs at the right.
+    if (show.has('slipReceiver')) {
+      const at = y;
+      table({ startY: at + gap(8), pageBreak: 'avoid', tableWidth: w(70), margin: { left },
+        body: [['Received the above goods in good condition'], [''], ["Receiver's name and signature"]],
+        styles: { halign: 'center', fontSize: f(8.5), cellPadding: 1.5, lineWidth: 0 },
+        didParseCell: ({ row, cell }) => { if (row.index === 1) cell.styles.minCellHeight = gap(15); if (row.index === 2) { cell.styles.lineWidth = { top: .3 }; cell.styles.lineColor = 60; } if (row.index === 0) cell.styles.fontStyle = 'bold'; } });
+      sign(at);
+    } else sign(y);
+  });
+  return { document, filename: fileName(`Delivery-slip-${record.code}`) };
+}
+
+export async function exportDeliverySlipPDF(record: ERPRecord, company: Company, records: ERPRecord[]) {
+  const result = await buildDeliverySlipPDF(record, company, records);
+  result.document.save(result.filename);
+}
+
+/** Print: the delivery slip in this browser's print dialog. */
+export async function printDeliverySlip(record: ERPRecord, company: Company, records: ERPRecord[]) {
+  await printDocument(() => buildDeliverySlipPDF(record, company, records));
+}
+
+/** Instant Print: the delivery slip on the computer and printer its page names (else the document's route), as many times as it says. */
+export async function instantDeliverySlip(record: ERPRecord, company: Company, records: ERPRecord[]): Promise<string> {
+  const page = forPage(company, 'delivery');
+  return instantPrint(page, record, () => buildDeliverySlipPDF(record, page, records), `Delivery slip ${record.code}`);
 }
 
 // The cost estimate's colours, the same as on screen: cost red, cash price blue, debit price violet, profit green, GST amber.

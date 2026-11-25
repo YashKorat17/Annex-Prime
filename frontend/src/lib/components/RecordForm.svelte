@@ -516,7 +516,7 @@
   if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(isDocument,applyScaleWeight))return;
   if(e.code==='KeyS'&&hit(true,()=>formEl?.requestSubmit()))return;
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
-  if(e.code==='KeyD'&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
+  if(e.code==='KeyD'&&!e.shiftKey&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
   if((e.code==='KeyU'||e.key==='u'||e.key==='U')&&hit(isDocument,()=>{const prodInput=formEl?.querySelector<HTMLInputElement>('input[aria-label="Product"]');const txt=(prodInput?.value||lineDescription||'').trim();if(txt){typeProduct(txt);toast.success(`Using custom product: “${titleWords(txt)}”`,{duration:1500})}}))return;
   if(e.code==='KeyC'&&hit(entry==='retail',fineFromPrice))return;
@@ -699,7 +699,7 @@
 <!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
 {#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
-{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
+{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
 {#snippet rackField()}{#if kind==='invoices'&&!isRetail}<RackPicker label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
@@ -723,6 +723,8 @@
     onPrint={()=>triggerSaveWith('print')}
     onInstant={()=>triggerSaveWith('instant')}
     onPdf={()=>triggerSaveWith('pdf')}
+    onSlip={kind==='retail'||(kind==='invoices'&&invoiceSign[invType]===1)?()=>triggerSaveWith('slip'):undefined}
+    slipLabel="Save & delivery slip"
     instantEnabled={instantReady}
     instantDisabledReason={instantReason}
     busy={busy||uploading}

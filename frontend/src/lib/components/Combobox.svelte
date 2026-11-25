@@ -9,7 +9,8 @@
  // to free; `typed` is that text, shown in the box while no option is picked.
  // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
  type Option = { value: string; label: string; hint?: string; text: string; exact?: string[] };
- let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string;code?:(text:string)=>boolean}=$props();
+ // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
+ let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string}=$props();
  const freeValue='free';
  let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);
  // Only the newest search's answer counts; an older, slower one is ignored.
@@ -20,7 +21,7 @@
   return [...exact,...similar,...options.filter(o=>!exact.includes(o)&&!similar.includes(o)&&words.every(w=>o.text.toLowerCase().includes(w)))].slice(0,50)});
  let selected=$derived(options.find(o=>o.value===value));
  // Offered while the text is not exactly an option's name.
- let freeText=$derived(free&&query.trim()&&!options.some(o=>o.label.toLowerCase()===query.trim().toLowerCase())?query.trim():'');
+ let freeText=$derived(free&&query.trim()&&!options.some(o=>o.label.toLowerCase()===query.trim().toLowerCase())?(shape?.(query.trim())??query.trim()):'');
  // A value cleared from outside (a line just added) empties the box too; the library keeps the last text.
  let box=$state<HTMLInputElement|null>(null);
  $effect(()=>{if(!value&&box)box.value=typed??''});
