@@ -72,6 +72,9 @@ func partyOf(kind string) string {
 // partyWords names a party in messages: "Select an employee".
 var partyWords = map[string]string{"customers": "a customer", "employees": "an employee"}
 
+// labelTag is a product label's own ID (scan.ts labelCode *N): 4 to 12 capital letters and digits.
+var labelTag = regexp.MustCompile(`^[A-Z0-9]{4,12}$`)
+
 type businessError string
 
 func (e businessError) Error() string { return string(e) }
@@ -528,6 +531,17 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		}
 		if line.LowFor, err = lowPlaces(line.LowFor); err != nil {
 			return err
+		}
+		// A label scanned twice is one piece on the bill twice: each label's tag goes on a document once.
+		if line.Tag = strings.ToUpper(strings.TrimSpace(line.Tag)); line.Tag != "" {
+			if !labelTag.MatchString(line.Tag) || line.ProductID == "" {
+				line.Tag = ""
+			}
+			for j := range i {
+				if line.Tag != "" && r.Lines[j].Tag == line.Tag {
+					return businessError("The label " + line.Tag + " of " + p.Name + " is on this bill twice; remove one of its lines")
+				}
+			}
 		}
 		// A metal without touch (General) has no retail lines (fine rate × touch + wastage): its retail bills take
 		// lines by weight or by piece, priced as on any other bill.

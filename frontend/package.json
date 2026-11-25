@@ -26,6 +26,7 @@
     "@lucide/svelte": "^1.73.0",
     "bits-ui": "^2.21.0",
     "clsx": "^2.1.1",
+    "jsbarcode": "^3.12.1",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "jsqr": "1.4.0",

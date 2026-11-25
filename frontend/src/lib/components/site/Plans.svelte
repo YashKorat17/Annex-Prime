@@ -1,17 +1,39 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { Check, Minus } from '@lucide/svelte';
+ import { Check, CircleCheck, CircleX, Clock, LoaderCircle, Minus, Wallet } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
- import { everyPlan, planPrice, planTerm, sitePlans, type SitePlans } from '$lib/sitedata';
+ import * as Dialog from '$lib/components/ui/dialog';
+ import PlanCheckout, { type PayInfo, type PlanOrder } from './PlanCheckout.svelte';
+ import { api, type Reply } from '$lib/api';
+ import { go, route } from '$lib/router.svelte';
+ import { money } from '$lib/types';
+ import { everyPlan, planPrice, planTerm, sitePlans, type SitePlan, type SitePlans } from '$lib/sitedata';
  import { accessLabel, type Access } from '$lib/types';
  // The plans root made in the root console and left on (GET /api/public/plans), cheapest first, and what each opens. Signed
- // out, each leads to registering; signed in (inside the workspace), the account's own plan is marked and the others can be
- // asked for from Customer care.
+ // out, each leads to registering; signed in (inside the workspace), the account's own plan is marked, and the owner buys or renews
+ // one (PlanCheckout: PhonePe, or a bank transfer AnnexOne approves) while root takes payments; else it is asked for from Customer care.
+ // Back from PhonePe, /plans?order=<id> asks how the payment went until it is paid or failed.
  let { access = null, signedIn = false }: { access?: Access | null; signedIn?: boolean } = $props();
  let data = $state<SitePlans | null>(null);
  let error = $state('');
  function load() { error = ''; sitePlans().then(d => data = d).catch(e => error = (e as Error).message); }
  onMount(load);
+ let info = $state<PayInfo | null>(null);
+ const loadInfo = () => api<Reply<PayInfo>>('/plans/pay').then(r => info = r.data).catch(() => info = null);
+ onMount(() => { if (signedIn) void loadInfo(); });
+ let payable = $derived(!!info && (info.phonepe || !!info.bank?.account || !!info.upi));
+ let buying = $state<{ plan: SitePlan; renewing: boolean } | null>(null);
+ // The order PhonePe came back with: asked every 3 seconds for two minutes while it is pending.
+ let orderId = $derived(signedIn ? route.query.get('order') ?? '' : '');
+ let order = $state<PlanOrder | null>(null); let orderError = $state('');
+ $effect(() => {
+  const id = orderId; order = null; orderError = ''; if (!id) return;
+  let tries = 0, stop = false;
+  const ask = async () => { try { order = (await api<Reply<PlanOrder>>(`/plans/orders/${encodeURIComponent(id)}`)).data; if (order.state === 'pending' && ++tries < 40 && !stop) setTimeout(ask, 3000); else void loadInfo(); } catch (e) { orderError = (e as Error).message; } };
+  void ask(); return () => { stop = true; };
+ });
+ const day = (s: string) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(s));
+ const orderWords: Record<string, string> = { pending: 'Waiting for PhonePe', claimed: 'AnnexOne is checking the transfer', paid: 'Paid', failed: 'Not paid', rejected: 'Transfer not found' };
  let plans = $derived(data?.plans ?? []);
  // Features by their group, in the order the root console lists them.
  let groups = $derived.by(() => { const out: [string, NonNullable<SitePlans>['features']][] = []; for (const f of data?.features ?? []) { const g = out.find(x => x[0] === f.group); if (g) g[1].push(f); else out.push([f.group, [f]]); } return out; });
@@ -41,10 +63,17 @@
     <p class="flex items-baseline gap-2"><span class="text-4xl font-semibold tracking-tight tabular-nums">{planPrice(p)}</span>{#if p.pricePaise > 0}<span class="text-sm text-muted-foreground">for {planTerm(p.days)}</span>{:else if p.days}<span class="text-sm text-muted-foreground">for {planTerm(p.days)}</span>{/if}</p>
     <ul class="grid gap-1.5 text-sm"><li>{people(p.maxUsers)}</li><li>{companies(p.maxCompanies)}</li><li>{p.features.length} of {data.features.length} parts opened</li></ul>
     {#if !signedIn}<Button href="/register" variant={p.default ? 'default' : 'outline'}>Create account</Button>
+    {:else if mine && payable && p.pricePaise > 0 && p.days > 0}<Button variant="outline" onclick={() => buying = { plan: p, renewing: true }}><Wallet data-icon="inline-start"/>Renew {p.name}</Button>
     {:else if mine}<Button variant="outline" disabled>Your plan</Button>
+    {:else if payable && p.pricePaise > 0}<Button class="bg-[#5f259f] hover:bg-[#4b1d7f]" onclick={() => buying = { plan: p, renewing: false }}><Wallet data-icon="inline-start"/>Buy {p.name}</Button>
     {:else}<Button href="/care?tab=problems" variant="outline" title="Send AnnexOne a problem report with the topic Plan">Ask for {p.name}</Button>{/if}
    </section>{/each}
   </div>
+
+  {#if signedIn && info?.orders.length}<section class="grid gap-3" aria-labelledby="plan-payments"><h2 id="plan-payments" class="text-xl font-semibold">Your payments</h2>
+   <div class="overflow-x-auto rounded-xl border"><table class="w-full min-w-[32rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-4 py-2.5 font-medium">Plan</th><th class="px-4 py-2.5 font-medium">Paid with</th><th class="px-4 py-2.5 text-right font-medium">Amount</th><th class="px-4 py-2.5 font-medium">Status</th><th class="px-4 py-2.5 font-medium">Date</th></tr></thead><tbody>
+    {#each info.orders as o (o.id)}<tr class="border-t"><td class="px-4 py-2.5 font-medium">{o.planName}</td><td class="px-4 py-2.5">{o.method === 'phonepe' ? 'PhonePe' : `Bank transfer${o.ref ? ` · ${o.ref}` : ''}`}</td><td class="px-4 py-2.5 text-right tabular-nums">{money(o.amountPaise)}</td><td class="px-4 py-2.5"><span class={['rounded-full px-2 py-0.5 text-xs font-medium', o.state === 'paid' ? 'bg-emerald-100 text-emerald-800' : o.state === 'failed' || o.state === 'rejected' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900']}>{orderWords[o.state]}</span>{#if o.endsAt && o.state === 'paid'}<span class="label block text-xs">Until {day(o.endsAt)}</span>{/if}</td><td class="px-4 py-2.5 whitespace-nowrap">{day(o.createdAt)}</td></tr>{/each}
+   </tbody></table></div></section>{/if}
 
   <section class="grid gap-4" aria-labelledby="every-plan">
    <h2 id="every-plan" class="text-xl font-semibold">In every plan</h2>
@@ -63,7 +92,22 @@
      </tbody>{/each}
     </table>
    </div>
-   <p class="text-sm text-muted-foreground">Prices are in Indian rupees. A plan is given to your account by AnnexOne; {signedIn ? 'ask for a change from Customer care → Problems.' : 'after you register, ask for one from Customer care.'}</p>
+   <p class="text-sm text-muted-foreground">Prices are in Indian rupees. {payable ? `The account’s owner buys a plan here${info?.phonepe ? ' with PhonePe (UPI, cards, net banking)' : ''}${info?.bank?.account || info?.upi ? `${info?.phonepe ? ' or' : ''} by bank transfer` : ''}; it starts at once for every company on the account.` : `A plan is given to your account by AnnexOne; ${signedIn ? 'ask for a change from Customer care → Problems.' : 'after you register, buy or ask for one inside AnnexOne.'}`}</p>
   </section>
  {/if}
 </div>
+
+{#if buying && info}<PlanCheckout plan={buying.plan} {info} features={data?.features.length ?? 0} renewing={buying.renewing} endsAt={access?.endsAt} close={() => buying = null}/>{/if}
+
+<Dialog.Root open={!!orderId} onOpenChange={o => { if (!o) go('/plans', true); }}>
+ <Dialog.Content class="sm:max-w-sm">
+  <div class="grid justify-items-center gap-3 py-2 text-center">
+   {#if orderError}<CircleX class="size-12 text-red-600"/><Dialog.Title>{orderError}</Dialog.Title>
+   {:else if !order || order.state === 'pending'}<LoaderCircle class="size-12 animate-spin text-[#5f259f]"/><Dialog.Title>Confirming your payment…</Dialog.Title><Dialog.Description>PhonePe is telling AnnexOne how it went. This takes a few seconds.</Dialog.Description>
+   {:else if order.state === 'paid'}<span class="grid size-16 place-items-center rounded-full bg-emerald-600 text-white"><CircleCheck class="size-9"/></span><Dialog.Title class="text-xl">You’re on {order.planName}</Dialog.Title><Dialog.Description>Payment of {money(order.amountPaise)} received{order.endsAt ? `. Your plan runs until ${day(order.endsAt)}` : ''}. Every company on your account has it now.</Dialog.Description>
+   {:else if order.state === 'claimed'}<Clock class="size-12 text-amber-600"/><Dialog.Title>AnnexOne is checking your transfer</Dialog.Title>
+   {:else}<CircleX class="size-12 text-red-600"/><Dialog.Title>The payment did not go through</Dialog.Title><Dialog.Description>No money was taken for {order.planName}, or PhonePe gives it back. Try again, or choose another way to pay.</Dialog.Description>{/if}
+   <Button class="mt-2 w-full" onclick={() => go('/plans', true)}>{order?.state === 'paid' ? 'Done' : 'Close'}</Button>
+  </div>
+ </Dialog.Content>
+</Dialog.Root>

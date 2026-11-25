@@ -28,6 +28,7 @@
  import StatePicker from './StatePicker.svelte';
  import LogoFrame from './LogoFrame.svelte';
  import Categories from './Categories.svelte';
+ import PaymentSettings from './PaymentSettings.svelte';
  import type { LogoFit } from '$lib/logofit';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked. Each tab is a column of cards,
@@ -457,6 +458,11 @@
    </fieldset>
   </section>
   {@render settingsSave('notifications','notifications')}
+ </Tabs.Content>
+
+ <Tabs.Content value="payments" class="grid min-w-0 gap-4">
+  {@render top('Payments','Where payment links pay into: your bank account and UPI ID directly, and your own PhonePe gateway for cards and net banking.')}
+  {#if tab==='payments'}<PaymentSettings {store} {canEdit}/>{/if}
  </Tabs.Content>
 
  <Tabs.Content value="aes" class="grid min-w-0 gap-4">

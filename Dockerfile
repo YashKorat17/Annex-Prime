@@ -9,6 +9,8 @@ COPY frontend/ ./
 COPY VERSION /src/VERSION
 # A shop with its own web address opens at <slug>.DOMAIN; .env is not copied in, so compose passes DOMAIN here.
 ARG DOMAIN=
+# AnnexMart's own address (annexmart.<the domain's parent> unless set): its pages know they are on it.
+ARG DOMAIN_MART=
 RUN npm run build
 
 FROM golang:1.27-alpine AS api

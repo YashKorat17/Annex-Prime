@@ -221,6 +221,10 @@ func (a *App) static(c *gin.Context) {
 		c.Header("X-Robots-Tag", "noindex, nofollow")
 	}
 	clean := path.Clean("/" + p)
+	// AnnexMart lives at its own address (martsite.go): /m moves there, and signing in there moves to the app.
+	if a.martPages(c, clean) {
+		return
+	}
 	// AnnexMart's public pages carry their own title, description and text for search engines (martpublic.go).
 	if c.Request.Method == "GET" && a.seoPage(c, clean) {
 		return

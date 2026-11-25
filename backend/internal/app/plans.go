@@ -359,6 +359,8 @@ var routeFeatures = []struct {
 	{"", "/api/planner", "reminders", false},
 	{"", "/api/aes", "aes", false},
 	{"", "/api/links", "links", false},
+	{"", "/api/paylinks", "links", false},
+	{"", "/api/payment-gateway", "links", false},
 	{"", "/api/web-orders", "links", false},
 	{"", "/api/care", "care", false},
 	{"", "/api/ai/works", "work", true},

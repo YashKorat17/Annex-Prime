@@ -1,4 +1,5 @@
 import { api, sendFile, sendPart, shrinkImage, thumbImage, type Reply } from './api';
+import { martLink } from './mart';
 // Business profiles, as on Instagram (backend posts.go): photo posts (up to 10 at once), reels (videos of any length) and stories
 // (photos and videos for 24 hours; a long video becomes one-minute parts), each with a caption and hashtags. Every business on
 // AnnexOne sees a public profile; a private one shows to its network (customers and suppliers on AnnexOne) and the businesses it
@@ -183,7 +184,7 @@ export const profileContact = (tid: string) => api<Reply<Contact>>(`/posts/profi
 export interface TagCount { tag: string; n: number }
 export const trending = () => api<Reply<TagCount[]>>('/posts/trending').then(r => r.data);
 // The public address of a profile, which anyone may open and search engines index.
-export const martUrl = (slug?: string) => `${location.origin}/m${slug ? `/${slug}` : ''}`;
+export const martUrl = (slug?: string) => martLink(slug ? `/${slug}` : '/');
 // Share a profile: the phone's share sheet where there is one, else the link is copied.
 export async function shareProfile(name: string, slug?: string) {
  const url = martUrl(slug);

@@ -28,6 +28,11 @@
 	import app
 }
 
+# AnnexMart's own address (backend martsite.go): public business profiles, posts and reels, the same app and port.
+{$DOMAIN_MART} {
+	import app
+}
+
 # The master console: the root account's own service (backend master.go), the same app and port. Its certificate comes
 # on demand as the shops' do (a name under the wildcard site is not issued up front); the ask endpoint approves it.
 master.{$DOMAIN} {

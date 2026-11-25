@@ -40,7 +40,7 @@ type sitePlan struct {
 }
 
 // SiteFlags are the public site's switches, set in the root console (meta "site"). PlansPage shows the Plans page and the
-// links to it, in the site and the workspace; it is off until root turns it on, as no payment gateway takes a plan's price yet.
+// links to it, in the site and the workspace; it is off until root turns it on, once PhonePe or a bank account takes the price (payments.go).
 type SiteFlags struct {
 	PlansPage bool `bson:"plans" json:"plansPage"`
 }

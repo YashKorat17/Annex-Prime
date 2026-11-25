@@ -10,7 +10,7 @@
  $effect(()=>{const t=tag;document.title=`#${t} · AnnexMart`;loaded=false;martTag(t).then(r=>{items=r.items;next=r.next}).catch(e=>error=(e as Error).message).finally(()=>loaded=true)});
  async function loadMore(){more=true;try{const r=await martTag(tag,next);items=[...items,...r.items];next=r.next}catch(e){error=(e as Error).message}finally{more=false}}
 </script>
-<div class="grid gap-4"><h1 class="text-2xl font-semibold" translate="no">#{tag}</h1>
+<div class="mx-auto grid max-w-5xl gap-4 px-3 py-6 sm:px-6 sm:py-8"><h1 class="text-2xl font-semibold" translate="no">#{tag}</h1>
  {#if error}<p class="text-destructive">{error}</p>{:else if !loaded}<p class="label">Loading…</p>{:else if !items.length}<p class="label py-12 text-center">Nothing with #{tag} yet.</p>{:else}<MartGrid {items} open={p=>open=p}/>{/if}
  {#if next}<div class="grid justify-items-center"><Button variant="outline" disabled={more} onclick={loadMore}>{more?'Loading…':'Show more'}</Button></div>{/if}
 </div>

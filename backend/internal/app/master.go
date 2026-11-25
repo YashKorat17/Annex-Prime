@@ -45,6 +45,18 @@ func bareHost(host string) string {
 // onMaster says whether the request came to the master console's address.
 func (a *App) onMaster(c *gin.Context) bool { return bareHost(c.Request.Host) == a.masterHost() }
 
+// onMart says whether the request came to AnnexMart's own address (martpublic.go): public pages only, no sessions.
+func (a *App) onMart(c *gin.Context) bool { return bareHost(c.Request.Host) == a.cfg.MartDomain }
+
+// martAPI is every API path AnnexMart's address answers: the public AnnexMart API, the status and the site's flags.
+// Nobody signs in there (signing in and registering are the app's own, at DOMAIN), so no session API is open.
+func martAPI(method, p string) bool {
+	if method != "GET" && method != "HEAD" {
+		return false
+	}
+	return p == "/api/status" || p == "/api/public/site" || p == "/api/public/mart" || strings.HasPrefix(p, "/api/public/mart/")
+}
+
 // masterAPI is every API path the master console has; the rest of the API is not there.
 func masterAPI(method, p string) bool {
 	switch {
@@ -78,6 +90,10 @@ func (a *App) hostGate(c *gin.Context) {
 		return
 	}
 	master := a.onMaster(c)
+	if a.onMart(c) && !martAPI(c.Request.Method, p) {
+		fail(c, 404, "Not found")
+		return
+	}
 	if (master && !masterAPI(c.Request.Method, p)) || (!master && masterOnly(p)) {
 		fail(c, 404, "Not found")
 		return

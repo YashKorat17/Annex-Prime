@@ -9,13 +9,14 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { deletePlan, rootPlans, savePlan, saveSiteFlags, siteFlags, type PlanInput, type PlanList } from '$lib/root';
  import { money, type Plan } from '$lib/types';
+ import RootPayments from './RootPayments.svelte';
  // Plans: each opens some of AnnexOne's features, with limits on team members and companies. Accounts without a live subscription
  // are on the default plan; while none is marked default they keep every feature. The API checks every call against the plan.
  let {locked}:{locked:(e:unknown)=>boolean}=$props();
  let list=$state<PlanList|null>(null);let loading=$state(true);let busy=$state(false);
  async function load(){loading=true;try{list=await rootPlans()}catch(e){if(!locked(e))toast.error((e as Error).message)}finally{loading=false}}
  onMount(load);
- // The Plans page (the site's /plans and its links) shows only when root turns it on: no payment gateway takes a plan's price yet.
+ // The Plans page (the site's /plans and its links) shows only when root turns it on: once PhonePe or a bank account (RootPayments) takes a plan's price.
  let plansPage=$state<boolean|null>(null);let pageBusy=$state(false);
  onMount(()=>{siteFlags().then(f=>plansPage=f.plansPage).catch(()=>plansPage=false)});
  async function setPlansPage(on:boolean){pageBusy=true;try{const r=await saveSiteFlags({plansPage:on});plansPage=r.data.plansPage;toast.success(r.message)}catch(e){if(!locked(e))toast.error((e as Error).message)}finally{pageBusy=false}}
@@ -37,9 +38,10 @@
 
 <div class="grid gap-4">
  <section class="flex flex-wrap items-center gap-3 rounded-lg border p-4">
-  <div class="grid min-w-0 flex-1 gap-1"><span class="font-medium">Plans page</span><span class="label">{plansPage?'Shown: the site and the workspace list the plans left on at /plans, with links to it.':'Hidden: /plans says plans are not open yet, and no menu or footer links to it. Turn it on once a payment gateway takes the price.'}</span></div>
+  <div class="grid min-w-0 flex-1 gap-1"><span class="font-medium">Plans page</span><span class="label">{plansPage?'Shown: the site and the workspace list the plans left on at /plans, with links to it.':'Hidden: /plans says plans are not open yet, and no menu or footer links to it. Turn it on once PhonePe or a bank account below takes the price.'}</span></div>
   <label class="flex items-center gap-2"><input type="checkbox" checked={!!plansPage} disabled={plansPage===null||pageBusy} onchange={e=>setPlansPage(e.currentTarget.checked)}/>Show the Plans page</label>
  </section>
+ <RootPayments {locked}/>
  <div class="flex flex-wrap items-start justify-between gap-3">
   <p class="label max-w-3xl">Customers, products, metal stock, settlements, settings and devices are in every plan. Accounts without a live subscription are on the <b>default</b> plan; {list?.plans.some(p=>p.default)?'new sign-ups and ended subscriptions go to it.':'while no plan is the default, they keep every feature, as before plans.'} A plan changed here reaches every account within half a minute.</p>
   <Button onclick={()=>edit()}><Plus data-icon="inline-start"/>New plan</Button>

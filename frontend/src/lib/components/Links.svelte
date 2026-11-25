@@ -12,14 +12,16 @@
  import Status from './Status.svelte';
  import Combobox from './Combobox.svelte';
  import LinkForm from './LinkForm.svelte';
+ import PayLinks from './PayLinks.svelte';
  import { route, go } from '$lib/router.svelte';
  import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, percent, verifiedMatch, whenLabel, type Link, type WebOrder } from '$lib/types';
  import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Links: pages shared with people outside the company, and the orders that came in on them. The open tab is in the address, as in Settings.
  let {store,role}:{store:WorkspaceStore;role:string}=$props();
- let canLink=$derived(canWrite(role,'links'));let canOrder=$derived(canWrite(role,'orders'));
- let tabs=$derived([...(canLink?['shop','customer']:[]),...(canOrder?['orders']:[])]);
+ let canLink=$derived(canWrite(role,'links'));let canOrder=$derived(canWrite(role,'orders'));let canPay=$derived(canWrite(role,'payments'));
+ // Payment links (PayLinks.svelte): asking a customer for money, paid by PhonePe or straight to the bank account.
+ let tabs=$derived([...(canLink?['shop','customer']:[]),...(canPay?['pay']:[]),...(canOrder?['orders']:[])]);
  let tab=$derived(tabs.includes(route.query.get('tab')??'')?route.query.get('tab')!:tabs[0]??'');
  let error=$state('');let loading=$state(true);let busy=$state(false);
  let form=$state<{type:'shop'|'customer';link?:Link}|null>(null);let shared=$state<{link:Link;password:string}|null>(null);
@@ -71,15 +73,16 @@
 {#if !tabs.length}<p>Your role does not allow this.</p>
 {:else}
 <div class="grid gap-3">
- <p class="label">Share products and take orders, or give a customer their own account. Each link has its own end time, and you can pause it at any moment.</p>
+ <p class="label">Share products and take orders, give a customer their own account, or ask for a payment. Each link has its own end time, and you can pause or cancel it at any moment.</p>
  {#if localOnly}<Alert.Root><TriangleAlert/><Alert.Title>Customers cannot reach this address</Alert.Title><Alert.Description>This app is open at {location.host}, which works only on your own network. Links copied here will not open for customers elsewhere until the app has a public web address.</Alert.Description></Alert.Root>{/if}
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
  <Tabs.Root value={tab} onValueChange={v=>go(`/links?tab=${v}`,true)} class="grid gap-3">
   <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Links">
-   {#each [['shop',`Shopping links (${shops.length})`],['customer',`Customer links (${accounts.length})`],['orders',`Web orders${waiting?` (${waiting} new)`:''}`]].filter(([value])=>tabs.includes(value)) as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   {#each [['shop',`Shopping links (${shops.length})`],['customer',`Customer links (${accounts.length})`],['pay','Payment links'],['orders',`Web orders${waiting?` (${waiting} new)`:''}`]].filter(([value])=>tabs.includes(value)) as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
   <Tabs.Content value="shop" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'shop'}}><Plus data-icon="inline-start"/>New shopping link</Button></div>{@render rows(shops,false)}</Tabs.Content>
   <Tabs.Content value="customer" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'customer'}}><Plus data-icon="inline-start"/>New customer link</Button></div>{@render rows(accounts,true)}</Tabs.Content>
+  <Tabs.Content value="pay" class="grid gap-3">{#if tab==='pay'}<PayLinks {store}/>{/if}</Tabs.Content>
   <Tabs.Content value="orders"><TableMenu rows={store.webOrders} menu={orderMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.webOrders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Buyer</th><th>Link</th><th>Date</th><th class="num">Weight</th><th>Status</th></tr></thead><tbody>
    {#each store.webOrders as w,i (w.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>openOrder(w)}>{w.code}</button>{#if w.orderCode}<div class="label">{w.orderCode}</div>{/if}</td><td><div class="flex items-center gap-1.5 font-medium">{#if verifiedMatch(w.match)}<BadgeCheck class="size-4 shrink-0" aria-label="Verified"/>{/if}{w.buyer.name}</div><div class="label">{w.buyer.phone}</div></td><td>{w.linkName}</td><td class="whitespace-nowrap">{dateLabel(w.createdAt)}</td><td class="num">{grams(w.lines.reduce((s,l)=>s+l.weightMg,0))}</td><td><Status value={stateOf(w)}/></td></tr>{/each}
   </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Orders placed on your shopping links wait here for you to accept or reject.'}</p>{/if}</TableMenu></Tabs.Content>

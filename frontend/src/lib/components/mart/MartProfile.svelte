@@ -6,32 +6,33 @@
  import Verified from '$lib/components/posts/Verified.svelte';
  import MartGrid from './MartGrid.svelte';
  import MartViewer from './MartViewer.svelte';
- import { martProfile, martProducts, martLogo, martImage, type MartProfile } from '$lib/mart';
- import { shareProfile, type MartProduct, type Post } from '$lib/posts.svelte';
+ import { martProfile, martProducts, martLogo, martImage, martPath, type MartProfile } from '$lib/mart';
+ import { askSignIn } from '$lib/martgate.svelte';
+ import type { MartProduct, Post } from '$lib/posts.svelte';
  // /m/<slug>: a business's public AnnexMart profile, for anyone and for search engines (the API writes its title, description and text
- // into the page too). Posts, reels and the products it shows; a private profile shows only who it is. Signing in follows and messages it.
+ // into the page too). Posts, reels and the products it shows; a private profile shows only who it is. Following, messaging and sharing
+ // ask a visitor to sign in to AnnexOne (martgate), which opens the business there.
  let {slug}:{slug:string}=$props();
  let p=$state<MartProfile|null>(null);let error=$state('');let tab=$state<'all'|'reel'|'products'>('all');let products=$state<MartProduct[]|null>(null);let open=$state<Post|null>(null);let more=$state(false);
  $effect(()=>{void [slug,tab==='products'?'':tab];error='';martProfile(slug,{kind:tab==='reel'?'reel':''}).then(x=>{p=x;document.title=`${x.company.name} (@${x.company.slug}) · AnnexMart`}).catch(e=>error=(e as Error).message)});
  $effect(()=>{if(tab==='products'&&!products)martProducts(slug).then(x=>products=x).catch(()=>products=[])});
  async function loadMore(){if(!p?.next)return;more=true;try{const x=await martProfile(slug,{kind:tab==='reel'?'reel':'',before:p.next});p.items=[...p.items,...x.items];p.next=x.next}catch(e){toast.error((e as Error).message)}finally{more=false}}
- async function share(){if(!p)return;const m=await shareProfile(p.company.name,p.company.slug).catch(()=>'');if(m)toast.success(m)}
  const tabs:['all'|'reel'|'products',string,typeof Grid3x3][]=[['all','Posts',Grid3x3],['reel','Reels',Clapperboard],['products','Products',Gem]];
 </script>
-{#if error}<div class="grid justify-items-center gap-2 py-16 text-center"><p class="text-lg font-semibold">{error}</p><Button variant="outline" href="/m">AnnexMart</Button></div>
+{#if error}<div class="grid justify-items-center gap-2 px-4 py-16 text-center"><p class="text-lg font-semibold">{error}</p><Button variant="outline" href={martPath('/')}>AnnexMart</Button></div>
 {:else if !p}<p class="label py-10 text-center">Loading…</p>
 {:else}
- <article class="mx-auto max-w-4xl">
+ <article class="mx-auto max-w-4xl px-3 py-6 sm:px-6 sm:py-8">
   <header class="flex flex-wrap items-center gap-5 border-b pb-6 sm:gap-10 sm:px-6">
    <Avatar name={p.company.name} src={martLogo(p.company.slug,p.company.logo)} size={112}/>
    <div class="grid min-w-0 flex-1 gap-3">
     <div class="flex flex-wrap items-center gap-2"><h1 class="flex min-w-0 items-center gap-1.5 truncate text-xl font-semibold" translate="no">{p.company.name}{#if p.company.verified}<Verified size={20}/>{/if}</h1><span class="label" translate="no">@{p.company.slug}</span></div>
-    <div class="flex flex-wrap gap-2"><Button size="sm" href={`/login?next=${encodeURIComponent(`/profile/${p.company.id}`)}`}>Follow</Button><Button size="sm" variant="outline" href={`/login?next=${encodeURIComponent(`/chat/${p.company.id}`)}`}>Message</Button><Button size="sm" variant="ghost" onclick={share}><Share2 data-icon="inline-start"/>Share</Button></div>
+    <div class="flex flex-wrap gap-2"><Button size="sm" class="bg-[#0095f6] px-5 text-white hover:bg-[#1877f2]" onclick={()=>askSignIn(`follow ${p!.company.name}`,`/profile/${p!.company.id}`)}>Follow</Button><Button size="sm" variant="secondary" onclick={()=>askSignIn(`message ${p!.company.name}`,`/chat/${p!.company.id}`)}>Message</Button><Button size="sm" variant="secondary" onclick={()=>askSignIn('share this profile',`/profile/${p!.company.id}`)}><Share2 data-icon="inline-start"/>Share</Button></div>
     <ul class="flex flex-wrap gap-x-6 gap-y-1 text-sm"><li><b class="tabular-nums">{p.posts+p.reels}</b> posts</li><li><b class="tabular-nums">{p.followers}</b> followers</li><li><b class="tabular-nums">{p.following}</b> following</li><li><b class="tabular-nums">{p.reels}</b> reels</li>{#if p.products}<li><b class="tabular-nums">{p.products}</b> products</li>{/if}</ul>
     {#if p.bio}<p class="max-w-prose text-sm whitespace-pre-line" translate="no">{p.bio}</p>{/if}
     {#if p.link}<a href={p.link} target="_blank" rel="noopener nofollow" class="inline-flex items-center gap-1 truncate text-sm font-medium text-blue-700 hover:underline" translate="no"><ExternalLink class="size-3.5"/>{p.link.replace(/^https?:\/\//,'').replace(/\/$/,'')}</a>{/if}
     {#if p.company.city}<p class="label" translate="no">{[p.company.city,p.company.state].filter(Boolean).join(', ')}</p>{/if}
-    {#if p.tags.length}<div class="flex flex-wrap gap-1.5">{#each p.tags as t (t.tag)}<a href={`/m/tags/${encodeURIComponent(t.tag)}`} class="hover:bg-muted inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-xs"><Hash class="size-3"/><span translate="no">{t.tag}</span></a>{/each}</div>{/if}
+    {#if p.tags.length}<div class="flex flex-wrap gap-1.5">{#each p.tags as t (t.tag)}<a href={martPath(`/tags/${encodeURIComponent(t.tag)}`)} class="hover:bg-muted inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-xs"><Hash class="size-3"/><span translate="no">{t.tag}</span></a>{/each}</div>{/if}
    </div>
   </header>
   {#if p.private}<div class="grid justify-items-center gap-2 py-16 text-center"><span class="grid size-16 place-items-center rounded-full border"><Lock class="size-7"/></span><p class="text-lg font-semibold">This profile is private</p><p class="label max-w-sm">Its posts and reels show to the businesses it follows on AnnexOne.</p></div>

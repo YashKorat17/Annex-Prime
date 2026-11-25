@@ -131,7 +131,7 @@
  // Every error and warning of the form shows as a toast (one at a time of each, so typing does not stack them).
  $effect(()=>{if(formError)toast.error(formError,{id:'form-error'})});let uploading=$state(false);let formEl=$state<HTMLFormElement>();let weightEl=$state<HTMLInputElement|null>(null);
  // Scanned products wait here until the line entry is free; a scanned rack alone becomes the rack for the next lines.
- let scanQueue=$state<Scan[]>([]);let nextRack=$state('');let pairing=$state(false);
+ let scanQueue=$state<Scan[]>([]);let lineTag=$state('');let nextRack=$state('');let pairing=$state(false);
  // Work and work payments take an employee where other documents take a customer.
  let forEmployee=$derived(kind==='works'||kind==='wages');
  // Parties are of the document's metal: each metal has its own customers and employees.
@@ -458,12 +458,12 @@
   const paise=lastRate(product.id,rt)||(rt==='weight'?own*1000:0);lineRate=(rt==='weight'?rateToUnit(paise,wUnit):paise/100)||undefined}
  function typeProduct(text:string){lineProduct='';lineDescription=titleWords(text);formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
- function loadScan(s:Scan){lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
+ function loadScan(s:Scan){lineTag=s.tag??'';lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
   // A product's label brings its net weight (a weighed piece) or its pieces (a box of 12): the line takes them.
   if(s.weightMg&&!byPiece)lineWeight=entry==='full'?toUnit(s.weightMg,wUnit):s.weightMg/1000;
   if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg){lineRateType='piece';fillRate()}}}
  // A label code typed by a barcode scanner into the product box (its code with *T, *W or *Q parts) fills the line as a scan does.
- function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.weightMg&&!hit.pieces))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined});return true}
+ function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.weightMg&&!hit.pieces))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined});return true}
  // A box sells whole: scanning or picking it on a bill that takes stock out adds every line it holds, each taken off the box, at the product's
  // sale wastage and the rate last billed for that product (its sale rate on With Tax lines). Lines of a precious metal's box counted in pieces
  // alone wait in the scan queue for their weight. The API removes the box once a bill sells everything in it.
@@ -490,7 +490,14 @@
   if(!s.productId){nextRack=s.rackId;lineRack=s.rackId;rackAuto=false;formError='';return}
   const p=products.find(x=>x.id===s.productId);
   if(!p||p.metal!==recordMetal){formError=p?`${p.name} is ${p.metal}; this ${kindLabels[kind].one.toLowerCase()} is ${recordMetal}.`:'The scanned product is not available.';return}
-  formError='';if(lineProduct)scanQueue.push(s);else loadScan(s);
+  // One label goes on a bill once: its ID (*N) on a line, waiting, or in the line entry is a second scan of the same piece.
+  if(s.tag&&(lineTag===s.tag||lines.some(l=>l.tag===s.tag)||scanQueue.some(q=>q.tag===s.tag))){formError=`Label ${s.tag} of ${p.name} is on this ${kindLabels[kind].one.toLowerCase()} already.`;toast.error(formError,{id:'label-twice'});return}
+  if(!s.tag&&s.weightMg&&lines.some(l=>l.productId===s.productId&&l.netWeightMg===s.weightMg&&(!s.touchBps||l.touchBps===s.touchBps)))toast.warning(`A ${p.name} of the same weight is on this bill already. Check it is another piece.`,{id:'label-same'});
+  formError='';
+  // The next label scanned adds the line the last one filled (its weight and touch came with it), so pieces go on scan after scan;
+  // a line that still needs something typed (a rate) stays, and the new label waits.
+  if(lineProduct&&lineTag&&editIndex<0)addLine();
+  if(lineProduct)scanQueue.push(s);else loadScan(s);
  }
  const focusField=(selector:string)=>{const el=formEl?.querySelector<HTMLElement>(selector);el?.focus();if(el instanceof HTMLInputElement)el.select()};
  // Shortcuts: Alt+S or Ctrl+Enter saves; F2 product, F4 party, F8 phone scanning; Alt+L or Alt+A adds the line, Alt+D removes the
@@ -545,14 +552,15 @@
   if(kind==='orders'){const to=imit||!lineTouchTo?0:Math.round(lineTouchTo*100);if(to&&(to<line.touchBps||to>10000)){formError='Touch up to runs from the touch to 100%; leave it blank for one touch.';return}
    // An edited line keeps the low stock rows it was ordered for while it stays the same product.
    const was=editIndex>=0?lines[editIndex]:undefined;line.label=lineLabel.trim()||undefined;line.note=lineNote.trim()||undefined;line.touchToBps=to&&to!==line.touchBps?to:undefined;line.lowFor=was?.productId&&was.productId===line.productId?was.lowFor:undefined}
+  line.tag=lineTag||undefined;
   if(editIndex>=0)lines[editIndex]=line;else lines.push(line);
   const empty=emptyNote(line);if(empty)toast.warning(empty,{id:'line-empty'});
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
+ function clearLine(){lineTag='';lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
  // priced again as Add line would, keeping its label, note and the stock touch it takes from.
@@ -568,7 +576,7 @@
   for(const i of picked){const l=lines[i];if(!l)continue;const p=products.find(x=>x.id===l.productId);
    const stockAt=l.stockTouchBps||l.touchBps;const t=touch??l.touchBps;
    const input={...l,wastageBps:l.rateType==='qty'||imit?l.wastageBps:(wst??l.wastageBps),touchBps:t,stockTouchBps:l.rateType!=='qty'&&touch!==undefined&&stockAt!==t?stockAt:l.stockTouchBps??0,ratePaise:rate===undefined?l.ratePaise:bulkRateOf(l,rate)};
-   lines[i]={...priceLine(p??{id:'',name:l.description,metal:l.metal,hsn:l.hsn,taxBps:l.taxBps},input),label:l.label,note:l.note,touchToBps:l.touchToBps,lowFor:l.lowFor}}
+   lines[i]={...priceLine(p??{id:'',name:l.description,metal:l.metal,hsn:l.hsn,taxBps:l.taxBps},input),label:l.label,note:l.note,touchToBps:l.touchToBps,lowFor:l.lowFor,tag:l.tag}}
   toast.success(`${picked.length} line${picked.length===1?'':'s'} changed`);bulkWst=bulkRate=bulkTouch=undefined;
  }
  function deleteBulk(){if(!picked.length)return;const n=picked.length;const keep=new Set(picked);lines=lines.filter((_,i)=>!keep.has(i));picked=[];clearLine();toast.success(`${n} line${n===1?'':'s'} removed`)}

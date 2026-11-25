@@ -397,7 +397,12 @@ func (a *App) robots(c *gin.Context) {
 		c.String(200, "User-agent: *\nDisallow: /\n")
 		return
 	}
-	c.String(200, "User-agent: *\nAllow: /$\nAllow: /plans\nAllow: /downloads\nAllow: /privacy\nAllow: /terms\nAllow: /m\nAllow: /api/public/mart/\nDisallow: /api/\nDisallow: /login\nDisallow: /register\nDisallow: /s/\nDisallow: /c/\nDisallow: /t/\nSitemap: "+a.siteBase(c)+"/sitemap.xml\n")
+	// AnnexMart's own address is all public pages; its API is the public profiles' files.
+	if a.onMart(c) {
+		c.String(200, "User-agent: *\nAllow: /\nAllow: /api/public/mart/\nDisallow: /api/\nSitemap: "+a.martOrigin(c)+"/sitemap.xml\n")
+		return
+	}
+	c.String(200, "User-agent: *\nAllow: /$\nAllow: /plans\nAllow: /downloads\nAllow: /privacy\nAllow: /terms\nAllow: /m\nAllow: /api/public/mart/\nDisallow: /api/\nDisallow: /login\nDisallow: /register\nDisallow: /s/\nDisallow: /c/\nDisallow: /t/\nDisallow: /pay/\nSitemap: "+a.siteBase(c)+"/sitemap.xml\n")
 }
 
 // sitemap: GET /sitemap.xml, the site's pages and every public AnnexMart profile.
@@ -422,11 +427,23 @@ func (a *App) sitemap(c *gin.Context) {
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
-	for _, p := range []string{"/", "/plans", "/downloads", "/m"} {
+	// AnnexMart's pages are on its own address (martBase) and listed in its own sitemap; the app's lists its site pages,
+	// and AnnexMart's too only where they are its /m (development, no domain).
+	pages, profiles := []string{"/", "/plans", "/downloads"}, ""
+	switch {
+	case a.onMart(c):
+		base, pages, profiles = a.martOrigin(c), []string{"/", "/explore", "/reels"}, a.martOrigin(c)+"/"
+	case a.cfg.Domain == "":
+		pages, profiles = append(pages, "/m"), base+"/m/"
+	}
+	for _, p := range pages {
 		b.WriteString("<url><loc>" + html.EscapeString(base+p) + "</loc></url>\n")
 	}
 	for _, r := range rows {
-		b.WriteString("<url><loc>" + html.EscapeString(base+"/m/"+r.Slug) + "</loc><changefreq>daily</changefreq></url>\n")
+		if profiles == "" {
+			break
+		}
+		b.WriteString("<url><loc>" + html.EscapeString(profiles+r.Slug) + "</loc><changefreq>daily</changefreq></url>\n")
 	}
 	b.WriteString("</urlset>\n")
 	c.Header("Content-Type", "application/xml; charset=utf-8")
@@ -462,44 +479,118 @@ func (a *App) indexPage() (string, error) {
 	return indexCache.page, nil
 }
 
-// seoPage serves /m, /m/<slug> and /m/tags/<tag> with their head written in; false when the path is none of them.
+// martPrefix is the path a request names within AnnexMart ("/" its home) and true, or false when it is no AnnexMart page:
+// on AnnexMart's own address every path is (but files: a last part with a dot), on the app's address /m and below.
+func (a *App) martPrefix(c *gin.Context, clean string) (string, bool) {
+	switch {
+	case a.onMaster(c):
+		return "", false
+	case a.onMart(c):
+		if last := clean[strings.LastIndex(clean, "/")+1:]; strings.Contains(last, ".") || strings.HasPrefix(clean, "/assets/") {
+			return "", false
+		}
+		return clean, true
+	case clean == "/m":
+		return "/", true
+	case strings.HasPrefix(clean, "/m/"):
+		return clean[2:], true
+	}
+	return "", false
+}
+
+// martOrigin is AnnexMart's own address (https://annexmart.<domain>), or the request's own outside production.
+func (a *App) martOrigin(c *gin.Context) string {
+	if a.cfg.Domain != "" {
+		return "https://" + a.cfg.MartDomain
+	}
+	if a.onMart(c) {
+		scheme := "http"
+		if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		return scheme + "://" + c.Request.Host
+	}
+	return a.siteBase(c)
+}
+
+// martBase is where AnnexMart's pages start: its own address, or <the app>/m when it has none (development).
+func (a *App) martBase(c *gin.Context) string {
+	if a.cfg.Domain != "" || a.onMart(c) {
+		return a.martOrigin(c)
+	}
+	return a.siteBase(c) + "/m"
+}
+
+// martReserved are AnnexMart's own pages; a business handle never names one (a profile's address is /<handle>).
+var martReserved = map[string]bool{"explore": true, "reels": true, "tags": true, "p": true}
+
+// seoPage serves AnnexMart's pages (home, explore, reels, a hashtag, a post, a profile) with their head written in;
+// false when the path is none of them.
 func (a *App) seoPage(c *gin.Context, clean string) bool {
-	if a.onMaster(c) || (clean != "/m" && !strings.HasPrefix(clean, "/m/")) {
+	rest, mart := a.martPrefix(c, clean)
+	if !mart {
 		return false
 	}
-	parts := strings.Split(strings.Trim(clean, "/"), "/")
-	ctx, base := c.Request.Context(), a.siteBase(c)
-	head := seoHead{Title: "AnnexMart · Jewellery businesses, their reels and products", Description: "Discover gold, silver and jewellery businesses on AnnexMart: their posts, reels, hashtags and products.", Canonical: base + "/m", Kind: "website", Image: base + "/brand.svg"}
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	ctx, base, origin := c.Request.Context(), a.martBase(c), a.martOrigin(c)
+	if !a.onMart(c) {
+		origin = a.siteBase(c)
+	}
+	head := seoHead{Title: "AnnexMart · Jewellery businesses, their reels and products", Description: "Discover gold, silver and jewellery businesses on AnnexMart: their posts, reels, hashtags and products.", Canonical: base + "/", Kind: "website", Image: origin + "/brand.svg"}
 	switch {
-	case len(parts) == 1:
+	case len(parts) == 1 && (parts[0] == "" || parts[0] == "explore"):
+		if parts[0] == "explore" {
+			head.Title, head.Canonical = "Explore · AnnexMart", base+"/explore"
+		}
 		head.Body = "<h1>AnnexMart</h1><p>" + html.EscapeString(head.Description) + "</p>"
 		if list, err := a.martBusinesses(ctx, ""); err == nil {
 			head.Body += "<ul>"
 			for _, b := range list {
-				head.Body += `<li><a href="/m/` + html.EscapeString(b.Slug) + `">` + html.EscapeString(b.Name) + "</a> " + html.EscapeString(strings.Join(cleanList([]string{b.City, b.State}), ", ")) + "</li>"
+				head.Body += `<li><a href="` + html.EscapeString(base+"/"+b.Slug) + `">` + html.EscapeString(b.Name) + "</a> " + html.EscapeString(strings.Join(cleanList([]string{b.City, b.State}), ", ")) + "</li>"
 			}
 			head.Body += "</ul>"
 		}
-	case len(parts) == 3 && parts[1] == "tags" && tagWord.MatchString(strings.ToLower(parts[2])):
-		tag := strings.ToLower(parts[2])
-		head.Title, head.Description, head.Canonical = "#"+tag+" · AnnexMart", "Posts and reels with #"+tag+" from businesses on AnnexMart.", base+"/m/tags/"+tag
+	case len(parts) == 1 && parts[0] == "reels":
+		head.Title, head.Description, head.Canonical = "Reels · AnnexMart", "Short videos of new designs from jewellery businesses on AnnexMart.", base+"/reels"
+		head.Body = "<h1>Reels</h1><p>" + html.EscapeString(head.Description) + "</p>"
+	case len(parts) == 2 && parts[0] == "tags" && tagWord.MatchString(strings.ToLower(parts[1])):
+		tag := strings.ToLower(parts[1])
+		head.Title, head.Description, head.Canonical = "#"+tag+" · AnnexMart", "Posts and reels with #"+tag+" from businesses on AnnexMart.", base+"/tags/"+tag
 		head.Body = "<h1>#" + html.EscapeString(tag) + "</h1><p>" + html.EscapeString(head.Description) + "</p>"
-	case len(parts) == 2:
-		card, settings, private, err := a.martCompany(ctx, parts[1])
+	case len(parts) == 2 && parts[0] == "p":
+		p, card, err := a.martPostByID(ctx, parts[1])
+		if err != nil {
+			head.Title, head.NoIndex, head.Body = "Post not found · AnnexMart", true, "<h1>Post not found</h1>"
+			break
+		}
+		what := map[bool]string{true: "Reel", false: "Post"}[p.Kind == "reel"]
+		head.Title = card.Name + " on AnnexMart: " + firstLine(cmpString(p.Caption, what))
+		head.Description = firstLine(cmpString(p.Caption, what+" by "+card.Name+" on AnnexMart."))
+		head.Canonical, head.Kind = base+"/p/"+p.ID, "article"
+		if len(p.Media) > 0 && p.Media[0].Thumb != "" {
+			head.Image = origin + "/api/public/mart/media/" + p.ID + "/0?size=thumb"
+		} else if len(p.Media) > 0 && !isVideo(p.Media[0].Type) {
+			head.Image = origin + "/api/public/mart/media/" + p.ID + "/0"
+		}
+		head.LD = map[string]any{"@context": "https://schema.org", "@type": "SocialMediaPosting", "headline": head.Title, "datePublished": p.At.Format(time.RFC3339), "url": head.Canonical,
+			"author": map[string]any{"@type": "Organization", "name": card.Name, "url": base + "/" + card.Slug}, "image": head.Image}
+		head.Body = "<h1>" + html.EscapeString(card.Name) + "</h1><p>" + html.EscapeString(p.Caption) + "</p>"
+	case len(parts) == 1 && !martReserved[parts[0]]:
+		card, settings, private, err := a.martCompany(ctx, parts[0])
 		if err != nil {
 			head.Title, head.NoIndex, head.Body = "Profile not found · AnnexMart", true, "<h1>Profile not found</h1>"
 			break
 		}
 		place := strings.Join(cleanList([]string{card.City, card.State}), ", ")
 		head.Title = card.Name + " (@" + card.Slug + ") · AnnexMart"
-		head.Canonical = base + "/m/" + card.Slug
+		head.Canonical = base + "/" + card.Slug
 		head.Kind = "profile"
 		head.Description = settings.Bio
 		if head.Description == "" {
 			head.Description = card.Name + strings.TrimSuffix(" in "+place, " in ") + " on AnnexMart: posts, reels and products."
 		}
 		if card.Logo != "" {
-			head.Image = base + "/api/public/mart/u/" + card.Slug + "/images/logo"
+			head.Image = origin + "/api/public/mart/u/" + card.Slug + "/images/logo"
 		}
 		head.NoIndex = private
 		ld := map[string]any{"@context": "https://schema.org", "@type": "Organization", "name": card.Name, "url": head.Canonical, "description": head.Description}
@@ -519,7 +610,7 @@ func (a *App) seoPage(c *gin.Context, clean string) bool {
 			head.Body += "<ul>"
 			for _, p := range posts {
 				what := map[bool]string{true: "Reel", false: "Post"}[p.Kind == "reel"]
-				head.Body += "<li>" + what + ": " + html.EscapeString(firstLine(cmpString(p.Caption, card.Name))) + "</li>"
+				head.Body += `<li><a href="` + html.EscapeString(base+"/p/"+p.ID) + `">` + what + "</a>: " + html.EscapeString(firstLine(cmpString(p.Caption, card.Name))) + "</li>"
 			}
 			head.Body += "</ul>"
 		}
@@ -587,4 +678,6 @@ func (a *App) martRoutes(open *gin.RouterGroup) {
 	mart.GET("/u/:slug", a.martProfile)
 	mart.GET("/u/:slug/products", a.martProducts)
 	mart.GET("/u/:slug/images/:id", a.martImage)
+	mart.GET("/feed", a.martFeed)
+	mart.GET("/p/:id", a.martPost)
 }

@@ -519,6 +519,9 @@ type Line struct {
 	// Orders only: the low stock rows the line was ordered for, range group ids or "own" (the product's own minimum), so the
 	// low stock tab tags only those rows Ordered; empty for a line made in the order form, tagged wherever its touch fits.
 	LowFor []string `bson:"low,omitempty" json:"lowFor,omitempty"`
+	// Tag: the ID of the product label the line was scanned from (Generate barcodes, scan.ts labelCode *N), so one
+	// label goes on a document once; blank for lines typed or picked.
+	Tag string `bson:"tag,omitempty" json:"tag,omitempty"`
 }
 
 // orderTouch is the touch an order line asks for: the middle of its range, or its stock touch.

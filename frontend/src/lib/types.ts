@@ -17,7 +17,9 @@ export interface Line { productId: string; description: string; hsn: string; met
  // Orders only: the name the party reads for the product (blank: its own) and a comment for them, on the order and its slip;
  // precious metals: the touch range asked for, touchBps up to touchToBps (none: touchBps exactly; fine goes by touchBps); and the
  // low stock rows it was ordered for (range group ids, 'own' for the product's own minimum), the only rows it tags Ordered.
- label?: string; note?: string; touchToBps?: number; lowFor?: string[] }
+ label?: string; note?: string; touchToBps?: number; lowFor?: string[];
+ // The product label the line was scanned from (scan.ts labelCode *N): one label goes on a bill once.
+ tag?: string }
 export interface Comment { id: string; text: string; by: string; at: string }
 // A product's retail price (backend retailprice.go): wastage on the touch, and a rate by the gram ('', labour on the metal's
 // value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.

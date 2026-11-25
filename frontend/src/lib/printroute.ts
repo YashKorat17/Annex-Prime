@@ -85,3 +85,11 @@ export async function instantLabel(company: Company, product: ERPRecord, label: 
   const { submitPrintJob } = await import('./api.ts');
   return (await submitPrintJob({ ...target(company, 'products'), layoutId: productLabels[label], record: { kind: 'products', id: product.id }, title: `${label === 'tag' ? 'Tag' : 'Barcode'} · ${product.name}` })).message;
 }
+
+/** Instant Print of a product label drawn from a layout AnnexOne Desktop made (Generate barcodes): the API fills the product's own
+ * values, and data (the label's weights, touch and code) goes over them. */
+export async function instantLayoutLabel(company: Company, productId: string, layoutId: string, data: Record<string, string>, copies: number, title: string): Promise<string> {
+  instantReady();
+  const { submitPrintJob } = await import('./api.ts');
+  return (await submitPrintJob({ ...target(company, 'products'), layoutId, record: { kind: 'products', id: productId }, data, title, copies: Math.max(1, Math.min(99, copies)) })).message;
+}

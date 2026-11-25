@@ -105,6 +105,9 @@ func indexModels() map[string][]mongo.IndexModel {
 		// list (oldest first), password changes and removing one (by ref) read by uid, with no company.
 		"mpins": {{Keys: key("uid", 1, "ref", 1)}, {Keys: one("dev")}, {Keys: bson.D{{Key: "uid", Value: 1}, {Key: "c_at", Value: 1}}}, {Keys: bson.D{{Key: "ref", Value: 1}, {Key: "uid", Value: 1}}}},
 		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
+		// Payment links (payments.go): by their page's token and PhonePe's order ID; plan orders by account.
+		"pay_links":   {once("tok"), {Keys: key("c_at", -1)}, {Keys: key("ord", 1)}},
+		"plan_orders": {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
 		"links": {
 			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
 			{Keys: key("login", 1), Options: unique().SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})},

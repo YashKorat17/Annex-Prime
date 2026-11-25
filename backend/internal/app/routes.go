@@ -55,6 +55,7 @@ func (a *App) Router() *gin.Engine {
 	a.adminRoutes(api)
 	a.aesRoutes(api)
 	a.linkRoutes(api)
+	a.paymentRoutes(api)
 	a.problemRoutes(api)
 	a.postRoutes(api)
 	a.chatRoutes(api)
@@ -135,6 +136,10 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.GET("/care/:track", a.showTicket)
 	// Public AnnexMart profiles, hashtags and the directory (martpublic.go).
 	a.martRoutes(open)
+	// Payment links' own page, /pay/<token>, and PhonePe's word of an order (payments.go), which only makes the API ask PhonePe.
+	open.GET("/pay/:token", a.rateLimit("pay-page", 120, time.Minute), a.publicPayLink)
+	open.POST("/pay/:token/claim", a.rateLimit("pay-claim", 10, time.Hour), a.claimPayLink)
+	open.POST("/phonepe/:scope", a.rateLimit("phonepe-hook", 120, time.Minute), a.phonePeWebhook)
 	open.POST("/care/:track", a.rateLimit("care-reply", 10, time.Minute), a.answerTicket)
 }
 
@@ -354,6 +359,10 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.POST("/accounts/:id/suspend", a.suspendAccount)
 	// Subscription plans (root.go), not the companies' own Planner (planner.go).
 	root.GET("/plans", a.listPlans)
+	// Root's PhonePe gateway and bank account for plans, and the plan payments (payments.go).
+	root.GET("/payments", a.rootPayments)
+	root.PUT("/payments", a.saveRootPayments)
+	root.POST("/plan-orders/:id", a.decidePlanOrder)
 	root.POST("/plans", a.savePlan)
 	root.PATCH("/plans/:id", a.savePlan)
 	root.DELETE("/plans/:id", a.deletePlan)
