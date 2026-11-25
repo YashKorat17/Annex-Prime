@@ -1,8 +1,7 @@
 <script lang="ts">
  import { Menu, MonitorDown, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
- import { martLink } from '$lib/mart';
- import { route } from '$lib/router.svelte';
+  import { route } from '$lib/router.svelte';
  import { appVersion } from '$lib/api';
  import type { SitePage } from '$lib/routes';
  import Landing from './Landing.svelte';
@@ -20,7 +19,7 @@
  // AnnexOne Desktop (/downloads) is open to anyone: the installer downloads without signing in.
  // Plans shows only while root keeps the Plans page open (root console → Plans).
  void loadSiteFlags();
- const links = $derived([{ href: '/#features', label: 'Features' }, { href: '/#video', label: 'See it work' }, ...(gates.plans ? [{ href: '/plans', label: 'Plans' }] : []), { href: martLink('/'), label: 'AnnexMart' }, { href: '/downloads', label: 'AnnexOne Desktop', icon: true }]);
+ const links = $derived([{ href: '/#features', label: 'Features' }, { href: '/#video', label: 'See it work' }, ...(gates.plans ? [{ href: '/plans', label: 'Plans' }] : []), { href: '/downloads', label: 'AnnexOne Desktop', icon: true }]);
  const current = (href: string) => href === route.path ? 'page' : undefined;
 </script>
 
@@ -60,7 +59,7 @@
     <a href="/" class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-6"/><span class="font-semibold">AnnexOne</span></a>
     <p class="max-w-xs text-sm text-muted-foreground">Stock, billing, payments and workshop books for jewellers, bullion dealers and makers.</p>
    </div>
-   <nav aria-label="Product" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Product</h2><a class="text-muted-foreground hover:text-black" href="/#features">Features</a><a class="text-muted-foreground hover:text-black" href="/#fine">Fine calculator</a>{#if gates.plans}<a class="text-muted-foreground hover:text-black" href="/plans">Plans</a>{/if}<a class="text-muted-foreground hover:text-black" href={martLink('/')}>AnnexMart</a><a class="text-muted-foreground hover:text-black" href="/downloads">AnnexOne Desktop</a></nav>
+   <nav aria-label="Product" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Product</h2><a class="text-muted-foreground hover:text-black" href="/#features">Features</a><a class="text-muted-foreground hover:text-black" href="/#fine">Fine calculator</a>{#if gates.plans}<a class="text-muted-foreground hover:text-black" href="/plans">Plans</a>{/if}<a class="text-muted-foreground hover:text-black" href="/downloads">AnnexOne Desktop</a></nav>
    <nav aria-label="Account" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Account</h2><a class="text-muted-foreground hover:text-black" href="/login">Sign in</a><a class="text-muted-foreground hover:text-black" href="/register">Create account</a><a class="text-muted-foreground hover:text-black" href="/forgot-password">Reset password</a></nav>
    <nav aria-label="Legal" class="grid content-start gap-2 text-sm"><h2 class="font-medium">Legal</h2><a class="text-muted-foreground hover:text-black" href="/privacy">Privacy</a><a class="text-muted-foreground hover:text-black" href="/terms">Terms</a></nav>
   </div>

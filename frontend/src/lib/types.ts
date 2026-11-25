@@ -29,7 +29,7 @@ export interface RetailVariant { id: string; name: string; wastageBps: number; r
 export interface RetailPrice { wastageBps: number; ratePaise: number; unit: RetailUnit; variants: RetailVariant[] }
 // How a product shows to buyers on shopping links (the API's ProductSell): noLinks keeps it off every link (they show it unless so);
 // blocks and variants are the description and prices a link shows.
-export interface ProductSell { noLinks?: boolean; blocks?: SellBlock[]; variants?: SellVariant[]; photos?: Record<string, string> }
+export interface ProductSell { noLinks?: boolean; piecePaise?: number; blocks?: SellBlock[]; variants?: SellVariant[]; photos?: Record<string, string> }
 // addedAt: when weight last came in; bills suggest the latest touch first. An imitation metal's product has one line at touch 0
 // holding weight and pieces; precious metals hold no pieces.
 export interface Stock { touchBps: number; weightMg: number; pieces?: number; addedAt?: string }
@@ -394,17 +394,28 @@ export interface Notice { id: string; text: string; link: string; read: boolean;
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
 // about: the shop's About us page; showAddress puts the business address on its Contact us page.
-export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
-export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; categories: string[]; show: string[]; password: string };
-// What a shopping link can show of a product, as the API's linkFields. Purchase rates, racks and minimums are not on the list and cannot be shown.
-export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['category','Category'],['group','Range group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
+export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; kind?: LinkKind; pay?: LinkPay; noComments?: boolean; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
+export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; categories: string[]; show: string[]; password: string; kind: LinkKind; pay: LinkPay; noComments: boolean };
+// A shopping link sells retail (a price a piece, paid online at checkout or later) or wholesale (weight, touch, wastage, variants;
+// the business confirms the price). How a retail order is paid: online only, online or later (the buyer chooses), or later.
+export type LinkKind = 'retail'|'wholesale';
+export type LinkPay = ''|'online'|'both'|'later';
+export const linkKind = (l: Pick<Link,'kind'>): LinkKind => l.kind === 'retail' ? 'retail' : 'wholesale';
+// What a shopping link can show of a product, as the API's linkFields; the category always shows, as a shop is laid out by category.
+// Purchase rates, racks and minimums are not on the list and cannot be shown. A retail link shows a price a piece, never weight,
+// touch, rate or wastage (retailFields).
+export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['group','Range group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
+export const retailFields = ['photos','code','group','purity','available','hsn','notes'];
 export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
 export const linkPath = (l: Pick<Link,'type'|'token'>) => `/${l.type === 'shop' ? 's' : 'c'}/${l.token}`;
 export interface WebBuyer { name: string; business: string; phone: string; email: string; address: string; city: string; state: string; gstin: string }
-export interface WebLine { productId: string; name: string; code: string; touchBps: number; weightMg: number; pieces: number; note: string }
+// A web order's line: a weight (wholesale) or pieces at a price each (retail), of a product or one of its variants.
+export interface WebLine { productId: string; name: string; code: string; variantId?: string; variant?: string; touchBps: number; weightMg: number; pieces: number; pricePaise?: number; amountPaise?: number; note: string }
+// An online payment of a web order (through AnnexOne's PhonePe): pending until paid; failed tries can be tried again; refunded when turned down.
+export interface WebPay { amountPaise: number; state: 'pending'|'paid'|'failed'|'refunded'; paid?: { at: string; method: string; ref?: string; mode?: string } }
 // An order placed on a shopping link. It waits outside the books until the team accepts it, which makes an order; orderStatus is how far that has got.
 // match: customer and annex mean they signed in, so it is certain; gstin, phone and email are what the system found, for the team to check.
-export interface WebOrder { id: string; code: string; track: string; linkName: string; metal: string; status: 'new'|'accepted'|'rejected'; buyer: WebBuyer; note: string; lines: WebLine[]; match: string; customerId: string; customerName: string; annexName: string; orderId: string; orderCode: string; orderStatus?: string; reason: string; createdAt: string }
+export interface WebOrder { id: string; code: string; track: string; linkName: string; metal: string; status: 'new'|'accepted'|'rejected'|'unpaid'; kind?: string; totalPaise?: number; pay?: WebPay; buyer: WebBuyer; note: string; lines: WebLine[]; match: string; customerId: string; customerName: string; annexName: string; orderId: string; orderCode: string; orderStatus?: string; reason: string; createdAt: string }
 export const matchLabels: Record<string,string> = { customer:'Verified: signed in with their customer ID', annex:'Verified: signed in with AnnexOne', gstin:'Same GSTIN: check before accepting', phone:'Same phone number: check before accepting', email:'Same email: check before accepting' };
 export const verifiedMatch = (match: string) => match === 'customer' || match === 'annex';
 export interface TicketMessage { id: string; from: 'customer'|'team'; by: string; text: string; at: string }
@@ -449,12 +460,17 @@ export const problemTopics: Record<string,string> = { bug:'Something does not wo
 export interface Block { id: string; kind: 'device'|'client'; ip: string; device: string; user: string; company: string; reasons: string[] | null; points: number; at: string; until?: string; liftedAt?: string; liftedBy?: string }
 export interface SafetyReport { shopLinks: number; customerLinks: number; stopped: number; noEnd: number; endingSoon: number; waiting: number; safety: number; refused: number; recent: { at: string; ip: string; detail: string }[]|null }
 // A product as a visitor gets it: only the fields its link shows are there at all.
-export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: SellBlock[]; variants?: SellVariant[]; selling?: number; trending?: number }
+export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: SellBlock[]; variants?: SellVariant[]; pricePaise?: number; comments?: number; stars?: number; selling?: number; trending?: number }
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
 export interface Visitor { way: 'customer'|'annex'; name: string; match: string; buyer: WebBuyer }
-export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor }
+// kind and pay: a shopping link's (pay: how a retail order can be paid now); comments: buyers may comment on products.
+export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor; kind?: LinkKind; pay?: ('online'|'later')[]; comments?: boolean }
+// A buyer's comment on a product (backend linkcomments.go): stars 0 is none; the business may reply, or hide it.
+export interface LinkComment { id: string; linkId?: string; linkName?: string; productId: string; productName?: string; name: string; stars: number; text: string; verified: boolean; reply?: string; repliedAt?: string; hidden?: boolean; at: string }
+// A line of My orders on a shop.
+export interface MyOrder { code: string; track: string; status: string; kind?: string; totalPaise?: number; items: number; pieces: number; linkName: string; createdAt: string; pay?: string }
 export interface LinkAccount { company: Company; customer: ERPRecord; invoices: ERPRecord[]; payments: ERPRecord[]; orders: ERPRecord[] }
-export interface TrackedOrder { code: string; status: string; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller }
+export interface TrackedOrder { code: string; status: string; kind?: string; totalPaise?: number; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller; pay?: { state: string; amountPaise: number; at?: string; mode?: string }; canPay?: boolean; payLinks?: { token: string; code: string; amountPaise: number; status: string }[] }
 export interface PublicTicket { code: string; topic: string; status: string; name: string; messages: TicketMessage[]; seller: string; createdAt: string }
 // A date and time in the viewer's own zone, for end times and messages.
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
@@ -761,7 +777,7 @@ const legacyParts = (r: ERPRecord): PayPart[] => r.kind !== 'payments' ? [] : [
  ...(r.fineMg ? [{ mode:'fine' as const, amountPaise:0, method:'', fineMg:r.fineMg, ratePaise:0 }] : []),
  ...(r.cutFineMg ? [{ mode:'cut' as const, amountPaise:r.cutPaise, method:'', fineMg:r.cutFineMg, ratePaise:r.ratePaise }] : []),
 ];
-export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved'};
+export const statusLabels: Record<string,string> = {paid:'Paid',partial:'Part paid',issued:'Unpaid',draft:'Draft',active:'Active',open:'Open',in_progress:'In progress',ready:'Ready',completed:'Completed',recorded:'Recorded',converted:'Converted',cancelled:'Cancelled',low:'Low stock',ok:'In stock',inactive:'Inactive',over:'Over limit',running:'Running',failed:'Failed',in:'Added',out:'Removed',check:'Stock check',new:'New',accepted:'Accepted',rejected:'Rejected',paused:'Paused',expired:'Ended',working:'In progress',resolved:'Resolved',unpaid:'Awaiting payment'};
 // What staff and viewers cannot read: what the company spends and pays its people. Mirrors the API's staffHidden.
 // Both also need the account's plan to open the kind (hasFeature), so a list, menu or button the plan leaves out never shows.
 export const canRead = (role: string, kind: string) => hasFeature(kindFeatures[kind] ?? '') && ((role !== 'staff' && role !== 'viewer') || !['expenses','employees','works','wages'].includes(kind));

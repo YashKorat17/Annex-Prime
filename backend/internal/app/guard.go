@@ -112,8 +112,8 @@ func (a *App) requestGuard(c *gin.Context) {
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-	case (strings.HasPrefix(p, "/api/posts/") || strings.HasPrefix(p, "/api/public/mart/media/")) && strings.Contains(p, "/media/"):
-		// A video streams for as long as it plays, on AnnexMart's public pages too.
+	case strings.HasPrefix(p, "/api/posts/") && strings.Contains(p, "/media/"):
+		// A video streams for as long as it plays.
 		timeout = 30 * time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))

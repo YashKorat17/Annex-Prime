@@ -13,17 +13,17 @@
  import { money, whenLabel } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Links → Payment links (backend payments.go): ask a customer for an amount with a link to AnnexOne's payment page, /pay/<token>.
- // The money goes straight to the business: its bank account or UPI ID from Settings → Business (needed first), or through its own
- // PhonePe gateway (Settings → Payments), which settles into its own account and marks the link Paid by itself. A customer who paid
- // directly sends the reference; the business checks its bank and marks the link paid.
+ // The money goes straight to the business: its bank account or UPI ID from Settings → Business (needed first), or on PhonePe
+ // through AnnexOne's one gateway, which marks the link Paid by itself and pays the business its share (Settings → Payments). A
+ // customer who paid directly sends the reference; the business checks its bank and marks the link paid.
  let { store }: { store: WorkspaceStore } = $props();
- type PayLink = { id: string; token: string; code: string; amountPaise: number; purpose: string; customerId?: string; name: string; phone?: string; email?: string; expiresAt: string; status: 'open' | 'claimed' | 'paid' | 'cancelled' | 'expired'; gateway: boolean; phonepeUrl?: string; paid?: { at: string; method: string; ref?: string; mode?: string; by?: string }; claim?: { at: string; ref: string; name?: string }; byName: string; createdAt: string };
- type Gateway = { gateway: { clientId: string; set: boolean; live: boolean }; bank?: { account: string; ifsc: string; name?: string; holder?: string }; upi?: string };
+ type PayLink = { id: string; token: string; code: string; amountPaise: number; purpose: string; customerId?: string; name: string; phone?: string; email?: string; expiresAt: string; status: 'open' | 'claimed' | 'paid' | 'cancelled' | 'expired'; gateway: boolean; paid?: { at: string; method: string; ref?: string; mode?: string; by?: string }; claim?: { at: string; ref: string; name?: string }; byName: string; createdAt: string };
+ type Gateway = { online: boolean; sandbox: boolean; bank?: { account: string; ifsc: string; name?: string; holder?: string }; upi?: string };
  let links = $state<PayLink[]>([]); let loading = $state(true); let error = $state(''); let busy = $state(false);
  let setup = $state<Gateway | null>(null);
  async function load() { try { links = (await api<Reply<PayLink[]>>('/paylinks')).data; error = ''; } catch (e) { error = (e as Error).message; } finally { loading = false; } }
  $effect(() => { void store.changes.paylinks; void load(); });
- $effect(() => { void store.company.id; api<Reply<Gateway>>('/payment-gateway').then(r => setup = r.data).catch(() => setup = null); });
+ $effect(() => { void store.company.id; api<Reply<Gateway>>('/payouts').then(r => setup = r.data).catch(() => setup = null); });
  let direct = $derived(!!setup && (!!setup.upi || !!setup.bank?.account));
  let canSetUp = $derived(store.user?.role === 'owner' || store.user?.role === 'admin');
  const url = (l: PayLink) => `${location.origin}/pay/${l.token}`;
@@ -35,13 +35,13 @@
 
  // A new link.
  let making = $state(false);
- let form = $state({ customerId: '', name: '', phone: '', email: '', rupees: undefined as number | undefined, purpose: '', days: 7, notify: true });
+ let form = $state({ customerId: '', name: '', phone: '', email: '', rupees: undefined as number | undefined, purpose: '', days: 7 });
  let customers = $derived(store.records.filter(r => r.kind === 'customers').map(c => ({ value: c.id, label: c.name, hint: c.phones[0] || c.code, text: [c.name, c.businessName, c.code, ...c.phones].join(' ') })));
  $effect(() => { const id = form.customerId; if (!id) return; const c = store.records.find(r => r.id === id); if (c) { form.name = c.name; form.phone = c.phones[0] ?? ''; form.email = c.email ?? ''; } });
- function start() { form = { customerId: '', name: '', phone: '', email: '', rupees: undefined, purpose: '', days: 7, notify: true }; making = true; }
+ function start() { form = { customerId: '', name: '', phone: '', email: '', rupees: undefined, purpose: '', days: 7 }; making = true; }
  async function make(e: SubmitEvent) {
   e.preventDefault(); busy = true;
-  try { const r = await api<Reply<PayLink>>('/paylinks', 'POST', { customerId: form.customerId, name: form.name.trim(), phone: form.phone, email: form.email.trim(), amountPaise: Math.round((form.rupees || 0) * 100), purpose: form.purpose.trim(), days: Number(form.days) || 7, notify: form.notify }); toast.success(r.message); making = false; await load(); shared = r.data; }
+  try { const r = await api<Reply<PayLink>>('/paylinks', 'POST', { customerId: form.customerId, name: form.name.trim(), phone: form.phone, email: form.email.trim(), amountPaise: Math.round((form.rupees || 0) * 100), purpose: form.purpose.trim(), days: Number(form.days) || 7 }); toast.success(r.message); making = false; await load(); shared = r.data; }
   catch (err) { toast.error((err as Error).message); } finally { busy = false; }
  }
  // Sharing a link: its address, a QR code and a WhatsApp message.
@@ -60,12 +60,12 @@
 
 <div class="grid gap-3">
  {#if setup && !direct}
-  <Alert.Root><Landmark/><Alert.Title>First add where payments go</Alert.Title><Alert.Description><p>Payment links pay straight into your bank account or UPI ID. Add them under Settings → Business{setup.gateway.set ? '' : ', and connect PhonePe under Settings → Payments to take cards and net banking too'}.</p>{#if canSetUp}<div class="mt-2 flex gap-2"><Button size="sm" href="/settings?tab=business">Add bank account</Button><Button size="sm" variant="outline" href="/settings?tab=payments">Payment settings</Button></div>{/if}</Alert.Description></Alert.Root>
+  <Alert.Root><Landmark/><Alert.Title>First add where payments go</Alert.Title><Alert.Description><p>Payment links pay straight into your bank account or UPI ID. Add them under Settings → Business{setup.online ? ', and links take PhonePe too' : ''}.</p>{#if canSetUp}<div class="mt-2 flex gap-2"><Button size="sm" href="/settings?tab=business">Add bank account</Button><Button size="sm" variant="outline" href="/settings?tab=payments">Payment settings</Button></div>{/if}</Alert.Description></Alert.Root>
  {/if}
  <div class="grid gap-3 sm:grid-cols-3">
   <div class="grid gap-0.5 rounded-lg border bg-white px-4 py-3"><span class="label text-xs">Received</span><span class="text-xl font-semibold tabular-nums">{money(paidTotal)}</span></div>
   <div class="grid gap-0.5 rounded-lg border bg-white px-4 py-3"><span class="label text-xs">Waiting</span><span class="text-xl font-semibold tabular-nums">{money(waitingTotal)}</span></div>
-  <div class="flex items-center gap-3 rounded-lg border bg-white px-4 py-3"><span class={['grid size-9 shrink-0 place-items-center rounded-lg', setup?.gateway.set ? 'bg-[#5f259f] text-white' : 'bg-muted']}><Wallet class="size-4"/></span><span class="grid min-w-0 gap-0.5"><span class="text-sm font-medium">{setup?.gateway.set ? `PhonePe ${setup.gateway.live ? 'live' : 'sandbox'}` : 'Direct payments'}</span><span class="label truncate text-xs">{setup?.gateway.set ? 'UPI, cards, net banking' : 'UPI and bank transfer'}</span></span>{#if canSetUp}<Button size="icon" variant="ghost" class="ml-auto" href="/settings?tab=payments" aria-label="Payment settings" title="Payment settings"><Settings2/></Button>{/if}</div>
+  <div class="flex items-center gap-3 rounded-lg border bg-white px-4 py-3"><span class={['grid size-9 shrink-0 place-items-center rounded-lg', setup?.online ? 'bg-[#5f259f] text-white' : 'bg-muted']}><Wallet class="size-4"/></span><span class="grid min-w-0 gap-0.5"><span class="text-sm font-medium">{setup?.online ? `PhonePe${setup.sandbox ? ' (test)' : ''} · AnnexOne` : 'Direct payments'}</span><span class="label truncate text-xs">{setup?.online ? 'UPI, cards, net banking' : 'UPI and bank transfer'}</span></span>{#if canSetUp}<Button size="icon" variant="ghost" class="ml-auto" href="/settings?tab=payments" aria-label="Payment settings" title="Payment settings"><Settings2/></Button>{/if}</div>
  </div>
  <div class="flex justify-end"><Button onclick={start} disabled={!direct}><Plus data-icon="inline-start"/>New payment link</Button></div>
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
@@ -89,7 +89,7 @@
 </div>
 
 <Dialog.Root bind:open={making}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">
- <Dialog.Header><Dialog.Title class="flex items-center gap-2"><IndianRupee class="size-5"/>New payment link</Dialog.Title><Dialog.Description>{setup?.gateway.set ? 'Paid on PhonePe by UPI, card or net banking, or directly to your bank account and UPI ID.' : 'Paid directly to your bank account and UPI ID. Connect PhonePe in Settings → Payments to take cards and net banking, marked paid by itself.'}</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title class="flex items-center gap-2"><IndianRupee class="size-5"/>New payment link</Dialog.Title><Dialog.Description>{setup?.online ? 'Paid on PhonePe by UPI, card or net banking through AnnexOne, which pays you your share, or directly to your bank account and UPI ID.' : 'Paid directly to your bank account and UPI ID.'}</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={make}>
   <div class="field"><span class="label">Customer (optional)</span><Combobox options={customers} bind:value={form.customerId} label="Customer" placeholder="Search customers…"/></div>
   <div class="grid gap-3 sm:grid-cols-2">
@@ -101,7 +101,6 @@
    <label class="field"><span class="label">Open for (days)</span><Input type="number" min="1" max="30" step="1" bind:value={form.days}/></label>
   </div>
   <label class="field"><span class="label">For (shown to the customer)</span><Input bind:value={form.purpose} maxlength={200} placeholder="Invoice INV-0042, advance for an order…"/></label>
-  {#if setup?.gateway.set}<label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={form.notify}/>PhonePe also sends the link by SMS{form.email ? ' and email' : ''}</label>{/if}
   <Button type="submit" disabled={busy || !(form.rupees && form.rupees >= 1)}>{busy ? 'Making…' : `Make link${form.rupees ? ` for ${money(Math.round(form.rupees * 100))}` : ''}`}</Button>
  </form>
 </Dialog.Content></Dialog.Root>
@@ -114,7 +113,7 @@
 {/if}</Dialog.Content></Dialog.Root>
 
 <Dialog.Root open={!!marking} onOpenChange={o => { if (!o) marking = null; }}><Dialog.Content class="sm:max-w-md">{#if marking}{@const l = marking}
- <Dialog.Header><Dialog.Title>Mark {l.code} paid?</Dialog.Title><Dialog.Description>Do this once {money(l.amountPaise)} has reached your account.{l.claim ? ` The customer gave the reference ${l.claim.ref}.` : ''}{l.gateway ? ' The PhonePe link closes, so it cannot be paid twice.' : ''}</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title>Mark {l.code} paid?</Dialog.Title><Dialog.Description>Do this once {money(l.amountPaise)} has reached your account.{l.claim ? ` The customer gave the reference ${l.claim.ref}.` : ''}</Dialog.Description></Dialog.Header>
  <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Paid by">{#each [['upi', 'UPI'], ['bank', 'Bank transfer'], ['cash', 'Cash']] as [v, label] (v)}<label class="choice"><input type="radio" class="sr-only" name="paid-by" value={v} bind:group={method}/>{label}</label>{/each}</div>
  <label class="field"><span class="label">Reference (UTR, optional)</span><Input bind:value={ref} maxlength={40}/></label>
  <Button disabled={busy} onclick={markPaid}><CircleCheck data-icon="inline-start"/>Mark paid</Button>

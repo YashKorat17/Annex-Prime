@@ -1,5 +1,5 @@
 <script lang="ts">
- import { Grid3x3, Clapperboard, Plus, Hash, Play, Layers, X, Pencil, Lock, MessageCircle, UserPlus, Search, Gem, Ellipsis, Share2, Link2, UserRoundPlus, Ban, Globe, Trash2, CirclePlus, Eye, ChevronDown, ImagePlus, ExternalLink, Heart } from '@lucide/svelte';
+ import { Grid3x3, Clapperboard, Plus, Hash, Play, Layers, X, Pencil, Lock, MessageCircle, UserPlus, Search, Gem, Ellipsis, Share2, Link2, UserRoundPlus, Ban, Trash2, CirclePlus, Eye, ChevronDown, ImagePlus, ExternalLink, Heart } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import FollowList from './FollowList.svelte';
  import Discover from './Discover.svelte';
@@ -11,7 +11,7 @@
  import Avatar from './Avatar.svelte';
  import Composer from './Composer.svelte';
  import PostViewer from './PostViewer.svelte';
- import { getProfile, mediaSrc, openStories, loadStories, follow, unfollow, followLabel, deletePost, profileProducts, profileContact, block, unblock, shareProfile, martUrl, ago, type Profile, type Post, type PostKind, type StoryRing, type MartProduct } from '$lib/posts.svelte';
+ import { getProfile, mediaSrc, openStories, loadStories, follow, unfollow, followLabel, deletePost, profileProducts, profileContact, block, unblock, shareProfile, profileUrl, ago, type Profile, type Post, type PostKind, type StoryRing, type MartProduct } from '$lib/posts.svelte';
  import { route, go } from '$lib/router.svelte';
  import { blankRecord, imageSrc } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -37,8 +37,8 @@
  function changed(p:Post|null){if(!profile||!open)return;if(p){const i=profile.items.findIndex(x=>x.id===p.id);if(i>=0)profile.items[i]=p}else{profile.items=profile.items.filter(x=>x.id!==open!.id)}void load()}
  const tabs:['all'|'reel'|'products',string,typeof Grid3x3][]=[['all','Posts',Grid3x3],['reel','Reels',Clapperboard],['products','Products',Gem]];
  const setTag=(t:string)=>go(`${route.path}${t?`?tag=${encodeURIComponent(t)}`:''}`);
- async function share(){if(!profile)return;try{const m=await shareProfile(profile.company.name,profile.company.slug);if(m)toast.success(m)}catch(e){toast.error((e as Error).message)}}
- async function copyLink(){if(!profile)return;try{await navigator.clipboard.writeText(martUrl(profile.company.slug));toast.success('Profile link copied')}catch{toast.error('The link could not be copied')}}
+ async function share(){if(!profile)return;try{const m=await shareProfile(profile.company.name,profile.company.id);if(m)toast.success(m)}catch(e){toast.error((e as Error).message)}}
+ async function copyLink(){if(!profile)return;try{await navigator.clipboard.writeText(profileUrl(profile.company.id));toast.success('Profile link copied')}catch{toast.error('The link could not be copied')}}
  // Its own stories: removing one takes it off for everyone now, before its 24 hours.
  async function removeStory(s:Post){busy=s.id;try{toast.success((await deletePost(s.id)).message);await load();void loadStories(true);if(!profile?.stories.length)removingStories=false}catch(e){toast.error((e as Error).message)}finally{busy=''}}
  // Create customer: this business's details (name, phone, email, address, GSTIN, its owner's username, which links its invoices on AES)
@@ -86,8 +86,7 @@
      <DropdownMenu.Root>
       <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} size="icon-sm" variant="ghost" aria-label="More"><Ellipsis/></Button>{/snippet}</DropdownMenu.Trigger>
       <DropdownMenu.Content align="start" class="w-56">
-       {#if profile.company.slug}<DropdownMenu.Item onclick={share}><Share2/>Send profile link</DropdownMenu.Item><DropdownMenu.Item onclick={copyLink}><Link2/>Copy profile link</DropdownMenu.Item>
-        {#if !profile.private}<DropdownMenu.Item onclick={()=>window.open(martUrl(profile!.company.slug),'_blank','noopener')}><Globe/>Public page</DropdownMenu.Item>{/if}{/if}
+       {#if profile.company.slug}<DropdownMenu.Item onclick={share}><Share2/>Send profile link</DropdownMenu.Item><DropdownMenu.Item onclick={copyLink}><Link2/>Copy profile link</DropdownMenu.Item>{/if}
        {#if profile.mine}<DropdownMenu.Item onclick={()=>finding=true}><Search/>Find businesses</DropdownMenu.Item>
        {:else}
         {#if store&&!profile.blocked}<DropdownMenu.Separator/><DropdownMenu.Item disabled={busy==='customer'} onclick={makeCustomer}><UserRoundPlus/>Create customer</DropdownMenu.Item>{/if}

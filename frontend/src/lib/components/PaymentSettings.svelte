@@ -1,33 +1,32 @@
 <script lang="ts">
- import { CircleCheck, Copy, Landmark, Pencil, ShieldCheck, Smartphone, Trash2, Wallet } from '@lucide/svelte';
- import { toast } from 'svelte-sonner';
+ import { CircleCheck, Landmark, Pencil, RefreshCw, Smartphone, Wallet } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
- import { Input } from '$lib/components/ui/input';
  import { Badge } from '$lib/components/ui/badge';
- import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { api, type Reply } from '$lib/api';
+ import { money, percent, whenLabel } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- // Settings → Payments (backend payments.go): where payment links pay into. Directly: the bank account and UPI ID saved under
- // Settings → Business, which a link needs first. Through PhonePe: the business's own merchant credentials from PhonePe's dashboard
- // (Developer Settings: Client ID, Client Secret, Client Version), checked by asking PhonePe for a token before they are kept; the
- // secret is sealed on the server and never shown again. PhonePe then settles into the account the business registered with it.
+ // Settings → Payments (backend splits.go, payments.go). AnnexOne has one PhonePe account, so no business keeps a Client ID: online
+ // payments on retail links and payment links go through AnnexOne's, which keeps each payment's split (AnnexOne's fee and this
+ // business's share) and pays the shares out to the bank account or UPI ID saved under Settings → Business. Those details are also
+ // what payment links show for paying directly. This page shows what is due, each payment and each payout.
  let { store, canEdit }: { store: WorkspaceStore; canEdit: boolean } = $props();
- type Setup = { gateway: { clientId: string; clientVersion: string; live: boolean; set: boolean; updatedBy?: string; updatedAt?: string }; bank?: { name?: string; holder?: string; account: string; ifsc: string; branch?: string }; upi?: string; webhook: string };
- let setup = $state<Setup | null>(null); let error = $state(''); let busy = $state(false); let editing = $state(false);
- let form = $state({ clientId: '', clientSecret: '', clientVersion: '1', live: false });
- async function load() { try { setup = (await api<Reply<Setup>>('/payment-gateway')).data; error = ''; const g = setup.gateway; form = { clientId: g.clientId ?? '', clientSecret: '', clientVersion: g.clientVersion || '1', live: g.live }; editing = !g.set; } catch (e) { error = (e as Error).message; } }
+ type Bank = { name?: string; holder?: string; account: string; ifsc: string; branch?: string };
+ type Split = { id: string; source: string; code: string; name?: string; amountPaise: number; feeBps: number; feePaise: number; netPaise: number; ref?: string; mode?: string; state: string; paidAt: string; settledAt?: string };
+ type Payout = { id: string; amountPaise: number; count: number; method: string; to?: string; ref: string; at: string };
+ type Setup = { online: boolean; sandbox: boolean; feeBps: number; bank?: Bank; upi?: string; payout: { method: string; to: string }; duePaise: number; dueCount: number; splits: Split[]; settlements: Payout[] };
+ let setup = $state<Setup | null>(null); let error = $state(''); let busy = $state(false);
+ async function load() { busy = true; try { setup = (await api<Reply<Setup>>('/payouts')).data; error = ''; } catch (e) { error = (e as Error).message; } finally { busy = false; } }
  $effect(() => { void store.company.id; void load(); });
- async function save(e?: SubmitEvent) { e?.preventDefault(); busy = true; try { const r = await api<Reply>('/payment-gateway', 'PUT', { ...form, clientId: form.clientId.trim(), clientSecret: form.clientSecret.trim() }); toast.success(r.message); await load(); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
- async function remove() { busy = true; try { const r = await api<Reply>('/payment-gateway', 'PUT', { clientId: '' }); toast.success(r.message); await load(); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
- async function copy(text: string) { try { await navigator.clipboard.writeText(text); toast.success('Copied'); } catch { toast.error('Copying is blocked in this browser.'); } }
  const card = 'grid min-w-0 gap-4 rounded-lg border bg-white p-4 sm:p-5';
  let direct = $derived(!!setup && (!!setup.upi || !!setup.bank?.account));
+ const sources: Record<string, string> = { web: 'Shop order', paylink: 'Payment link', refund: 'Refund' };
+ const states: Record<string, string> = { due: 'Due to you', settled: 'Paid out', refunded: 'Refunded' };
 </script>
 
 {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
 {#if setup}
  <section class={card}>
-  <div class="flex flex-wrap items-start gap-3"><span class="grid size-10 place-items-center rounded-lg bg-muted"><Landmark class="size-5"/></span><div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">Direct payments</h3><p class="label">Payment links show these, with a UPI QR code for the amount. A customer who pays this way sends you the reference, and you mark the link paid.</p></div>{#if direct}<Badge variant="outline" class="border-emerald-300 text-emerald-700"><CircleCheck/>Ready</Badge>{:else}<Badge variant="destructive">Needed first</Badge>{/if}</div>
+  <div class="flex flex-wrap items-start gap-3"><span class="grid size-10 place-items-center rounded-lg bg-muted"><Landmark class="size-5"/></span><div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">Your bank account and UPI ID</h3><p class="label">Payment links show these for paying you directly, and AnnexOne pays your share of online payments into them.</p></div>{#if direct}<Badge variant="outline" class="border-emerald-300 text-emerald-700"><CircleCheck/>Ready</Badge>{:else}<Badge variant="destructive">Needed first</Badge>{/if}</div>
   <dl class="grid gap-3 sm:grid-cols-2">
    <div class="grid gap-0.5 rounded-md bg-muted/60 p-3"><dt class="label flex items-center gap-1.5 text-xs"><Landmark class="size-3.5"/>Bank account</dt><dd class="font-medium">{#if setup.bank?.account}{setup.bank.holder || store.company.name} · {setup.bank.account}<span class="label block text-xs">{setup.bank.ifsc}{setup.bank.name ? ` · ${setup.bank.name}` : ''}</span>{:else}<span class="label">None</span>{/if}</dd></div>
    <div class="grid gap-0.5 rounded-md bg-muted/60 p-3"><dt class="label flex items-center gap-1.5 text-xs"><Smartphone class="size-3.5"/>UPI ID</dt><dd class="font-medium" translate="no">{setup.upi || 'None'}</dd></div>
@@ -38,36 +37,25 @@
  <section class={card}>
   <div class="flex flex-wrap items-start gap-3">
    <span class="grid size-10 place-items-center rounded-lg bg-[#5f259f] text-white"><Wallet class="size-5"/></span>
-   <div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">PhonePe Payment Gateway</h3><p class="label">Take UPI, cards and net banking on payment links. PhonePe settles into the bank account you registered with it, and each link turns Paid by itself.</p></div>
-   {#if setup.gateway.set}<Badge class={setup.gateway.live ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'}>{setup.gateway.live ? 'Live' : 'Sandbox'}</Badge>{:else}<Badge variant="outline">Not connected</Badge>{/if}
+   <div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">Online payments through AnnexOne</h3><p class="label">Retail shopping links and payment links take UPI, cards and net banking on PhonePe, on AnnexOne's account. Each payment is split: AnnexOne's fee{setup.feeBps ? ` (${percent(setup.feeBps)})` : ''} and your share, which AnnexOne pays out to {setup.payout.to || 'your bank account'}.</p></div>
+   {#if setup.online && direct}<Badge class={setup.sandbox ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white'}>{setup.sandbox ? 'Test mode' : 'On'}</Badge>{:else if setup.online}<Badge variant="destructive">Add your account</Badge>{:else}<Badge variant="outline">Off for now</Badge>{/if}
   </div>
-  {#if setup.gateway.set && !editing}
-   <dl class="grid gap-2 text-sm sm:grid-cols-3">
-    <div><dt class="label text-xs">Client ID</dt><dd class="font-medium break-all" translate="no">{setup.gateway.clientId}</dd></div>
-    <div><dt class="label text-xs">Client Version</dt><dd class="font-medium">{setup.gateway.clientVersion}</dd></div>
-    <div><dt class="label text-xs">Client Secret</dt><dd class="font-medium">Saved, sealed</dd></div>
-   </dl>
-   {#if canEdit}<div class="flex flex-wrap gap-2"><Button size="sm" variant="outline" onclick={() => editing = true}><Pencil data-icon="inline-start"/>Change</Button><Button size="sm" variant="ghost" disabled={busy} onclick={remove}><Trash2 data-icon="inline-start"/>Disconnect</Button></div>{/if}
-  {:else if canEdit}
-   <form class="grid gap-3" onsubmit={save}>
-    <ToggleGroup.Root type="single" variant="outline" value={form.live ? 'live' : 'sandbox'} onValueChange={v => { if (v) form.live = v === 'live'; }} class="justify-start" aria-label="PhonePe environment">
-     <ToggleGroup.Item value="sandbox" class="px-4">Sandbox (test)</ToggleGroup.Item><ToggleGroup.Item value="live" class="px-4">Live</ToggleGroup.Item>
-    </ToggleGroup.Root>
-    <div class="grid gap-3 sm:grid-cols-[1fr_8rem]">
-     <label class="field"><span class="label">Client ID</span><Input bind:value={form.clientId} required maxlength={100} autocomplete="off" spellcheck={false}/></label>
-     <label class="field"><span class="label">Client Version</span><Input bind:value={form.clientVersion} inputmode="numeric" maxlength={6}/></label>
-    </div>
-    <label class="field"><span class="label">Client Secret</span><Input type="password" bind:value={form.clientSecret} maxlength={200} autocomplete="new-password" placeholder={setup.gateway.set ? 'Saved: leave blank to keep it' : ''}/></label>
-    <p class="label text-xs">In the PhonePe Business dashboard: Developer Settings → API keys. Use the sandbox keys to test first, then the live ones.</p>
-    <div class="flex flex-wrap gap-2"><Button type="submit" disabled={busy || !form.clientId.trim()}><ShieldCheck data-icon="inline-start"/>{busy ? 'Checking with PhonePe…' : 'Save and test'}</Button>{#if setup.gateway.set}<Button type="button" variant="ghost" onclick={() => { editing = false; }}>Cancel</Button>{/if}</div>
-   </form>
-  {:else}<p class="label">Only the owner or an administrator connects PhonePe.</p>{/if}
-  {#if setup.gateway.set}
-   <div class="grid gap-1.5 rounded-md border border-dashed p-3 text-sm">
-    <span class="font-medium">Webhook (recommended)</span>
-    <span class="label text-xs">In PhonePe’s dashboard → Webhooks, add this address for payment link events, with any username and password, so links turn Paid the moment they are paid.</span>
-    <div class="flex items-center gap-2"><code class="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1 text-xs">{setup.webhook}</code><Button size="sm" variant="ghost" onclick={() => copy(setup!.webhook)}><Copy data-icon="inline-start"/>Copy</Button></div>
-   </div>
-  {/if}
+  <div class="grid gap-3 sm:grid-cols-3">
+   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">Due to you</span><span class="text-xl font-semibold tabular-nums">{money(setup.duePaise)}</span><span class="label text-xs">{setup.dueCount} payment{setup.dueCount === 1 ? '' : 's'}</span></div>
+   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">Paid out</span><span class="text-xl font-semibold tabular-nums">{money(setup.settlements.reduce((s, x) => s + x.amountPaise, 0))}</span><span class="label text-xs">{setup.settlements.length} transfer{setup.settlements.length === 1 ? '' : 's'}</span></div>
+   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">AnnexOne's fee</span><span class="text-xl font-semibold tabular-nums">{percent(setup.feeBps)}</span><span class="label text-xs">of each payment</span></div>
+  </div>
+  <div class="flex items-center justify-between gap-2"><span class="font-medium">Payments</span><Button size="sm" variant="ghost" disabled={busy} onclick={load}><RefreshCw data-icon="inline-start"/>Reload</Button></div>
+  {#if setup.splits.length}<div class="overflow-x-auto rounded-md border"><table class="w-full min-w-[40rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Payment</th><th class="px-3 py-2 font-medium">Date</th><th class="px-3 py-2 text-right font-medium">Amount</th><th class="px-3 py-2 text-right font-medium">Fee</th><th class="px-3 py-2 text-right font-medium">Your share</th><th class="px-3 py-2 font-medium">Status</th></tr></thead><tbody>
+   {#each setup.splits as x (x.id)}<tr class="border-t">
+    <td class="px-3 py-2"><div class="font-medium">{x.code}</div><div class="label text-xs">{sources[x.source] ?? x.source}{x.name ? ` · ${x.name}` : ''}{x.mode ? ` · ${x.mode.replace(/_/g, ' ').toLowerCase()}` : ''}</div></td>
+    <td class="px-3 py-2 whitespace-nowrap">{whenLabel(x.paidAt)}</td>
+    <td class="px-3 py-2 text-right tabular-nums">{money(x.amountPaise)}</td>
+    <td class="px-3 py-2 text-right tabular-nums">{money(x.feePaise)}</td>
+    <td class="px-3 py-2 text-right font-medium tabular-nums">{money(x.netPaise)}</td>
+    <td class="px-3 py-2"><span class={['rounded-full px-2 py-0.5 text-xs font-medium', x.state === 'settled' ? 'bg-emerald-100 text-emerald-800' : x.state === 'due' ? 'bg-sky-100 text-sky-800' : 'bg-muted']}>{states[x.state] ?? x.state}</span>{#if x.settledAt}<div class="label text-xs">{whenLabel(x.settledAt)}</div>{/if}</td>
+   </tr>{/each}
+  </tbody></table></div>{:else}<p class="label py-2">No online payments yet. They show here as buyers pay on your retail links and payment links.</p>{/if}
+  {#if setup.settlements.length}<div class="grid gap-2"><span class="font-medium">Payouts from AnnexOne</span><ul class="grid gap-1.5">{#each setup.settlements as p (p.id)}<li class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><span class="font-medium tabular-nums">{money(p.amountPaise)}</span> <span class="label">for {p.count} payment{p.count === 1 ? '' : 's'} · {p.method === 'upi' ? 'UPI' : 'bank transfer'} · {p.ref}</span></span><span class="label text-xs">{whenLabel(p.at)}</span></li>{/each}</ul></div>{/if}
  </section>
 {/if}

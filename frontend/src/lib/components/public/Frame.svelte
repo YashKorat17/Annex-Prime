@@ -31,7 +31,7 @@
    <LanguageSwitch class={shop?'order-last':'ml-auto'}/>
    {#if shop}
     <form role="search" class="relative ml-auto hidden w-full max-w-sm md:block" onsubmit={e=>{e.preventDefault();typed()}}><Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search products" placeholder="Search products…" bind:value={query} oninput={typed}/></form>
-    <a href={`${base}/cart`} class="ml-auto inline-flex shrink-0 items-center gap-2 rounded-md bg-black px-3 py-2 text-sm font-medium text-white hover:bg-black/85 md:ml-0" aria-label={`Your order, ${count} item${count===1?'':'s'}`}><ShoppingBag class="size-4"/><span class="hidden sm:inline">Your order</span>{#if count}<span class="grid min-w-5 place-items-center rounded-full bg-white px-1 text-xs font-semibold text-black tabular-nums">{count}</span>{/if}</a>
+    <a href={`${base}/cart`} class="ml-auto inline-flex shrink-0 items-center gap-2 rounded-md bg-black px-3 py-2 text-sm font-medium text-white hover:bg-black/85 md:ml-0" aria-label={`${page.kind==='retail'?'Your cart':'Your order'}, ${count} ${page.kind==='retail'?'piece':'item'}${count===1?'':'s'}`}><ShoppingBag class="size-4"/><span class="hidden sm:inline">{page.kind==='retail'?'Your cart':'Your order'}</span>{#if count}<span class="grid min-w-5 place-items-center rounded-full bg-white px-1 text-xs font-semibold text-black tabular-nums">{count}</span>{/if}</a>
    {/if}
   </div>
   {#if shop}<nav class="no-scrollbar mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 pb-2" aria-label="Shop">

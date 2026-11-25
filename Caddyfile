@@ -28,9 +28,9 @@
 	import app
 }
 
-# AnnexMart's own address (backend martsite.go): public business profiles, posts and reels, the same app and port.
+# AnnexMart's old address (until v1.19 its public pages; AnnexMart now lives inside AnnexOne): links to it go to the app.
 {$DOMAIN_MART} {
-	import app
+	redir https://{$DOMAIN}/ permanent
 }
 
 # The master console: the root account's own service (backend master.go), the same app and port. Its certificate comes

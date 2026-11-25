@@ -6,19 +6,18 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { api, type Reply } from '$lib/api';
- import { martLogo } from '$lib/mart';
- import { money } from '$lib/types';
+  import { money } from '$lib/types';
  // /pay/<token>: a payment link (backend payments.go). The business, the amount and how to pay it: on PhonePe (UPI, cards, net banking)
- // when the business connected its PhonePe gateway, or straight into its bank account or UPI ID, after which the payer sends the
- // reference so the business can check it. Coming back from PhonePe, the page asks again and shows Paid.
+ // through AnnexOne's gateway when it is on (AnnexOne pays the business its share), or straight into the business's bank account or
+ // UPI ID, after which the payer sends the reference so the business can check it. Coming back from PhonePe, the page asks again.
  let { token }: { token: string } = $props();
  type Bank = { name?: string; holder?: string; account: string; ifsc: string; branch?: string };
- type Page = { code: string; amountPaise: number; purpose: string; name: string; status: 'open' | 'claimed' | 'paid' | 'cancelled' | 'expired'; expiresAt: string; createdAt: string; business: { name: string; slug: string; logo: boolean; city?: string; state?: string; phone?: string; gstin?: string }; paid?: { at: string; method: string }; claim?: { at: string; ref: string }; phonepeUrl?: string; upi?: { vpa: string; name: string }; bank?: Bank };
+ type Page = { code: string; amountPaise: number; purpose: string; name: string; status: 'open' | 'claimed' | 'paid' | 'cancelled' | 'expired'; expiresAt: string; createdAt: string; business: { name: string; city?: string; state?: string; phone?: string; gstin?: string }; paid?: { at: string; method: string }; claim?: { at: string; ref: string }; phonepe?: boolean; upi?: { vpa: string; name: string }; bank?: Bank };
  let page = $state<Page | null>(null); let error = $state('');
- let qr = $state(''); let ref = $state(''); let payer = $state(''); let sending = $state(false);
+ let qr = $state(''); let ref = $state(''); let payer = $state(''); let sending = $state(false); let opening = $state(false);
  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
  async function load() { try { page = (await api<Reply<Page>>(`/public/pay/${encodeURIComponent(token)}`)).data; error = ''; document.title = `Pay ${money(page.amountPaise)} to ${page.business.name}`; } catch (e) { error = (e as Error).message; } }
- onMount(() => { void load(); const t = setInterval(() => { if (document.visibilityState === 'visible' && page && (page.status === 'open' || page.status === 'claimed') && page.phonepeUrl) void load(); }, 15000); return () => clearInterval(t); });
+ onMount(() => { void load(); const t = setInterval(() => { if (document.visibilityState === 'visible' && page && (page.status === 'open' || page.status === 'claimed') && page.phonepe) void load(); }, 15000); return () => clearInterval(t); });
  let upiLink = $derived(page?.upi ? `upi://pay?${new URLSearchParams({ pa: page.upi.vpa, pn: page.upi.name, am: (page.amountPaise / 100).toFixed(2), cu: 'INR', tn: `${page.code}${page.purpose ? ' ' + page.purpose : ''}`.slice(0, 50) }).toString()}` : '');
  $effect(() => { const u = upiLink; if (!u) { qr = ''; return; } void QRCode.toDataURL(u, { width: 360, margin: 1 }).then(x => qr = x); });
  async function copy(text: string, what: string) { try { await navigator.clipboard.writeText(text); toast.success(`${what} copied`); } catch { toast.error('Copying is blocked here; select the text instead.'); } }
@@ -27,6 +26,8 @@
   try { const r = await api<Reply>(`/public/pay/${encodeURIComponent(token)}/claim`, 'POST', { ref: ref.trim(), name: payer.trim() }); toast.success(r.message); await load(); }
   catch (err) { toast.error((err as Error).message); } finally { sending = false; }
  }
+ // PhonePe opens on AnnexOne's gateway for this link; the page comes back here when the payment is done.
+ async function phonepe() { opening = true; try { const r = await api<Reply<{ redirectUrl: string }>>(`/public/pay/${encodeURIComponent(token)}/phonepe`, 'POST', {}); location.href = r.data.redirectUrl; } catch (e) { toast.error((e as Error).message); opening = false; } }
  const day = (s: string) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(s));
  const how: Record<string, string> = { phonepe: 'on PhonePe', upi: 'by UPI', bank: 'by bank transfer', cash: 'in cash' };
 </script>
@@ -39,7 +40,7 @@
    {@const p = page}
    <section class="overflow-hidden rounded-2xl border bg-white shadow-sm">
     <header class="flex items-center gap-3 border-b px-5 py-4">
-     {#if p.business.logo && p.business.slug}<img src={martLogo(p.business.slug, 'logo')} alt="" class="size-11 rounded-xl border object-cover"/>{:else}<span class="grid size-11 place-items-center rounded-xl bg-muted"><Building2 class="size-5"/></span>{/if}
+     <span class="grid size-11 place-items-center rounded-xl bg-muted"><Building2 class="size-5"/></span>
      <div class="min-w-0"><p class="truncate font-semibold" translate="no">{p.business.name}</p><p class="label truncate text-xs" translate="no">{[p.business.city, p.business.state].filter(Boolean).join(', ')}{p.business.gstin ? ` · GSTIN ${p.business.gstin}` : ''}</p></div>
     </header>
     <div class="grid gap-1 px-5 pt-6 pb-5 text-center">
@@ -60,11 +61,11 @@
     {:else}
      <div class="grid gap-4 border-t px-5 py-5">
       {#if p.status === 'claimed' && p.claim}<p class="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900"><Clock class="mt-0.5 size-4 shrink-0"/>You said you paid directly (reference {p.claim.ref}). {p.business.name} confirms it once it reaches them.</p>{/if}
-      {#if p.phonepeUrl}
-       <a href={p.phonepeUrl} rel="noopener" class="group grid gap-0.5 rounded-xl bg-[#5f259f] px-5 py-4 text-center text-white shadow-md transition hover:bg-[#4b1d7f]">
-        <span class="flex items-center justify-center gap-2 text-lg font-semibold"><Wallet class="size-5"/>Pay {money(p.amountPaise)} with PhonePe</span>
+      {#if p.phonepe}
+       <button type="button" disabled={opening} onclick={phonepe} class="group grid gap-0.5 rounded-xl bg-[#5f259f] px-5 py-4 text-center text-white shadow-md transition hover:bg-[#4b1d7f] disabled:opacity-70">
+        <span class="flex items-center justify-center gap-2 text-lg font-semibold"><Wallet class="size-5"/>{opening ? 'Opening PhonePe…' : `Pay ${money(p.amountPaise)} with PhonePe`}</span>
         <span class="text-xs text-white/80">UPI, debit and credit cards, net banking</span>
-       </a>
+       </button>
        {#if p.upi || p.bank}<div class="flex items-center gap-3 text-xs text-muted-foreground"><span class="h-px flex-1 bg-border"></span>or pay directly<span class="h-px flex-1 bg-border"></span></div>{/if}
       {/if}
 
@@ -104,7 +105,7 @@
      </div>
     {/if}
    </section>
-   <p class="label flex items-center justify-center gap-1.5 text-xs"><ShieldCheck class="size-3.5"/>Payment request by {p.business.name} on AnnexOne{p.phonepeUrl ? ' · payments by PhonePe' : ''}</p>
+   <p class="label flex items-center justify-center gap-1.5 text-xs"><ShieldCheck class="size-3.5"/>Payment request by {p.business.name} on AnnexOne{p.phonepe ? ' · payments by PhonePe' : ''}</p>
   {/if}
  </div>
 </div>

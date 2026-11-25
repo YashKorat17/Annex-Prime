@@ -40,9 +40,6 @@ type Config struct {
 	RootEmail string
 	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
 	Domain string
-	// MartDomain (DOMAIN_MART) is AnnexMart's own address, annexmart.<the domain's parent> unless set (annexmart.anxme.in
-	// for one.anxme.in), annexmart.localhost in development: public profiles, posts and reels without the workspace.
-	MartDomain string
 	// PinSecret (MPIN_KEY, 64 hex characters) is the server key M-Pins are hashed under, kept out of the database
 	// (mpin.go); blank: the API keeps one in mpin.key next to the backups folder.
 	PinSecret string
@@ -90,7 +87,6 @@ func LoadConfig() (Config, error) {
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
-	c.MartDomain = martDomainFor(c.Domain, os.Getenv("DOMAIN_MART"))
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
 		c.SMTPUser += "@gmail.com"
@@ -202,19 +198,4 @@ func loadEnvFile(path string) error {
 		}
 	}
 	return scanner.Err()
-}
-
-// martDomainFor is AnnexMart's address: DOMAIN_MART as set, else annexmart. under the domain's parent (one.anxme.in →
-// annexmart.anxme.in), under the domain itself when it has only two labels, or annexmart.localhost without a domain.
-func martDomainFor(domain, set string) string {
-	if v := strings.ToLower(strings.Trim(strings.TrimSpace(set), ".")); v != "" {
-		return v
-	}
-	if domain == "" {
-		return "annexmart.localhost"
-	}
-	if labels := strings.Split(domain, "."); len(labels) > 2 {
-		return "annexmart." + strings.Join(labels[1:], ".")
-	}
-	return "annexmart." + domain
 }

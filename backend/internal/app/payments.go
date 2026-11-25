@@ -34,10 +34,9 @@ import (
 //   - Payment links (Links → Payment links): a business asks a customer for an amount. The link is AnnexOne's own page,
 //     /pay/<token>, and pays straight into the business's bank account or UPI ID (Settings → Business), which it must
 //     give first: its UPI QR code and bank details, and a form for the customer to send the reference (UTR) of what they
-//     paid. With the business's own PhonePe gateway (Settings → Payments: the Client ID, Client Secret and Client
-//     Version PhonePe gives a merchant), the link is a PhonePe payment link too (PhonePe Payment Links API, paylinks/v1):
-//     the customer pays on PhonePe by UPI, card or net banking, PhonePe settles into the business's own account, and the
-//     link turns Paid by itself.
+//     paid. While AnnexOne's PhonePe gateway is on, the page also takes UPI, cards and net banking on PhonePe (Standard
+//     Checkout, on AnnexOne's one merchant account: no business has a Client ID of its own), the link turns Paid by
+//     itself, and the payment is split in AnnexOne's books for the business (splits.go).
 //   - Plans: an account owner buys a plan on the Plans page with root's PhonePe gateway (master console → Plans →
 //     Payments; PhonePe Standard Checkout, checkout/v2), or by bank transfer to root's account, which root approves.
 //     A paid plan becomes the account's subscription at once, added on after the days left of the same plan.
@@ -49,11 +48,13 @@ import (
 // PayGateway is a PhonePe merchant's credentials, a company's (ID: its tid) or root's (ID "root", which also holds the
 // bank account and UPI ID plans may be paid to directly).
 type PayGateway struct {
-	ID        string       `bson:"_id" json:"-"`
-	ClientID  string       `bson:"cid,omitempty" json:"clientId"`
-	Secret    []byte       `bson:"sec,omitempty" json:"-"`
-	Version   string       `bson:"ver,omitempty" json:"clientVersion"`
-	Live      bool         `bson:"live,omitempty" json:"live"` // production; false: PhonePe's sandbox (UAT)
+	ID       string `bson:"_id" json:"-"`
+	ClientID string `bson:"cid,omitempty" json:"clientId"`
+	Secret   []byte `bson:"sec,omitempty" json:"-"`
+	Version  string `bson:"ver,omitempty" json:"clientVersion"`
+	Live     bool   `bson:"live,omitempty" json:"live"` // production; false: PhonePe's sandbox (UAT)
+	// Root only: AnnexOne's fee on each business's online payment, in hundredths of a percent (splits.go).
+	FeeBps    int64        `bson:"fee,omitempty" json:"feeBps"`
 	Bank      *BankDetails `bson:"bank,omitempty" json:"bank,omitempty"`
 	UPI       string       `bson:"upi,omitempty" json:"upi,omitempty"`
 	By        string       `bson:"by,omitempty" json:"updatedBy,omitempty"`
@@ -79,15 +80,23 @@ type PayLink struct {
 	Email       string    `bson:"email,omitempty" json:"email,omitempty"`
 	ExpiresAt   time.Time `bson:"exp" json:"expiresAt"`
 	Status      string    `bson:"st" json:"status"`
-	Gateway     bool      `bson:"gw,omitempty" json:"gateway"`
-	PhonePeURL  string    `bson:"pp_url,omitempty" json:"phonepeUrl,omitempty"`
-	Paid        *PaidBy   `bson:"paid,omitempty" json:"paid,omitempty"`
-	Claim       *PayClaim `bson:"claim,omitempty" json:"claim,omitempty"`
-	By          string    `bson:"by,omitempty" json:"-"`
-	ByName      string    `bson:"by_n,omitempty" json:"byName"`
-	CheckedAt   time.Time `bson:"chk,omitempty" json:"-"`
-	CreatedAt   time.Time `bson:"c_at" json:"createdAt"`
-	UpdatedAt   time.Time `bson:"u_at" json:"updatedAt"`
+	// Gateway: the link takes PhonePe through AnnexOne's gateway; each try is a checkout order of its own (Orders,
+	// newest last, the first being Order), its page kept a while in URL. PhonePeURL is a link made on a business's own
+	// PhonePe before v1.20, no longer used.
+	Gateway    bool      `bson:"gw,omitempty" json:"gateway"`
+	Orders     []string  `bson:"ords,omitempty" json:"-"`
+	URL        string    `bson:"url,omitempty" json:"-"`
+	TriedAt    time.Time `bson:"t_at,omitempty" json:"-"`
+	PhonePeURL string    `bson:"pp_url,omitempty" json:"-"`
+	// WebOrderID: the shopping link's order this link asks payment for; its tracking page shows it.
+	WebOrderID string    `bson:"web_id,omitempty" json:"webOrderId,omitempty"`
+	Paid       *PaidBy   `bson:"paid,omitempty" json:"paid,omitempty"`
+	Claim      *PayClaim `bson:"claim,omitempty" json:"claim,omitempty"`
+	By         string    `bson:"by,omitempty" json:"-"`
+	ByName     string    `bson:"by_n,omitempty" json:"byName"`
+	CheckedAt  time.Time `bson:"chk,omitempty" json:"-"`
+	CreatedAt  time.Time `bson:"c_at" json:"createdAt"`
+	UpdatedAt  time.Time `bson:"u_at" json:"updatedAt"`
 }
 
 // PaidBy says how a link or plan was paid: phonepe, or directly by upi, bank or cash (marked by the business or root).
@@ -371,6 +380,7 @@ type gatewayInput struct {
 	Live     bool         `json:"live"`
 	Bank     *BankDetails `json:"bank"`
 	UPI      *string      `json:"upi"`
+	FeeBps   *int64       `json:"feeBps"`
 }
 
 // saveGateway checks a gateway (a token from PhonePe proves the credentials) and stores it under id.
@@ -428,6 +438,13 @@ func (a *App) saveGateway(c *gin.Context, id string, withBank bool) {
 				set["bank"] = b
 			}
 		}
+		if in.FeeBps != nil {
+			if *in.FeeBps < 0 || *in.FeeBps > maxFeeBps {
+				fail(c, 400, "AnnexOne's fee is 0–10% of a payment")
+				return
+			}
+			set["fee"] = *in.FeeBps
+		}
 		if in.UPI != nil {
 			if v := strings.TrimSpace(*in.UPI); v == "" {
 				unset["upi"] = ""
@@ -456,39 +473,6 @@ func (a *App) saveGateway(c *gin.Context, id string, withBank bool) {
 		words = "PhonePe is connected (" + map[bool]string{true: "live", false: "sandbox"}[g.Live] + ")"
 	}
 	ok(c, 200, words, g)
-}
-
-// ----- the company's payment settings (Settings → Payments) -----
-
-func ownerOrAdmin(c *gin.Context) bool {
-	if r := actor(c).Role; r != "owner" && r != "admin" {
-		fail(c, 403, "Only the owner or an administrator changes payment settings")
-		return false
-	}
-	return true
-}
-
-// companyGateway: GET /api/payment-gateway, the company's PhonePe gateway (no secret) and where direct payments go.
-func (a *App) companyGateway(c *gin.Context) {
-	ctx := c.Request.Context()
-	g, err := a.gateway(ctx, tenant(c))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	var co Company
-	if err := a.readCompany(ctx, tenant(c), &co); err != nil {
-		dbError(c, err)
-		return
-	}
-	ok(c, 200, "Payment settings", gin.H{"gateway": g, "bank": co.Bank, "upi": co.UPI, "webhook": a.siteBase(c) + "/api/public/phonepe/" + tenant(c)})
-}
-
-// saveCompanyGateway: PUT /api/payment-gateway {clientId, clientSecret, clientVersion, live}; a blank Client ID removes it.
-func (a *App) saveCompanyGateway(c *gin.Context) {
-	if ownerOrAdmin(c) {
-		a.saveGateway(c, tenant(c), false)
-	}
 }
 
 // ----- payment links -----
@@ -538,7 +522,8 @@ func (a *App) listPayLinks(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("%d payment links", len(links)), links)
 }
 
-// createPayLink: POST /api/paylinks {amountPaise, purpose, customerId, name, phone, email, days, notify}.
+// createPayLink: POST /api/paylinks {amountPaise, purpose, customerId, name, phone, email, days, webOrderId}. With a web
+// order, the buyer's name and phone fill in, and the order's tracking page shows the link.
 func (a *App) createPayLink(c *gin.Context) {
 	var in struct {
 		AmountPaise int64  `json:"amountPaise"`
@@ -548,22 +533,14 @@ func (a *App) createPayLink(c *gin.Context) {
 		Phone       string `json:"phone"`
 		Email       string `json:"email"`
 		Days        int    `json:"days"`
-		Notify      bool   `json:"notify"`
+		WebOrderID  string `json:"webOrderId"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid payment link", err)
 		return
 	}
 	in.Purpose, in.Name, in.Email = shortText(in.Purpose, 200), shortText(in.Name, 100), strings.ToLower(strings.TrimSpace(in.Email))
-	in.Phone = strings.TrimPrefix(strings.TrimPrefix(strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, in.Phone), "91"), "0")
-	if len(in.Phone) > 10 {
-		in.Phone = in.Phone[len(in.Phone)-10:]
-	}
+	in.Phone = phoneDigits(in.Phone)
 	switch {
 	case in.AmountPaise < 100 || in.AmountPaise > 10_00_000_00:
 		fail(c, 400, "Ask for ₹1 to ₹10,00,000")
@@ -588,6 +565,22 @@ func (a *App) createPayLink(c *gin.Context) {
 		fail(c, 409, "First add the bank account or UPI ID payments go to, in Settings → Business")
 		return
 	}
+	if in.WebOrderID != "" {
+		var w WebOrder
+		if err := a.db.Collection("web_orders").FindOne(ctx, bson.M{"_id": in.WebOrderID, "tid": tenant(c)}).Decode(&w); err != nil {
+			fail(c, 400, "Choose a web order of this company")
+			return
+		}
+		if w.Status == "rejected" || w.Status == "unpaid" {
+			fail(c, 409, "Order "+w.Code+" is "+w.Status)
+			return
+		}
+		in.CustomerID = cmpOr(in.CustomerID, w.CustomerID)
+		in.Name, in.Email, in.Purpose = cmpOr(in.Name, w.Buyer.Name), cmpOr(in.Email, w.Buyer.Email), cmpOr(in.Purpose, "Order "+w.Code)
+		if in.Phone == "" {
+			in.Phone = phoneDigits(w.Buyer.Phone)
+		}
+	}
 	if in.CustomerID != "" {
 		cus, err := a.getRecord(ctx, tenant(c), "customers", in.CustomerID)
 		if err != nil {
@@ -607,41 +600,9 @@ func (a *App) createPayLink(c *gin.Context) {
 	l := PayLink{ID: uuid.NewString(), TenantID: tenant(c), Token: randomWord(22, payAlphabet+"abcdefghijkmnopqrstuvwxyz"), Code: "PAY-" + randomWord(6, payAlphabet), Order: "AOL" + randomWord(20, payAlphabet),
 		AmountPaise: in.AmountPaise, Purpose: in.Purpose, CustomerID: in.CustomerID, Name: in.Name, Phone: in.Phone, Email: in.Email,
 		ExpiresAt: now.AddDate(0, 0, in.Days), Status: "open", By: u.ID, ByName: u.Name, CreatedAt: now, UpdatedAt: now}
-	pp, gw, err := a.phonePeOf(ctx, tenant(c))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	if gw {
-		flow := gin.H{"type": "PAYLINK", "expireAt": l.ExpiresAt.UnixMilli(), "notificationChannels": gin.H{"SMS": in.Notify && in.Phone != "", "EMAIL": in.Notify && in.Email != ""}}
-		who := gin.H{}
-		if in.Name != "" {
-			who["name"] = in.Name
-		}
-		if in.Phone != "" {
-			who["phoneNumber"] = "+91" + in.Phone
-		}
-		if in.Email != "" {
-			who["email"] = in.Email
-		}
-		if len(who) > 0 {
-			flow["customerDetails"] = who
-		}
-		var out struct {
-			URL   string `json:"paylinkUrl"`
-			State string `json:"state"`
-		}
-		body := gin.H{"merchantOrderId": l.Order, "amount": l.AmountPaise, "description": cmpOr(l.Purpose, "Payment to "+co.Name), "paymentFlow": flow, "metaInfo": gin.H{"udf1": l.Code, "udf2": shortText(co.Name, 200)}}
-		if err := pp.call(ctx, "POST", "/paylinks/v1/pay", body, &out); err != nil {
-			operationError(c, err)
-			return
-		}
-		if !strings.HasPrefix(out.URL, "https://") {
-			fail(c, 502, "PhonePe gave no payment link; try again")
-			return
-		}
-		l.Gateway, l.PhonePeURL = true, out.URL
-	}
+	// PhonePe through AnnexOne's gateway, when it is on: the payer opens a checkout from the link's page (payLinkCheckout).
+	l.Gateway = a.onlineFor(ctx, co)
+	l.WebOrderID = in.WebOrderID
 	if _, err := a.db.Collection("pay_links").InsertOne(ctx, l); err != nil {
 		dbError(c, err)
 		return
@@ -651,6 +612,20 @@ func (a *App) createPayLink(c *gin.Context) {
 	}
 	a.changed(tenant(c), "paylinks", "")
 	ok(c, 201, "Payment link "+l.Code+" made", l)
+}
+
+// phoneDigits is an Indian phone number as its last ten digits, without +91 or a leading 0.
+func phoneDigits(phone string) string {
+	d := strings.TrimPrefix(strings.TrimPrefix(strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, phone), "91"), "0")
+	if len(d) > 10 {
+		d = d[len(d)-10:]
+	}
+	return d
 }
 
 // payLinkOf is the company's link the route names.
@@ -663,39 +638,33 @@ func (a *App) payLinkOf(c *gin.Context) (PayLink, bool) {
 	return l, true
 }
 
-// refreshPayLink asks PhonePe how a gateway link stands, at most every 15 seconds unless forced, and marks it paid
-// or cancelled as PhonePe says.
+// refreshPayLink asks PhonePe how a link's tries stand, at most every 15 seconds unless forced, and marks it paid when
+// one completed. A link cancelled while a try was open is asked too for 30 minutes, as that try may still be paid.
 func (a *App) refreshPayLink(ctx context.Context, l *PayLink, force bool) error {
-	if !l.Gateway || l.Status == "paid" || l.Status == "cancelled" || (!force && time.Since(l.CheckedAt) < 15*time.Second) {
+	recent := time.Since(l.TriedAt) < 30*time.Minute
+	if len(l.Orders) == 0 || l.Status == "paid" || (l.Status == "cancelled" && !recent) || (!force && time.Since(l.CheckedAt) < 15*time.Second) {
 		return nil
-	}
-	pp, gw, err := a.phonePeOf(ctx, l.TenantID)
-	if err != nil || !gw {
-		return err
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	_, _ = a.db.Collection("pay_links").UpdateOne(ctx, bson.M{"_id": l.ID}, bson.M{"$set": bson.M{"chk": now}})
 	l.CheckedAt = now
-	var st phonePeStatus
-	if err := pp.call(ctx, "GET", "/paylinks/v1/"+url.PathEscape(l.Order)+"/status?details=true", nil, &st); err != nil {
+	order, paid, _, err := a.firstPaid(ctx, l.Orders)
+	if err != nil || order == "" {
 		return err
 	}
-	switch st.State {
-	case "COMPLETED":
-		paid := st.completed()
-		a.markLinkPaid(ctx, l, paid)
-	case "CANCELLED":
-		if res, err := a.db.Collection("pay_links").UpdateOne(ctx, bson.M{"_id": l.ID, "st": bson.M{"$in": []string{"open", "claimed"}}}, bson.M{"$set": bson.M{"st": "cancelled", "u_at": now}}); err == nil && res.ModifiedCount > 0 {
-			l.Status = "cancelled"
-			a.changed(l.TenantID, "paylinks", "")
-		}
+	if a.markLinkPaid(ctx, l, paid) {
+		a.recordSplit(ctx, l.TenantID, "paylink", l.ID, l.Code, l.Name, order, l.AmountPaise, paid)
 	}
 	return nil
 }
 
 // markLinkPaid marks a link paid once, and tells the business.
 func (a *App) markLinkPaid(ctx context.Context, l *PayLink, paid PaidBy) bool {
-	res, err := a.db.Collection("pay_links").UpdateOne(ctx, bson.M{"_id": l.ID, "st": bson.M{"$in": []string{"open", "claimed"}}}, bson.M{"$set": bson.M{"st": "paid", "paid": paid, "u_at": time.Now().UTC().Truncate(time.Millisecond)}})
+	from := []string{"open", "claimed"}
+	if paid.Method == "phonepe" {
+		from = append(from, "cancelled") // money PhonePe took is paid, whatever the link said meanwhile
+	}
+	res, err := a.db.Collection("pay_links").UpdateOne(ctx, bson.M{"_id": l.ID, "st": bson.M{"$in": from}}, bson.M{"$set": bson.M{"st": "paid", "paid": paid, "u_at": time.Now().UTC().Truncate(time.Millisecond)}})
 	if err != nil || res.ModifiedCount == 0 {
 		return false
 	}
@@ -731,17 +700,10 @@ func (a *App) cancelPayLink(c *gin.Context) {
 		fail(c, 409, "This link is "+l.Status+" already")
 		return
 	}
-	if l.Gateway {
-		if pp, gw, err := a.phonePeOf(ctx, l.TenantID); err == nil && gw {
-			if err := pp.call(ctx, "POST", "/paylinks/v1/"+url.PathEscape(l.Order)+"/cancel", gin.H{}, nil); err != nil {
-				// Paid meanwhile: say so rather than cancel.
-				if a.refreshPayLink(ctx, &l, true) == nil && l.Status == "paid" {
-					fail(c, 409, "This link was paid meanwhile")
-					return
-				}
-				log.Printf("payments: cancelling %s on PhonePe: %v", l.Order, err)
-			}
-		}
+	// A try open on PhonePe may have been paid meanwhile: say so rather than cancel.
+	if a.refreshPayLink(ctx, &l, true) == nil && l.Status == "paid" {
+		fail(c, 409, "This link was paid meanwhile")
+		return
 	}
 	if _, err := a.db.Collection("pay_links").UpdateOne(ctx, bson.M{"_id": l.ID, "st": bson.M{"$in": []string{"open", "claimed"}}}, bson.M{"$set": bson.M{"st": "cancelled", "u_at": time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
 		dbError(c, err)
@@ -777,15 +739,6 @@ func (a *App) markPayLink(c *gin.Context) {
 		fail(c, 409, "This link changed meanwhile; reload it")
 		return
 	}
-	// A PhonePe link paid directly is closed on PhonePe, so it cannot be paid twice.
-	if l.Gateway {
-		ctx := c.Request.Context()
-		if pp, gw, err := a.phonePeOf(ctx, l.TenantID); err == nil && gw {
-			if err := pp.call(ctx, "POST", "/paylinks/v1/"+url.PathEscape(l.Order)+"/cancel", gin.H{}, nil); err != nil {
-				log.Printf("payments: closing %s on PhonePe: %v", l.Order, err)
-			}
-		}
-	}
 	ok(c, 200, "Payment link "+l.Code+" marked paid", l)
 }
 
@@ -818,7 +771,7 @@ func (a *App) publicPayLink(c *gin.Context) {
 	l = l.shown()
 	open := l.Status == "open" || l.Status == "claimed"
 	page := gin.H{"code": l.Code, "amountPaise": l.AmountPaise, "purpose": l.Purpose, "name": l.Name, "status": l.Status, "expiresAt": l.ExpiresAt, "createdAt": l.CreatedAt,
-		"business": gin.H{"name": co.Name, "slug": co.Slug, "logo": co.Logo != "", "city": co.City, "state": co.State, "phone": co.Phone, "gstin": co.GSTIN}}
+		"business": gin.H{"name": co.Name, "city": co.City, "state": co.State, "phone": co.Phone, "gstin": co.GSTIN}}
 	if l.Paid != nil {
 		page["paid"] = gin.H{"at": l.Paid.At, "method": l.Paid.Method}
 	}
@@ -826,8 +779,8 @@ func (a *App) publicPayLink(c *gin.Context) {
 		page["claim"] = gin.H{"at": l.Claim.At, "ref": l.Claim.Ref}
 	}
 	if open {
-		if l.Gateway && l.PhonePeURL != "" {
-			page["phonepeUrl"] = l.PhonePeURL
+		if l.Gateway && a.onlineFor(ctx, co) {
+			page["phonepe"] = true
 		}
 		if co.UPI != "" {
 			page["upi"] = gin.H{"vpa": co.UPI, "name": cmpOr(func() string {
@@ -844,6 +797,57 @@ func (a *App) publicPayLink(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Robots-Tag", "noindex, nofollow")
 	ok(c, 200, "Payment", page)
+}
+
+// payLinkCheckout: POST /api/public/pay/:token/phonepe opens PhonePe for the link on AnnexOne's gateway and gives its page.
+// A try made in the last 15 minutes is given again, so a second tap does not make a second order; a link takes up to
+// 10 tries.
+func (a *App) payLinkCheckout(c *gin.Context) {
+	ctx := c.Request.Context()
+	l, err := a.linkByToken(ctx, c.Param("token"))
+	if err != nil {
+		fail(c, 404, "This payment link does not exist")
+		return
+	}
+	if err := a.refreshPayLink(ctx, &l, true); err != nil {
+		log.Printf("payments: checking %s: %v", l.Code, err)
+	}
+	if s := l.shown().Status; s != "open" && s != "claimed" {
+		fail(c, 409, "This payment link is "+s)
+		return
+	}
+	var co Company
+	if err := a.readCompany(ctx, l.TenantID, &co); err != nil {
+		dbError(c, err)
+		return
+	}
+	if !l.Gateway || !a.onlineFor(ctx, co) {
+		fail(c, 409, "This link takes direct payments only; pay "+co.Name+" by UPI or bank transfer")
+		return
+	}
+	if l.URL != "" && time.Since(l.TriedAt) < 15*time.Minute {
+		ok(c, 200, "Opening PhonePe", gin.H{"redirectUrl": l.URL})
+		return
+	}
+	if len(l.Orders) >= 10 {
+		fail(c, 429, "This link was tried many times; pay by UPI or bank transfer, or ask "+co.Name+" for a new one")
+		return
+	}
+	order := l.Order
+	if len(l.Orders) > 0 {
+		order = fmt.Sprintf("%s-%d", l.Order, len(l.Orders)+1)
+	}
+	page, err := a.checkout(ctx, order, l.AmountPaise, cmpOr(l.Purpose, "Payment to "+co.Name), a.siteBase(c)+"/pay/"+l.Token, co)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := a.db.Collection("pay_links").UpdateOne(ctx, bson.M{"_id": l.ID}, bson.M{"$push": bson.M{"ords": order}, "$set": bson.M{"url": page, "t_at": now}}); err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Opening PhonePe", gin.H{"redirectUrl": page})
 }
 
 // claimPayLink: POST /api/public/pay/:token/claim {ref, name, note}: the payer paid directly and gives the reference.
@@ -877,8 +881,9 @@ func (a *App) claimPayLink(c *gin.Context) {
 	ok(c, 200, "Thank you. "+"The business will confirm your payment once it reaches them.", nil)
 }
 
-// phonePeWebhook: POST /api/public/phonepe/:scope (a company's tid, or root), PhonePe telling of an order. Its word is
-// not taken: the order's status is asked of PhonePe's API, so a made-up call changes nothing.
+// phonePeWebhook: POST /api/public/phonepe/root (AnnexOne's gateway; /phonepe/<a company> from before v1.20 is heard
+// the same), PhonePe telling of an order. Its word is not taken: the order's status is asked of PhonePe's API, so a
+// made-up call changes nothing. The order's ID says what it pays: AOP a plan, AOL a payment link, AOW a web order.
 func (a *App) phonePeWebhook(c *gin.Context) {
 	var in struct {
 		Event   string `json:"event"`
@@ -888,25 +893,33 @@ func (a *App) phonePeWebhook(c *gin.Context) {
 	}
 	raw, _ := io.ReadAll(io.LimitReader(c.Request.Body, 1<<16))
 	_ = json.Unmarshal(raw, &in)
-	order, scope := strings.TrimSpace(in.Payload.MerchantOrderID), c.Param("scope")
+	order := strings.TrimSpace(in.Payload.MerchantOrderID)
 	if order == "" || len(order) > 63 {
 		c.Status(200)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if scope == "root" {
+	switch {
+	case strings.HasPrefix(order, "AOP"):
 		var o PlanOrder
 		if a.db.Collection("plan_orders").FindOne(ctx, bson.M{"_id": order}).Decode(&o) == nil {
 			if err := a.refreshPlanOrder(ctx, &o); err != nil {
 				log.Printf("payments: webhook for plan order %s: %v", order, err)
 			}
 		}
-	} else {
+	case strings.HasPrefix(order, "AOL"):
 		var l PayLink
-		if a.db.Collection("pay_links").FindOne(ctx, bson.M{"ord": order, "tid": scope}).Decode(&l) == nil {
+		if a.db.Collection("pay_links").FindOne(ctx, bson.M{"ords": order}).Decode(&l) == nil {
 			if err := a.refreshPayLink(ctx, &l, true); err != nil {
 				log.Printf("payments: webhook for link %s: %v", l.Code, err)
+			}
+		}
+	case strings.HasPrefix(order, "AOW"):
+		var w WebOrder
+		if a.db.Collection("web_orders").FindOne(ctx, bson.M{"pay.ords": order}).Decode(&w) == nil {
+			if err := a.refreshWebPay(ctx, &w, true); err != nil {
+				log.Printf("payments: webhook for web order %s: %v", w.Code, err)
 			}
 		}
 	}
@@ -1209,7 +1222,7 @@ func (a *App) decidePlanOrder(c *gin.Context) {
 	}
 }
 
-// paymentRoutes: payment links and the company's gateway (feature links), and paying for plans (every plan).
+// paymentRoutes: payment links and the company's online payments (feature links), and paying for plans (every plan).
 func (a *App) paymentRoutes(api *gin.RouterGroup) {
 	links := api.Group("/paylinks", a.permit("payments"))
 	links.GET("", a.listPayLinks)
@@ -1218,8 +1231,8 @@ func (a *App) paymentRoutes(api *gin.RouterGroup) {
 	one.POST("/check", a.rateLimit("paylink-check", 30, time.Minute), a.checkPayLink)
 	one.POST("/cancel", a.cancelPayLink)
 	one.POST("/paid", a.markPayLink)
-	api.GET("/payment-gateway", a.companyGateway)
-	api.PUT("/payment-gateway", a.rateLimit("gateway", 20, time.Hour), a.saveCompanyGateway)
+	// Online payments through AnnexOne's gateway, what is due and what was paid out (splits.go).
+	api.GET("/payouts", a.permit("payments"), a.payouts)
 	plans := api.Group("/plans")
 	plans.GET("/pay", a.planPayInfo)
 	plans.POST("/:id/buy", a.rateLimit("plan-buy", 10, time.Hour), a.buyPlan)

@@ -330,7 +330,7 @@ export class WorkspaceStore {
  async setLink(id: string, change: { active?: boolean; newAddress?: boolean }) { const reply = await api<Reply<Link>>(`/links/${id}`, 'PATCH', change); await this.loadLinks(); return reply; }
  async deleteLink(id: string) { const reply = await api(`/links/${id}`, 'DELETE'); await this.loadLinks(); return reply; }
  // Accepting makes an order, and a customer when none was chosen, so the workspace reloads with it.
- async acceptWebOrder(id: string, customerId: string, touches: number[]) { const reply = await this.after(api<Reply<ERPRecord>>(`/web-orders/${id}`, 'POST', { accept: { customerId, touches } })); await this.loadWebOrders(); return reply; }
+ async acceptWebOrder(id: string, customerId: string, touches: number[], weights: number[] = []) { const reply = await this.after(api<Reply<ERPRecord>>(`/web-orders/${id}`, 'POST', { accept: { customerId, touches, weights } })); await this.loadWebOrders(); return reply; }
  async rejectWebOrder(id: string, reason: string) { const reply = await api(`/web-orders/${id}`, 'POST', { reject: { reason } }); await this.loadWebOrders(); return reply; }
  async loadTickets() { this.opened.add('tickets'); this.tickets = (await api<Reply<Ticket[]>>('/care?limit=500')).data; }
  // A report's status ({ status }) and an answer ({ text }) go to one address.

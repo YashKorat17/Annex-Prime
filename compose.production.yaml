@@ -1,8 +1,8 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app, MongoDB (a replica set with a password),
 # Redis, Qdrant, Apache Kafka (the app's events) and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
 # 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN) and
-#    the root account's master console (master.DOMAIN, the root console and backups), and DOMAIN_MART (AnnexMart's own
-#    address, annexmart.anxme.in), and open ports 80 and 443.
+#    the root account's master console (master.DOMAIN, the root console and backups), and open ports 80 and 443.
+#    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
 # 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
 #    and set DOMAIN in .env to the server's domain.
 # 3. docker compose -f compose.production.yaml up -d --build
@@ -12,13 +12,11 @@ name: annexprime-production
 services:
   app:
     # The frontend reads DOMAIN when it is built, to open a shop on its own web address.
-    build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}", DOMAIN_MART: "${DOMAIN_MART:-}" } }
+    build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}" } }
     restart: unless-stopped
     environment:
       APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
       DOMAIN: ${DOMAIN}
-      # AnnexMart's own address (backend martsite.go); blank: annexmart.<DOMAIN's parent>, annexmart.anxme.in for one.anxme.in.
-      DOMAIN_MART: ${DOMAIN_MART:-}
       MONGODB_URI: mongodb://annexprime:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/?replicaSet=rs0&authSource=admin
       MONGODB_DATABASE: annexprime
       # This deployment runs its own Redis and Qdrant below.
@@ -152,7 +150,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
-      # AnnexMart's own address gets its own certificate (Caddyfile); point its DNS at this server too.
+      # AnnexMart's old address: Caddy redirects it to DOMAIN (Caddyfile), so links shared before v1.20 still land.
       DOMAIN_MART: ${DOMAIN_MART:-annexmart.localhost}
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
     depends_on: [app]

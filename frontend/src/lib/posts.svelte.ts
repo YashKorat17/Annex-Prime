@@ -1,5 +1,4 @@
 import { api, sendFile, sendPart, shrinkImage, thumbImage, type Reply } from './api';
-import { martLink } from './mart';
 // Business profiles, as on Instagram (backend posts.go): photo posts (up to 10 at once), reels (videos of any length) and stories
 // (photos and videos for 24 hours; a long video becomes one-minute parts), each with a caption and hashtags. Every business on
 // AnnexOne sees a public profile; a private one shows to its network (customers and suppliers on AnnexOne) and the businesses it
@@ -11,7 +10,7 @@ export type PostKind = 'image' | 'reel' | 'story';
 export interface PostMedia { type: string; size: number; thumb: boolean; video: boolean; length?: number }
 // A story that is a part of a longer video plays clip (seconds of the file); part counts from 1 of parts.
 export interface Post { id: string; tid: string; kind: PostKind; media: PostMedia[]; caption: string; tags: string[]; at: string; expiresAt?: string; editedAt?: string; byName?: string; views?: number; likes?: number; liked?: boolean; verified?: boolean; slug?: string; mine?: boolean; seen?: boolean; company?: string; logo?: string; city?: string; clip?: { from: number; to: number }; part?: number; parts?: number; group?: string; following?: boolean; followsYou?: boolean }
-// slug: the business's handle (its company ID), its public AnnexMart address /m/<slug>; verified: the badge root gives (annexmart.go).
+// slug: the business's handle; verified: the badge root gives (annexmart.go).
 export interface CompanyCard { id: string; name: string; slug?: string; logo?: string; city?: string; state?: string; verified?: boolean }
 export interface Relation { following: boolean; followsYou: boolean; network: boolean }
 export interface BusinessCard extends CompanyCard, Relation { mine?: boolean; followers?: number }
@@ -183,11 +182,11 @@ export interface Contact { name: string; phone: string; email: string; address: 
 export const profileContact = (tid: string) => api<Reply<Contact>>(`/posts/profile/${tid}/contact`).then(r => r.data);
 export interface TagCount { tag: string; n: number }
 export const trending = () => api<Reply<TagCount[]>>('/posts/trending').then(r => r.data);
-// The public address of a profile, which anyone may open and search engines index.
-export const martUrl = (slug?: string) => martLink(slug ? `/${slug}` : '/');
+// A profile's address in AnnexOne: AnnexMart has no public pages, so it opens for businesses signed in.
+export const profileUrl = (tid: string) => `${location.origin}/profile/${encodeURIComponent(tid)}`;
 // Share a profile: the phone's share sheet where there is one, else the link is copied.
-export async function shareProfile(name: string, slug?: string) {
- const url = martUrl(slug);
+export async function shareProfile(name: string, tid: string) {
+ const url = profileUrl(tid);
  if (navigator.share) { try { await navigator.share({ title: `${name} on AnnexMart`, url }); return 'Shared'; } catch (e) { if ((e as Error).name === 'AbortError') return ''; } }
  await navigator.clipboard?.writeText(url);
  return 'Profile link copied';

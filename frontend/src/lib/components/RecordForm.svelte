@@ -123,6 +123,8 @@
  let rackAuto=$state(false);
  // Products: how they show to buyers on shopping links, with a description and variants. On links unless kept off.
  let sellLinks=$state(!start.sell?.noLinks);let sellUploads=$state(0);
+ // The price a piece on retail links, in rupees (taxes included); a variant with its own price wins over it.
+ let sellPiece=$state<number|undefined>(start.sell?.piecePaise?start.sell.piecePaise/100:undefined);
  let sellBlocks=$state<SellBlock[]>((start.sell?.blocks??[]).map(b=>({...b})));let sellRows=$state<VariantRow[]>((start.sell?.variants??[]).map(variantRow));
  // A first set of variants from the product: one for each touch in stock (one for a metal without touch), at its sale wastage.
  function seedVariants(){const touches=[...new Set((start.stocks??[]).map(x=>x.touchBps).filter(Boolean))];
@@ -622,7 +624,8 @@
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
    const variants=sellRows.filter(x=>x.name.trim()||x.rate||x.price||x.weight||x.touch).map(rowVariant);
    if(variants.some(v=>!v.name)){formError='Links & Shop: name every variant, or give it a touch or weight and the name fills itself in.';return}
-   r.sell={noLinks:!sellLinks,blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
+   if((sellPiece??0)<0){formError='Links: the retail price a piece is zero or more.';return}
+   r.sell={noLinks:!sellLinks,piecePaise:Math.round((sellPiece||0)*100),blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
    r.onProfile=onProfile;r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
 }
   if(kind==='racks'){
@@ -883,10 +886,11 @@
    <section class="form-card md:col-span-2">{@render head(Store,'Links','Where buyers see this product on shopping links, with its description and variants. Its photos are the images above.')}
     <div class="grid gap-2 sm:grid-cols-2">
      <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Show on shopping links</span><span class="label block">Links that hold this product list it (Links). Untick to keep it off every link.</span></span></label>
-     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={onProfile}/><span><span class="font-medium">Show on my AnnexMart profile</span><span class="label block">It shows under Products on your profile with its photos, name and category, to businesses and, on a public profile, to anyone.</span></span></label>
+     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={onProfile}/><span><span class="font-medium">Show on my AnnexMart profile</span><span class="label block">It shows under Products on your profile with its photos, name and category, to businesses on AnnexOne.</span></span></label>
     </div>
    </section>
    {#if sellLinks}<div class="grid min-w-0 gap-4 md:col-span-2">
+    <label class="form-card grid gap-1.5 sm:max-w-sm"><span class="font-medium">Retail price a piece (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={sellPiece} placeholder="Price on request"/><span class="label">What a buyer pays for one piece on retail links, taxes included. A variant with its own price shows that instead. Wholesale links do not use it.</span></label>
     <BlocksEditor bind:blocks={sellBlocks} bind:uploading={sellUploads} src={imageSrc} upload={addImage}/>
     <VariantsEditor bind:rows={sellRows} min={0} note="One for each touch, weight or design a buyer can pick, each with its own price. None: links show the sale rate and touches as before."/>
     {#if !sellRows.length}<Button type="button" variant="outline" class="justify-self-start" onclick={seedVariants}><Layers data-icon="inline-start"/>Make variants from the stock touches</Button>{/if}

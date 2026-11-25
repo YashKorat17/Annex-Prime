@@ -1,7 +1,7 @@
 <script lang="ts">
  import { logoSrc, initials } from '$lib/posts.svelte';
  // A business's round picture (its logo, else its initials). ring: none, a live story not yet seen (coloured) or seen (grey).
- // src: the picture's own address (public AnnexMart pages, signed out), in place of the logo's.
+ // src: a picture's own address, in place of the logo's.
  let {name,logo='',size=56,ring='none',src=''}:{name:string;logo?:string;size?:number;ring?:'none'|'new'|'seen';src?:string}=$props();
  let broken=$state(false);
 </script>

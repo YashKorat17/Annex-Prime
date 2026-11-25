@@ -46,14 +46,49 @@ const (
 	topPlaces       = 12 // how many products each names
 )
 
-// linkFields are what a shopping link can show of a product.
-// A product's purchase rate, racks, minimums and stock groups are not among them and cannot be chosen.
+// linkFields are what a shopping link can show of a product; its category always shows, as a shop is laid out by
+// category. A product's purchase rate, racks, minimums and stock groups are not among them and cannot be chosen.
 var linkFields = []string{"photos", "code", "category", "group", "purity", "available", "weight", "touches", "rate", "wastage", "hsn", "tax", "notes"}
+
+// retailFields are what a retail link can show: no weight, touch, rate or wastage, as it sells at a price a piece.
+var retailFields = []string{"photos", "code", "category", "group", "purity", "available", "hsn", "notes"}
+
+// Shopping link kinds (Link.Kind) and how a retail order is paid (Link.Pay).
+const (
+	Retail    = "retail"
+	Wholesale = "wholesale"
+	PayOnline = "online"
+	PayBoth   = "both"
+	PayLater  = "later"
+	// An online order waits this long for its payment while it holds stock, and can be paid this long at all.
+	unpaidHold = 30 * time.Minute
+	unpaidLife = 24 * time.Hour
+)
+
+// kindOf is a shopping link's kind; links saved before kinds are wholesale.
+func (l Link) kindOf() string {
+	if l.Kind == Retail {
+		return Retail
+	}
+	return Wholesale
+}
+
+// fieldsFor is what a link of this kind can show.
+func fieldsFor(kind string) []string {
+	if kind == Retail {
+		return retailFields
+	}
+	return linkFields
+}
 
 // shownFields are what a link shows, of what links can show now: "calls", which links saved before calls were
 // removed may hold, shows nothing.
-func shownFields(show []string) []string {
-	return slices.DeleteFunc(slices.Clone(show), func(f string) bool { return !slices.Contains(linkFields, f) })
+func shownFields(show []string, kind string) []string {
+	out := slices.DeleteFunc(slices.Clone(show), func(f string) bool { return !slices.Contains(fieldsFor(kind), f) })
+	if !slices.Contains(out, "category") {
+		out = append(out, "category")
+	}
+	return out
 }
 
 // tokenPattern is a link token or tracking code: 128 random bits.
@@ -134,6 +169,9 @@ type linkInput struct {
 	ProductIDs  []string   `json:"productIds"`
 	Categories  []string   `json:"categories"`
 	Show        []string   `json:"show"`
+	Kind        string     `json:"kind"`
+	Pay         string     `json:"pay"`
+	NoComments  bool       `json:"noComments"`
 	CustomerID  string     `json:"customerId"`
 	Login       string     `json:"login"`
 	Password    string     `json:"password"`
@@ -188,6 +226,18 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 	if !knownMetal(set, in.Metal) {
 		return businessError("Select a metal from Settings → Metal and weights")
 	}
+	switch in.Kind {
+	case Retail:
+		l.Kind, l.Pay = Retail, cmpOr(in.Pay, PayBoth)
+		if l.Pay != PayOnline && l.Pay != PayBoth && l.Pay != PayLater {
+			return businessError("Choose how retail orders are paid: online, online or later, or later")
+		}
+	case Wholesale, "":
+		l.Kind, l.Pay = Wholesale, ""
+	default:
+		return businessError("A shopping link is retail or wholesale")
+	}
+	l.NoComments = in.NoComments
 	l.Show = []string{}
 	for _, field := range in.Show {
 		if field == "calls" {
@@ -195,6 +245,9 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 		}
 		if !slices.Contains(linkFields, field) {
 			return businessError("Choose what customers can see from the list")
+		}
+		if !slices.Contains(fieldsFor(l.Kind), field) {
+			continue // a retail link shows a price a piece, never weight, touch, rate or wastage
 		}
 		if !slices.Contains(l.Show, field) {
 			l.Show = append(l.Show, field)
@@ -474,6 +527,65 @@ type shopProduct struct {
 	Variants []SellVariant `json:"variants,omitempty"`
 	Selling  int           `json:"selling,omitempty"`  // place among the link's top sellers, 1 the best (see placeSales)
 	Trending int           `json:"trending,omitempty"` // the same over the last 30 days
+	// Retail links: the price a piece (ProductSell.PiecePaise); each variant's is its PricePaise.
+	PricePaise int64 `json:"pricePaise,omitempty"`
+	// Buyers' comments: how many, and their stars on average in tenths (45 is 4.5), of those that gave stars.
+	Comments int   `json:"comments,omitempty"`
+	Stars    int64 `json:"stars,omitempty"`
+}
+
+// variantAt is a variant as an order of qty pieces buys it: the wastage and rate of the highest quantity price it reaches.
+func variantAt(v SellVariant, qty int64) SellVariant {
+	var best int64
+	out := v
+	for _, t := range v.Tiers {
+		if t.MinQty > best && qty >= t.MinQty {
+			best, out.WastageBps, out.RatePaise = t.MinQty, t.WastageBps, cmp.Or(t.RatePaise, v.RatePaise)
+		}
+	}
+	return out
+}
+
+// piecePaise is what one piece of a variant costs (sell/types.ts unitPaise): its fixed price; a piece's rate; else its
+// fine (weight × (touch + wastage)) at the rate a gram or kilogram of fine, or weight × rate with no touch. 0 is price
+// on request: no rate, or no weight on a weight rate.
+func piecePaise(v SellVariant) int64 {
+	switch {
+	case v.PricePaise > 0:
+		return v.PricePaise
+	case v.RatePaise <= 0:
+		return 0
+	case v.RateUnit == PerPiece:
+		return v.RatePaise
+	case v.WeightMg <= 0:
+		return 0
+	}
+	per := int64(1000)
+	if v.RateUnit == PerKg {
+		per = 1_000_000
+	}
+	if v.TouchBps <= 0 {
+		return (v.WeightMg*v.RatePaise + per/2) / per
+	}
+	fine := (v.WeightMg*(v.TouchBps+v.WastageBps) + 5000) / 10000
+	return (fine*v.RatePaise + per/2) / per
+}
+
+// retailPrice is what a piece of a product costs on a retail link: its variant's price, else the product's own; 0 when
+// the product has no price there (it then cannot be ordered online).
+func retailPrice(p Record, variantID string) (int64, *SellVariant) {
+	if p.Sell == nil {
+		return 0, nil
+	}
+	if variantID != "" {
+		for i, v := range p.Sell.Variants {
+			if v.ID == variantID {
+				return piecePaise(variantAt(v, 1)), &p.Sell.Variants[i]
+			}
+		}
+		return 0, nil
+	}
+	return p.Sell.PiecePaise, nil
 }
 
 // heldStock is stock promised to web orders not yet invoiced, by product: lines of orders waiting for an
@@ -482,7 +594,9 @@ type shopProduct struct {
 // ponytail: reads every accepted web order of these products each time; keep only recent ones if it slows.
 func (a *App) heldStock(ctx context.Context, tid string, ids []string) (map[string][]Stock, error) {
 	held := map[string][]Stock{}
-	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tid, "status": bson.M{"$in": bson.A{"new", "accepted"}}, "lines.pro_id": bson.M{"$in": ids}})
+	// An order waiting for its online payment holds stock for unpaidHold, so a buyer paying is not beaten to it.
+	waitingFor := bson.A{bson.M{"status": bson.M{"$in": bson.A{"new", "accepted"}}}, bson.M{"status": "unpaid", "c_at": bson.M{"$gt": time.Now().Add(-unpaidHold)}}}
+	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tid, "$or": waitingFor, "lines.pro_id": bson.M{"$in": ids}})
 	if err != nil {
 		return nil, err
 	}
@@ -574,19 +688,20 @@ func (a *App) shopLock(ctx context.Context, tid string) (func(), error) {
 	return nil, errors.New("another order is being placed")
 }
 
-// shownProduct copies only the fields this link shows, so a hidden field is not sent at all.
-func shownProduct(p Record, show []string, group string) shopProduct {
-	has := func(field string) bool { return slices.Contains(show, field) }
-	out := shopProduct{ID: p.ID, Name: p.Name}
+// shownProduct copies only the fields this link shows, so a hidden field is not sent at all. A retail link shows a price
+// a piece in place of weight, touches, rate and wastage, and only the variants that have a price.
+func shownProduct(p Record, show []string, group, kind string) shopProduct {
+	retail := kind == Retail
+	has := func(field string) bool {
+		return slices.Contains(show, field) && slices.Contains(fieldsFor(kind), field)
+	}
+	out := shopProduct{ID: p.ID, Name: p.Name, Category: p.Category}
 	var total int64
 	for _, s := range p.Stocks {
 		total += s.WeightMg
 	}
 	if has("code") {
 		out.Code = p.Code
-	}
-	if has("category") {
-		out.Category = p.Category
 	}
 	if has("group") {
 		out.Group = group // the first range group it is in
@@ -598,7 +713,11 @@ func shownProduct(p Record, show []string, group string) shopProduct {
 		out.Images = p.Images
 	}
 	if has("available") {
-		inStock := total > 0
+		var pieces int64
+		for _, s := range p.Stocks {
+			pieces += s.Pieces
+		}
+		inStock := total > 0 || pieces > 0
 		out.Available = &inStock
 	}
 	if has("weight") {
@@ -632,6 +751,9 @@ func shownProduct(p Record, show []string, group string) shopProduct {
 		out.Notes = p.Notes
 	}
 	if p.Sell != nil {
+		if retail {
+			out.PricePaise = p.Sell.PiecePaise
+		}
 		out.Blocks = p.Sell.Blocks
 		if !has("photos") {
 			out.Blocks = nil
@@ -642,6 +764,14 @@ func shownProduct(p Record, show []string, group string) shopProduct {
 			}
 		}
 		for _, v := range p.Sell.Variants {
+			if retail {
+				price := piecePaise(variantAt(v, 1))
+				if price <= 0 {
+					continue
+				}
+				out.Variants = append(out.Variants, SellVariant{ID: v.ID, Name: v.Name, PricePaise: price, MinQty: v.MinQty, InStock: v.InStock})
+				continue
+			}
 			if !has("rate") {
 				v.RatePaise, v.PricePaise, v.Tiers = 0, 0, nil
 			}
@@ -801,12 +931,28 @@ func (a *App) linkPage(c *gin.Context) {
 		products, places := make([]shopProduct, len(rows)), productGroupNames(company)
 		for i, p := range rows {
 			p.Stocks = freeStock(p, held)
-			products[i] = shownProduct(p, link.Show, places[p.ID])
+			products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
 		}
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
 			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
 		}
-		page["metal"], page["show"], page["products"] = link.Metal, shownFields(link.Show), products
+		if !link.NoComments {
+			a.commentCounts(ctx, link.TenantID, products)
+		}
+		page["metal"], page["show"], page["products"] = link.Metal, shownFields(link.Show, link.kindOf()), products
+		page["kind"], page["comments"] = link.kindOf(), !link.NoComments
+		// How a retail order can be paid now: online only when AnnexOne's gateway is on and the business has an account
+		// for its shares; a link set to online only takes no order while it is not.
+		if link.kindOf() == Retail {
+			ways := []string{}
+			if link.Pay != PayLater && a.onlineFor(ctx, company) {
+				ways = append(ways, PayOnline)
+			}
+			if link.Pay != PayOnline {
+				ways = append(ways, PayLater)
+			}
+			page["pay"] = ways
+		}
 	} else if visit != nil && (visit.Way != "customer" || visit.CustomerID != link.CustomerID) {
 		visit = nil // a customer link opens only with that customer's own ID
 	}
@@ -1176,10 +1322,13 @@ func (a *App) guessCustomer(ctx context.Context, tid string, b WebBuyer) (Record
 }
 
 // placeWebOrder takes an order from a shopping link. Prices and product details come from the server, not the
-// form, and the team sees who is certain and who only looks like a known customer.
+// form, and the team sees who is certain and who only looks like a known customer. A wholesale line is a weight (and
+// touch, pieces, a variant); a retail line is pieces of a product or one of its variants at its price a piece. A retail
+// order paid online waits, unpaid, for PhonePe (on AnnexOne's gateway): the buyer is sent to pay, and the team hears of
+// it once it is paid.
 func (a *App) placeWebOrder(c *gin.Context) {
 	ctx := c.Request.Context()
-	link := c.MustGet("link").(Link)
+	link, company := c.MustGet("link").(Link), c.MustGet("company").(Company)
 	if link.Type != "shop" {
 		fail(c, 404, "This link does not take orders")
 		return
@@ -1187,6 +1336,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	var in struct {
 		Buyer WebBuyer  `json:"buyer"`
 		Note  string    `json:"note"`
+		Pay   string    `json:"pay"`
 		Lines []WebLine `json:"lines"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -1207,6 +1357,21 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		fail(c, 400, fmt.Sprintf("Add between 1 and %d products", maxWebLines))
 		return
 	}
+	retail := link.kindOf() == Retail
+	online := false
+	if retail {
+		switch {
+		case link.Pay == PayOnline || (link.Pay == PayBoth && in.Pay == PayOnline):
+			online = true
+		case in.Pay != PayLater && in.Pay != "":
+			fail(c, 400, "Choose how to pay")
+			return
+		}
+		if online && !a.onlineFor(ctx, company) {
+			fail(c, 409, "Online payment is not available right now. Contact "+company.Name+" to order.")
+			return
+		}
+	}
 	ids := make([]string, len(in.Lines))
 	for i, l := range in.Lines {
 		ids[i] = l.ProductID
@@ -1217,7 +1382,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		return
 	}
 	defer unlock()
-	rows, err := a.findRecords(ctx, "products", merge(shopFilter(link, c.MustGet("company").(Company)), bson.M{"_id": bson.M{"$in": ids}}))
+	rows, err := a.findRecords(ctx, "products", merge(shopFilter(link, company), bson.M{"_id": bson.M{"$in": ids}}))
 	var held map[string][]Stock
 	if err == nil {
 		held, err = a.heldStock(ctx, link.TenantID, ids)
@@ -1227,40 +1392,98 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		return
 	}
 	lines := make([]WebLine, 0, len(in.Lines))
+	var total int64
 	for _, l := range in.Lines {
 		i := slices.IndexFunc(rows, func(p Record) bool { return p.ID == l.ProductID })
 		if i < 0 {
 			fail(c, 422, "A product in your order is no longer on this link. Remove it and try again.")
 			return
 		}
-		if l.WeightMg < 1 || l.WeightMg > maxWeight || l.Pieces < 0 || l.Pieces > 1000000 || l.TouchBps < 0 || l.TouchBps > 10000 || len(l.Note) > 300 {
-			fail(c, 400, "Enter a weight for each product")
+		p := rows[i]
+		line := WebLine{ProductID: p.ID, Name: p.Name, Code: p.Code, Note: strings.TrimSpace(l.Note)}
+		if len(line.Note) > 300 {
+			fail(c, 400, "Keep each product's note to 300 characters")
 			return
 		}
-		line := WebLine{ProductID: rows[i].ID, Name: rows[i].Name, Code: rows[i].Code, WeightMg: l.WeightMg, Pieces: l.Pieces, Note: strings.TrimSpace(l.Note)}
-		if slices.Contains(link.Show, "touches") {
-			line.TouchBps = l.TouchBps
+		if retail {
+			if l.Pieces < 1 || l.Pieces > 10000 {
+				fail(c, 400, "Enter how many pieces of "+p.Name+" you want")
+				return
+			}
+			price, v := retailPrice(p, l.VariantID)
+			if price <= 0 {
+				fail(c, 409, p.Name+" has no price online now. Remove it, or contact "+company.Name+" for it.")
+				return
+			}
+			line.Pieces, line.PricePaise = l.Pieces, price
+			if v != nil {
+				if l.Pieces < max(v.MinQty, 1) {
+					fail(c, 400, fmt.Sprintf("%s %s is sold from %d pieces", p.Name, v.Name, v.MinQty))
+					return
+				}
+				line.VariantID, line.Variant, line.TouchBps, line.WeightMg = v.ID, v.Name, v.TouchBps, v.WeightMg*l.Pieces
+			}
+			if line.PricePaise > maxMoney/line.Pieces {
+				fail(c, 400, "This order is too large to take online")
+				return
+			}
+			line.AmountPaise = line.PricePaise * line.Pieces
+		} else {
+			if l.WeightMg < 1 || l.WeightMg > maxWeight || l.Pieces < 0 || l.Pieces > 1000000 || l.TouchBps < 0 || l.TouchBps > 10000 {
+				fail(c, 400, "Enter a weight for each product")
+				return
+			}
+			line.WeightMg, line.Pieces = l.WeightMg, l.Pieces
+			if slices.Contains(link.Show, "touches") {
+				line.TouchBps = l.TouchBps
+			}
+			// A variant names itself on the line, with its price when the link shows rates and it has one.
+			if p.Sell != nil && l.VariantID != "" {
+				if j := slices.IndexFunc(p.Sell.Variants, func(v SellVariant) bool { return v.ID == l.VariantID }); j >= 0 {
+					v := p.Sell.Variants[j]
+					line.VariantID, line.Variant = v.ID, v.Name
+					if slices.Contains(link.Show, "rate") && line.Pieces > 0 {
+						if price := piecePaise(variantAt(v, line.Pieces)); price > 0 && price <= maxMoney/line.Pieces {
+							line.PricePaise, line.AmountPaise = price, price*line.Pieces
+						}
+					}
+				}
+			}
 		}
-		// Only what is left after other web orders, and after this order's earlier lines, can be ordered: at
-		// the touch chosen when there is one, and in pieces when the stock counts them.
-		free := freeStock(rows[i], held)
+		// Only what is left after other web orders, and after this order's earlier lines, can be ordered: at the touch
+		// chosen when there is one, and in pieces when the stock counts them.
+		free := freeStock(p, held)
 		var mg, pcs int64
 		for _, s := range free {
-			if line.TouchBps == 0 || s.TouchBps == line.TouchBps {
+			if line.TouchBps == 0 || s.TouchBps == line.TouchBps || retail {
 				mg += s.WeightMg
 			}
 			pcs += s.Pieces
 		}
-		if line.WeightMg > mg || (pcs > 0 && line.Pieces > pcs) {
+		short := line.WeightMg > mg || (pcs > 0 && line.Pieces > pcs)
+		if retail {
+			short = mg+pcs == 0 || (pcs > 0 && line.Pieces > pcs) || (pcs == 0 && line.WeightMg > mg)
+		}
+		if short {
 			left := "is no longer in stock in this quantity"
-			if slices.Contains(link.Show, "weight") {
+			if slices.Contains(link.Show, "weight") && !retail {
 				left = "has only " + qtyLabel(mg, pcs) + touchAt(line.TouchBps) + " left"
+			} else if retail && pcs > 0 {
+				left = fmt.Sprintf("has only %d pieces left", pcs)
 			}
-			fail(c, 409, rows[i].Name+" "+left+". Lower it or remove it, and order again.")
+			fail(c, 409, p.Name+" "+left+". Lower it or remove it, and order again.")
 			return
 		}
 		held[line.ProductID] = append(held[line.ProductID], Stock{TouchBps: line.TouchBps, WeightMg: line.WeightMg, Pieces: line.Pieces})
 		lines = append(lines, line)
+		if total += line.AmountPaise; total > maxMoney {
+			fail(c, 400, "This order is too large to take online")
+			return
+		}
+	}
+	if online && total < 100 {
+		fail(c, 400, "An online payment is ₹1 or more")
+		return
 	}
 	today := "annexprime:web-orders:" + link.ID + ":" + time.Now().UTC().Format(time.DateOnly)
 	if n, e := a.bump(ctx, today, 24*time.Hour); e != nil {
@@ -1271,7 +1494,10 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	w := WebOrder{ID: uuid.NewString(), TenantID: link.TenantID, Track: newToken(), LinkID: link.ID, LinkName: link.Name, Metal: link.Metal, Status: "new", Buyer: buyer, Note: in.Note, Lines: lines, CreatedAt: now, UpdatedAt: now}
+	w := WebOrder{ID: uuid.NewString(), TenantID: link.TenantID, Track: newToken(), LinkID: link.ID, LinkName: link.Name, Metal: link.Metal, Status: "new", Buyer: buyer, Note: in.Note, Lines: lines, TotalPaise: total, CreatedAt: now, UpdatedAt: now}
+	if retail {
+		w.Kind = Retail
+	}
 	w.Code = "WEB-" + strings.ToUpper(w.ID[:8])
 	if v := a.linkVisit(c, link); v != nil {
 		w.CustomerID, w.CustomerName, w.Match, w.AnnexName = v.CustomerID, v.CustomerName, v.Match, v.AnnexName
@@ -1280,6 +1506,16 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		if party, how := a.guessCustomer(ctx, link.TenantID, buyer); how != "" {
 			w.CustomerID, w.CustomerName, w.Match = party.ID, party.Name, how
 		}
+	}
+	redirect := ""
+	if online {
+		order := "AOW" + randomWord(20, payAlphabet)
+		page, e := a.checkout(ctx, order, total, "Order "+w.Code+" from "+company.Name, a.siteBase(c)+"/t/"+w.Track, company)
+		if e != nil {
+			operationError(c, e)
+			return
+		}
+		w.Status, w.Pay, redirect = "unpaid", &WebPay{AmountPaise: total, Orders: []string{order}, URL: page, TriedAt: now, State: "pending"}, page
 	}
 	if _, err = a.db.Collection("web_orders").InsertOne(ctx, w); err != nil {
 		dbError(c, err)
@@ -1290,18 +1526,187 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	}
 	a.visitorAudit(c, link.TenantID, buyer.Name, "placed web order", "links", link.ID, w.Code+" on "+link.Name)
 	a.shopChanged(link.TenantID)
+	if !online {
+		a.tellWebOrder(w, "")
+		ok(c, 201, "Order "+w.Code+" placed", gin.H{"code": w.Code, "track": w.Track})
+		return
+	}
+	ok(c, 201, "Opening PhonePe to pay for "+w.Code, gin.H{"code": w.Code, "track": w.Track, "redirectUrl": redirect})
+}
+
+// tellWebOrder tells the team of a web order: when it is placed, or when an online one is paid.
+func (a *App) tellWebOrder(w WebOrder, paid string) {
 	a.spawn("web order notice", func() {
-		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		text := "New order " + w.Code + " from " + buyer.Name + " on your link " + link.Name
-		a.notice(noticeCtx, w.TenantID, text, "/links?tab=orders", false)
+		text := "New order " + w.Code + " from " + w.Buyer.Name + " on your link " + w.LinkName
+		if paid != "" {
+			text += ", paid " + paid + " online"
+		}
+		a.notice(ctx, w.TenantID, text, "/links?tab=orders", false)
 		a.mailCompany(w.TenantID, "New web order "+w.Code+" on AnnexOne", text+".\r\n\r\nAccept or reject it in AnnexOne under Links, Web orders.\r\n")
 	})
-	ok(c, 201, "Order "+w.Code+" placed", gin.H{"code": w.Code, "track": w.Track})
+}
+
+// refreshWebPay asks PhonePe how an unpaid web order's tries stand, at most every 10 seconds unless forced. Paid, the
+// order goes to the team (new) and its share into AnnexOne's books; an order turned down while its payment was open
+// gets the money back at once.
+func (a *App) refreshWebPay(ctx context.Context, w *WebOrder, force bool) error {
+	if w.Pay == nil || w.Pay.State != "pending" || len(w.Pay.Orders) == 0 || (!force && time.Since(w.Pay.CheckedAt) < 10*time.Second) {
+		return nil
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	_, _ = a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID}, bson.M{"$set": bson.M{"pay.chk": now}})
+	w.Pay.CheckedAt = now
+	order, paid, done, err := a.firstPaid(ctx, w.Pay.Orders)
+	if err != nil {
+		return err
+	}
+	if order == "" {
+		if done {
+			if _, e := a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID, "pay.st": "pending"}, bson.M{"$set": bson.M{"pay.st": "failed", "u_at": now}}); e == nil {
+				w.Pay.State = "failed"
+			}
+		}
+		return nil
+	}
+	set := bson.M{"pay.st": "paid", "pay.paid": paid, "pay.ord": order, "pay.url": "", "u_at": now}
+	if w.Status == "unpaid" {
+		set["status"] = "new"
+	}
+	res, err := a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID, "pay.st": bson.M{"$in": bson.A{"pending", "failed"}}}, bson.M{"$set": set})
+	if err != nil || res.ModifiedCount == 0 {
+		return err
+	}
+	w.Pay.State, w.Pay.Paid, w.Pay.Order = "paid", &paid, order
+	if w.Status == "unpaid" {
+		w.Status = "new"
+	}
+	a.recordSplit(ctx, w.TenantID, "web", w.ID, w.Code, w.Buyer.Name, order, w.Pay.AmountPaise, paid)
+	if w.Status == "rejected" {
+		a.refundWebPay(ctx, w)
+		return nil
+	}
+	a.tellWebOrder(*w, rupees(w.Pay.AmountPaise))
+	a.shopChanged(w.TenantID)
+	return nil
+}
+
+// refundWebPay sends a paid web order's money back on PhonePe and takes the business's share back off its books.
+func (a *App) refundWebPay(ctx context.Context, w *WebOrder) error {
+	if w.Pay == nil || w.Pay.State != "paid" || w.Pay.Order == "" {
+		return nil
+	}
+	id := w.Pay.RefundID
+	if id == "" {
+		id = "AOR" + randomWord(20, payAlphabet)
+	}
+	if err := a.refund(ctx, w.Pay.Order, id, w.Pay.AmountPaise); err != nil {
+		_, _ = a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID}, bson.M{"$set": bson.M{"pay.rf": id}})
+		return err
+	}
+	if _, err := a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID}, bson.M{"$set": bson.M{"pay.st": "refunded", "pay.rf": id}}); err != nil {
+		return err
+	}
+	w.Pay.State, w.Pay.RefundID = "refunded", id
+	a.refundSplit(ctx, w.Pay.Order, id)
+	return nil
+}
+
+// payWebOrder: POST /api/public/orders/:track/pay opens PhonePe again for an unpaid order, within a day of placing it.
+// A try made in the last 15 minutes is given again; an order takes up to 10 tries.
+func (a *App) payWebOrder(c *gin.Context) {
+	ctx := c.Request.Context()
+	var w WebOrder
+	if !tokenPattern.MatchString(c.Param("track")) || a.db.Collection("web_orders").FindOne(ctx, bson.M{"trk": c.Param("track")}).Decode(&w) != nil {
+		fail(c, 404, "We could not find this order")
+		return
+	}
+	if err := a.refreshWebPay(ctx, &w, true); err != nil {
+		log.Printf("payments: checking %s: %v", w.Code, err)
+	}
+	if w.Status != "unpaid" || w.Pay == nil {
+		fail(c, 409, "This order needs no payment now")
+		return
+	}
+	if time.Since(w.CreatedAt) > unpaidLife {
+		fail(c, 410, "This order was not paid in time. Place it again.")
+		return
+	}
+	var co Company
+	if err := a.readCompany(ctx, w.TenantID, &co); err != nil {
+		dbError(c, err)
+		return
+	}
+	if w.Pay.State == "pending" && w.Pay.URL != "" && time.Since(w.Pay.TriedAt) < 15*time.Minute {
+		ok(c, 200, "Opening PhonePe", gin.H{"redirectUrl": w.Pay.URL})
+		return
+	}
+	if len(w.Pay.Orders) >= 10 {
+		fail(c, 429, "This order was tried many times. Contact "+co.Name+".")
+		return
+	}
+	order := "AOW" + randomWord(20, payAlphabet)
+	page, err := a.checkout(ctx, order, w.Pay.AmountPaise, "Order "+w.Code+" from "+co.Name, a.siteBase(c)+"/t/"+w.Track, co)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID, "status": "unpaid"}, bson.M{"$push": bson.M{"pay.ords": order}, "$set": bson.M{"pay.url": page, "pay.t_at": now, "pay.st": "pending"}}); err != nil {
+		dbError(c, err)
+		return
+	}
+	ok(c, 200, "Opening PhonePe", gin.H{"redirectUrl": page})
+}
+
+// myWebOrders: POST /api/public/links/:token/my-orders {tracks}, My orders on a shop: the orders this browser placed
+// on the business's links (it holds their tracking codes), and, for a visitor signed in, their own: placed signed in, or
+// accepted under their account.
+func (a *App) myWebOrders(c *gin.Context) {
+	ctx := c.Request.Context()
+	link := c.MustGet("link").(Link)
+	var in struct {
+		Tracks []string `json:"tracks"`
+	}
+	if c.ShouldBindJSON(&in) != nil || len(in.Tracks) > 30 {
+		fail(c, 400, "Invalid list of orders")
+		return
+	}
+	tracks := slices.DeleteFunc(slices.Clone(in.Tracks), func(t string) bool { return !tokenPattern.MatchString(t) })
+	or := bson.A{bson.M{"trk": bson.M{"$in": tracks}}}
+	if v := a.linkVisit(c, link); v != nil && v.CustomerID != "" {
+		or = append(or, bson.M{"cus_id": v.CustomerID, "$or": bson.A{bson.M{"match": bson.M{"$in": bson.A{"customer", "annex"}}}, bson.M{"status": "accepted"}}})
+	}
+	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": link.TenantID, "$or": or}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(60))
+	rows := []WebOrder{}
+	if err == nil {
+		err = cur.All(ctx, &rows)
+	}
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	out := make([]gin.H, 0, len(rows))
+	for _, w := range rows {
+		var pieces int64
+		for _, l := range w.Lines {
+			pieces += max(l.Pieces, 1)
+		}
+		row := gin.H{"code": w.Code, "track": w.Track, "status": a.webStatus(ctx, w), "kind": w.Kind, "totalPaise": w.TotalPaise, "items": len(w.Lines), "pieces": pieces, "linkName": w.LinkName, "createdAt": w.CreatedAt}
+		if w.Pay != nil {
+			row["pay"] = w.Pay.State
+		}
+		out = append(out, row)
+	}
+	ok(c, 200, fmt.Sprintf("%d orders", len(out)), out)
 }
 
 // webStatus says how far a web order has got. Once accepted the order itself says; a deleted one is cancelled.
 func (a *App) webStatus(ctx context.Context, w WebOrder) string {
+	if w.Status == "unpaid" && time.Since(w.CreatedAt) > unpaidLife {
+		return "expired" // never paid
+	}
 	if w.OrderID == "" {
 		return w.Status
 	}
@@ -1329,6 +1734,9 @@ func (a *App) trackWebOrder(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	if err = a.refreshWebPay(ctx, &w, false); err != nil {
+		log.Printf("payments: checking %s: %v", w.Code, err)
+	}
 	var company Company
 	if err = a.readCompany(ctx, w.TenantID, &company); err != nil {
 		dbError(c, err)
@@ -1336,10 +1744,32 @@ func (a *App) trackWebOrder(c *gin.Context) {
 	}
 	lines := make([]WebLine, len(w.Lines))
 	for i, l := range w.Lines {
-		lines[i] = WebLine{Name: l.Name, Code: l.Code, TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces, Note: l.Note}
+		lines[i] = WebLine{Name: l.Name, Code: l.Code, Variant: l.Variant, TouchBps: l.TouchBps, WeightMg: l.WeightMg, Pieces: l.Pieces, PricePaise: l.PricePaise, AmountPaise: l.AmountPaise, Note: l.Note}
+		if w.Kind == Retail {
+			lines[i].TouchBps, lines[i].WeightMg = 0, 0 // a retail buyer bought pieces at a price
+		}
 	}
 	code := a.lookup(ctx, "orders", "code", bson.M{"tid": w.TenantID}, []string{w.OrderID})[w.OrderID]
-	ok(c, 200, w.Code, gin.H{"code": w.Code, "status": a.webStatus(ctx, w), "name": w.Buyer.Name, "metal": w.Metal, "lines": lines, "note": w.Note, "reason": w.Reason, "orderCode": code, "createdAt": w.CreatedAt, "seller": sellerOf(company)})
+	page := gin.H{"code": w.Code, "status": a.webStatus(ctx, w), "kind": w.Kind, "totalPaise": w.TotalPaise, "name": w.Buyer.Name, "metal": w.Metal, "lines": lines, "note": w.Note, "reason": w.Reason, "orderCode": code, "createdAt": w.CreatedAt, "seller": sellerOf(company)}
+	if w.Pay != nil {
+		pay := gin.H{"state": w.Pay.State, "amountPaise": w.Pay.AmountPaise}
+		if w.Pay.Paid != nil {
+			pay["at"], pay["mode"] = w.Pay.Paid.At, w.Pay.Paid.Mode
+		}
+		page["pay"] = pay
+		page["canPay"] = w.Status == "unpaid" && time.Since(w.CreatedAt) < unpaidLife && a.onlineFor(ctx, company)
+	}
+	// Payment links the business made for this order: paid or open, each to pay on its own page.
+	var asks []PayLink
+	if cur, e := a.db.Collection("pay_links").Find(ctx, bson.M{"tid": w.TenantID, "web_id": w.ID, "st": bson.M{"$in": bson.A{"open", "claimed", "paid"}}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(10)); e == nil && cur.All(ctx, &asks) == nil {
+		list := []gin.H{}
+		for _, l := range asks {
+			list = append(list, gin.H{"token": l.Token, "code": l.Code, "amountPaise": l.AmountPaise, "status": l.shown().Status})
+		}
+		page["payLinks"] = list
+	}
+	c.Header("Cache-Control", "no-store")
+	ok(c, 200, w.Code, page)
 }
 
 // listWebOrders lists a company's web orders, newest first, with how far each accepted one has got.
@@ -1352,7 +1782,8 @@ func (a *App) listWebOrders(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
+	// An online order never paid within a day is no order: the team does not see it.
+	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tenant(c), "$nor": bson.A{bson.M{"status": "unpaid", "c_at": bson.M{"$lt": time.Now().Add(-unpaidLife)}}}}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -1412,6 +1843,7 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 	var in struct {
 		CustomerID string  `json:"customerId"` // blank: a new customer
 		Touches    []int64 `json:"touches"`    // by line; 0 keeps what the line holds
+		Weights    []int64 `json:"weights"`    // by line, mg: a retail line without a weight needs one
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid answer", err)
@@ -1423,6 +1855,12 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 	for _, t := range in.Touches {
 		if t < 0 || t > 10000 {
 			fail(c, 400, "Touch must be between 0.01 and 100%")
+			return
+		}
+	}
+	for _, wt := range in.Weights {
+		if wt < 0 || wt > maxWeight {
+			fail(c, 400, "A weight is outside the supported range")
 			return
 		}
 	}
@@ -1461,7 +1899,14 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 			}
 			made = append(made, party)
 		}
-		order = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "orders", Metal: w.Metal, Status: "open", CustomerID: party.ID, CustomerName: party.Name, Notes: strings.TrimSpace("From " + w.Code + ". " + w.Note), Date: istDate(now), CreatedAt: now, UpdatedAt: now}
+		notes := "From " + w.Code + "."
+		if w.Kind == Retail {
+			notes = "Retail order " + w.Code + ", " + rupees(w.TotalPaise) + " at its prices a piece."
+		}
+		if w.Pay != nil && w.Pay.State == "paid" && w.Pay.Paid != nil {
+			notes += " Paid " + rupees(w.Pay.AmountPaise) + " online on PhonePe through AnnexOne (" + cmpOr(w.Pay.Paid.Ref, w.Pay.Order) + "); AnnexOne pays it out to you."
+		}
+		order = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "orders", Metal: w.Metal, Status: "open", CustomerID: party.ID, CustomerName: party.Name, Notes: shortText(strings.TrimSpace(notes+" "+w.Note), 2000), Date: istDate(now), CreatedAt: now, UpdatedAt: now}
 		s, e := a.settingsFor(ctx, tenant(c))
 		if e != nil {
 			return e
@@ -1485,7 +1930,22 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 			if touch == 0 && !imitation {
 				return businessError(l.Name + " holds no stock to take a touch from. Enter its touch.")
 			}
-			order.Lines = append(order.Lines, Line{ProductID: p.ID, TouchBps: touch, WeightMg: l.WeightMg, WastageBps: p.SaleWastageBps, RateType: "weight", Pieces: l.Pieces})
+			weight := l.WeightMg
+			if i < len(in.Weights) && in.Weights[i] > 0 {
+				weight = in.Weights[i]
+			}
+			if weight == 0 && w.Kind == Retail {
+				weight = pieceWeight(p) * l.Pieces
+			}
+			if weight < 1 && !imitation {
+				return businessError(l.Name + ": enter the weight of its " + fmt.Sprint(l.Pieces) + " pieces")
+			}
+			line := Line{ProductID: p.ID, TouchBps: touch, WeightMg: weight, WastageBps: p.SaleWastageBps, RateType: "weight", Pieces: l.Pieces, Label: l.Variant}
+			// A retail line keeps the buyer's price a piece: its rate is that price before GST, which the order adds back.
+			if w.Kind == Retail {
+				line.WastageBps, line.RateType, line.RatePaise = 0, "piece", (l.PricePaise*10000+(10000+p.TaxBps)/2)/(10000+p.TaxBps)
+			}
+			order.Lines = append(order.Lines, line)
 		}
 		if e := a.priceLines(ctx, tenant(c), &order); e != nil {
 			return e
@@ -1514,7 +1974,20 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 	ok(c, 200, "Order "+order.Code+" made from "+w.Code, order)
 }
 
-// rejectWebOrder turns an order down; the buyer sees the reason on their tracking page.
+// pieceWeight is one piece of a product as its stock says: its weight over its pieces, 0 when it counts none.
+func pieceWeight(p Record) int64 {
+	var mg, pcs int64
+	for _, s := range p.Stocks {
+		mg, pcs = mg+s.WeightMg, pcs+s.Pieces
+	}
+	if pcs < 1 {
+		return 0
+	}
+	return mg / pcs
+}
+
+// rejectWebOrder turns an order down; the buyer sees the reason on their tracking page. An order paid online gets its
+// money back on PhonePe first: if PhonePe refuses, the order stays as it is. An unpaid one is simply closed.
 func (a *App) rejectWebOrder(c *gin.Context) {
 	if !requireWrite(c, "orders") {
 		return
@@ -1527,12 +2000,30 @@ func (a *App) rejectWebOrder(c *gin.Context) {
 		return
 	}
 	var w WebOrder
-	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+	ctx := c.Request.Context()
+	if err := a.db.Collection("web_orders").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&w); err != nil {
+		dbError(c, err)
+		return
+	}
+	_ = a.refreshWebPay(ctx, &w, true)
+	if w.Status != "new" && w.Status != "unpaid" {
+		fail(c, 409, "This order has already been answered")
+		return
+	}
+	refunded := false
+	if w.Pay != nil && w.Pay.State == "paid" {
+		if err := a.refundWebPay(ctx, &w); err != nil {
+			operationError(c, err)
+			return
+		}
+		refunded = true
+	}
+	err := a.tx(ctx, func(ctx context.Context) error {
 		w = WebOrder{}
 		if e := a.db.Collection("web_orders").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&w); e != nil {
 			return e
 		}
-		if w.Status != "new" {
+		if w.Status != "new" && w.Status != "unpaid" {
 			return businessError("This order has already been answered")
 		}
 		before := w
@@ -1544,6 +2035,10 @@ func (a *App) rejectWebOrder(c *gin.Context) {
 	})
 	if err != nil {
 		operationError(c, err)
+		return
+	}
+	if refunded {
+		ok(c, 200, "Order "+w.Code+" rejected; "+rupees(w.Pay.AmountPaise)+" goes back to the buyer on PhonePe", nil)
 		return
 	}
 	ok(c, 200, "Order "+w.Code+" rejected", nil)

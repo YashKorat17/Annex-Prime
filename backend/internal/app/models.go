@@ -970,6 +970,13 @@ type Link struct {
 	ShowAddress bool   `bson:"s_addr,omitempty" json:"showAddress"`
 	// A shopping link's own web address, <Slug>.<DOMAIN>, unique across companies; blank: only /s/<token>.
 	Slug string `bson:"site,omitempty" json:"slug"`
+	// Kind is what a shopping link sells: retail (a price a piece, no wastage or touch, paid at checkout) or wholesale
+	// (by weight and touch, variants and quantity prices; the business confirms the price). Blank, links saved before
+	// kinds, is wholesale. Pay is how a retail order is paid: online (on PhonePe at checkout, through AnnexOne's
+	// gateway), both (the buyer chooses) or later (the business collects it). NoComments turns buyers' comments off.
+	Kind       string `bson:"kind,omitempty" json:"kind"`
+	Pay        string `bson:"pay,omitempty" json:"pay"`
+	NoComments bool   `bson:"no_cmt,omitempty" json:"noComments"`
 	// Shopping links: one metal, and its chosen products, else a product group, else all of them. Show is
 	// what visitors see of each product (linkFields).
 	Metal      Metal    `bson:"c,omitempty" json:"metal"`
@@ -1005,15 +1012,35 @@ type WebBuyer struct {
 	GSTIN    string `bson:"gstin,omitempty" json:"gstin"`
 }
 
-// WebLine is one product of a web order; a touch of 0 means the visitor could not choose one.
+// WebLine is one product of a web order; a touch of 0 means the visitor could not choose one. A line of a variant names
+// it; PricePaise is a piece's price when the link knew it (always on a retail link), and AmountPaise the line's.
 type WebLine struct {
-	ProductID string `bson:"pro_id,omitempty" json:"productId"`
-	Name      string `bson:"name,omitempty" json:"name"`
-	Code      string `bson:"code,omitempty" json:"code"`
-	TouchBps  int64  `bson:"touch,omitempty" json:"touchBps"`
-	WeightMg  int64  `bson:"wt,omitempty" json:"weightMg"`
-	Pieces    int64  `bson:"pcs,omitempty" json:"pieces"`
-	Note      string `bson:"note,omitempty" json:"note"`
+	ProductID   string `bson:"pro_id,omitempty" json:"productId"`
+	Name        string `bson:"name,omitempty" json:"name"`
+	Code        string `bson:"code,omitempty" json:"code"`
+	VariantID   string `bson:"var_id,omitempty" json:"variantId,omitempty"`
+	Variant     string `bson:"var,omitempty" json:"variant,omitempty"`
+	TouchBps    int64  `bson:"touch,omitempty" json:"touchBps"`
+	WeightMg    int64  `bson:"wt,omitempty" json:"weightMg"`
+	Pieces      int64  `bson:"pcs,omitempty" json:"pieces"`
+	PricePaise  int64  `bson:"price,omitempty" json:"pricePaise,omitempty"`
+	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise,omitempty"`
+	Note        string `bson:"note,omitempty" json:"note"`
+}
+
+// WebPay is a web order paid online through AnnexOne's PhonePe gateway (splits.go): each try is a PhonePe order of its
+// own (Orders, newest last), State pending until one completes (paid), failed, or refunded when the business turns
+// the order down.
+type WebPay struct {
+	AmountPaise int64     `bson:"amt" json:"amountPaise"`
+	Orders      []string  `bson:"ords,omitempty" json:"-"`
+	URL         string    `bson:"url,omitempty" json:"-"` // the newest try's PhonePe page, while it is open
+	TriedAt     time.Time `bson:"t_at,omitempty" json:"-"`
+	State       string    `bson:"st" json:"state"`
+	Paid        *PaidBy   `bson:"paid,omitempty" json:"paid,omitempty"`
+	Order       string    `bson:"ord,omitempty" json:"-"` // the try that was paid
+	CheckedAt   time.Time `bson:"chk,omitempty" json:"-"`
+	RefundID    string    `bson:"rf,omitempty" json:"-"`
 }
 
 // WebOrder is an order placed on a shopping link. It waits here, outside the books, until the team
@@ -1021,14 +1048,18 @@ type WebLine struct {
 // Match says how the buyer is known: customer and annex mean they signed in, so it is certain; gstin, phone
 // and email are what the system found to match, for the team to check; blank is a new buyer.
 type WebOrder struct {
-	ID           string    `bson:"_id,omitempty" json:"id"`
-	TenantID     string    `bson:"tid,omitempty" json:"-"`
-	Code         string    `bson:"code,omitempty" json:"code"`
-	Track        string    `bson:"trk,omitempty" json:"track"`
-	LinkID       string    `bson:"lnk_id,omitempty" json:"linkId"`
-	LinkName     string    `bson:"lnk_n,omitempty" json:"linkName"`
-	Metal        Metal     `bson:"c,omitempty" json:"metal"`
-	Status       string    `bson:"status,omitempty" json:"status"` // new, accepted or rejected
+	ID       string `bson:"_id,omitempty" json:"id"`
+	TenantID string `bson:"tid,omitempty" json:"-"`
+	Code     string `bson:"code,omitempty" json:"code"`
+	Track    string `bson:"trk,omitempty" json:"track"`
+	LinkID   string `bson:"lnk_id,omitempty" json:"linkId"`
+	LinkName string `bson:"lnk_n,omitempty" json:"linkName"`
+	Metal    Metal  `bson:"c,omitempty" json:"metal"`
+	// new, accepted or rejected; unpaid while an online payment is awaited (new once paid).
+	Status       string    `bson:"status,omitempty" json:"status"`
+	Kind         string    `bson:"kind,omitempty" json:"kind"` // the link's: retail or wholesale (blank)
+	TotalPaise   int64     `bson:"total,omitempty" json:"totalPaise,omitempty"`
+	Pay          *WebPay   `bson:"pay,omitempty" json:"pay,omitempty"`
 	Buyer        WebBuyer  `bson:"buyer,omitempty" json:"buyer"`
 	Note         string    `bson:"note,omitempty" json:"note"`
 	Lines        []WebLine `bson:"lines,omitempty" json:"lines"`

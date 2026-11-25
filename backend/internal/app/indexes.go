@@ -106,14 +106,21 @@ func indexModels() map[string][]mongo.IndexModel {
 		"mpins": {{Keys: key("uid", 1, "ref", 1)}, {Keys: one("dev")}, {Keys: bson.D{{Key: "uid", Value: 1}, {Key: "c_at", Value: 1}}}, {Keys: bson.D{{Key: "ref", Value: 1}, {Key: "uid", Value: 1}}}},
 		// A link opens by its token, or a shop by its own web address. A customer's user ID is unique within the company that gave it.
 		// Payment links (payments.go): by their page's token and PhonePe's order ID; plan orders by account.
-		"pay_links":   {once("tok"), {Keys: key("c_at", -1)}, {Keys: key("ord", 1)}},
-		"plan_orders": {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
+		"pay_links": {once("tok"), {Keys: key("c_at", -1)}, {Keys: key("ord", 1)}, {Keys: one("ords")}, {Keys: key("web_id", 1)}},
+		// AnnexOne's books of online payments (splits.go): a business's shares newest first and those due; root's list
+		// of all, and the settlements.
+		"pay_splits":      {{Keys: key("at", -1)}, {Keys: key("st", 1, "at", 1)}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "at", Value: 1}}}, {Keys: bson.D{{Key: "at", Value: -1}}}},
+		"pay_settlements": {{Keys: key("at", -1)}, {Keys: bson.D{{Key: "at", Value: -1}}}},
+		// Buyers' comments (linkcomments.go): a product's, and the team's list.
+		"link_comments": {{Keys: key("pro", 1, "at", -1)}, {Keys: key("at", -1)}},
+		"plan_orders":   {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
 		"links": {
 			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
 			{Keys: key("login", 1), Options: unique().SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})},
 		},
 		// Every shop page reads the stock its products' waiting web orders hold.
-		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}},
+		// An online order's tries are found by PhonePe's order ID; My orders reads a signed-in customer's.
+		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}, {Keys: one("pay.ords")}, {Keys: key("cus_id", 1, "c_at", -1)}},
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		// Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
 		// reminders that email (mail) due within the next days.

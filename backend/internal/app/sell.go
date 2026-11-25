@@ -10,10 +10,12 @@ import (
 // with quantity prices; sellparts.go). NoLinks keeps the product off every shopping link (they show it by default).
 // Photos is kept as products saved it before.
 type ProductSell struct {
-	NoLinks  bool              `bson:"nol,omitempty" json:"noLinks,omitempty"`
-	Blocks   []SellBlock       `bson:"blks,omitempty" json:"blocks,omitempty"`
-	Variants []SellVariant     `bson:"vars,omitempty" json:"variants,omitempty"`
-	Photos   map[string]string `bson:"photos,omitempty" json:"photos,omitempty"`
+	NoLinks bool `bson:"nol,omitempty" json:"noLinks,omitempty"`
+	// PiecePaise is the product's price a piece on retail links, taxes included; a variant priced a piece wins over it.
+	PiecePaise int64             `bson:"pc_p,omitempty" json:"piecePaise,omitempty"`
+	Blocks     []SellBlock       `bson:"blks,omitempty" json:"blocks,omitempty"`
+	Variants   []SellVariant     `bson:"vars,omitempty" json:"variants,omitempty"`
+	Photos     map[string]string `bson:"photos,omitempty" json:"photos,omitempty"`
 }
 
 // cleanSell tidies and checks a product's shopping-link settings; nothing set is none.
@@ -41,7 +43,10 @@ func (a *App) cleanSell(ctx context.Context, tid string, in *ProductSell) (*Prod
 			photos[k] = v
 		}
 	}
-	out := &ProductSell{NoLinks: in.NoLinks, Blocks: blocks, Variants: in.Variants, Photos: photos}
+	if in.PiecePaise < 0 || in.PiecePaise > maxMoney {
+		return nil, businessError("The retail price a piece is outside the supported range")
+	}
+	out := &ProductSell{NoLinks: in.NoLinks, PiecePaise: in.PiecePaise, Blocks: blocks, Variants: in.Variants, Photos: photos}
 	if len(out.Blocks) == 0 {
 		out.Blocks = nil
 	}
@@ -51,7 +56,7 @@ func (a *App) cleanSell(ctx context.Context, tid string, in *ProductSell) (*Prod
 	if len(out.Photos) == 0 {
 		out.Photos = nil
 	}
-	if !out.NoLinks && out.Blocks == nil && out.Variants == nil && out.Photos == nil {
+	if !out.NoLinks && out.PiecePaise == 0 && out.Blocks == nil && out.Variants == nil && out.Photos == nil {
 		return nil, nil
 	}
 	return out, nil

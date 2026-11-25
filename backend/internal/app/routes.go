@@ -124,7 +124,14 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.POST("/links/:token/sign-out", a.linkSignOut)
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
+	// My orders: the orders this browser placed (their tracking codes) and, signed in, the visitor's own (links.go).
+	open.POST("/links/:token/my-orders", a.rateLimit("link-my-orders", 30, time.Minute), a.publicLink, a.myWebOrders)
+	// Buyers' comments on a link's products (linkcomments.go).
+	open.GET("/links/:token/comments/:product", a.publicLink, a.productComments)
+	open.POST("/links/:token/comments/:product", a.rateLimit("link-comment", 5, 10*time.Minute), a.publicLink, a.addLinkComment)
 	open.GET("/orders/:track", a.trackWebOrder)
+	// Paying a web order online again, after a try failed or was left (links.go).
+	open.POST("/orders/:track/pay", a.rateLimit("web-pay", 20, time.Hour), a.payWebOrder)
 	open.GET("/shop-host", a.shopHost)
 	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
 	open.GET("/plans", a.sitePlans)
@@ -134,11 +141,10 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
 	open.POST("/care/check", a.rateLimit("care-check", 30, time.Minute), a.checkLink)
 	open.GET("/care/:track", a.showTicket)
-	// Public AnnexMart profiles, hashtags and the directory (martpublic.go).
-	a.martRoutes(open)
 	// Payment links' own page, /pay/<token>, and PhonePe's word of an order (payments.go), which only makes the API ask PhonePe.
 	open.GET("/pay/:token", a.rateLimit("pay-page", 120, time.Minute), a.publicPayLink)
 	open.POST("/pay/:token/claim", a.rateLimit("pay-claim", 10, time.Hour), a.claimPayLink)
+	open.POST("/pay/:token/phonepe", a.rateLimit("pay-try", 20, time.Hour), a.payLinkCheckout)
 	open.POST("/phonepe/:scope", a.rateLimit("phonepe-hook", 120, time.Minute), a.phonePeWebhook)
 	open.POST("/care/:track", a.rateLimit("care-reply", 10, time.Minute), a.answerTicket)
 }
@@ -327,6 +333,10 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	api.GET("/web-orders", a.listWebOrders)
 	// {accept: {customerId, touches}} makes an order of it; {reject: {reason}} turns it down.
 	api.POST("/web-orders/:id", a.ownData(ownWebOrder), byPart(nil, part{key: "accept", inner: true, handle: a.acceptWebOrder}, part{key: "reject", inner: true, handle: a.rejectWebOrder}))
+	// Buyers' comments on shopping links: list, reply, hide, delete (linkcomments.go).
+	api.GET("/link-comments", a.listComments)
+	api.PATCH("/link-comments/:id", a.answerComment)
+	api.DELETE("/link-comments/:id", a.deleteComment)
 	api.GET("/care", a.listTickets)
 	api.GET("/care/safety", a.safetyReport)
 	// {status} moves a report along; {text} answers it.
@@ -363,6 +373,9 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.GET("/payments", a.rootPayments)
 	root.PUT("/payments", a.saveRootPayments)
 	root.POST("/plan-orders/:id", a.decidePlanOrder)
+	// Each business's share of the online payments AnnexOne's gateway took, and paying them out (splits.go).
+	root.GET("/settlements", a.rootSettlements)
+	root.POST("/settlements/:tid", a.settle)
 	root.POST("/plans", a.savePlan)
 	root.PATCH("/plans/:id", a.savePlan)
 	root.DELETE("/plans/:id", a.deletePlan)

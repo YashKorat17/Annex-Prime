@@ -461,7 +461,7 @@
  </Tabs.Content>
 
  <Tabs.Content value="payments" class="grid min-w-0 gap-4">
-  {@render top('Payments','Where payment links pay into: your bank account and UPI ID directly, and your own PhonePe gateway for cards and net banking.')}
+  {@render top('Payments','Where payments reach you: your bank account and UPI ID directly, and your share of online payments taken on PhonePe through AnnexOne.')}
   {#if tab==='payments'}<PaymentSettings {store} {canEdit}/>{/if}
  </Tabs.Content>
 

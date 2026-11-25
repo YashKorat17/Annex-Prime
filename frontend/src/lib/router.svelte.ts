@@ -1,7 +1,7 @@
 // Path routing with the History API: /customers, /customers/new, /customers/<id>, /customers/<id>/edit. What each path shows
 // is in routes.ts; this moves between them. hash: a place on the page (/#features), scrolled to once the page has drawn.
 import { desktop } from './desktop';
-import { onMart, shopSlug } from './site';
+import { shopSlug } from './site';
 export const route = $state({ path: location.pathname, query: new URLSearchParams(location.search), hash: location.hash });
 function sync() { route.path = location.pathname; route.query = new URLSearchParams(location.search); route.hash = location.hash; }
 // Scrolls to the element the hash names, after the page under it has drawn (a frame, then one more for slow pages).
@@ -21,12 +21,11 @@ export function go(to: string, replace = false) {
  else if (!replace) scrollTo(0, 0);
 }
 addEventListener('popstate', () => { sync(); if (location.hash) toHash(location.hash, false); });
-// Customers' pages and public AnnexMart (/m) are another app (main.ts): a link from one app to the other loads it whole; a link
-// inside the app it is in stays in it. A shop's own web address is the public app alone.
-const publicPath = /^\/(s|c|t|help|m|pay)(\/|$)/;
-// AnnexMart's own address is the public app alone too.
-const startedPublic = !!shopSlug || onMart || publicPath.test(location.pathname);
-const otherApp = { test: (path: string) => !shopSlug && !onMart && publicPath.test(path) !== startedPublic };
+// Customers' pages are another app (main.ts): a link from one app to the other loads it whole; a link inside the app it is in
+// stays in it. A shop's own web address is the public app alone.
+const publicPath = /^\/(s|c|t|help|pay)(\/|$)/;
+const startedPublic = !!shopSlug || publicPath.test(location.pathname);
+const otherApp = { test: (path: string) => !shopSlug && publicPath.test(path) !== startedPublic };
 // Same-origin links change the page without reloading; new tabs, downloads, /api links and customers' pages behave normally.
 document.addEventListener('click', e => {
  const a = (e.target as Element).closest?.('a');
