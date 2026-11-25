@@ -97,7 +97,8 @@ export class WorkspaceStore {
  async loadCategories() { this.categories = (await api<Reply<string[]>>('/categories')).data ?? []; }
  // Root alone (the API checks): the list in its order.
  async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
- async addFirm(input: Partial<Company> & { worksIn?: string; countBy?: string }) { const reply = await api<Reply<Company>>('/firms', 'POST', input); await this.loadFirms(); return reply; }
+ // Registering a company is two steps (firms.go): the details, what it works in and its password email a code; with the code they register it.
+ async addFirm(input: Record<string, string>) { const reply = await api<Reply<Company | null>>('/firms', 'POST', input); if (reply.data) await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for

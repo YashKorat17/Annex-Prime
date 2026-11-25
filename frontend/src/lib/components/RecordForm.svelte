@@ -624,7 +624,7 @@
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
    const variants=sellRows.filter(x=>x.name.trim()||x.rate||x.price||x.weight||x.touch).map(rowVariant);
    if(variants.some(v=>!v.name)){formError='Links & Shop: name every variant, or give it a touch or weight and the name fills itself in.';return}
-   if((sellPiece??0)<0){formError='Links: the retail price a piece is zero or more.';return}
+   if((sellPiece??0)<0){formError='Retail price: the RS price a piece is zero or more.';return}
    r.sell={noLinks:!sellLinks,piecePaise:Math.round((sellPiece||0)*100),blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
    r.onProfile=onProfile;r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
 }
@@ -883,7 +883,10 @@
      {#if images.length<8}<label class="text-muted-foreground grid size-20 cursor-pointer place-items-center rounded border border-dashed hover:bg-muted"><ImagePlus class="size-5"/><span class="sr-only">Add images</span><input type="file" accept="image/*" multiple class="sr-only" onchange={upload} disabled={uploading}/></label>{/if}
     </div>{#if uploading}<span class="label">Uploading…</span>{/if}
    </section>
-   <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/></section>
+   <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/>
+    <!-- RS price: the product's own price a piece on retail shopping links (the retail site), apart from the retail bill price above. -->
+    <label class="grid gap-1.5 rounded-lg border border-dashed p-3 sm:max-w-md"><span class="font-medium">RS price, retail site (₹ a piece)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={sellPiece} placeholder="Price on request"/><span class="label">Only for retail shopping links: what a buyer pays online for one piece, taxes included. Retail bills keep the price above. A link variant with its own price shows that instead; wholesale links do not use it.</span></label>
+   </section>
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
    <section class="form-card md:col-span-2">{@render head(Store,'Links','Where buyers see this product on shopping links, with its description and variants. Its photos are the images above.')}
     <div class="grid gap-2 sm:grid-cols-2">
@@ -892,7 +895,7 @@
     </div>
    </section>
    {#if sellLinks}<div class="grid min-w-0 gap-4 md:col-span-2">
-    <label class="form-card grid gap-1.5 sm:max-w-sm"><span class="font-medium">Retail price a piece (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={sellPiece} placeholder="Price on request"/><span class="label">What a buyer pays for one piece on retail links, taxes included. A variant with its own price shows that instead. Wholesale links do not use it.</span></label>
+    <p class="label">Retail links sell it at its RS price, under Retail price above{sellPiece?`: ₹${sellPiece} a piece`:''}.</p>
     <BlocksEditor bind:blocks={sellBlocks} bind:uploading={sellUploads} src={imageSrc} upload={addImage}/>
     <VariantsEditor bind:rows={sellRows} min={0} note="One for each touch, weight or design a buyer can pick, each with its own price. None: links show the sale rate and touches as before."/>
     {#if !sellRows.length}<Button type="button" variant="outline" class="justify-self-start" onclick={seedVariants}><Layers data-icon="inline-start"/>Make variants from the stock touches</Button>{/if}

@@ -34,6 +34,8 @@
  onMount(()=>{Promise.all([canLink?store.loadLinks():null,canOrder?store.loadWebOrders():null]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
  let shops=$derived(store.links.filter(l=>l.type==='shop'));let accounts=$derived(store.links.filter(l=>l.type==='customer'));
  let waiting=$derived(store.webOrders.filter(w=>w.status==='new').length);
+ // Web orders added up: how many came in, how many wait for an answer, what was paid online and what the live ones are worth.
+ let orderSums=$derived(store.webOrders.reduce((t,w)=>{t.all++;if(w.status==='new')t.waiting++;if(w.pay?.state==='paid'){t.paid+=w.pay.amountPaise;t.paidCount++}if(w.status!=='rejected'&&w.status!=='unpaid')t.value+=w.totalPaise??0;return t},{all:0,waiting:0,paid:0,paidCount:0,value:0}));
  let customers=$derived(store.records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:c.phones[0]||c.code,text:[c.name,c.businessName,c.code,...c.phones].join(' ')})));
  // On this machine or its own network, a link opens only for people on the same network.
  const localOnly=/^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
@@ -55,7 +57,13 @@
 </script>
 
 {#snippet rows(list:Link[],customer:boolean)}
- <TableMenu rows={list} menu={linkMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Link</th>{#if customer}<th>Customer</th>{/if}<th>Status</th><th>Ends</th><th class="num">Opened</th>{#if !customer}<th class="num">Orders</th>{/if}<th class="text-right">Actions</th></tr></thead><tbody>
+ <!-- Phones: a card per link; tablets and wider: the table. -->
+ {#if list.length}<TableMenu rows={list} menu={linkMenu} class="grid gap-2 md:hidden">{#each list as l,i (l.id)}<article class="record-card" data-menu={i}>
+  <div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="truncate font-semibold">{l.name}</div><div class="label truncate">{customer?`User ID ${l.login} · ${l.customerName}`:`${linkKind(l)==='retail'?'Retail':'Wholesale'} · ${l.metal}`}</div></div><Status value={linkState(l)}/></div>
+  <div class="flex items-center justify-between gap-2"><span class="label">{l.expiresAt?`Ends ${whenLabel(l.expiresAt)}`:'No end'} · {l.views} opened{customer?'':` · ${l.orders} orders`}</span>
+   <div class="flex shrink-0 gap-0.5"><Button variant="ghost" size="icon-sm" aria-label={`Copy ${l.name}`} onclick={()=>copy(url(l))}><Copy/></Button><Button variant="ghost" size="icon-sm" aria-label={`Open ${l.name}`} href={url(l)} target="_blank" rel="noopener"><ExternalLink/></Button><Button variant="ghost" size="icon-sm" aria-label={`QR code of ${l.name}`} onclick={()=>showCode(l)}><QrCode/></Button><Button variant="ghost" size="icon-sm" aria-label={`Edit ${l.name}`} onclick={()=>form={type:l.type,link:l}}><Pencil/></Button></div></div>
+ </article>{/each}</TableMenu>{/if}
+ <TableMenu rows={list} menu={linkMenu} class={`overflow-x-auto rounded-lg border px-2${list.length?' max-md:hidden':''}`}>{#if list.length}<table class="data-table w-full"><thead><tr><th>Link</th>{#if customer}<th>Customer</th>{/if}<th>Status</th><th>Ends</th><th class="num">Opened</th>{#if !customer}<th class="num">Orders</th>{/if}<th class="text-right">Actions</th></tr></thead><tbody>
   {#each list as l,i (l.id)}<tr data-menu={i}>
    <td><div class="font-medium">{l.name}</div><div class="label">{customer?`User ID ${l.login}`:`${linkKind(l)==='retail'?'Retail':'Wholesale'} · ${l.productIds?.length?`${l.productIds.length} products · ${l.metal}`:l.categories?.length?`${l.categories.join(', ')} · ${l.metal}`:l.group?`${l.group} · ${l.metal}`:`All ${l.metal.toLowerCase()} products`}`}</div></td>
    {#if customer}<td>{l.customerName}</td>{/if}
@@ -89,7 +97,15 @@
   <Tabs.Content value="customer" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'customer'}}><Plus data-icon="inline-start"/>New customer link</Button></div>{@render rows(accounts,true)}</Tabs.Content>
   <Tabs.Content value="pay" class="grid gap-3">{#if tab==='pay'}<PayLinks {store}/>{/if}</Tabs.Content>
   <Tabs.Content value="comments" class="grid gap-3">{#if tab==='comments'}<LinkComments/>{/if}</Tabs.Content>
-  <Tabs.Content value="orders"><TableMenu rows={store.webOrders} menu={orderMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.webOrders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Buyer</th><th>Link</th><th>Date</th><th class="num">Amount / weight</th><th>Status</th></tr></thead><tbody>
+  <Tabs.Content value="orders" class="grid gap-3">
+   <div class="grid grid-cols-2 gap-2 lg:grid-cols-4" aria-label="Web orders in figures">
+    {#each [['Orders',String(orderSums.all),'From your shopping links'],['Waiting for you',String(orderSums.waiting),'Accept or reject them'],['Paid online',money(orderSums.paid),`${orderSums.paidCount} order${orderSums.paidCount===1?'':'s'} on PhonePe`],['Order value',money(orderSums.value),'Priced orders not turned down']] as [label,value,note] (label)}<div class="grid gap-0.5 rounded-lg border bg-white p-3"><span class="label">{label}</span><span class="text-lg font-semibold tabular-nums">{value}</span><span class="label">{note}</span></div>{/each}
+   </div>
+   {#if store.webOrders.length}<TableMenu rows={store.webOrders} menu={orderMenu} class="grid gap-2 md:hidden">{#each store.webOrders as w,i (w.id)}<article class="record-card" data-menu={i}>
+    <button type="button" class="flex items-start justify-between gap-3 text-left after:absolute after:inset-0" onclick={()=>openOrder(w)}><span class="min-w-0"><span class="block font-semibold">{w.code}{w.orderCode?` · ${w.orderCode}`:''}</span><span class="label flex items-center gap-1">{#if verifiedMatch(w.match)}<BadgeCheck class="size-3.5 shrink-0"/>{/if}<span class="truncate">{w.buyer.name} · {w.buyer.phone}</span></span></span><Status value={stateOf(w)}/></button>
+    <div class="flex items-center justify-between gap-2 text-sm"><span class="label truncate">{w.linkName} · {dateLabel(w.createdAt)}</span><span class="shrink-0 tabular-nums">{w.kind==='retail'?money(w.totalPaise??0):grams(w.lines.reduce((s,l)=>s+l.weightMg,0))}{#if w.pay}<span class="label"> · {w.pay.state==='paid'?'Paid online':w.pay.state==='refunded'?'Refunded':'Not paid'}</span>{/if}</span></div>
+   </article>{/each}</TableMenu>{/if}
+   <TableMenu rows={store.webOrders} menu={orderMenu} class={`overflow-x-auto rounded-lg border px-2${store.webOrders.length?' max-md:hidden':''}`}>{#if store.webOrders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Buyer</th><th>Link</th><th>Date</th><th class="num">Amount / weight</th><th>Status</th></tr></thead><tbody>
    {#each store.webOrders as w,i (w.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>openOrder(w)}>{w.code}</button>{#if w.orderCode}<div class="label">{w.orderCode}</div>{/if}</td><td><div class="flex items-center gap-1.5 font-medium">{#if verifiedMatch(w.match)}<BadgeCheck class="size-4 shrink-0" aria-label="Verified"/>{/if}{w.buyer.name}</div><div class="label">{w.buyer.phone}</div></td><td>{w.linkName}</td><td class="whitespace-nowrap">{dateLabel(w.createdAt)}</td><td class="num">{w.kind==='retail'?money(w.totalPaise??0):grams(w.lines.reduce((s,l)=>s+l.weightMg,0))}{#if w.pay}<div class="label text-xs">{w.pay.state==='paid'?'Paid online':w.pay.state==='refunded'?'Refunded':'Online, not paid'}</div>{/if}</td><td><Status value={stateOf(w)}/></td></tr>{/each}
   </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Orders placed on your shopping links wait here for you to accept or reject.'}</p>{/if}</TableMenu></Tabs.Content>
  </Tabs.Root>

@@ -12,21 +12,27 @@
  //  - Company passwords: each company added to the account may have its own password, so the account's email with it signs in
  //    straight to that company. The registered company opens with the account's password.
  //  - Privacy of the company worked in: private, it is off the company switch of the others and has no M-Pin; it opens only with
- //    its password, on one device at a time, and may be held to one device it signed in on. Each change takes the account's password.
+ //    its password. It opens on any device, one at a time; only on selected devices (picked from those that signed in to it
+ //    lately, each may stay signed in); or only on this device. Each change takes the account's password.
  let { store }: { store: WorkspaceStore } = $props();
- type Privacy = { private: boolean; password: boolean; onlyDevice?: string; devices: { ref: string; name: string; at: string; current: boolean }[] };
+ type Mode = 'any' | 'selected' | 'this';
+ type Privacy = { private: boolean; password: boolean; mode: Mode; selected: string[]; devices: { ref: string; name: string; at: string; current: boolean }[] };
  let here = $derived(store.company);
  let main = $derived(!!store.firms.find(f => f.id === here.id)?.main);
  let privacy = $state<Privacy | null>(null);
  let loadError = $state('');
- async function load() { loadError = ''; try { privacy = (await api<Reply<Privacy>>(`/firms/${here.id}/privacy`)).data; form.private = privacy.private; form.only = privacy.onlyDevice ?? ''; } catch (e) { loadError = (e as Error).message; } }
+ async function load() { loadError = ''; try { privacy = (await api<Reply<Privacy>>(`/firms/${here.id}/privacy`)).data; form.private = privacy.private; form.mode = privacy.mode; form.selected = [...privacy.selected]; } catch (e) { loadError = (e as Error).message; } }
  $effect(() => { void here.id; void load(); });
- let form = $state({ private: false, only: '', account: '', busy: false, error: '' });
- let changed = $derived(!!privacy && (form.private !== privacy.private || (form.private && form.only !== (privacy.onlyDevice ?? ''))));
+ let form = $state({ private: false, mode: 'any' as Mode, selected: [] as string[], account: '', busy: false, error: '' });
+ const same = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x));
+ let changed = $derived(!!privacy && (form.private !== privacy.private || (form.private && (form.mode !== privacy.mode || (form.mode === 'selected' && !same(form.selected, privacy.selected))))));
+ const pickDevice = (ref: string, on: boolean) => { form.selected = on ? [...new Set([...form.selected, ref])] : form.selected.filter(x => x !== ref); };
  async function savePrivacy(e: SubmitEvent) {
-  e.preventDefault(); form.error = ''; form.busy = true;
+  e.preventDefault(); form.error = '';
+  if (form.private && form.mode === 'selected' && !form.selected.length) { form.error = 'Select at least one device.'; return; }
+  form.busy = true;
   try {
-   const r = await api<Reply<{ privacy: Privacy; firms: Firm[] }>>(`/firms/${here.id}/privacy`, 'POST', { account: form.account, private: form.private, onlyDevice: form.private ? form.only : '' });
+   const r = await api<Reply<{ privacy: Privacy; firms: Firm[] }>>(`/firms/${here.id}/privacy`, 'POST', { account: form.account, private: form.private, mode: form.private ? form.mode : 'any', selected: form.private && form.mode === 'selected' ? form.selected : [] });
    privacy = r.data.privacy; store.firms = r.data.firms; form.account = ''; toast.success(r.message);
   } catch (err) { form.error = (err as Error).message; } finally { form.busy = false; }
  }
@@ -52,7 +58,7 @@
  </Card.Header>
  <Card.Content class="grid gap-2">
   {#each firms as f (f.id)}<div class="grid gap-3 rounded-md border px-3 py-2">
-   <div class="flex flex-wrap items-center gap-2"><span class="min-w-0 flex-1 truncate font-medium" translate="no">{f.name}</span>
+   <div class="flex flex-wrap items-center gap-2"><span class="min-w-40 flex-1 truncate font-medium" translate="no">{f.name}</span>
     {#if f.private}<Badge variant="secondary"><EyeOff/>Private</Badge>{/if}
     <Badge variant={f.password ? 'default' : 'outline'}>{f.password ? 'Own password' : 'No password of its own'}</Badge>
     {#if pw.id !== f.id}<Button size="sm" variant="outline" onclick={() => openPw(f.id)}>{f.password ? 'Change password' : 'Set a password'}</Button>{/if}
@@ -77,7 +83,7 @@
 <Card.Root>
  <Card.Header>
   <Card.Title class="flex items-center gap-2"><ShieldCheck class="size-4"/><span>Privacy of <span translate="no">{here.name}</span></span></Card.Title>
-  <Card.Description>A private company is left off the company switch of your other companies and has no M-Pin. It opens only by signing in with its own password{main ? ' (for this one, your account’s)' : ''}, on one device at a time: signing in on another device signs the first one out. You can also hold it to one device.</Card.Description>
+  <Card.Description>A private company is left off the company switch of your other companies and has no M-Pin. It opens only by signing in with its own password{main ? ' (for this one, your account’s)' : ''}. Choose where: any device one at a time, only the devices you select, or only this device.</Card.Description>
  </Card.Header>
  <Card.Content>
   {#if loadError}<p class="text-destructive text-sm" role="alert">{loadError} <button type="button" class="underline" onclick={load}>Try again</button></p>
@@ -88,10 +94,16 @@
      <span class="grid gap-0.5"><span class="font-medium">Private company</span><span class="label">{!main && !privacy.password ? 'Give it a password of its own first, under Company passwords.' : form.private ? 'Off the company switch and M-Pins; one device at a time.' : 'It shows on the company switch and can have M-Pins.'}</span></span></label>
     {#if form.private}<div class="grid gap-2" role="radiogroup" aria-label="Devices it opens on">
      <span class="label">Opens on</span>
-     <label class="flex items-center gap-3 rounded-md border px-3 py-2"><input type="radio" name="only-device" value="" bind:group={form.only}/><span>Any device, one at a time</span></label>
-     {#each privacy.devices as d (d.ref)}<label class="flex items-center gap-3 rounded-md border px-3 py-2"><input type="radio" name="only-device" value={d.ref} bind:group={form.only}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span class="min-w-0 flex-1 truncate">Only {d.name}</span>{#if d.current}<Badge variant="secondary">This device</Badge>{/if}<span class="label shrink-0">{dateLabel(d.at)}</span></label>{/each}
-     {#if !privacy.devices.some(d => d.current)}<label class="flex items-center gap-3 rounded-md border px-3 py-2"><input type="radio" name="only-device" value="this" bind:group={form.only}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span>Only this device</span></label>{/if}
-     <p class="label">Held to one device, it refuses every other device, even with the right password.</p>
+     {#each [{mode:'any' as Mode,title:'Any device, one at a time',text:'Signing in on another device signs the first one out.'},{mode:'selected' as Mode,title:'Selected devices',text:privacy.devices.length?'Only the devices you tick below. Each of them may stay signed in.':'No device has signed in to it lately to pick from.'},{mode:'this' as Mode,title:'Only this device',text:'The device you are using now. Every other one is refused, even with the right password.'}] as o (o.mode)}
+      <label class={['grid cursor-pointer gap-0.5 rounded-md border px-3 py-2 has-[:checked]:border-black has-[:checked]:ring-1 has-[:checked]:ring-black',o.mode==='selected'&&!privacy.devices.length&&'opacity-60']}>
+       <span class="flex items-center gap-3"><input type="radio" name="device-mode" value={o.mode} bind:group={form.mode} disabled={o.mode==='selected'&&!privacy.devices.length}/><span class="font-medium">{o.title}</span></span>
+       <span class="label pl-7">{o.text}</span>
+      </label>
+      {#if o.mode==='selected'&&form.mode==='selected'}<div class="grid gap-1.5 pl-7">
+       {#each privacy.devices as d (d.ref)}<label class="flex items-center gap-3 rounded-md border px-3 py-2"><input type="checkbox" checked={form.selected.includes(d.ref)} onchange={e=>pickDevice(d.ref,e.currentTarget.checked)}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span class="min-w-0 flex-1 truncate">{d.name}</span>{#if d.current}<Badge variant="secondary">This device</Badge>{/if}<span class="label shrink-0 max-sm:hidden">{dateLabel(d.at)}</span></label>{/each}
+       <p class="label">A device shows here once it has signed in to {here.name}. Sign in on another device first to add it.</p>
+      </div>{/if}
+     {/each}
     </div>{/if}
     {#if changed}<label class="grid max-w-xs gap-1.5"><span class="label">Your account’s password</span><Input type="password" required maxlength={72} autocomplete="current-password" bind:value={form.account}/></label>{/if}
    </fieldset>

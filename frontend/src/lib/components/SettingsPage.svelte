@@ -71,6 +71,8 @@
  let firmBusy=$state(false);let firmError=$state('');
  const worksInChoices=[['general','General','Any goods, by weight or piece'],['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles']] as const;
  let firmWorksIn=$state<''|'general'|'gold'|'silver'>('');let firmCountBy=$state<'g'|'kg'|'pcs'>('g');
+ // Registering asks for the new company's own password, then a code emailed to the account confirms it (firms.go).
+ let firmCode=$state({sent:false,code:''});
  async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
  // Deleting a company the account added (never the registered one, nor the one open now): the account's password emails a code, and the
  // password with that code deletes it and all its data for good. Only from the registered company or a sign-in with the password.
@@ -84,7 +86,16 @@
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
   if(!stateOf(f.state)){firmError='State: choose the state from the list.';return}
   if(!firmWorksIn){firmError='Choose what the company works in: general, gold or silver.';return}
-  firmBusy=true;try{const reply=await store.addFirm({...f,worksIn:firmWorksIn,...(firmWorksIn==='general'?{countBy:firmCountBy}:{})});for(const n of ['name','gstin','pan'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmWorksIn='';firmCountBy='g';const id=reply.data.id;toast.success(reply.message,{action:{label:'Switch to it',onClick:()=>void switchTo(id)}})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
+  if((f.password??'').length<8){firmError='Give the company a password of 8 to 72 characters.';return}
+  if(f.password!==f.again){firmError='The two passwords do not match.';return}
+  delete f.again;
+  const body={...f,worksIn:firmWorksIn,...(firmWorksIn==='general'?{countBy:firmCountBy}:{})};
+  firmBusy=true;try{
+   if(!firmCode.sent){toast.success((await store.addFirm(body)).message);firmCode={sent:true,code:''};return}
+   const reply=await store.addFirm({...body,code:firmCode.code.trim()});const made=reply.data;firmCode={sent:false,code:''};
+   for(const n of ['name','gstin','pan','password','again'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmWorksIn='';firmCountBy='g';
+   toast.success(reply.message,{action:made?{label:'Switch to it',onClick:()=>void switchTo(made.id)}:undefined})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
+ async function resendFirmCode(){firmCode={sent:false,code:''};firmError='';toast.info('Check the details, then press Register company for a new code.')}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
  // Statements have their own sheet (statement), A4 portrait unless changed: the bills' sheet never turns them.
  // pages: each print page's own settings (Settings → Printing's sidebar), every page present so the form can bind to it.
@@ -337,7 +348,7 @@
   <section class={card}>
    {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password); a company not on this device yet opens with your account’s password. Add a company to a device, and set or change its M-Pin, under Devices and safety while working in it: each device has only the companies you add to it.')}
    <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
-    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-0 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Not on this device · opens with your account’s or its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device · opens with your account’s password{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
+    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-48 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Not on this device · opens with your account’s or its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device · opens with your account’s password{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
      {#if f.private}<span class="label inline-flex items-center gap-1" title="Off the company switch, no M-Pin: it opens with its own password">Private</span>{:else if !f.pin&&f.id===c.id}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
      {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}
      {#if !f.main&&f.id!==c.id&&firmDel.id!==f.id}<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={()=>openFirmDelete(f.id)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}</div>
@@ -357,7 +368,7 @@
   <CompanyPrivacy {store}/>
   <section class={card}>
    {#if store.firms.length<maxFirms}
-    {@render head('Register another company','It starts empty, working in the metal you choose. Switch to it with your account’s password, add it to this device with an M-Pin under Devices and safety, then add its logo, settings, team and records.')}
+    {@render head('Register another company','It starts empty, working in the metal you choose, with a password of its own; we email a code to confirm. Switch to it with your account’s password and add it to this device with an M-Pin under Devices and safety; your email with its own password also signs in straight to it.')}
     <form class="grid gap-4" onsubmit={register}>
      <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
@@ -375,9 +386,14 @@
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
       <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
       <div class="grid gap-1.5"><span class="label">State</span><StatePicker name="state" bind:value={firmState}/></div>
+      <label class="grid gap-1.5"><span class="label">Password of this company</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+      <label class="grid gap-1.5"><span class="label">The same again</span><Input name="again" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
+      <p class="label sm:col-span-2">It cannot be your account’s password or another company’s: each company needs its own.</p>
+      {#if firmCode.sent}<label class="grid gap-1.5 sm:col-span-2"><span class="label">6-digit code we emailed to {store.user?.email??'your email'}</span><Input bind:value={firmCode.code} required inputmode="numeric" pattern={"[0-9]{6}"} maxlength={6} autocomplete="one-time-code" placeholder="6 digits"/></label>{/if}
      </fieldset>
      {#if firmError}<p class="text-destructive" role="alert">{firmError}</p>{/if}
-     <Button type="submit" class="justify-self-start max-sm:w-full max-sm:justify-self-stretch" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?'Registering…':'Register company'}</Button>
+     <div class="flex flex-wrap items-center gap-2"><Button type="submit" class="max-sm:w-full" disabled={firmBusy}><Plus data-icon="inline-start"/>{firmBusy?(firmCode.sent?'Registering…':'Sending code…'):firmCode.sent?'Verify and register':'Register company'}</Button>
+      {#if firmCode.sent}<Button type="button" variant="ghost" class="max-sm:w-full" disabled={firmBusy} onclick={resendFirmCode}>Change details or get a new code</Button>{/if}</div>
     </form>
    {:else}{@render head('Register another company',`Your account runs ${maxFirms} companies, the most it can.`)}{/if}
   </section>

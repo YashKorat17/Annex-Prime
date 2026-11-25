@@ -148,6 +148,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.pinsV2(ctx)
 	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
+	a.linkOrdersOnce(ctx)
 	a.loadBlocks(ctx)
 	if err = a.startKafka(); err != nil {
 		a.Close()

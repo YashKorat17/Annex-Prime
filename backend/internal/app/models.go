@@ -76,6 +76,11 @@ type Company struct {
 	Private      bool         `bson:"priv,omitempty" json:"private,omitempty"`
 	OnlyDevice   string       `bson:"only_dev,omitempty" json:"-"`
 	PrivDevices  []PrivDevice `bson:"priv_dev,omitempty" json:"-"`
+	// DevMode is which devices a private company opens on (since v1.21): "" any device, one at a time; "selected" the
+	// devices in AllowDevices; "this" the one device it was set on (AllowDevices holds it). Before v1.21 OnlyDevice
+	// held one chosen device, which reads as selected.
+	DevMode      string   `bson:"dev_mode,omitempty" json:"-"`
+	AllowDevices []string `bson:"allow_dev,omitempty" json:"-"`
 	// Categories are the company's own product categories, in its order (categories.go); CategoriesSet: a list was
 	// saved, so an empty one stays empty instead of offering the products' own categories.
 	Categories    []string   `bson:"cats,omitempty" json:"-"`
@@ -768,6 +773,9 @@ type Record struct {
 	// Retail bills: the payments taken on the bill itself, at the counter or later (see retail.go).
 	Pays        []RetailPay `bson:"pays,omitempty" json:"pays,omitempty"`
 	ConvertedID string      `bson:"conv_id,omitempty" json:"convertedId,omitempty"`
+	// Orders: the web order (a shopping link's) that accepting made it, so the order shows its buyer, delivery
+	// address and payment (Link order).
+	WebOrderID string `bson:"web_ord,omitempty" json:"webOrderId,omitempty"`
 	Method      string      `bson:"method,omitempty" json:"method,omitempty"`
 	Status      string      `bson:"status,omitempty" json:"status,omitempty"`
 	Date        string      `bson:"date,omitempty" json:"date,omitempty"`
@@ -1074,6 +1082,10 @@ type WebOrder struct {
 	UpdatedAt    time.Time `bson:"u_at,omitempty" json:"-"`
 	// Never stored: how far the accepted order has got.
 	OrderStatus string `bson:"-" json:"orderStatus,omitempty"`
+	// ShopperID: the shop account that placed it (shoppers.go). BuyerTID: the AnnexOne company that signed in to place
+	// it, whose Orders → Sent lists it.
+	ShopperID string `bson:"shp,omitempty" json:"shopperId,omitempty"`
+	BuyerTID  string `bson:"by_tid,omitempty" json:"-"`
 }
 
 // TicketMessage is one message of a care ticket: From is customer or team.

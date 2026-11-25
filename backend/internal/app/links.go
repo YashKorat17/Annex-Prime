@@ -957,7 +957,7 @@ func (a *App) linkPage(c *gin.Context) {
 		visit = nil // a customer link opens only with that customer's own ID
 	}
 	if visit != nil {
-		page["visitor"] = gin.H{"way": visit.Way, "name": visit.Name, "match": visit.Match, "buyer": visit.Buyer}
+		page["visitor"] = shopperView(visit)
 	}
 	ok(c, 200, link.Name, page)
 }
@@ -1003,6 +1003,11 @@ type linkVisitor struct {
 	Match        string   `json:"match"`
 	AnnexName    string   `json:"annex"`
 	Buyer        WebBuyer `json:"buyer"`
+	// A shop account (shoppers.go): its ID, phone and email; an AnnexOne company: its ID, so its Orders → Sent lists it.
+	ShopperID string `json:"shp,omitempty"`
+	Phone     string `json:"ph,omitempty"`
+	Email     string `json:"em,omitempty"`
+	AnnexTID  string `json:"atid,omitempty"`
 }
 
 func linkSessionKey(token string) string {
@@ -1149,7 +1154,7 @@ func (a *App) annexSignIn(c *gin.Context, link Link, login, password string) *li
 		dbError(c, err)
 		return nil
 	}
-	v := linkVisitor{TenantID: link.TenantID, Way: "annex", Name: company.Name, Match: match, AnnexName: company.Name, CustomerID: party.ID, CustomerName: party.Name}
+	v := linkVisitor{TenantID: link.TenantID, Way: "annex", Name: company.Name, Match: match, AnnexName: company.Name, AnnexTID: company.ID, CustomerID: party.ID, CustomerName: party.Name, Email: u.Email}
 	v.Buyer = WebBuyer{Name: u.Name, Business: company.Name, Phone: company.Phone, Email: company.Email, Address: company.Address, City: company.City, State: company.State, GSTIN: company.GSTIN}
 	if match == "annex" {
 		v.Buyer = customerBuyer(party)
@@ -1177,12 +1182,19 @@ func (a *App) linkSignIn(c *gin.Context) {
 		v = a.customerSignIn(c, link, login, in.Password)
 	case in.Way == "annex" && link.Type == "shop":
 		v = a.annexSignIn(c, link, login, in.Password)
+	case in.Way == "shop" && link.Type == "shop":
+		v = a.shopperSignIn(c, link, login, in.Password)
 	default:
 		fail(c, 400, "Choose how to sign in")
 	}
 	if v == nil {
 		return
 	}
+	a.startLinkSession(c, v, "Welcome, "+v.Name)
+}
+
+// startLinkSession signs a visitor in to the business's links: a new session, in a cookie only the public routes get.
+func (a *App) startLinkSession(c *gin.Context, v *linkVisitor, words string) {
 	ctx := c.Request.Context()
 	if old, e := c.Cookie(linkCookie); e == nil {
 		_ = a.redis.Del(ctx, linkSessionKey(old)).Err()
@@ -1198,7 +1210,7 @@ func (a *App) linkSignIn(c *gin.Context) {
 	}
 	c.SetSameSite(http.SameSiteStrictMode)
 	c.SetCookie(linkCookie, token, int(linkSessionTTL.Seconds()), "/api/public", "", a.cfg.SecureCookies, true)
-	ok(c, 200, "Welcome, "+v.Name, gin.H{"way": v.Way, "name": v.Name, "match": v.Match, "buyer": v.Buyer})
+	ok(c, 200, words, shopperView(v))
 }
 
 func (a *App) linkSignOut(c *gin.Context) {
@@ -1341,6 +1353,12 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid order", err)
+		return
+	}
+	// Only a signed-in buyer orders: a shop account, a customer ID or an AnnexOne account (shoppers.go).
+	visit := a.linkVisit(c, link)
+	if visit == nil {
+		fail(c, 401, "Sign in or create an account to place your order")
 		return
 	}
 	buyer, message := cleanBuyer(in.Buyer)
@@ -1499,8 +1517,10 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		w.Kind = Retail
 	}
 	w.Code = "WEB-" + strings.ToUpper(w.ID[:8])
-	if v := a.linkVisit(c, link); v != nil {
-		w.CustomerID, w.CustomerName, w.Match, w.AnnexName = v.CustomerID, v.CustomerName, v.Match, v.AnnexName
+	w.CustomerID, w.CustomerName, w.Match, w.AnnexName = visit.CustomerID, visit.CustomerName, visit.Match, visit.AnnexName
+	w.ShopperID, w.BuyerTID = visit.ShopperID, visit.AnnexTID
+	if w.Match == "account" {
+		w.CustomerName = a.lookup(ctx, "customers", "name", bson.M{"tid": link.TenantID}, []string{w.CustomerID})[w.CustomerID]
 	}
 	if w.CustomerID == "" {
 		if party, how := a.guessCustomer(ctx, link.TenantID, buyer); how != "" {
@@ -1524,6 +1544,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	if _, err = a.db.Collection("links").UpdateOne(ctx, bson.M{"_id": link.ID}, bson.M{"$inc": bson.M{"orders": 1}}); err != nil {
 		log.Printf("counting an order on link %s failed: %v", link.ID, err)
 	}
+	a.saveShopperBuyer(c, visit, buyer)
 	a.visitorAudit(c, link.TenantID, buyer.Name, "placed web order", "links", link.ID, w.Code+" on "+link.Name)
 	a.shopChanged(link.TenantID)
 	if !online {
@@ -1675,8 +1696,15 @@ func (a *App) myWebOrders(c *gin.Context) {
 	}
 	tracks := slices.DeleteFunc(slices.Clone(in.Tracks), func(t string) bool { return !tokenPattern.MatchString(t) })
 	or := bson.A{bson.M{"trk": bson.M{"$in": tracks}}}
-	if v := a.linkVisit(c, link); v != nil && v.CustomerID != "" {
+	v := a.linkVisit(c, link)
+	if v != nil && v.CustomerID != "" {
 		or = append(or, bson.M{"cus_id": v.CustomerID, "$or": bson.A{bson.M{"match": bson.M{"$in": bson.A{"customer", "annex"}}}, bson.M{"status": "accepted"}}})
+	}
+	if v != nil && v.ShopperID != "" {
+		or = append(or, bson.M{"shp": v.ShopperID})
+	}
+	if v != nil && v.AnnexTID != "" {
+		or = append(or, bson.M{"by_tid": v.AnnexTID})
 	}
 	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": link.TenantID, "$or": or}, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(60))
 	rows := []WebOrder{}
@@ -1687,19 +1715,23 @@ func (a *App) myWebOrders(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	out := make([]gin.H, 0, len(rows))
+	out, paid := make([]gin.H, 0, len(rows)), a.webPaid(ctx, rows)
 	for _, w := range rows {
 		var pieces int64
+		names := []string{}
 		for _, l := range w.Lines {
 			pieces += max(l.Pieces, 1)
+			if len(names) < 3 {
+				names = append(names, l.Name)
+			}
 		}
-		row := gin.H{"code": w.Code, "track": w.Track, "status": a.webStatus(ctx, w), "kind": w.Kind, "totalPaise": w.TotalPaise, "items": len(w.Lines), "pieces": pieces, "linkName": w.LinkName, "createdAt": w.CreatedAt}
+		row := gin.H{"code": w.Code, "track": w.Track, "status": a.webStatus(ctx, w), "kind": w.Kind, "totalPaise": w.TotalPaise, "paidPaise": paid[w.ID], "items": len(w.Lines), "pieces": pieces, "names": names, "linkName": w.LinkName, "createdAt": w.CreatedAt}
 		if w.Pay != nil {
 			row["pay"] = w.Pay.State
 		}
 		out = append(out, row)
 	}
-	ok(c, 200, fmt.Sprintf("%d orders", len(out)), out)
+	ok(c, 200, fmt.Sprintf("%d orders", len(out)), gin.H{"orders": out, "summary": shopSummary(out), "visitor": shopperView(v)})
 }
 
 // webStatus says how far a web order has got. Once accepted the order itself says; a deleted one is cancelled.
@@ -1906,7 +1938,7 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 		if w.Pay != nil && w.Pay.State == "paid" && w.Pay.Paid != nil {
 			notes += " Paid " + rupees(w.Pay.AmountPaise) + " online on PhonePe through AnnexOne (" + cmpOr(w.Pay.Paid.Ref, w.Pay.Order) + "); AnnexOne pays it out to you."
 		}
-		order = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "orders", Metal: w.Metal, Status: "open", CustomerID: party.ID, CustomerName: party.Name, Notes: shortText(strings.TrimSpace(notes+" "+w.Note), 2000), Date: istDate(now), CreatedAt: now, UpdatedAt: now}
+		order = Record{ID: uuid.NewString(), TenantID: tenant(c), Kind: "orders", Metal: w.Metal, Status: "open", WebOrderID: w.ID, CustomerID: party.ID, CustomerName: party.Name, Notes: shortText(strings.TrimSpace(notes+" "+w.Note), 2000), Date: istDate(now), CreatedAt: now, UpdatedAt: now}
 		s, e := a.settingsFor(ctx, tenant(c))
 		if e != nil {
 			return e
@@ -1961,6 +1993,7 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 		}
 		before := w
 		w.Status, w.OrderID, w.OrderCode, w.CustomerID, w.CustomerName, w.UpdatedAt = "accepted", order.ID, order.Code, party.ID, party.Name, now
+		a.shopperAccepted(ctx, w)
 		if _, e := a.db.Collection("web_orders").ReplaceOne(ctx, bson.M{"_id": w.ID, "tid": tenant(c)}, w); e != nil {
 			return e
 		}

@@ -44,7 +44,7 @@ func (a *App) cleanSell(ctx context.Context, tid string, in *ProductSell) (*Prod
 		}
 	}
 	if in.PiecePaise < 0 || in.PiecePaise > maxMoney {
-		return nil, businessError("The retail price a piece is outside the supported range")
+		return nil, businessError("The RS price (retail site) a piece is outside the supported range")
 	}
 	out := &ProductSell{NoLinks: in.NoLinks, PiecePaise: in.PiecePaise, Blocks: blocks, Variants: in.Variants, Photos: photos}
 	if len(out.Blocks) == 0 {

@@ -7,6 +7,7 @@
  import { dateLabel, grams, money, percent, type TrackedOrder } from '$lib/types';
  import Status from '../Status.svelte';
  import Closed from './Closed.svelte';
+ import Steps from './shop/Steps.svelte';
  // An order's tracking page. It needs no sign-in and outlives its link, so the code in the address is the only key to it. An order
  // paid online comes back here from PhonePe: the page asks again until the payment is through, and offers to pay again when a try
  // failed. Payment links the business made for the order show here too.
@@ -21,6 +22,8 @@
  let stopped=$derived(order?.status==='rejected'||order?.status==='cancelled'||order?.status==='expired');
  let retail=$derived(order?.kind==='retail');
  let reached=$derived(order?steps.findIndex(([,s])=>s===order!.status):-1);
+ // Just placed (paying online comes back here from PhonePe): the shop's order steps show the order confirmed.
+ let fresh=$derived(!!order&&Date.now()-new Date(order.createdAt).getTime()<30*60*1000&&!stopped);
 </script>
 
 <svelte:head><title>{order?`Order ${order.code} · ${order.seller.name}`:'Your order'}</title></svelte:head>
@@ -29,6 +32,7 @@
 {:else}
 <div class="min-h-dvh bg-muted/40 p-4 md:p-8">
  <div class="mx-auto grid max-w-xl gap-4">
+  {#if fresh}<Steps at={3}/>{/if}
   <section class="grid gap-4 rounded-lg border bg-white p-4 md:p-6">
    <div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="label">{order.seller.name}</div><h1 class="text-xl font-semibold break-words">Order {order.code}</h1><div class="label">{order.name} · {dateLabel(order.createdAt)}{order.orderCode?` · ${order.orderCode}`:''}</div></div><Status value={order.status}/></div>
    {#if order.pay}<div class={['grid gap-2 rounded-md px-3 py-2',order.pay.state==='paid'?'bg-emerald-50 text-emerald-900':order.pay.state==='failed'?'bg-red-50 text-red-900':'bg-muted']}>

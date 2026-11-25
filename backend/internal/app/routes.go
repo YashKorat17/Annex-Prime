@@ -122,6 +122,8 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.GET("/links/:token/live", a.publicLink, a.shopLive)
 	open.POST("/links/:token/sign-in", a.rateLimit("link-sign-in", 10, time.Minute), a.publicLink, a.linkSignIn)
 	open.POST("/links/:token/sign-out", a.linkSignOut)
+	// Shop accounts (shoppers.go): a buyer signs up on a shop, and signs in with way "shop".
+	open.POST("/links/:token/sign-up", a.rateLimit("link-sign-up", 5, 10*time.Minute), a.publicLink, a.shopperSignUp)
 	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
 	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
 	// My orders: the orders this browser placed (their tracking codes) and, signed in, the visitor's own (links.go).
@@ -164,7 +166,7 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	// Two steps, one address: the password alone emails a code; the password and the code lock the account.
 	account.POST("/delete", a.rateLimit("password", 10, time.Minute), byPart(a.deleteCode, part{key: "code", handle: a.deleteAccount}))
 	api.GET("/firms", a.listFirms)
-	api.POST("/firms", a.rateLimit("firms", 10, time.Hour), a.createFirm)
+	api.POST("/firms", a.rateLimit("firms", 20, time.Hour), a.createFirm)
 	api.POST("/firms/:id/switch", a.rateLimit("firm-switch", 30, time.Minute), a.ownData(ownFirm), a.switchFirm)
 	// Two steps, as deleting the account: the password alone emails a code; the password and the code delete the company.
 	// A firm's own password, and whether a company is private (privacy.go); the account's password confirms each change.
@@ -331,6 +333,9 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	links.PATCH("/:id", a.ownData(ownLink), byPart(a.updateLink, part{key: "active", handle: a.setLinkState}, part{key: "newAddress", handle: a.setLinkState}))
 	links.DELETE("/:id", a.ownData(ownLink), a.deleteLink)
 	api.GET("/web-orders", a.listWebOrders)
+	// Orders → Received: a link order's buyer, address and payment; Orders → Sent: orders placed on other shops (weborders.go).
+	api.GET("/web-orders/of/:order", a.webOrderOf)
+	api.GET("/web-orders/sent", a.sentWebOrders)
 	// {accept: {customerId, touches}} makes an order of it; {reject: {reason}} turns it down.
 	api.POST("/web-orders/:id", a.ownData(ownWebOrder), byPart(nil, part{key: "accept", inner: true, handle: a.acceptWebOrder}, part{key: "reject", inner: true, handle: a.rejectWebOrder}))
 	// Buyers' comments on shopping links: list, reply, hide, delete (linkcomments.go).

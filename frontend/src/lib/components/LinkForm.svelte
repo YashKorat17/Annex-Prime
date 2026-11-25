@@ -71,7 +71,7 @@
    </div>
    {#if kind==='retail'}<div class="field"><span class="label">How buyers pay. Online payments go through AnnexOne's PhonePe, which pays your share to the bank account in Settings → Business.</span>
     <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="How buyers pay">{#each [['both','Online or later'],['online','Online only'],['later','Later (you collect)']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="pay" {value} bind:group={pay}/>{label}</label>{/each}</div>
-    <span class="label text-xs">Each product's price a piece is set on the product (Links: Retail price a piece), or on its variants.</span>
+    <span class="label text-xs">Each product sells at its own RS price a piece (on the product, under Retail price), or at its variants' prices.</span>
    </div>{/if}
    {#if !store.settings.oneMetal&&!start}<div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Metal">{#each store.settings.metals.map(x=>x.name) as m (m)}<label class="choice"><input type="radio" class="sr-only" name="metal" value={m} bind:group={metal}/>{m}</label>{/each}</div>{/if}
    <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Products on this link">{#each [['all',`All ${metal.toLowerCase()} products`],['picked','Products I choose'],['category','Products of categories'],['group','Products of a range group']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="reach" {value} bind:group={reach}/>{label}</label>{/each}</div>

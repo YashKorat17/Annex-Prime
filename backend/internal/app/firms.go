@@ -169,9 +169,14 @@ func (a *App) listFirms(c *gin.Context) {
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d firms", len(firms)), "data": firms})
 }
 
+// firmNewPurpose ties a code to registering a company on this account.
+const firmNewPurpose = "firm-new"
+
 // createFirm: POST /firms, another company registered on the owner's account from Settings → Companies, with its
-// own business details and what it works in (gold, silver or general, as on registering: worksInSettings). It starts
-// with no records; the owner switches to it with the account's password, then adds it to the device with an M-Pin.
+// own business details, what it works in (gold, silver or general, as on registering: worksInSettings) and its own
+// password (privacy.go). Two steps, one address: the details and password alone are checked and email a code to the
+// account; with the code they register it. It starts with no records; the owner switches to it with the account's
+// password and adds it to the device with an M-Pin, and the account's email with its own password signs in straight to it.
 func (a *App) createFirm(c *gin.Context) {
 	u := actor(c)
 	if u.Role != "owner" {
@@ -185,6 +190,8 @@ func (a *App) createFirm(c *gin.Context) {
 	var in struct {
 		Company
 		CountBy string `json:"countBy"` // General only: g, kg or pcs
+		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid company details", err)
@@ -220,12 +227,33 @@ func (a *App) createFirm(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	if !validPassword(in.Password) {
+		fail(c, 400, "Give the company a password of 8 to 72 characters")
+		return
+	}
+	if a.passwordTaken(ctx, u, "", in.Password) {
+		fail(c, 409, "Your account or another of its companies has this password. Each company needs its own.")
+		return
+	}
+	if strings.TrimSpace(in.Code) == "" {
+		a.mailCode(c, firmNewPurpose, u.Email)
+		return
+	}
+	if err := a.checkOTP(ctx, firmNewPurpose, u.Email, in.Code); err != nil {
+		operationError(c, err)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil {
+		fail(c, 500, "Could not set the password")
+		return
+	}
 	slug, err := a.freeSlug(ctx, firm.Name)
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	firm.ID, firm.Slug, firm.Currency, firm.CreatedAt, firm.Owner = uuid.NewString(), slug, "INR", time.Now().UTC(), u.ID
+	firm.ID, firm.Slug, firm.Currency, firm.CreatedAt, firm.Owner, firm.FirmPassword = uuid.NewString(), slug, "INR", time.Now().UTC(), u.ID, string(hash)
 	err = a.tx(ctx, func(ctx context.Context) error {
 		// The count is checked again here, so two firms added at once cannot pass the limit.
 		res, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, fmt.Sprintf("firms.%d", maxFirms-2): bson.M{"$exists": false}}, bson.M{"$push": bson.M{"firms": firm.ID}})
@@ -238,7 +266,9 @@ func (a *App) createFirm(c *gin.Context) {
 		if _, e = a.db.Collection("companies").InsertOne(ctx, firm); e != nil {
 			return e
 		}
-		return a.auditChange(ctx, c, "created firm", "companies", firm.ID, firm.Name+" added to "+u.Name+"'s account", nil, firm)
+		logged := firm
+		logged.FirmPassword = "" // the log keeps that it has one, never its hash
+		return a.auditChange(ctx, c, "created firm", "companies", firm.ID, firm.Name+" added to "+u.Name+"'s account, with its own password", nil, logged)
 	})
 	if err != nil {
 		operationError(c, err)
@@ -247,7 +277,12 @@ func (a *App) createFirm(c *gin.Context) {
 	a.forgetUser(ctx, u.ID)
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
-	ok(c, 201, firm.Name+" registered. Switch to it with your account's password, then add it to this device with an M-Pin under Settings → Devices.", firm)
+	a.spawn("firm registered email", func() {
+		if e := a.mail(u.Email, firm.Name+" is on your AnnexOne account", firm.Name+" was registered on your AnnexOne account on "+dayLabel(firm.CreatedAt)+". It opens with your email and its own password.\r\n\r\nIf you did not do this, sign in and change your password at once.\r\n"); e != nil {
+			log.Printf("firm registered email to %s failed: %v", u.Email, e)
+		}
+	})
+	ok(c, 201, firm.Name+" registered. Switch to it with your account's password, then add it to this device with an M-Pin under Settings → Devices; your email with its own password also signs in straight to it.", firm)
 }
 
 // firmToDelete checks a company may be deleted from the account (Settings → Companies → Delete): one the owner added,

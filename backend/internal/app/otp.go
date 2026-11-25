@@ -163,6 +163,9 @@ func (a *App) newCode(ctx context.Context, purpose, email string) (string, error
 		return "", &codeError{503, "Verification service unavailable; try again"}
 	}
 	what := map[string]string{"register": "create your AnnexOne company", "reset": "reset your AnnexOne password", "main": "make a device your main AnnexOne device, the one that signs out your others", "delete": "delete your AnnexOne account", "password": "change your AnnexOne password", "master": "sign in to the AnnexOne master console"}[purpose]
+	if purpose == "firm-new" { // firms.go: registering another company on the account
+		what = "register another company on your AnnexOne account"
+	}
 	if strings.HasPrefix(purpose, "firm-delete:") { // firms.go: one company of the account, for good
 		what = "delete a company and all its data from your AnnexOne account"
 	}

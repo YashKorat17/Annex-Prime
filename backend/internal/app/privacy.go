@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"slices"
 	"time"
@@ -23,8 +24,9 @@ import (
 //   - Private. A private company is left off the company switch of every other company and off the M-Pin lists, and has
 //     no M-Pin: it opens only by signing in with its own password (the registered company: the account's). It opens on
 //     one device at a time: a sign-in to it on another device signs the first one out of it.
-//   - Only device. A private company may be held to one device it was signed in on (Company.OnlyDevice): from any other
-//     device the right password is refused.
+//   - Devices. A private company opens on any device, one at a time; on selected devices only, picked from those that
+//     signed in to it lately; or only on this device, the one it was set from (Company.DevMode, AllowDevices). From any
+//     other device the right password is refused.
 //
 // Signing in to a firm with its password does not prove the account (Session.Home stays false), as an M-Pin of a firm.
 
@@ -46,10 +48,22 @@ func devRef(device string) string {
 
 // FirmPrivacy is what Settings → Companies shows of the company the session works in.
 type FirmPrivacy struct {
-	Private    bool             `json:"private"`
-	Password   bool             `json:"password"` // the company has a password of its own (the registered one: the account's)
-	OnlyDevice string           `json:"onlyDevice,omitempty"`
-	Devices    []privDeviceView `json:"devices"`
+	Private  bool             `json:"private"`
+	Password bool             `json:"password"` // the company has a password of its own (the registered one: the account's)
+	Mode     string           `json:"mode"`     // any, selected or this
+	Selected []string         `json:"selected"` // refs of the devices it opens on (selected, this)
+	Devices  []privDeviceView `json:"devices"`
+}
+
+// deviceMode is which devices a company opens on, and those devices: an OnlyDevice of before v1.21 is one selected.
+func deviceMode(company Company) (string, []string) {
+	switch {
+	case company.DevMode == "selected" || company.DevMode == "this":
+		return company.DevMode, company.AllowDevices
+	case company.OnlyDevice != "":
+		return "selected", []string{company.OnlyDevice}
+	}
+	return "any", nil
 }
 
 type privDeviceView struct {
@@ -60,9 +74,11 @@ type privDeviceView struct {
 }
 
 func privacyOf(company Company, main bool, device string) FirmPrivacy {
-	out := FirmPrivacy{Private: company.Private, Password: main || company.FirmPassword != "", Devices: []privDeviceView{}}
-	if company.OnlyDevice != "" {
-		out.OnlyDevice = devRef(company.OnlyDevice)
+	out := FirmPrivacy{Private: company.Private, Password: main || company.FirmPassword != "", Selected: []string{}, Devices: []privDeviceView{}}
+	mode, allowed := deviceMode(company)
+	out.Mode = mode
+	for _, d := range allowed {
+		out.Selected = append(out.Selected, devRef(d))
 	}
 	for _, d := range company.PrivDevices {
 		out.Devices = append(out.Devices, privDeviceView{Ref: devRef(d.ID), Name: d.Name, At: d.At, Current: d.ID == device})
@@ -112,21 +128,29 @@ func (a *App) passwordTaken(ctx context.Context, u User, firm, password string) 
 	})
 }
 
-// privateGate: a private company held to one device opens on that device only, whatever the password.
+// privateGate: a private company held to selected devices, or to one, opens on those only, whatever the password.
 func (a *App) privateGate(c *gin.Context, company Company) bool {
-	if !company.Private || company.OnlyDevice == "" || a.deviceID(c) == company.OnlyDevice {
+	mode, allowed := deviceMode(company)
+	if !company.Private || mode == "any" || slices.Contains(allowed, a.deviceID(c)) {
 		return true
 	}
 	log.Printf("private company %s: a sign-in from another device was refused", company.ID)
-	fail(c, 403, company.Name+" opens only on the device chosen for it under Settings → Companies")
+	if mode == "this" {
+		fail(c, 403, company.Name+" opens only on the one device chosen for it under Settings → Companies")
+	} else {
+		fail(c, 403, company.Name+" opens only on the devices selected for it under Settings → Companies")
+	}
 	return false
 }
 
 // privateSignedIn runs once a session starts in a private company: the person's other sessions in it end (one device at
-// a time) and the device is remembered for Settings → Companies.
+// a time, unless it opens on selected devices) and the device is remembered for Settings → Companies.
 func (a *App) privateSignedIn(ctx context.Context, u User, company Company, keep string, s Session) {
-	if err := a.endSessionsIn(ctx, u.ID, company.ID, keep, ""); err != nil {
-		log.Printf("private company %s: signing out the other devices failed: %v", company.ID, err)
+	// The devices selected for it may each stay signed in; on any device it is open on one at a time.
+	if mode, _ := deviceMode(company); mode != "selected" {
+		if err := a.endSessionsIn(ctx, u.ID, company.ID, keep, ""); err != nil {
+			log.Printf("private company %s: signing out the other devices failed: %v", company.ID, err)
+		}
 	}
 	if s.Device == "" {
 		return
@@ -251,16 +275,21 @@ func (a *App) firmPassword(c *gin.Context) {
 	ok(c, 200, words, gin.H{"firms": a.firmList(ctx, u, c.MustGet("session").(Session))})
 }
 
-// firmPrivacy: POST /firms/:id/privacy {account, private, onlyDevice}: makes a company private or not, and holds a private one to
-// one device ("" any device, "this" this one, or the ref of one it remembers).
+// firmPrivacy: POST /firms/:id/privacy {account, private, mode, selected}: makes a company private or not, and says which
+// devices a private one opens on: mode any (one at a time), selected (the refs of devices it remembers) or this (this one).
 func (a *App) firmPrivacy(c *gin.Context) {
 	var in struct {
-		Account    string `json:"account"`
-		Private    bool   `json:"private"`
-		OnlyDevice string `json:"onlyDevice"`
+		Account  string   `json:"account"`
+		Private  bool     `json:"private"`
+		Mode     string   `json:"mode"`
+		Selected []string `json:"selected"`
 	}
-	if c.ShouldBindJSON(&in) != nil || len(in.OnlyDevice) > 64 {
+	if c.ShouldBindJSON(&in) != nil || len(in.Selected) > maxPrivDevices {
 		fail(c, 400, "Enter your account's password")
+		return
+	}
+	if !slices.Contains([]string{"", "any", "selected", "this"}, in.Mode) {
+		fail(c, 400, "Choose any device, selected devices or only this device")
 		return
 	}
 	company, found := a.privacyAccess(c, in.Account)
@@ -277,24 +306,38 @@ func (a *App) firmPrivacy(c *gin.Context) {
 		fail(c, 403, "Sign in to "+company.Name+" to make it open to the company switch again")
 		return
 	}
-	only := ""
+	mode, allowed := "", []string{}
 	switch {
-	case !in.Private || in.OnlyDevice == "":
-	case in.OnlyDevice == "this":
-		if only = s.Device; only == "" || deviceOf(c) != only {
+	case !in.Private || in.Mode == "" || in.Mode == "any":
+	case in.Mode == "this":
+		this := s.Device
+		if this == "" || deviceOf(c) != this {
 			fail(c, 409, "Sign out and in again on this device first")
 			return
 		}
+		mode, allowed = "this", []string{this}
 	default:
-		i := slices.IndexFunc(company.PrivDevices, func(d PrivDevice) bool { return devRef(d.ID) == in.OnlyDevice })
-		if i < 0 {
-			fail(c, 404, "That device has not signed in to "+company.Name+" lately")
+		for _, ref := range in.Selected {
+			i := slices.IndexFunc(company.PrivDevices, func(d PrivDevice) bool { return devRef(d.ID) == ref })
+			if i < 0 {
+				fail(c, 404, "A device you picked has not signed in to "+company.Name+" lately")
+				return
+			}
+			if !slices.Contains(allowed, company.PrivDevices[i].ID) {
+				allowed = append(allowed, company.PrivDevices[i].ID)
+			}
+		}
+		if len(allowed) == 0 {
+			fail(c, 400, "Select at least one device")
 			return
 		}
-		only = company.PrivDevices[i].ID
+		mode = "selected"
 	}
-	set := bson.M{"priv": in.Private, "only_dev": only}
-	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID}, bson.M{"$set": set}); err != nil {
+	update := bson.M{"$set": bson.M{"priv": in.Private, "dev_mode": mode, "allow_dev": allowed}, "$unset": bson.M{"only_dev": ""}}
+	if mode == "" {
+		update = bson.M{"$set": bson.M{"priv": in.Private}, "$unset": bson.M{"only_dev": "", "dev_mode": "", "allow_dev": ""}}
+	}
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID}, update); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -304,7 +347,7 @@ func (a *App) firmPrivacy(c *gin.Context) {
 			log.Printf("private company %s: removing its M-Pins failed: %v", company.ID, err)
 		}
 		keep := ""
-		if s.TenantID == company.ID && (only == "" || only == s.Device) {
+		if s.TenantID == company.ID && (mode == "" || slices.Contains(allowed, s.Device)) {
 			keep = c.GetString("sessionKey")
 		}
 		if err := a.endSessionsIn(ctx, u.ID, company.ID, keep, ""); err != nil {
@@ -318,17 +361,24 @@ func (a *App) firmPrivacy(c *gin.Context) {
 	words := company.Name + " is open to the company switch and M-Pins"
 	if in.Private {
 		words = company.Name + " is private: it opens only with its password, on one device at a time"
-		if only != "" {
-			words += ", and only on the device chosen"
+		switch mode {
+		case "this":
+			words += ", and only on this device"
+		case "selected":
+			words += fmt.Sprintf(", and only on the %d devices selected", len(allowed))
+			if len(allowed) == 1 {
+				words = company.Name + " is private: it opens only with its password, and only on the device selected"
+			}
 		}
 	}
-	if err := a.auditChange(ctx, c, "changed firm privacy", "companies", company.ID, words, map[string]any{"private": company.Private, "onlyDevice": company.OnlyDevice != ""}, map[string]any{"private": in.Private, "onlyDevice": only != ""}); err != nil {
+	oldMode, _ := deviceMode(company)
+	if err := a.auditChange(ctx, c, "changed firm privacy", "companies", company.ID, words, map[string]any{"private": company.Private, "devices": oldMode}, map[string]any{"private": in.Private, "devices": cmpOr(mode, "any")}); err != nil {
 		dbError(c, err)
 		return
 	}
 	a.changed(company.ID, "devices", "")
 	a.forgetUser(ctx, u.ID)
-	company.Private, company.OnlyDevice = in.Private, only
+	company.Private, company.OnlyDevice, company.DevMode, company.AllowDevices = in.Private, "", mode, allowed
 	ok(c, 200, words, gin.H{"privacy": privacyOf(company, main, s.Device), "firms": a.firmList(ctx, u, s)})
 }
 

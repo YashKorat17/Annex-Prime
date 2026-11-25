@@ -73,7 +73,7 @@ export interface ERPRecord {
  // Products: shown on the business's AnnexMart profile, Products tab.
  onProfile?: boolean;
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
- customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; method: string; status: string;
+ customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; webOrderId?: string; method: string; status: string;
  // noTax: a without-tax invoice; igst: the party was in another state when the bill was saved. A payment's parts are rows of cash, fine and
  // fine cut; amountPaise (cash, its methods in method), fineMg and cutFineMg / cutPaise hold their totals, and ratePaise the fine cut rate when every row shares it.
  // discountPaise: a retail invoice's discount, off before tax. cash and returnPaise: a payment's cash counter, the notes taken and the change given back.
@@ -417,8 +417,8 @@ export interface WebLine { productId: string; name: string; code: string; varian
 export interface WebPay { amountPaise: number; state: 'pending'|'paid'|'failed'|'refunded'; paid?: { at: string; method: string; ref?: string; mode?: string } }
 // An order placed on a shopping link. It waits outside the books until the team accepts it, which makes an order; orderStatus is how far that has got.
 // match: customer and annex mean they signed in, so it is certain; gstin, phone and email are what the system found, for the team to check.
-export interface WebOrder { id: string; code: string; track: string; linkName: string; metal: string; status: 'new'|'accepted'|'rejected'|'unpaid'; kind?: string; totalPaise?: number; pay?: WebPay; buyer: WebBuyer; note: string; lines: WebLine[]; match: string; customerId: string; customerName: string; annexName: string; orderId: string; orderCode: string; orderStatus?: string; reason: string; createdAt: string }
-export const matchLabels: Record<string,string> = { customer:'Verified: signed in with their customer ID', annex:'Verified: signed in with AnnexOne', gstin:'Same GSTIN: check before accepting', phone:'Same phone number: check before accepting', email:'Same email: check before accepting' };
+export interface WebOrder { id: string; code: string; track: string; linkName: string; metal: string; status: 'new'|'accepted'|'rejected'|'unpaid'; kind?: string; totalPaise?: number; pay?: WebPay; buyer: WebBuyer; note: string; lines: WebLine[]; match: string; customerId: string; customerName: string; annexName: string; orderId: string; orderCode: string; orderStatus?: string; reason: string; createdAt: string; shopperId?: string }
+export const matchLabels: Record<string,string> = { customer:'Verified: signed in with their customer ID', annex:'Verified: signed in with AnnexOne', account:'Shop account: you accepted its orders before as this customer', gstin:'Same GSTIN: check before accepting', phone:'Same phone number: check before accepting', email:'Same email: check before accepting' };
 export const verifiedMatch = (match: string) => match === 'customer' || match === 'annex';
 export interface TicketMessage { id: string; from: 'customer'|'team'; by: string; text: string; at: string }
 export interface Ticket { id: string; code: string; track: string; topic: string; status: 'open'|'working'|'resolved'; name: string; phone: string; email: string; linkName: string; messages: TicketMessage[]; createdAt: string }
@@ -464,13 +464,20 @@ export interface SafetyReport { shopLinks: number; customerLinks: number; stoppe
 // A product as a visitor gets it: only the fields its link shows are there at all.
 export interface ShopProduct { id: string; name: string; code?: string; category?: string; group?: string; purity?: string; images?: string[]; available?: boolean; weightMg?: number; touches?: { touchBps: number; weightMg?: number }[]; saleRatePaise?: number; wastageBps?: number; hsn?: string; taxBps?: number; notes?: string; blocks?: SellBlock[]; variants?: SellVariant[]; pricePaise?: number; comments?: number; stars?: number; selling?: number; trending?: number }
 export interface LinkSeller { name: string; businessType: string; phone: string; email: string; city: string; state: string; gstin: string; address?: string; pincode?: string }
-export interface Visitor { way: 'customer'|'annex'; name: string; match: string; buyer: WebBuyer }
+// way shop: a shop account of the business (backend shoppers.go), signed in with its phone or email.
+export interface Visitor { way: 'shop'|'customer'|'annex'; name: string; phone?: string; email?: string; match: string; buyer: WebBuyer }
 // kind and pay: a shopping link's (pay: how a retail order can be paid now); comments: buyers may comment on products.
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor; kind?: LinkKind; pay?: ('online'|'later')[]; comments?: boolean }
 // A buyer's comment on a product (backend linkcomments.go): stars 0 is none; the business may reply, or hide it.
 export interface LinkComment { id: string; linkId?: string; linkName?: string; productId: string; productName?: string; name: string; stars: number; text: string; verified: boolean; reply?: string; repliedAt?: string; hidden?: boolean; at: string }
 // A line of My orders on a shop.
-export interface MyOrder { code: string; track: string; status: string; kind?: string; totalPaise?: number; items: number; pieces: number; linkName: string; createdAt: string; pay?: string }
+export interface MyOrder { code: string; track: string; status: string; kind?: string; totalPaise?: number; paidPaise?: number; items: number; pieces: number; names?: string[]; linkName: string; createdAt: string; pay?: string }
+// My account on a shop: the buyer's orders, added up (live: not rejected, cancelled or expired; due: owed on live ones).
+export interface MyAccount { orders: MyOrder[]; summary: { orders: number; live: number; totalPaise: number; paidPaise: number; duePaise: number }; visitor: Visitor|null }
+// A link order's web order, on its order's page (backend weborders.go).
+export interface LinkOrderInfo { id: string; code: string; track: string; linkName: string; kind?: string; buyer: WebBuyer; note: string; match: string; annexName: string; account: boolean; totalPaise: number; paidPaise: number; createdAt: string; lines: WebLine[]; pay?: { state: string; amountPaise: number; at?: string; mode?: string; ref?: string }; payLinks?: { code: string; amountPaise: number; status: string }[] }
+// An order this company placed on another business's shopping link (Orders → Sent).
+export interface SentWebOrder { code: string; track: string; seller: string; linkName: string; kind?: string; metal: string; status: string; totalPaise: number; paidPaise: number; items: number; pieces: number; weightMg: number; createdAt: string; pay?: string }
 export interface LinkAccount { company: Company; customer: ERPRecord; invoices: ERPRecord[]; payments: ERPRecord[]; orders: ERPRecord[] }
 export interface TrackedOrder { code: string; status: string; kind?: string; totalPaise?: number; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller; pay?: { state: string; amountPaise: number; at?: string; mode?: string }; canPay?: boolean; payLinks?: { token: string; code: string; amountPaise: number; status: string }[] }
 export interface PublicTicket { code: string; topic: string; status: string; name: string; messages: TicketMessage[]; seller: string; createdAt: string }

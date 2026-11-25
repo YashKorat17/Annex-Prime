@@ -1795,8 +1795,12 @@ func (a *App) invoiceOrder(ctx context.Context, c *gin.Context, inv Record) erro
 	if err != nil {
 		return businessError("The order this invoice is made from is deleted")
 	}
-	if !slices.Contains([]string{"open", "in_progress", "ready"}, o.Status) || o.ConvertedID != "" {
-		return businessError("Only an open, in-progress or ready order can be invoiced; " + o.Code + " is " + strings.ReplaceAll(o.Status, "_", " "))
+	if !slices.Contains([]string{"open", "in_progress", "ready", "completed"}, o.Status) || o.ConvertedID != "" {
+		state := strings.ReplaceAll(o.Status, "_", " ")
+		if o.ConvertedID != "" {
+			state = "invoiced"
+		}
+		return businessError("Only an order not invoiced yet and not cancelled can be invoiced; " + o.Code + " is " + state)
 	}
 	if o.Metal != inv.Metal {
 		return businessError(o.Code + " is in " + string(o.Metal) + ": its invoice must be in " + string(o.Metal) + " too")
@@ -1817,7 +1821,8 @@ func (a *App) invoiceOrder(ctx context.Context, c *gin.Context, inv Record) erro
 // issued like every saved invoice: its stock and the party balance post at once. The order is completed by it.
 func (a *App) convertToInvoice(c *gin.Context) {
 	kind := c.Param("kind")
-	from := map[string][]string{"estimates": {"draft"}, "orders": {"open", "in_progress", "ready"}}[kind]
+	// An order completed by hand (its steps on the order's page) can still be invoiced once.
+	from := map[string][]string{"estimates": {"draft"}, "orders": {"open", "in_progress", "ready", "completed"}}[kind]
 	if from == nil {
 		fail(c, 404, "Unsupported action")
 		return
@@ -1832,7 +1837,7 @@ func (a *App) convertToInvoice(c *gin.Context) {
 			return e
 		}
 		if !slices.Contains(from, r.Status) || r.ConvertedID != "" {
-			return businessError(map[string]string{"estimates": "Only a draft estimate can be converted", "orders": "Only an open, in-progress or ready order can be invoiced; this one is " + strings.ReplaceAll(r.Status, "_", " ")}[kind])
+			return businessError(map[string]string{"estimates": "Only a draft estimate can be converted", "orders": "Only an order not invoiced yet and not cancelled can be invoiced; this one is " + strings.ReplaceAll(r.Status, "_", " ")}[kind])
 		}
 		if len(r.Lines) == 0 {
 			return businessError("Add product lines before invoicing")
