@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -13,21 +14,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 )
 
 // Shop accounts (since v1.21). A shopping link takes an order only from someone signed in: with a shop account of the
-// business (made on the shop with a name, phone and password), the customer ID the business gave them, or an AnnexOne
-// account. A shop account is the business's own: one per phone number in that company, good on every one of its
-// shopping links, and it holds the buyer's saved delivery details. Signed in, My account lists every order the account
+// shop (made on its site with a name, phone and password), the customer ID the business gave them, or an AnnexOne
+// account. Since v1.24 a shop account lives in the shop's own SQLite database (shopdb.go): one per phone number on that
+// shop, good on its site only, and it holds the buyer's saved delivery details. Signed in, My account lists every order the account
 // placed on any device, with what was paid and what is still due.
 //
 // The team decides who a shop account is in the books: accepting its first order makes or picks the customer, and its
 // later orders carry that customer (match "account") for the team to check.
 
-// Shopper is a shop account of one business.
+// Shopper is a shop account of one shop. The bson tags read the accounts MongoDB kept before v1.24 (importShoppers).
 type Shopper struct {
 	ID         string    `bson:"_id" json:"id"`
 	TenantID   string    `bson:"tid" json:"-"`
@@ -56,14 +56,14 @@ func shopperPhone(phone string) string {
 	return d
 }
 
-// shopperVisitor is a shop account signed in: its buyer details are the saved ones, with its name and phone.
-func shopperVisitor(s Shopper) *linkVisitor {
+// shopperVisitor is a shop account signed in on its shop: its buyer details are the saved ones, with its name and phone.
+func shopperVisitor(s Shopper, link Link) *linkVisitor {
 	b := s.Buyer
 	b.Name, b.Phone = cmpOr(b.Name, s.Name), cmpOr(b.Phone, s.Phone)
 	if b.Email == "" {
 		b.Email = s.Email
 	}
-	v := &linkVisitor{TenantID: s.TenantID, Way: "shop", ShopperID: s.ID, Name: s.Name, Buyer: b, Phone: s.Phone, Email: s.Email}
+	v := &linkVisitor{TenantID: link.TenantID, LinkID: link.ID, Way: "shop", ShopperID: s.ID, Name: s.Name, Buyer: b, Phone: s.Phone, Email: s.Email}
 	if s.CustomerID != "" {
 		v.CustomerID, v.Match = s.CustomerID, "account"
 	}
@@ -78,14 +78,16 @@ func (a *App) shopperSignIn(c *gin.Context, link Link, login, password string) *
 		fail(c, 429, "Too many wrong tries. Try again in 15 minutes.")
 		return nil
 	}
-	filter := bson.M{"tid": link.TenantID, "ph_k": shopperPhone(login)}
-	if strings.Contains(login, "@") {
-		filter = bson.M{"tid": link.TenantID, "email": login}
+	db, err := a.shopDB(ctx, link)
+	if err != nil {
+		log.Printf("opening the database of shop %s failed: %v", link.ID, err)
+		fail(c, 503, "Cannot sign in right now; try again")
+		return nil
 	}
-	var s Shopper
-	err := a.db.Collection("shoppers").FindOne(ctx, filter).Decode(&s)
-	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
-		dbError(c, err)
+	s, err := findShopper(ctx, db, login)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("reading an account of shop %s failed: %v", link.ID, err)
+		fail(c, 503, "Cannot sign in right now; try again")
 		return nil
 	}
 	hash := cmpOr(s.PassHash, dummyHash)
@@ -95,8 +97,8 @@ func (a *App) shopperSignIn(c *gin.Context, link Link, login, password string) *
 		return nil
 	}
 	_ = a.redis.Del(ctx, fails).Err()
-	_, _ = a.db.Collection("shoppers").UpdateOne(ctx, bson.M{"_id": s.ID}, bson.M{"$set": bson.M{"l_at": time.Now().UTC()}})
-	return shopperVisitor(s)
+	_ = updateShopper(ctx, db, s.ID, "last_at = ?", time.Now().UnixMilli())
+	return shopperVisitor(s, link)
 }
 
 // shopperSignUp: POST /api/public/links/:token/sign-up {name, phone, email, password}, a new shop account of the
@@ -136,16 +138,21 @@ func (a *App) shopperSignUp(c *gin.Context) {
 	}
 	ctx, now := c.Request.Context(), time.Now().UTC().Truncate(time.Millisecond)
 	s := Shopper{ID: uuid.NewString(), TenantID: link.TenantID, Name: buyer.Name, Phone: buyer.Phone, PhoneKey: shopperPhone(buyer.Phone), Email: buyer.Email, PassHash: string(hash), Buyer: buyer, CreatedAt: now, LastAt: now}
-	if _, err = a.db.Collection("shoppers").InsertOne(ctx, s); err != nil {
-		if mongo.IsDuplicateKeyError(err) {
-			fail(c, 409, "An account with this phone or email is already here. Sign in instead.")
-			return
-		}
-		dbError(c, err)
+	db, err := a.shopDB(ctx, link)
+	if err == nil {
+		err = insertShopper(ctx, db, s, false)
+	}
+	if errors.Is(err, errShopperTaken) {
+		fail(c, 409, "An account with this phone or email is already here. Sign in instead.")
+		return
+	}
+	if err != nil {
+		log.Printf("making an account on shop %s failed: %v", link.ID, err)
+		fail(c, 503, "Could not make the account; try again")
 		return
 	}
 	a.visitorAudit(c, link.TenantID, s.Name, "made shop account", "links", link.ID, s.Name+" ("+s.Phone+") made an account on "+link.Name)
-	a.startLinkSession(c, shopperVisitor(s), "Welcome, "+s.Name+". Your account is ready.")
+	a.startLinkSession(c, shopperVisitor(s, link), "Welcome, "+s.Name+". Your account is ready.")
 }
 
 // saveShopperBuyer keeps the delivery details of a signed-in buyer's order for their next one: on a shop account, and in
@@ -153,7 +160,12 @@ func (a *App) shopperSignUp(c *gin.Context) {
 func (a *App) saveShopperBuyer(c *gin.Context, v *linkVisitor, b WebBuyer) {
 	ctx := c.Request.Context()
 	if v.Way == "shop" && v.ShopperID != "" {
-		if _, err := a.db.Collection("shoppers").UpdateOne(ctx, bson.M{"_id": v.ShopperID, "tid": v.TenantID}, bson.M{"$set": bson.M{"buyer": b, "l_at": time.Now().UTC()}}); err != nil {
+		data, _ := json.Marshal(b)
+		db, err := a.openShopDB(ctx, v.LinkID, v.TenantID)
+		if err == nil {
+			err = updateShopper(ctx, db, v.ShopperID, "buyer = ?, last_at = ?", string(data), time.Now().UnixMilli())
+		}
+		if err != nil {
 			log.Printf("shop account %s: saving the delivery details failed: %v", v.ShopperID, err)
 		}
 	}
@@ -172,7 +184,11 @@ func (a *App) shopperAccepted(ctx context.Context, w WebOrder) {
 	if w.ShopperID == "" || w.CustomerID == "" {
 		return
 	}
-	if _, err := a.db.Collection("shoppers").UpdateOne(ctx, bson.M{"_id": w.ShopperID, "tid": w.TenantID}, bson.M{"$set": bson.M{"cus_id": w.CustomerID}}); err != nil {
+	db, err := a.openShopDB(ctx, w.LinkID, w.TenantID)
+	if err == nil {
+		err = updateShopper(ctx, db, w.ShopperID, "customer_id = ?", w.CustomerID)
+	}
+	if err != nil {
 		log.Printf("shop account %s: remembering its customer failed: %v", w.ShopperID, err)
 	}
 }

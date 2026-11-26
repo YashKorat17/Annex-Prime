@@ -76,7 +76,6 @@ func Corr(a, b []float64) float64 {
 }
 
 func NormCDF(z float64) float64 { return 0.5 * math.Erfc(-z/math.Sqrt2) }
-func NormPDF(z float64) float64 { return math.Exp(-0.5*z*z) / math.Sqrt(2*math.Pi) }
 
 // NormInv is the standard normal quantile (Acklam's rational approximation, refined by one Halley step).
 func NormInv(p float64) float64 {
@@ -127,14 +126,6 @@ func Round(v float64, d int) float64 {
 	}
 	p := math.Pow(10, float64(d))
 	return math.Round(v*p) / p
-}
-
-// finite replaces NaN and ±Inf with 0, so a model's JSON never breaks.
-func finite(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
-	}
-	return v
 }
 
 // Minimize is Nelder–Mead on f from start (step: the first simplex's size), stopping at maxIter or a flat simplex.

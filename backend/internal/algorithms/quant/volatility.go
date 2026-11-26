@@ -325,19 +325,3 @@ func FitOU(x []float64) OUFit {
 	return f
 }
 
-// OUPathsSum simulates paths of the OU process by Euler–Maruyama (dt = one day), floored at 0 as sales are never
-// negative, with a weekday multiplier, and returns the h-day sums.
-func OUPathsSum(f OUFit, start float64, h, paths int, weekday func(int) float64, seed uint64) []float64 {
-	rng := Rng(seed)
-	out := make([]float64, paths)
-	for p := range paths {
-		x, sum := start, 0.0
-		for t := range h {
-			x += f.Theta*(f.Mu-x) + f.Sigma*rng.NormFloat64()
-			v := math.Max(0, x) * weekday(t)
-			sum += v
-		}
-		out[p] = sum
-	}
-	return out
-}

@@ -1,4 +1,6 @@
 <script lang="ts">
+ import SettingToggle from './SettingToggle.svelte';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { EyeOff, KeyRound, Monitor, ShieldCheck } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -90,8 +92,7 @@
   {:else if !privacy}<p class="label">Loading…</p>
   {:else}<form class="grid gap-4" onsubmit={savePrivacy}>
    <fieldset class="grid gap-4" disabled={form.busy}>
-    <label class="flex items-start gap-3 rounded-md border p-3"><input type="checkbox" class="mt-1" bind:checked={form.private} disabled={!main && !privacy.password}/>
-     <span class="grid gap-0.5"><span class="font-medium">Private company</span><span class="label">{!main && !privacy.password ? 'Give it a password of its own first, under Company passwords.' : form.private ? 'Off the company switch and M-Pins; one device at a time.' : 'It shows on the company switch and can have M-Pins.'}</span></span></label>
+    <SettingToggle class="rounded-md border p-3" bind:checked={form.private} disabled={!main && !privacy.password} hint={!main && !privacy.password ? 'Give it a password of its own first, under Company passwords.' : form.private ? 'Off the company switch and M-Pins; one device at a time.' : 'It shows on the company switch and can have M-Pins.'}><span class="font-medium">Private company</span></SettingToggle>
     {#if form.private}<div class="grid gap-2" role="radiogroup" aria-label="Devices it opens on">
      <span class="label">Opens on</span>
      {#each [{mode:'any' as Mode,title:'Any device, one at a time',text:'Signing in on another device signs the first one out.'},{mode:'selected' as Mode,title:'Selected devices',text:privacy.devices.length?'Only the devices you tick below. Each of them may stay signed in.':'No device has signed in to it lately to pick from.'},{mode:'this' as Mode,title:'Only this device',text:'The device you are using now. Every other one is refused, even with the right password.'}] as o (o.mode)}
@@ -100,7 +101,7 @@
        <span class="label pl-7">{o.text}</span>
       </label>
       {#if o.mode==='selected'&&form.mode==='selected'}<div class="grid gap-1.5 pl-7">
-       {#each privacy.devices as d (d.ref)}<label class="flex items-center gap-3 rounded-md border px-3 py-2"><input type="checkbox" checked={form.selected.includes(d.ref)} onchange={e=>pickDevice(d.ref,e.currentTarget.checked)}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span class="min-w-0 flex-1 truncate">{d.name}</span>{#if d.current}<Badge variant="secondary">This device</Badge>{/if}<span class="label shrink-0 max-sm:hidden">{dateLabel(d.at)}</span></label>{/each}
+       {#each privacy.devices as d (d.ref)}<label class="flex items-center gap-3 rounded-md border px-3 py-2"><Checkbox checked={form.selected.includes(d.ref)} onCheckedChange={on=>pickDevice(d.ref,on)}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span class="min-w-0 flex-1 truncate">{d.name}</span>{#if d.current}<Badge variant="secondary">This device</Badge>{/if}<span class="label shrink-0 max-sm:hidden">{dateLabel(d.at)}</span></label>{/each}
        <p class="label">A device shows here once it has signed in to {here.name}. Sign in on another device first to add it.</p>
       </div>{/if}
      {/each}

@@ -10,6 +10,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -63,6 +64,7 @@ type Site struct {
 	TenantID  string            `bson:"tid" json:"-"`
 	Owner     string            `bson:"own" json:"-"`
 	Name      string            `bson:"name" json:"name"`
+	About     string            `bson:"desc,omitempty" json:"description"` // for search, when its link has none
 	Version   int               `bson:"ver,omitempty" json:"version"`
 	Files     int               `bson:"files,omitempty" json:"files"`
 	Bytes     int64             `bson:"bytes,omitempty" json:"bytes"`
@@ -97,13 +99,7 @@ var (
 )
 
 func (s Site) shown() Site {
-	s.EnvNames = slices.Sorted(func(yield func(string) bool) {
-		for k := range s.Env {
-			if !yield(k) {
-				return
-			}
-		}
-	})
+	s.EnvNames = append([]string{}, slices.Sorted(maps.Keys(s.Env))...) // [] rather than null for a site without any
 	return s
 }
 
@@ -286,7 +282,9 @@ type siteFile struct {
 // siteUpload is a built site as AnnexOne Desktop sends it. Env: values typed now (blank keeps the stored one);
 // EnvNames: every env variable the site has (stored ones not named are dropped).
 type siteUpload struct {
-	Name     string            `json:"name"`
+	Name        string `json:"name"`
+	Description string `json:"description"` // what search shows of a shop with this site when its link has none
+
 	Files    []siteFile        `json:"files"`
 	Env      map[string]string `json:"env"`
 	EnvNames []string          `json:"envNames"`
@@ -359,6 +357,9 @@ func (a *App) fillSite(s *Site, in siteUpload) string {
 	s.Name = strings.TrimSpace(in.Name)
 	if n := len([]rune(s.Name)); n < 2 || n > 60 {
 		return "A site's name is 2–60 characters"
+	}
+	if s.About = strings.Join(strings.Fields(in.Description), " "); len([]rune(s.About)) > 300 {
+		return "Keep a site's description to 300 characters"
 	}
 	if len(in.Vars) > maxSiteVars || len(in.EnvNames) > maxSiteVars {
 		return fmt.Sprintf("A site has up to %d variables of each kind", maxSiteVars)
@@ -570,6 +571,7 @@ func (a *App) serveSite(c *gin.Context, key, file string) {
 	}
 	dir := a.siteDir(link.Site)
 	clean := path.Clean("/" + file)
+	asked := clean
 	plain := link.Site != "" && !strings.ContainsAny(file, "\\:\x00") && !strings.Contains(clean, "/.") && (clean == "/" || filepath.IsLocal(filepath.FromSlash(clean[1:])))
 	full := filepath.Join(dir, filepath.FromSlash(clean))
 	if info, err := os.Stat(full); !plain || err != nil || info.IsDir() {
@@ -580,22 +582,57 @@ func (a *App) serveSite(c *gin.Context, key, file string) {
 		sitePage(c, 200, link.Name, "This shop is being set up. Come back soon.")
 		return
 	}
-	// The site's scripts are its own files; Razorpay's checkout is the one script from elsewhere, for paying.
-	c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+	// The site's scripts are its own files; Razorpay's checkout is the one script from elsewhere, for paying. The page
+	// itself carries the shop's head (shopseo.go), whose one line of script runs by its nonce.
+	var page []byte
+	nonce, status := "", 200
+	if clean == "/index.html" {
+		var err error
+		if page, err = os.ReadFile(full); err != nil {
+			sitePage(c, 503, link.Name, "This shop cannot open right now. Please try again in a moment.")
+			return
+		}
+		var co Company
+		nonce = randomToken()[:22]
+		deep, product := asked != "/" && asked != "/index.html", shopProductPage(asked)
+		if err = a.readCompany(ctx, link.TenantID, &co); err == nil {
+			var head string
+			var found bool
+			if head, found, err = a.shopHead(ctx, c, link, co, product, nonce, deep); err == nil {
+				page = withShopHead(page, head, deep)
+				if product != "" && !found {
+					status = 404 // a product the shop does not sell (any more): the site still opens, and search drops the page
+				}
+			}
+		}
+		if err != nil {
+			log.Printf("writing the head of shop %s failed: %v", link.ID, err) // the site opens with its own head
+		}
+		if link.NoIndex {
+			c.Header("X-Robots-Tag", "noindex, nofollow")
+		}
+	}
+	scripts := "'self'"
+	if nonce != "" {
+		scripts += " 'nonce-" + nonce + "'"
+	}
+	c.Header("Content-Security-Policy", "default-src 'self'; script-src "+scripts+" https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
 	c.Header("Content-Type", kind)
-	if clean == "/index.html" {
+	if page != nil {
 		c.Header("Cache-Control", "no-cache")
-	} else {
-		c.Header("Cache-Control", "public, max-age=300")
+		c.Data(status, kind, page)
+		return
 	}
+	c.Header("Cache-Control", "public, max-age=300")
 	http.ServeFile(c.Writer, c.Request, full)
 }
 
 // sitePage is a plain page in place of a shop's site.
 func sitePage(c *gin.Context, status int, title, text string) {
 	c.Header("Cache-Control", "no-store")
+	c.Header("X-Robots-Tag", "noindex")
 	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
 	c.Data(status, "text/html; charset=utf-8", []byte(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>`+html.EscapeString(title)+`</title><body style="margin:0;display:grid;place-items:center;min-height:100vh;font-family:system-ui,sans-serif;background:#fafafa;color:#111"><main style="max-width:28rem;padding:2rem;text-align:center"><h1 style="font-size:1.4rem">`+html.EscapeString(title)+`</h1><p style="color:#555">`+html.EscapeString(text)+`</p></main></body></html>`))
 }
@@ -765,11 +802,7 @@ func (a *App) siteRefund(ctx context.Context, w WebOrder, refundID string) error
 
 // requestOrigin is the address the request came to, for a gateway to send the buyer back to the same site.
 func requestOrigin(c *gin.Context) string {
-	scheme := "http"
-	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	origin := scheme + "://" + c.Request.Host
+	origin := hostOrigin(c)
 	if strings.HasPrefix(c.GetHeader("Referer"), origin+"/w/") {
 		if key, _, _ := strings.Cut(strings.TrimPrefix(c.GetHeader("Referer"), origin+"/w/"), "/"); key != "" {
 			origin += "/w/" + url.PathEscape(key)

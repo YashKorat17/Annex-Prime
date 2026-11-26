@@ -42,19 +42,6 @@ func evalExpr(src string, vars map[string]any) (any, error) {
 	return v, p.err
 }
 
-// exprNumber is evalExpr's answer as a number; a string answer is an error.
-func exprNumber(src string, vars map[string]any) (float64, error) {
-	v, err := evalExpr(src, vars)
-	if err != nil {
-		return 0, err
-	}
-	n, isNum := v.(float64)
-	if !isNum || math.IsNaN(n) || math.IsInf(n, 0) {
-		return 0, fmt.Errorf("the formula gives no number")
-	}
-	return n, nil
-}
-
 func (p *exprParser) fail(format string, args ...any) {
 	if p.err == nil {
 		p.err = fmt.Errorf(format, args...)

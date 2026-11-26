@@ -18,11 +18,6 @@ export function instantOff(devices: PrintingDevice[] | null | undefined = printi
   return '';
 }
 
-/** Instant Print is on: a computer running AnnexOne Desktop is there and one of them is online. */
-export function isPrintingAppSet(_company?: Company | null, devices?: PrintingDevice[] | null): boolean {
-  return !instantOff(devices ?? printing.devices);
-}
-
 /** Refuses Instant Print while no AnnexOne Desktop computer is online, so a shortcut or a menu cannot send a job nowhere. */
 function instantReady() {
   const off = instantOff();

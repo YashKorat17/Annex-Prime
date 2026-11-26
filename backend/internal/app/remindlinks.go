@@ -46,10 +46,7 @@ func linkNotes(s string) string {
 
 // linkTitle makes a reminder's name of 2–100 characters from a record's.
 func linkTitle(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > 100 {
-		s = string(r[:99]) + "…"
-	}
+	s = clipText(s, 100)
 	if utf8.RuneCountInString(s) < 2 {
 		s += " reminder"
 	}

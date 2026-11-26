@@ -1,4 +1,5 @@
 <script lang="ts">
+ import SettingsCard from './SettingsCard.svelte';
  import { CircleCheck, Landmark, Pencil, RefreshCw, Smartphone, Wallet } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Badge } from '$lib/components/ui/badge';
@@ -17,7 +18,6 @@
  let setup = $state<Setup | null>(null); let error = $state(''); let busy = $state(false);
  async function load() { busy = true; try { setup = (await api<Reply<Setup>>('/payouts')).data; error = ''; } catch (e) { error = (e as Error).message; } finally { busy = false; } }
  $effect(() => { void store.company.id; void load(); });
- const card = 'grid min-w-0 gap-4 rounded-lg border bg-white p-4 sm:p-5';
  let direct = $derived(!!setup && (!!setup.upi || !!setup.bank?.account));
  const sources: Record<string, string> = { web: 'Shop order', paylink: 'Payment link', refund: 'Refund' };
  const states: Record<string, string> = { due: 'Due to you', settled: 'Paid out', refunded: 'Refunded' };
@@ -25,16 +25,16 @@
 
 {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
 {#if setup}
- <section class={card}>
+ <SettingsCard>
   <div class="flex flex-wrap items-start gap-3"><span class="grid size-10 place-items-center rounded-lg bg-muted"><Landmark class="size-5"/></span><div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">Your bank account and UPI ID</h3><p class="label">Payment links show these for paying you directly, and AnnexOne pays your share of online payments into them.</p></div>{#if direct}<Badge variant="outline" class="border-emerald-300 text-emerald-700"><CircleCheck/>Ready</Badge>{:else}<Badge variant="destructive">Needed first</Badge>{/if}</div>
   <dl class="grid gap-3 sm:grid-cols-2">
    <div class="grid gap-0.5 rounded-md bg-muted/60 p-3"><dt class="label flex items-center gap-1.5 text-xs"><Landmark class="size-3.5"/>Bank account</dt><dd class="font-medium">{#if setup.bank?.account}{setup.bank.holder || store.company.name} · {setup.bank.account}<span class="label block text-xs">{setup.bank.ifsc}{setup.bank.name ? ` · ${setup.bank.name}` : ''}</span>{:else}<span class="label">None</span>{/if}</dd></div>
    <div class="grid gap-0.5 rounded-md bg-muted/60 p-3"><dt class="label flex items-center gap-1.5 text-xs"><Smartphone class="size-3.5"/>UPI ID</dt><dd class="font-medium" translate="no">{setup.upi || 'None'}</dd></div>
   </dl>
   {#if canEdit}<Button variant="outline" size="sm" class="justify-self-start" href="/settings?tab=business"><Pencil data-icon="inline-start"/>Change in Business</Button>{/if}
- </section>
+ </SettingsCard>
 
- <section class={card}>
+ <SettingsCard>
   <div class="flex flex-wrap items-start gap-3">
    <span class="grid size-10 place-items-center rounded-lg bg-[#5f259f] text-white"><Wallet class="size-5"/></span>
    <div class="grid min-w-0 flex-1 gap-0.5"><h3 class="font-semibold">Online payments through AnnexOne</h3><p class="label">Retail shopping links and payment links take UPI, cards and net banking on PhonePe, on AnnexOne's account. Each payment is split: AnnexOne's fee{setup.feeBps ? ` (${percent(setup.feeBps)})` : ''} and your share, which AnnexOne pays out to {setup.payout.to || 'your bank account'}.</p></div>
@@ -57,5 +57,5 @@
    </tr>{/each}
   </tbody></table></div>{:else}<p class="label py-2">No online payments yet. They show here as buyers pay on your retail links and payment links.</p>{/if}
   {#if setup.settlements.length}<div class="grid gap-2"><span class="font-medium">Payouts from AnnexOne</span><ul class="grid gap-1.5">{#each setup.settlements as p (p.id)}<li class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><span class="font-medium tabular-nums">{money(p.amountPaise)}</span> <span class="label">for {p.count} payment{p.count === 1 ? '' : 's'} · {p.method === 'upi' ? 'UPI' : 'bank transfer'} · {p.ref}</span></span><span class="label text-xs">{whenLabel(p.at)}</span></li>{/each}</ul></div>{/if}
- </section>
+ </SettingsCard>
 {/if}

@@ -16,15 +16,23 @@ func (a *App) siteBase(c *gin.Context) string {
 	if a.cfg.Domain != "" {
 		return "https://" + a.cfg.Domain
 	}
-	scheme := "http"
+	return hostOrigin(c)
+}
+
+// hostOrigin is the scheme and host the request came to, https behind Caddy (X-Forwarded-Proto).
+func hostOrigin(c *gin.Context) string {
 	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
-		scheme = "https"
+		return "https://" + c.Request.Host
 	}
-	return scheme + "://" + c.Request.Host
+	return "http://" + c.Request.Host
 }
 
 // robots: GET /robots.txt. The workspace, customers' pages and the API stay out of search; the site is in.
 func (a *App) robots(c *gin.Context) {
+	if slug := a.hostSlug(c.Request.Host); slug != "" {
+		a.shopRobots(c, slug) // a shop's own address (shopseo.go)
+		return
+	}
 	c.Header("Content-Type", "text/plain; charset=utf-8")
 	if a.onMaster(c) {
 		c.String(200, "User-agent: *\nDisallow: /\n")
@@ -35,6 +43,10 @@ func (a *App) robots(c *gin.Context) {
 
 // sitemap: GET /sitemap.xml, the site's own pages.
 func (a *App) sitemap(c *gin.Context) {
+	if slug := a.hostSlug(c.Request.Host); slug != "" {
+		a.shopSitemap(c, slug)
+		return
+	}
 	if a.onMaster(c) {
 		fail(c, 404, "Not found")
 		return

@@ -345,6 +345,8 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	// {active} pauses or resumes a link and {newAddress: true} moves it; any other body edits it.
 	links.PATCH("/:id", a.ownData(ownLink), byPart(a.updateLink, part{key: "active", handle: a.setLinkState}, part{key: "newAddress", handle: a.setLinkState}))
 	links.DELETE("/:id", a.ownData(ownLink), a.deleteLink)
+	// The shop accounts buyers made on a shop's site, kept in the shop's own database (shopdb.go).
+	links.GET("/:id/customers", a.ownData(ownLink), a.shopCustomers)
 	// The sites a shopping link can show, built in AnnexOne Desktop (sites.go).
 	api.GET("/sites", a.listSites)
 	api.GET("/web-orders", a.listWebOrders)

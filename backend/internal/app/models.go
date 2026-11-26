@@ -1029,6 +1029,11 @@ type Link struct {
 	// The link's About us page, and whether its Contact us page shows the business address.
 	About       string `bson:"abt,omitempty" json:"about"`
 	ShowAddress bool   `bson:"s_addr,omitempty" json:"showAddress"`
+	// What search engines and shared links show of a shopping link (shopseo.go): its description (up to 300
+	// characters), search words, and NoIndex to keep it out of search altogether.
+	Description string   `bson:"desc,omitempty" json:"description"`
+	Keywords    []string `bson:"kw,omitempty" json:"keywords"`
+	NoIndex     bool     `bson:"no_idx,omitempty" json:"noIndex"`
 	// A shopping link's own web address, <Slug>.<DOMAIN>, unique across companies; blank: only /w/<token>/.
 	Slug string `bson:"site,omitempty" json:"slug"`
 	// Site: the template, a site built in AnnexOne Desktop (sites.go) that the link's address shows. Vars: the link's

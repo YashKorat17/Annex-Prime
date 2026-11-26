@@ -124,8 +124,6 @@ func indexModels() map[string][]mongo.IndexModel {
 		// An online order's tries are found by PhonePe's order ID; My orders reads a signed-in customer's.
 		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}, {Keys: one("pay.ords")}, {Keys: key("cus_id", 1, "c_at", -1)},
 			{Keys: key("shp", 1, "c_at", -1), Options: filled("shp")}, {Keys: key("ord_id", 1), Options: filled("ord_id")}, {Keys: bson.D{{Key: "by_tid", Value: 1}, {Key: "c_at", Value: -1}}, Options: filled("by_tid")}},
-		// Shop accounts (shoppers.go): one per phone, and per email, in a company.
-		"shoppers": {{Keys: key("ph_k", 1), Options: unique()}, {Keys: key("email", 1), Options: unique().SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}})}},
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		// Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
 		// reminders that email (mail) due within the next days.

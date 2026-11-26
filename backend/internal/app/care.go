@@ -28,8 +28,9 @@ var careTopics = []string{"bill", "order", "payment", "account", "fraud", "priva
 // safetyTopics are the reports CARE_EMAIL gets a copy of.
 var safetyTopics = []string{"fraud", "privacy"}
 
-// linkInText finds a link's token, or a shop's own web address name, in what someone pasted; linkFilter checks it.
-var linkInText = regexp.MustCompile(`/[sc]/([0-9a-z-]+)`)
+// linkInText finds a link's token (/s/, /c/ or a site's /w/), or a shop's own web address name, in what someone pasted;
+// linkFilter checks it.
+var linkInText = regexp.MustCompile(`/[scw]/([0-9a-z-]+)`)
 
 const maxTicketMessages = 100
 

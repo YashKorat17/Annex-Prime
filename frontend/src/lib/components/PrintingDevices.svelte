@@ -1,4 +1,5 @@
 <script lang="ts">
+ import SettingsCard from './SettingsCard.svelte';
  // Settings → Printing & I/O Devices: the computers signed in to AnnexOne Desktop (the desktop app beside the printers),
  // who signed each in and their printers. The list reloads on the company's live "printing" updates (a computer connecting, a job).
  import { untrack, onMount, onDestroy } from 'svelte';
@@ -16,7 +17,6 @@
  let loading = $state(true);
  let busy = $state('');
  const server = location.host;
- const card = 'grid min-w-0 gap-4 rounded-lg border bg-white p-4 sm:p-5';
 
  // Real-time Device Port & Scale Input Stream
  let latestInput = $state<DeviceInput | null>(null);
@@ -78,7 +78,7 @@
  const status = (d: PrintingDevice) => !d.connected ? { label: 'Signed out', variant: 'outline' as const } : d.online ? { label: 'Online', variant: 'default' as const } : { label: 'Offline', variant: 'secondary' as const };
 </script>
 
-<section class={card}>
+<SettingsCard>
  <div class="flex flex-wrap items-start justify-between gap-3">
   <div class="grid gap-0.5">
    <h3 class="font-semibold">AnnexOne Desktop</h3>
@@ -181,4 +181,4 @@
    {/each}
   </div>
  {/if}
-</section>
+</SettingsCard>

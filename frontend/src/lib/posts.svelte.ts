@@ -175,7 +175,6 @@ export async function toggleLike(p: Post) {
 }
 export const block = (tid: string) => api<Reply>(`/posts/block/${tid}`, 'POST');
 export const unblock = (tid: string) => api<Reply>(`/posts/block/${tid}`, 'DELETE');
-export const blockedList = () => api<Reply<CompanyCard[]>>('/posts/blocked').then(r => r.data);
 export interface MartProduct { id: string; name: string; category?: string; metal?: string; purity?: string; notes?: string; images: string[]; inStock: boolean }
 export const profileProducts = (tid: string) => api<Reply<MartProduct[]>>(`/posts/profile/${tid}/products`).then(r => r.data);
 export interface Contact { name: string; phone: string; email: string; address: string; city: string; state: string; pincode: string; gstin: string; username: string; customerId: string }

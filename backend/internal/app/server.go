@@ -53,6 +53,8 @@ type App struct {
 	statusLast statusCache
 	// kafka carries events (kafka.go); nil when USE_KAFKA is off, and the API handles them itself.
 	kafka *kafkaBus
+	// shops are the shops' own SQLite databases open now (shopdb.go).
+	shops shopStore
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -165,6 +167,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoWorkDue()
 	go a.autoCustomerDues()
 	go a.autoExpireStories()
+	go safely("shop databases", a.shopLoop)
 	return a, nil
 }
 func (a *App) Close() {

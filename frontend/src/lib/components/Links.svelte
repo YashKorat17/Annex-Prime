@@ -2,7 +2,7 @@
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
  import QRCode from 'qrcode';
- import { BadgeCheck, Copy, ExternalLink, FolderOpen, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert, Wallet } from '@lucide/svelte';
+ import { BadgeCheck, Copy, ExternalLink, FolderOpen, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert, Users, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -14,6 +14,7 @@
  import LinkForm from './LinkForm.svelte';
  import PayLinks from './PayLinks.svelte';
  import LinkComments from './LinkComments.svelte';
+ import ShopCustomers from './ShopCustomers.svelte';
  import { api, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
  import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, money, percent, verifiedMatch, whenLabel, type Link, type Site, type WebOrder } from '$lib/types';
@@ -28,6 +29,8 @@
  let error=$state('');let loading=$state(true);let busy=$state(false);
  let form=$state<{type:'shop'|'customer';link?:Link}|null>(null);let shared=$state<{link:Link;password:string}|null>(null);
  let code=$state<{link:Link;src:string}|null>(null);let moving=$state<Link|null>(null);let removing=$state<Link|null>(null);
+ // A shop's own accounts (ShopCustomers.svelte), kept in the shop's own database.
+ let people=$state<Link|null>(null);
  let order=$state<WebOrder|null>(null);let customerId=$state('');let asNew=$state(false);let touches=$state<(number|undefined)[]>([]);let weights=$state<(number|undefined)[]>([]);let refusing=$state(false);let reason=$state('');
  // Asking for payment of an accepted order: a payment link for the amount, shown on the buyer's tracking page too.
  let asking=$state(false);let askRupees=$state<number|undefined>();
@@ -55,7 +58,7 @@
  async function reject(){if(!order)return;const o=order;await act(()=>store.rejectWebOrder(o.id,reason));order=null}
  const stateOf=(w:WebOrder)=>w.orderStatus||w.status;
  // Right-click a link or a web order (long-press on a phone) for what its buttons do.
- const linkMenu=(l:Link)=>[{label:'Copy link',icon:Copy,run:()=>copy(url(l))},{label:'Open',icon:ExternalLink,run:()=>window.open(url(l),'_blank','noopener')},{label:'QR code',icon:QrCode,run:()=>showCode(l)},{label:'Edit',icon:Pencil,run:()=>form={type:l.type,link:l},separator:true},{label:l.active?'Pause':'Turn on',icon:l.active?Pause:Play,disabled:busy,run:()=>act(()=>store.setLink(l.id,{active:!l.active}))},{label:'New address',icon:RefreshCw,run:()=>moving=l},{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>removing=l}];
+ const linkMenu=(l:Link)=>[{label:'Copy link',icon:Copy,run:()=>copy(url(l))},{label:'Open',icon:ExternalLink,run:()=>window.open(url(l),'_blank','noopener')},{label:'QR code',icon:QrCode,run:()=>showCode(l)},...(l.type==='shop'?[{label:'Shop accounts',icon:Users,run:()=>people=l}]:[]),{label:'Edit',icon:Pencil,run:()=>form={type:l.type,link:l},separator:true},{label:l.active?'Pause':'Turn on',icon:l.active?Pause:Play,disabled:busy,run:()=>act(()=>store.setLink(l.id,{active:!l.active}))},{label:'New address',icon:RefreshCw,run:()=>moving=l},{label:'Delete',icon:Trash2,danger:true,separator:true,run:()=>removing=l}];
  const orderMenu=(w:WebOrder)=>[{label:'Open',icon:FolderOpen,run:()=>openOrder(w)}];
 </script>
 
@@ -77,6 +80,7 @@
     <Button variant="ghost" size="icon" title="Copy link" aria-label={`Copy ${l.name}`} onclick={()=>copy(url(l))}><Copy/></Button>
     <Button variant="ghost" size="icon" title="Open" aria-label={`Open ${l.name}`} href={url(l)} target="_blank" rel="noopener"><ExternalLink/></Button>
     <Button variant="ghost" size="icon" title="QR code" aria-label={`QR code of ${l.name}`} onclick={()=>showCode(l)}><QrCode/></Button>
+    {#if !customer}<Button variant="ghost" size="icon" title="Shop accounts" aria-label={`Shop accounts of ${l.name}`} onclick={()=>people=l}><Users/></Button>{/if}
     <Button variant="ghost" size="icon" title="Edit" aria-label={`Edit ${l.name}`} onclick={()=>form={type:l.type,link:l}}><Pencil/></Button>
     <Button variant="ghost" size="icon" title={l.active?'Pause':'Turn on'} aria-label={`${l.active?'Pause':'Turn on'} ${l.name}`} disabled={busy} onclick={()=>act(()=>store.setLink(l.id,{active:!l.active}))}>{#if l.active}<Pause/>{:else}<Play/>{/if}</Button>
     <Button variant="ghost" size="icon" title="New address" aria-label={`New address for ${l.name}`} onclick={()=>moving=l}><RefreshCw/></Button>
@@ -136,8 +140,13 @@
  <Button disabled={busy} onclick={async()=>{await act(()=>store.setLink(l.id,{newAddress:true}));moving=null}}>Change the address</Button>
 {/if}</Dialog.Content></Dialog.Root>
 
+<Dialog.Root open={!!people} onOpenChange={o=>{if(!o)people=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl">{#if people}
+ <Dialog.Header><Dialog.Title>Shop accounts of {people.name}</Dialog.Title><Dialog.Description>Buyers who signed up on this shop's site. They are kept in the shop's own database and sign in on this shop only.</Dialog.Description></Dialog.Header>
+ {#key people.id}<ShopCustomers link={people}/>{/key}
+{/if}</Dialog.Content></Dialog.Root>
+
 <Dialog.Root open={!!removing} onOpenChange={o=>{if(!o)removing=null}}><Dialog.Content class="sm:max-w-md">{#if removing}{@const l=removing}
- <Dialog.Header><Dialog.Title>Delete {l.name}?</Dialog.Title><Dialog.Description>Its address stops opening for good. Orders already placed on it stay, with their tracking pages. To stop it for now, pause it instead.</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title>Delete {l.name}?</Dialog.Title><Dialog.Description>Its address stops opening for good. Orders already placed on it stay, with their tracking pages.{l.type==='shop'?' Its shop accounts are deleted with it.':''} To stop it for now, pause it instead.</Dialog.Description></Dialog.Header>
  <Button variant="destructive" disabled={busy} onclick={async()=>{await act(()=>store.deleteLink(l.id));removing=null}}>Delete link</Button>
 {/if}</Dialog.Content></Dialog.Root>
 

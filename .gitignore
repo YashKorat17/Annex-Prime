@@ -13,3 +13,6 @@ uploads/
 downloads/
 backend/cmd/server/tmp/
 *.stackdump
+*.exe
+graphify-out/
+session_memory.json

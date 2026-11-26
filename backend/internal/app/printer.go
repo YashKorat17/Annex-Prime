@@ -70,6 +70,15 @@ func shortText(s string, n int) string {
 	return string(r)
 }
 
+// clipText is shortText with "…" where it cut, n characters in all.
+func clipText(s string, n int) string {
+	if t := shortText(s, n+1); len([]rune(t)) > n {
+		return string([]rune(t)[:n-1]) + "…"
+	} else {
+		return t
+	}
+}
+
 func printerUser(u User) gin.H {
 	return gin.H{"id": u.ID, "name": u.Name, "username": u.Username, "email": u.Email, "role": u.Role}
 }

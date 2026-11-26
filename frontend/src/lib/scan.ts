@@ -44,7 +44,6 @@ const byCode = (code: string, records: ERPRecord[]) => {
  const old = /^annexprime:v1:[^:]+:(.+)$/.exec(code)?.[1];
  return records.find(r => (r.kind === 'products' || r.kind === 'racks') && (old ? r.id === old : r.qrCode === code || r.code === code));
 };
-export function findCode(code: string, records: ERPRecord[]) { return findLabel(code, records)?.record; }
 // The record a code is and what its label says, if it is a label: the code as it is first, else the code before the label's parts.
 export function findLabel(code: string, records: ERPRecord[]): ({ record: ERPRecord } & Omit<LabelCode, 'base'>) | undefined {
  const whole = byCode(code, records);

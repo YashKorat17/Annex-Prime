@@ -183,7 +183,6 @@ export const commissionWork: WorkTypeDef = { label:'Affiliate commission', field
 // Every group work tables and statements show: the work types, then commissions.
 export const workGroups = (): [string, WorkTypeDef][] => [...Object.entries(workTypes), [commissionType, commissionWork]];
 export const workTypeOf = (r: Pick<ERPRecord,'type'>) => r.type === commissionType ? commissionWork : workTypes[legacyType(r.type) as WorkType];
-export const workTypeLabel = (type?: string) => type ? workTypes[legacyType(type) as WorkType]?.label ?? type : '';
 // Annex Enterprise's works as templates, added together from Work templates: Wax by pieces × rate and weight × rate at once; Diamond
 // Sitting, Tree Work, Nachak Cutting and Filing & Buff by pieces × rate; Melting, Gold Plating and Solder by net weight × rate.
 export const enterpriseWorks: { name: string; type: WorkType }[] = [
@@ -286,9 +285,6 @@ export const workProcess = (c: Company, records: ERPRecord[], w: ERPRecord) => {
 // The customer of a step the company makes for itself (its own work); the API's selfCustomer.
 export const selfCustomer = 'self';
 export const selfLabel = 'Self (company)';
-// The margin in a step's rates (a gram's, or the whole step's on no template): the customer's rate less the employee's. A step for the
-// company itself earns nothing, it costs the employee's rate. What a step actually earns is stepFigures', from its works.
-export const processProfit = (p: Pick<Process,'customerId'|'ratePaise'|'employeeRatePaise'>) => (p.customerId === selfCustomer ? 0 : p.ratePaise ?? 0) - (p.employeeRatePaise ?? 0);
 export const processStatuses: Record<ProcessStatus,string> = { pending:'Pending', 'in-process':'In process', done:'Done' };
 // A status's colours as a pill and as a dot, and a profit's (red below zero): whole class names, so Tailwind finds them.
 export const processPill: Record<ProcessStatus,string> = { pending:'bg-muted text-muted-foreground', 'in-process':'bg-amber-500/15 text-amber-700', done:'bg-emerald-500/15 text-emerald-700' };
@@ -297,7 +293,6 @@ export const profitTone = (paise: number) => paise < 0 ? 'text-red-700' : 'text-
 export const processProgress = (p: Pick<ERPRecord,'processes'>) => { const all = p.processes ?? []; const done = all.filter(x => x.status === 'done').length; return { total: all.length, done, running: all.filter(x => x.status === 'in-process').length, percent: all.length ? Math.round(done / all.length * 100) : 0 }; };
 // A step's work template while it exists: its name and type.
 export const processTemplate = (c: Company, p: Pick<Process,'templateId'>) => p.templateId ? c.workTemplates?.find(t => t.id === p.templateId) : undefined;
-export const processTemplateLabel = (c: Company, p: Pick<Process,'templateId'>) => { const t = processTemplate(c, p); return t ? `${t.name} · ${workTypes[t.type]?.label ?? t.type}` : ''; };
 // Every product's steps as rows, for the Processes page and a customer's page: the product, the step and its place in the chain.
 export interface ProcessRow { product: ERPRecord; step: Process; index: number }
 export const processRows = (records: ERPRecord[]): ProcessRow[] => (records ?? []).filter(r => r?.kind === 'products').flatMap(product => (product?.processes ?? []).map((step, index) => ({ product, step, index })));
@@ -423,20 +418,21 @@ export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
 }
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
-// about: the shop's About us page; showAddress puts the business address on its Contact us page.
-export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; kind?: LinkKind; pay?: LinkPay; noComments?: boolean; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
+// about: the shop's About us page; showAddress puts the business address on its Contact us page. description, keywords and
+// noIndex: what search engines and shared links show of a shop (the API's shopseo.go); a shop's banner title and image are its
+// title and picture there.
+export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; description?: string; keywords?: string[] | null; noIndex?: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; kind?: LinkKind; pay?: LinkPay; noComments?: boolean; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
 // A shopping link is a site built in AnnexOne Desktop (siteId, its template) at its own address (slug), with its values of the site's
 // local variables (vars); its products are the company's public products.
 export interface Link { siteId?: string; vars?: Record<string, string> | null }
-export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'customerId'|'login'|'slug'> & { password: string; siteId: string; vars: Record<string, string> };
+export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'customerId'|'login'|'slug'|'description'|'keywords'|'noIndex'> & { password: string; siteId: string; vars: Record<string, string> };
 // A site built and uploaded in AnnexOne Desktop's site builder (the API's sites.go): its env variables (names only: their values are
 // secret and stay on the server), its local variables' defaults, its pricing rules and its payment gateway.
-export interface Site { id: string; name: string; version: number; files: number; bytes: number; env: string[]; vars: Record<string, string> | null; rules: { name: string; expr: string }[] | null; gateway: '' | 'razorpay' | 'phonepe'; pay: LinkPay; updatedAt: string }
+export interface Site { id: string; name: string; version: number; files: number; bytes: number; env: string[] | null; vars: Record<string, string> | null; rules: { name: string; expr: string }[] | null; gateway: '' | 'razorpay' | 'phonepe'; pay: LinkPay; updatedAt: string }
 // A shopping link sells retail (a price a piece, paid online at checkout or later) or wholesale (weight, touch, wastage, variants;
 // the business confirms the price). How a retail order is paid: online only, online or later (the buyer chooses), or later.
 export type LinkKind = 'retail'|'wholesale';
 export type LinkPay = ''|'online'|'both'|'later';
-export const linkKind = (l: Pick<Link,'kind'>): LinkKind => l.kind === 'retail' ? 'retail' : 'wholesale';
 // What a shopping link can show of a product, as the API's linkFields; the category always shows, as a shop is laid out by category.
 // Purchase rates, racks and minimums are not on the list and cannot be shown. A retail link shows a price a piece, never weight,
 // touch, rate or wastage (retailFields).
@@ -465,10 +461,9 @@ export interface Access { plan: string; planId?: string; full: boolean; features
 let access: Access | null = null;
 // Set at sign-in, before the first page draws; a change (root gave another plan) reloads the page.
 export const setAccess = (x: Access | null) => { access = x; };
-// The plan opens feature f ('' is in every plan). Before any access is known, nothing is hidden: the API still decides.
-export const isFreePlan = () => !!access && (access.free || access.plan?.toLowerCase() === 'free');
 // AnnexOne Desktop's parts, each opened on its own by a plan and each needing the app itself (printing). Mirrors the API's desktopParts.
 export const desktopParts = ['instant', 'layouts', 'scale', 'barcode'];
+// The plan opens feature f ('' is in every plan). Before any access is known, nothing is hidden: the API still decides.
 export const hasFeature = (f: string): boolean => {
 	if (!f) return true;
 	if (!access) return true;
@@ -504,10 +499,6 @@ export interface Visitor { way: 'shop'|'customer'|'annex'; name: string; phone?:
 export interface LinkPage { type: 'shop'|'customer'; name: string; bannerImage: string; bannerTitle: string; bannerText: string; about?: string; seller: LinkSeller; expiresAt?: string; metal?: string; show?: string[]|null; products?: ShopProduct[]; visitor?: Visitor; kind?: LinkKind; pay?: ('online'|'later')[]; comments?: boolean }
 // A buyer's comment on a product (backend linkcomments.go): stars 0 is none; the business may reply, or hide it.
 export interface LinkComment { id: string; linkId?: string; linkName?: string; productId: string; productName?: string; name: string; stars: number; text: string; verified: boolean; reply?: string; repliedAt?: string; hidden?: boolean; at: string }
-// A line of My orders on a shop.
-export interface MyOrder { code: string; track: string; status: string; kind?: string; totalPaise?: number; paidPaise?: number; items: number; pieces: number; names?: string[]; linkName: string; createdAt: string; pay?: string }
-// My account on a shop: the buyer's orders, added up (live: not rejected, cancelled or expired; due: owed on live ones).
-export interface MyAccount { orders: MyOrder[]; summary: { orders: number; live: number; totalPaise: number; paidPaise: number; duePaise: number }; visitor: Visitor|null }
 // A link order's web order, on its order's page (backend weborders.go).
 export interface LinkOrderInfo { id: string; code: string; track: string; linkName: string; kind?: string; buyer: WebBuyer; note: string; match: string; annexName: string; account: boolean; totalPaise: number; paidPaise: number; createdAt: string; lines: WebLine[]; pay?: { state: string; amountPaise: number; at?: string; mode?: string; ref?: string }; payLinks?: { code: string; amountPaise: number; status: string }[] }
 // An order this company placed on another business's shopping link (Orders → Sent).
@@ -1072,7 +1063,6 @@ export function gstRows(lines: Line[], igst: boolean) {
  return [...slabs].flatMap(([bps, paise]) => igst ? [{ label: `IGST ${percent(bps)}`, paise }] : [{ label: `CGST ${percent(bps / 2)}`, paise: Math.round(paise / 2) }, { label: `SGST ${percent(bps / 2)}`, paise: paise - Math.round(paise / 2) }]);
 }
 export const bagsLabel = (l: Line) => l.bagCount ? `${l.bagCount} bag${l.bagCount > 1 ? 's' : ''} · ${grams(l.bagWeightMg)}` : '—';
-export const bagRowsLabel = (l: Line) => l.bags.map(b => `${b.count} × ${grams(b.bagWeightMg)}`).join(' + ');
 // Balances are positive when the party owes us: receivable; negative when we owe them: payable.
 // A customer's limits in one metal: the amount limits (₹, shared by every metal) and that metal's fine limits; 0 is none.
 export const limitsOf = (c: Pick<ERPRecord,'creditLimitPaise'|'debitLimitPaise'|'creditFineMg'|'debitFineMg'>, metal: string) => ({ creditPaise: c.creditLimitPaise || 0, debitPaise: c.debitLimitPaise || 0, creditFineMg: c.creditFineMg?.[metal] ?? 0, debitFineMg: c.debitFineMg?.[metal] ?? 0 });
@@ -1109,7 +1099,6 @@ export const isPosted = (r: ERPRecord) => (r.kind === 'invoices' && r.status !==
 // Expenses & Incomes (kind expenses): direction 'income' is money that came in, else money spent.
 export const expenseCategories = ['Rent', 'Salaries', 'Supplies', 'Utilities', 'Transport', 'Other'];
 export const incomeCategories = ['Sales', 'Services', 'Interest', 'Commission', 'Rent received', 'Refund', 'Other'];
-export const isIncome = (r: Pick<ERPRecord,'kind'|'direction'>) => r.kind === 'expenses' && r.direction === 'income';
 export const kindLabels: Record<Kind,{one:string;many:string}> = { retail:{one:'Retail invoice',many:'Retail invoices'}, customers:{one:'Customer',many:'Customers'}, products:{one:'Product',many:'Products'}, racks:{one:'Rack',many:'Racks'}, invoices:{one:'Invoice',many:'Invoices'}, estimates:{one:'Estimate',many:'Estimates'}, payments:{one:'Payment',many:'Payments'}, orders:{one:'Order',many:'Orders'}, expenses:{one:'Expense or income',many:'Expenses & Incomes'}, commodities:{one:'Metal stock entry',many:'Metal stock'}, employees:{one:'Employee',many:'Employees'}, works:{one:'Work',many:'Works'}, wages:{one:'Work payment',many:'Work payments'} };
 // URL path of each module; metal stock reads better than its stored kind.
 export const kindPath = (k: Kind) => k === 'commodities' ? 'metal-stock' : k;
@@ -1127,7 +1116,6 @@ export const marginUnits: Record<MarginUnit,string> = { grams:'g', kgs:'kg', pie
 export interface MarginLine { id: string; kind: 'weight'|'piece'; name: string; pieces: number; qty: number; unit: MarginUnit; ratePaise: number; creditPaise: number; days: number }
 export interface MarginGroup { id: string; name: string; lines: MarginLine[] }
 export interface Marginer { id: string; name: string; primary: boolean; groups: MarginGroup[]; materialPaise: number; otherPaise: number; cashMarginBps: number; debitMarginBps: number; gstBps: number; piecesPerKg: number; notes: string; updatedAt: string }
-export const blankMarginLine = (kind: MarginLine['kind'] = 'weight'): MarginLine => ({ id: uid(), kind, name: '', pieces: kind === 'piece' ? 1000 : 0, qty: 0, unit: kind === 'piece' ? 'pieces' : 'grams', ratePaise: 0, creditPaise: 0, days: 0 });
 // A new estimate: the three usual groups and margins of 10% cash and 18% debit, as in Annex Enterprise.
 export const blankMarginer = (name: string): Marginer => ({ id: uid(), name, primary: false, groups: ['Melting','Wax','Other'].map(n => ({ id: uid(), name: n, lines: [] })), materialPaise: 0, otherPaise: 0, cashMarginBps: 1000, debitMarginBps: 1800, gstBps: 0, piecesPerKg: 0, notes: '', updatedAt: '' });
 // A copy (from this product or another) with new IDs, so the two never share a line.

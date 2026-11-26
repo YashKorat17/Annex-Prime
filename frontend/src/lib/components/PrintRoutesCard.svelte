@@ -1,4 +1,6 @@
 <script lang="ts">
+ import SettingsCard from './SettingsCard.svelte';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  // Settings → Printing & I/O Devices → Instant Print: the computer running AnnexOne Desktop, and its printer, that Instant Print
  // sends each kind of document to. Print itself always opens this browser's print dialog. Documents go as the very PDF the app
  // builds; products print their 50 × 25 mm tag or barcode.
@@ -11,7 +13,6 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  let { store, canEdit }: { store: WorkspaceStore; canEdit: boolean } = $props();
- const card = 'grid min-w-0 gap-4 rounded-lg border bg-white p-4 sm:p-5';
  const docs: [PrintDoc, string, string][] = [
   ['invoice', 'Invoices and other documents', 'Sales and purchase invoices, retail bills, estimates, orders, expenses, works and the rest.'],
   ['payment', 'Payments', 'Payment receipts, money or fine received or paid.'],
@@ -55,7 +56,7 @@
  const queue = autosave(save);
 </script>
 
-<section class={card}>
+<SettingsCard>
  <div class="grid gap-0.5">
   <h3 class="font-semibold">Instant Print</h3>
   <p class="label">Print opens this browser’s print dialog. Instant Print sends the same PDF to AnnexOne Desktop, which prints it at once on the computer and printer chosen here; products print their tag or barcode.</p>
@@ -67,16 +68,16 @@
    <div class="grid gap-3 rounded-md border p-3 md:grid-cols-[minmax(0,14rem)_repeat(2,minmax(0,1fr))] md:items-end">
     <div class="grid gap-0.5"><span class="font-medium">{name}</span><span class="label">{note}</span></div>
     <label class="grid gap-1.5"><span class="label">Computer</span>
-     <select class="select" value={routes[doc].deviceId} onchange={e => pickDevice(doc, e.currentTarget.value)}>
+     <NativeSelect class="w-full" value={routes[doc].deviceId} onchange={e => pickDevice(doc, e.currentTarget.value)}>
       <option value="">Default{defaultDevice ? ` (${defaultDevice.name})` : ''}</option>
       {#each signedIn as d (d.id)}<option value={d.id}>{d.name}{d.online ? '' : ' · offline'}</option>{/each}
-     </select>
+     </NativeSelect>
     </label>
     <label class="grid gap-1.5"><span class="label">Printer</span>
-     <select class="select" bind:value={routes[doc].printer} disabled={!dev}>
+     <NativeSelect class="w-full" bind:value={routes[doc].printer} disabled={!dev}>
       <option value="">{dev?.defaultPrinter ? `Computer’s default (${dev.defaultPrinter})` : 'Computer’s default'}</option>
       {#each dev?.printers ?? [] as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
-     </select>
+     </NativeSelect>
     </label>
    </div>
   {/each}
@@ -84,4 +85,4 @@
  {#if !canEdit}<p class="label">Only the owner and administrators can change this.</p>
  {:else if error}<p class="text-destructive" role="alert">{error}</p>
  {:else}<p class="label flex items-center gap-1.5" aria-live="polite">{#if busy}<LoaderCircle class="size-4 animate-spin"/>Saving…{:else if saved}<Check class="size-4 text-green-700"/>Saved{:else}Changes save by themselves.{/if}</p>{/if}
-</section>
+</SettingsCard>

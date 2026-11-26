@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -166,6 +167,9 @@ type linkInput struct {
 	BannerText  string     `json:"bannerText"`
 	About       string     `json:"about"`
 	ShowAddress bool       `json:"showAddress"`
+	Description string     `json:"description"`
+	Keywords    []string   `json:"keywords"`
+	NoIndex     bool       `json:"noIndex"`
 	Slug        string     `json:"slug"`
 	Metal       Metal      `json:"metal"`
 	Group       string     `json:"group"`
@@ -195,6 +199,19 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 	l.About, l.ShowAddress = strings.TrimSpace(in.About), in.ShowAddress
 	if len(l.About) > 3000 {
 		return businessError("Keep the About us text to 3,000 characters")
+	}
+	// What search engines and shared links show (shopseo.go).
+	l.Description, l.NoIndex, l.Keywords = strings.Join(strings.Fields(in.Description), " "), in.NoIndex, nil
+	if utf8.RuneCountInString(l.Description) > 300 {
+		return businessError("Keep the description for search to 300 characters")
+	}
+	for _, k := range in.Keywords {
+		if k = strings.ToLower(strings.Join(strings.Fields(k), " ")); k != "" && !slices.Contains(l.Keywords, k) {
+			l.Keywords = append(l.Keywords, k)
+		}
+	}
+	if len(l.Keywords) > 15 || slices.ContainsFunc(l.Keywords, func(k string) bool { return utf8.RuneCountInString(k) > 40 }) {
+		return businessError("Give up to 15 search words of 40 characters each")
 	}
 	// Only a shopping link gets its own web address; a customer link stays behind its token.
 	l.Slug = ""
@@ -429,6 +446,7 @@ func (a *App) deleteLink(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.removeShopData(l.ID) // the shop's own accounts go with it
 	ok(c, 200, l.Name+" deleted. Its address no longer opens.", nil)
 }
 
@@ -854,6 +872,56 @@ func (a *App) shopHost(c *gin.Context) {
 	ok(c, 200, "Shop found", nil)
 }
 
+// shopCatalog is what a shopping link sells now: its products (only those of ids, when given), each with the stock that
+// is free and, on a link with a site, the price its rules work out. linkPage and the site's search pages (shopseo.go) share it.
+type shopCatalog struct {
+	rows     []Record
+	products []shopProduct
+	site     *Site
+	kind     string
+	vars     map[string]string
+}
+
+func (a *App) shopCatalog(ctx context.Context, link Link, company Company, ids []string) (shopCatalog, error) {
+	filter := shopFilter(link, company)
+	if ids != nil {
+		filter = merge(filter, bson.M{"_id": bson.M{"$in": ids}})
+	}
+	rows, err := a.findRecords(ctx, "products", filter, options.Find().SetSort(bson.D{{Key: "name", Value: 1}}).SetLimit(maxLinkProducts))
+	if err != nil {
+		return shopCatalog{}, err
+	}
+	found := make([]string, len(rows))
+	for i, p := range rows {
+		found[i] = p.ID
+	}
+	held, err := a.heldStock(ctx, link.TenantID, found)
+	if err != nil {
+		return shopCatalog{}, err
+	}
+	site, err := a.linkSite(ctx, link)
+	if err != nil {
+		return shopCatalog{}, err
+	}
+	cat := shopCatalog{rows: rows, site: site, kind: link.kindOf(), vars: linkVars(site, link), products: make([]shopProduct, len(rows))}
+	if site != nil {
+		cat.kind = map[bool]string{true: Retail, false: Wholesale}[site.priced()]
+	}
+	places := productGroupNames(company)
+	for i, p := range rows {
+		p.Stocks = freeStock(p, held)
+		if site == nil {
+			cat.products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
+			continue
+		}
+		// A site gets every field links can show; the server prices each product by the site's rules.
+		cat.products[i] = shownProduct(p, linkFields, places[p.ID], Wholesale)
+		cat.products[i].Metal, cat.products[i].Calc = p.Metal, site.calc(p, cat.vars)
+		cat.products[i].PricePaise = sitePrice(cat.products[i].Calc)
+	}
+	return cat, nil
+}
+
 // linkPage is what a visitor sees first: the banner and the business, and on a shopping link its products.
 func (a *App) linkPage(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -870,41 +938,12 @@ func (a *App) linkPage(c *gin.Context) {
 	page := gin.H{"type": link.Type, "name": link.Name, "bannerImage": link.BannerImage, "bannerTitle": link.BannerTitle, "bannerText": link.BannerText, "about": link.About, "seller": seller, "expiresAt": link.ExpiresAt}
 	visit := a.linkVisit(c, link)
 	if link.Type == "shop" {
-		rows, err := a.findRecords(ctx, "products", shopFilter(link, company), options.Find().SetSort(bson.D{{Key: "name", Value: 1}}).SetLimit(maxLinkProducts))
+		cat, err := a.shopCatalog(ctx, link, company, nil)
 		if err != nil {
 			dbError(c, err)
 			return
 		}
-		ids := make([]string, len(rows))
-		for i, p := range rows {
-			ids[i] = p.ID
-		}
-		held, err := a.heldStock(ctx, link.TenantID, ids)
-		if err != nil {
-			dbError(c, err)
-			return
-		}
-		site, err := a.linkSite(ctx, link)
-		if err != nil {
-			dbError(c, err)
-			return
-		}
-		kind, vars := link.kindOf(), linkVars(site, link)
-		if site != nil {
-			kind = map[bool]string{true: Retail, false: Wholesale}[site.priced()]
-		}
-		products, places := make([]shopProduct, len(rows)), productGroupNames(company)
-		for i, p := range rows {
-			p.Stocks = freeStock(p, held)
-			if site == nil {
-				products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
-				continue
-			}
-			// A site gets every field links can show; the server prices each product by the site's rules.
-			products[i] = shownProduct(p, linkFields, places[p.ID], Wholesale)
-			products[i].Metal, products[i].Calc = p.Metal, site.calc(p, vars)
-			products[i].PricePaise = sitePrice(products[i].Calc)
-		}
+		products, site, kind, vars := cat.products, cat.site, cat.kind, cat.vars
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
 			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
 		}
@@ -913,6 +952,9 @@ func (a *App) linkPage(c *gin.Context) {
 		}
 		page["metal"], page["show"], page["products"] = link.Metal, shownFields(link.Show, kind), products
 		page["kind"], page["comments"] = kind, !link.NoComments
+		// Customer care and safety for the site's own pages: the care page (report a problem, check a link, stay safe) knows
+		// the shop from ?link=; a buyer's orders are /my-orders and each one's page /t/<code>.
+		page["description"], page["keywords"], page["care"] = link.Description, link.Keywords, a.publicURL()+"/help?link="+link.Token
 		if site != nil {
 			page["vars"], page["site"] = vars, gin.H{"name": site.Name, "version": site.Version}
 		}
@@ -1008,6 +1050,10 @@ func (a *App) linkVisit(c *gin.Context, link Link) *linkVisitor {
 	data, err := a.redis.Get(ctx, linkSessionKey(token)).Bytes()
 	var v linkVisitor
 	if err != nil || json.Unmarshal(data, &v) != nil || v.TenantID != link.TenantID {
+		return nil
+	}
+	// A shop account belongs to one shop (shopdb.go); a session from before v1.24 names none and signs in again.
+	if v.Way == "shop" && v.LinkID != link.ID {
 		return nil
 	}
 	if v.Way == "customer" {

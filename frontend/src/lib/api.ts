@@ -152,7 +152,6 @@ export const getPrintLayouts = () => api<Reply<PrintLayout[]>>('/printing/layout
 // Hardware Device & COM Port Input (Weighing Scale, Scanners)
 export const controlDevicePort = (id: string, action: 'open' | 'close', config?: Partial<DevicePortConfig>) =>
   api<Reply<DevicePortConfig>>(`/printing/devices/${id}/port`, 'POST', { action, ...config });
-export const sendDeviceInput = (input: Partial<DeviceInput>) => api<Reply<DeviceInput>>('/printing/input', 'POST', input);
 export function listenDeviceInput(onInput: (data: DeviceInput) => void, onState?: (connected: boolean) => void) {
   const events = new EventSource('/api/printing/input/stream');
   events.onopen = () => onState?.(true);
