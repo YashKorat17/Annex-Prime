@@ -686,7 +686,14 @@ type Record struct {
 	PurchaseRatePaise  int64        `bson:"p_rate,omitempty" json:"purchaseRatePaise,omitempty"`
 	SaleWastageBps     int64        `bson:"s_wst,omitempty" json:"saleWastageBps,omitempty"`
 	PurchaseWastageBps int64        `bson:"p_wst,omitempty" json:"purchaseWastageBps,omitempty"`
-	MinStockMg         int64        `bson:"min_wt,omitempty" json:"minStockMg,omitempty"`
+	// Products: the rates and wastages Statistics (AI insights) counts profit with, saved there. They are for that
+	// count alone: the product's own rates and wastages above, and what bills fill in, never change with them.
+	// Blank: the product's own, else the metal's default (MetalSetting).
+	ProfitSaleRatePaise      int64 `bson:"pf_s_rate,omitempty" json:"profitSaleRatePaise,omitempty"`
+	ProfitPurchaseRatePaise  int64 `bson:"pf_p_rate,omitempty" json:"profitPurchaseRatePaise,omitempty"`
+	ProfitSaleWastageBps     int64 `bson:"pf_s_wst,omitempty" json:"profitSaleWastageBps,omitempty"`
+	ProfitPurchaseWastageBps int64 `bson:"pf_p_wst,omitempty" json:"profitPurchaseWastageBps,omitempty"`
+	MinStockMg               int64 `bson:"min_wt,omitempty" json:"minStockMg,omitempty"`
 	Stocks             []Stock      `bson:"stk,omitempty" json:"stocks,omitempty"`
 	StockGroups        []StockGroup `bson:"st_grp,omitempty" json:"-"` // kept as stored; see StockGroup
 	RackItems          []RackItem   `bson:"r_items,omitempty" json:"rackItems,omitempty"`

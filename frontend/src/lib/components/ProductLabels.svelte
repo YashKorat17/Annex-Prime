@@ -23,7 +23,7 @@
  import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, type DeviceInput, type ERPRecord, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
- // Generate barcodes (a product's page → More): labels for products, a table of them, printed together or each at once.
+ // Print label (a product's page, or a list's Print label): QR labels for products, a table of them, printed together or each at once.
  //  - With weight: the gross weight comes from the scale on the port AnnexOne Desktop opened (or is typed / fetched via F9),
  //    less the bag weight and any F10 auto-deduction, is the net weight; rounded to the chosen precision (default 2 decimals).
  //    When the scale holds steady for ~1 s, the label can be added automatically.
@@ -275,7 +275,7 @@
   try {
    for (const s of stockRows) {
     const p = products.find(x => x.id === s.productId); if (!p) continue;
-    await store.action(p, 'stock', { delta: fromUnit(s.weight, s.unit), pieces: s.imit ? s.pieces : 0, touchBps: s.imit ? 0 : Math.round((s.touch || 0) * 100), reason: `Generate barcodes: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
+    await store.action(p, 'stock', { delta: fromUnit(s.weight, s.unit), pieces: s.imit ? s.pieces : 0, touchBps: s.imit ? 0 : Math.round((s.touch || 0) * 100), reason: `Print label: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) row.stocked = true; }
     done++;
    }
@@ -290,7 +290,7 @@
 <Dialog.Root bind:open>
  <Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-5xl">
   <Dialog.Header>
-   <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Generate barcodes</Dialog.Title>
+   <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Print label</Dialog.Title>
    <Dialog.Description>Make labels for any product, check them in the table, then print them together. Press F9 to get scale weight, or F10 for scale settings &amp; auto-deduction.</Dialog.Description>
   </Dialog.Header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->

@@ -219,7 +219,7 @@ func validateRecord(r Record) error {
 	if r.Email != "" && !validEmail(r.Email) {
 		return businessError("Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in)")
 	}
-	for _, v := range []int64{r.AmountPaise, r.RatePaise, r.SaleRatePaise, r.PurchaseRatePaise, r.CreditLimitPaise, r.DebitLimitPaise} {
+	for _, v := range []int64{r.AmountPaise, r.RatePaise, r.SaleRatePaise, r.PurchaseRatePaise, r.ProfitSaleRatePaise, r.ProfitPurchaseRatePaise, r.CreditLimitPaise, r.DebitLimitPaise} {
 		if v < 0 || v > maxMoney {
 			return businessError("Amounts and rates are outside the supported range")
 		}
@@ -237,7 +237,7 @@ func validateRecord(r Record) error {
 	if r.WeightMg < 0 || r.WeightMg > maxWeight || r.MinStockMg < 0 || r.MinStockMg > maxWeight || abs(r.OpeningPaise) > maxMoney || abs(r.OpeningFineGoldMg) > maxWeight || abs(r.OpeningFineSilverMg) > maxWeight {
 		return businessError("Weights and opening balances are outside the supported range")
 	}
-	for _, v := range []int64{r.TaxBps, r.SaleWastageBps, r.PurchaseWastageBps, r.MinTouchBps, r.MaxTouchBps} {
+	for _, v := range []int64{r.TaxBps, r.SaleWastageBps, r.PurchaseWastageBps, r.ProfitSaleWastageBps, r.ProfitPurchaseWastageBps, r.MinTouchBps, r.MaxTouchBps} {
 		if v < 0 || v > 10000 {
 			return businessError("Tax, wastage and touch must be between 0 and 100 percent")
 		}
@@ -1481,6 +1481,11 @@ type bulkEdit struct {
 	SaleWastageBps     *int64   `json:"saleWastageBps"`
 	PurchaseWastageBps *int64   `json:"purchaseWastageBps"`
 	MinStockMg         *int64   `json:"minStockMg"`
+	// Statistics' own rates and wastages, for its profit only (see Record.ProfitSaleRatePaise).
+	ProfitSaleRatePaise      *int64 `json:"profitSaleRatePaise"`
+	ProfitPurchaseRatePaise  *int64 `json:"profitPurchaseRatePaise"`
+	ProfitSaleWastageBps     *int64 `json:"profitSaleWastageBps"`
+	ProfitPurchaseWastageBps *int64 `json:"profitPurchaseWastageBps"`
 	// Change catalog: whether the products are public (on every shopping link's site) and on the AnnexMart profile.
 	Public    *bool `json:"public"`
 	OnProfile *bool `json:"onProfile"`
@@ -1488,7 +1493,8 @@ type bulkEdit struct {
 
 // apply changes one product.
 func (in bulkEdit) apply(r *Record) {
-	for _, f := range []struct{ to, from *int64 }{{&r.TaxBps, in.TaxBps}, {&r.SaleRatePaise, in.SaleRatePaise}, {&r.PurchaseRatePaise, in.PurchaseRatePaise}, {&r.SaleWastageBps, in.SaleWastageBps}, {&r.PurchaseWastageBps, in.PurchaseWastageBps}, {&r.MinStockMg, in.MinStockMg}} {
+	for _, f := range []struct{ to, from *int64 }{{&r.TaxBps, in.TaxBps}, {&r.SaleRatePaise, in.SaleRatePaise}, {&r.PurchaseRatePaise, in.PurchaseRatePaise}, {&r.SaleWastageBps, in.SaleWastageBps}, {&r.PurchaseWastageBps, in.PurchaseWastageBps}, {&r.MinStockMg, in.MinStockMg},
+		{&r.ProfitSaleRatePaise, in.ProfitSaleRatePaise}, {&r.ProfitPurchaseRatePaise, in.ProfitPurchaseRatePaise}, {&r.ProfitSaleWastageBps, in.ProfitSaleWastageBps}, {&r.ProfitPurchaseWastageBps, in.ProfitPurchaseWastageBps}} {
 		if f.from != nil {
 			*f.to = *f.from
 		}

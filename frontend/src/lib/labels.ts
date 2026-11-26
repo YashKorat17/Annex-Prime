@@ -18,6 +18,12 @@ export function setLabelSize(use: LabelUse, size: LabelSize) { try { localStorag
 export interface Label { qr: string; title: string; lines: string[] }
 // The QR value is the record's QR code, so the search box or a scanner opens it.
 export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] });
+/** Download QR code: the record's QR code as a PNG named after it. */
+export async function downloadQr(r: ERPRecord) {
+ const text = r.qrCode || r.code;
+ const href = await QRCode.toDataURL(text, { width: 480, margin: 2, color: { dark: '#000000', light: '#ffffff' } });
+ Object.assign(document.createElement('a'), { href, download: `${text}-qr.png` }).click();
+}
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 // SVG stays sharp at any size, which small labels and thermal printers need for a QR code that scans.
 const qrCode = (text: string) => QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });

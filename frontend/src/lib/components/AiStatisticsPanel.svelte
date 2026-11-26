@@ -69,6 +69,11 @@
  let bills = $derived(records.filter(x => (x.kind === 'invoices' || x.kind === 'retail') && x.status !== 'draft' && s(x)));
  let products = $derived(records.filter(x => x.kind === 'products'));
  let byId = $derived(new Map(records.map(x => [x.id, x])));
+ // A product's figures for profit: those saved here (profit*, for Statistics alone: saving them never changes the product's own
+ // rates and wastages, nor what bills fill in), else the product's own; the metal's defaults stand in where both are blank.
+ const pf = (p: ERPRecord) => ({ saleRate: p.profitSaleRatePaise || p.saleRatePaise || 0, buyRate: p.profitPurchaseRatePaise || p.purchaseRatePaise || 0, saleW: p.profitSaleWastageBps || p.saleWastageBps || 0, buyW: p.profitPurchaseWastageBps || p.purchaseWastageBps || 0 });
+ // A line's sale wastage: Statistics' own, else a retail bill's line before the product's (a sales bill the other way round).
+ const lineSaleW = (p: ERPRecord, l: ERPRecord['lines'][number], retail: boolean) => p.profitSaleWastageBps || (retail ? l.wastageBps || p.saleWastageBps : p.saleWastageBps || l.wastageBps) || 0;
 
  const weightOf = (x: ERPRecord) => x.lines.reduce((t, l) => t + l.netWeightMg, 0);
  const valueOf = (x: ERPRecord, m: Measure) => s(x) * (m === 'amount' ? x.amountPaise : weightOf(x));
@@ -154,10 +159,10 @@
  function draftFor(p: ERPRecord): ProdDraft {
   return (
    prodDrafts[p.id] ?? {
-    saleRate: p.saleRatePaise ? p.saleRatePaise / 100 : undefined,
-    buyRate: p.purchaseRatePaise ? p.purchaseRatePaise / 100 : undefined,
-    saleWstg: p.saleWastageBps ? p.saleWastageBps / 100 : undefined,
-    buyWstg: p.purchaseWastageBps ? p.purchaseWastageBps / 100 : undefined,
+    saleRate: pf(p).saleRate ? pf(p).saleRate / 100 : undefined,
+    buyRate: pf(p).buyRate ? pf(p).buyRate / 100 : undefined,
+    saleWstg: pf(p).saleW ? pf(p).saleW / 100 : undefined,
+    buyWstg: pf(p).buyW ? pf(p).buyW / 100 : undefined,
    }
   );
  }
@@ -170,20 +175,20 @@
   const d = draftFor(p);
   const edit: BulkEdit = {
    ids: [p.id],
-   saleRatePaise: Math.max(0, Math.round((Number(d.saleRate) || 0) * 100)),
-   purchaseRatePaise: Math.max(0, Math.round((Number(d.buyRate) || 0) * 100)),
+   profitSaleRatePaise: Math.max(0, Math.round((Number(d.saleRate) || 0) * 100)),
+   profitPurchaseRatePaise: Math.max(0, Math.round((Number(d.buyRate) || 0) * 100)),
    ...(imit
     ? {}
     : {
-       saleWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.saleWstg) || 0) * 100))),
-       purchaseWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.buyWstg) || 0) * 100))),
+       profitSaleWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.saleWstg) || 0) * 100))),
+       profitPurchaseWastageBps: Math.min(10000, Math.max(0, Math.round((Number(d.buyWstg) || 0) * 100))),
       }),
   };
   savingProd[p.id] = true;
   try {
    await store.bulkEdit(edit, 'products');
    delete prodDrafts[p.id];
-   toast.success(`Saved rates for ${p.name}`);
+   toast.success(`Saved ${p.name}: for profit only, the product's own rates stay as they are`);
    void onRefresh(true);
   } catch (e) {
    toast.error((e as Error).message);
@@ -195,10 +200,10 @@
  async function applyBulkToSelected() {
   if (!canEditProducts || !selectedIds.length) return;
   const edit: BulkEdit = { ids: selectedIds };
-  if (bulkSaleRate !== undefined && String(bulkSaleRate) !== '') edit.saleRatePaise = Math.max(0, Math.round(Number(bulkSaleRate) * 100));
-  if (bulkBuyRate !== undefined && String(bulkBuyRate) !== '') edit.purchaseRatePaise = Math.max(0, Math.round(Number(bulkBuyRate) * 100));
-  if (!imit && bulkSaleWstg !== undefined && String(bulkSaleWstg) !== '') edit.saleWastageBps = Math.min(10000, Math.max(0, Math.round(Number(bulkSaleWstg) * 100)));
-  if (!imit && bulkBuyWstg !== undefined && String(bulkBuyWstg) !== '') edit.purchaseWastageBps = Math.min(10000, Math.max(0, Math.round(Number(bulkBuyWstg) * 100)));
+  if (bulkSaleRate !== undefined && String(bulkSaleRate) !== '') edit.profitSaleRatePaise = Math.max(0, Math.round(Number(bulkSaleRate) * 100));
+  if (bulkBuyRate !== undefined && String(bulkBuyRate) !== '') edit.profitPurchaseRatePaise = Math.max(0, Math.round(Number(bulkBuyRate) * 100));
+  if (!imit && bulkSaleWstg !== undefined && String(bulkSaleWstg) !== '') edit.profitSaleWastageBps = Math.min(10000, Math.max(0, Math.round(Number(bulkSaleWstg) * 100)));
+  if (!imit && bulkBuyWstg !== undefined && String(bulkBuyWstg) !== '') edit.profitPurchaseWastageBps = Math.min(10000, Math.max(0, Math.round(Number(bulkBuyWstg) * 100)));
   if (Object.keys(edit).length === 1) {
    toast.error('Fill in at least one rate or wastage to apply.');
    return;
@@ -244,28 +249,28 @@
     const net = signX * l.netWeightMg;
     const metalLine = !imit && (retail ? l.rateType === 'retail' && l.retailUnit !== 'fixed' : l.rateType !== 'qty');
 
-    const prodSaleW = p.saleWastageBps || l.wastageBps;
-    const effSaleW = (retail ? l.wastageBps || p.saleWastageBps : prodSaleW) || (metalDef.saleWastageBps ?? 0);
-    const effBuyW = p.purchaseWastageBps || (metalDef.purchaseWastageBps ?? 0);
+    const own = pf(p), ownSaleW = lineSaleW(p, l, retail);
+    const effSaleW = ownSaleW || (metalDef.saleWastageBps ?? 0);
+    const effBuyW = own.buyW || (metalDef.purchaseWastageBps ?? 0);
     const wastage = metalLine && effSaleW > 0 && effBuyW > 0;
 
-    const effSaleRate = p.saleRatePaise || (metalDef.saleRatePaise ?? 0);
-    const effBuyRate = p.purchaseRatePaise || (metalDef.purchaseRatePaise ?? 0);
+    const effSaleRate = own.saleRate || (metalDef.saleRatePaise ?? 0);
+    const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
     const rate = retail ? effBuyRate > 0 : effSaleRate > 0 && effBuyRate > 0;
 
     if (metalLine) {
-     if (!p.purchaseWastageBps) noteMissing(missingTags, p.id, 'No purchase wstg');
-     if (!(retail ? l.wastageBps || p.saleWastageBps : p.saleWastageBps)) noteMissing(missingTags, p.id, 'No sale wstg');
+     if (!own.buyW) noteMissing(missingTags, p.id, 'No purchase wstg');
+     if (!(p.profitSaleWastageBps || (retail ? l.wastageBps || p.saleWastageBps : p.saleWastageBps))) noteMissing(missingTags, p.id, 'No sale wstg');
      if (!wastage) noteMissing(uncountedTags, p.id, !effBuyW ? 'Purchase wstg' : 'Sale wstg');
     }
-    if (!p.purchaseRatePaise) noteMissing(missingTags, p.id, 'No purchase rate');
-    if (!retail && !p.saleRatePaise) noteMissing(missingTags, p.id, 'No sale rate');
+    if (!own.buyRate) noteMissing(missingTags, p.id, 'No purchase rate');
+    if (!retail && !own.saleRate) noteMissing(missingTags, p.id, 'No sale rate');
     if (!rate) noteMissing(uncountedTags, p.id, !effBuyRate ? 'Purchase rate' : 'Sale rate');
 
     const usedGen =
-     (metalLine && ((!p.purchaseWastageBps && (metalDef.purchaseWastageBps ?? 0) > 0) || (!(retail ? l.wastageBps || p.saleWastageBps : p.saleWastageBps) && (metalDef.saleWastageBps ?? 0) > 0))) ||
-     (!p.purchaseRatePaise && (metalDef.purchaseRatePaise ?? 0) > 0) ||
-     (!retail && !p.saleRatePaise && (metalDef.saleRatePaise ?? 0) > 0);
+     (metalLine && ((!own.buyW && (metalDef.purchaseWastageBps ?? 0) > 0) || (!ownSaleW && (metalDef.saleWastageBps ?? 0) > 0))) ||
+     (!own.buyRate && (metalDef.purchaseRatePaise ?? 0) > 0) ||
+     (!retail && !own.saleRate && (metalDef.saleRatePaise ?? 0) > 0);
     if (usedGen) fallbackLines++;
 
     if (!wastage && !rate) continue;
@@ -292,15 +297,15 @@
   const candidateProducts = missingScope === 'all' ? products : products.filter(p => soldWeight.has(p.id) || missingTags.has(p.id));
   const missingProducts = candidateProducts
    .map(p => {
-    const tags: string[] = [];
-    if (!p.saleRatePaise) tags.push('No sale rate');
-    if (!p.purchaseRatePaise) tags.push('No purchase rate');
-    if (!imit && !p.saleWastageBps) tags.push('No sale wstg');
-    if (!imit && !p.purchaseWastageBps) tags.push('No purchase wstg');
+    const tags: string[] = [], own = pf(p);
+    if (!own.saleRate) tags.push('No sale rate');
+    if (!own.buyRate) tags.push('No purchase rate');
+    if (!imit && !own.saleW) tags.push('No sale wstg');
+    if (!imit && !own.buyW) tags.push('No purchase wstg');
     const coveredByGeneral =
-     (!p.saleRatePaise && (metalDef.saleRatePaise ?? 0) > 0) ||
-     (!p.purchaseRatePaise && (metalDef.purchaseRatePaise ?? 0) > 0) ||
-     (!imit && ((!p.saleWastageBps && (metalDef.saleWastageBps ?? 0) > 0) || (!p.purchaseWastageBps && (metalDef.purchaseWastageBps ?? 0) > 0)));
+     (!own.saleRate && (metalDef.saleRatePaise ?? 0) > 0) ||
+     (!own.buyRate && (metalDef.purchaseRatePaise ?? 0) > 0) ||
+     (!imit && ((!own.saleW && (metalDef.saleWastageBps ?? 0) > 0) || (!own.buyW && (metalDef.purchaseWastageBps ?? 0) > 0)));
     const uncounted = uncountedTags.get(p.id) ?? [];
     return { p, tags, uncounted, coveredByGeneral, soldMg: soldWeight.get(p.id) ?? 0 };
    })
@@ -420,11 +425,12 @@
     const p = byId.get(l.productId);
     if (!p) continue;
     const metalLine = !imit && (retail ? l.rateType === 'retail' && l.retailUnit !== 'fixed' : l.rateType !== 'qty');
-    const effSaleW = (retail ? l.wastageBps || p.saleWastageBps : p.saleWastageBps || l.wastageBps) || (metalDef.saleWastageBps ?? 0);
-    const effBuyW = p.purchaseWastageBps || (metalDef.purchaseWastageBps ?? 0);
+    const own = pf(p);
+    const effSaleW = lineSaleW(p, l, retail) || (metalDef.saleWastageBps ?? 0);
+    const effBuyW = own.buyW || (metalDef.purchaseWastageBps ?? 0);
     const wastage = metalLine && effSaleW > 0 && effBuyW > 0;
-    const effSaleRate = p.saleRatePaise || (metalDef.saleRatePaise ?? 0);
-    const effBuyRate = p.purchaseRatePaise || (metalDef.purchaseRatePaise ?? 0);
+    const effSaleRate = own.saleRate || (metalDef.saleRatePaise ?? 0);
+    const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
     const rate = retail ? effBuyRate > 0 : effSaleRate > 0 && effBuyRate > 0;
     let delta = 0;
     if (retail) {
@@ -667,6 +673,7 @@
       <AlertTriangle class="size-4 shrink-0 text-amber-700" />
       <span>{profitBook.missingProducts.length} product{profitBook.missingProducts.length === 1 ? '' : 's'} missing own {imit ? 'rate' : 'wastage or rate'}</span>
      </div>
+     <span class="label w-full">Rates and wastages set here count profit only: the products, and what bills fill in, stay as they are.</span>
      <div class="flex flex-wrap items-center gap-2">
       {@render toggle('Show missing', [['sold', 'Sold in range'], ['all', 'All products']], missingScope, v => (missingScope = v as 'sold' | 'all'))}
      </div>

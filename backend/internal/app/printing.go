@@ -780,25 +780,20 @@ func fieldEl(id, field, label string, x, y, w, h, size float64, bold bool, align
 	return e
 }
 
-// Product labels are the only printouts drawn from a layout, and only these two: a tag and a barcode, both 50 × 25 mm.
-const (
-	productTagLayout     = "preset-product-50x25"
-	productBarcodeLayout = "preset-product-barcode-50x25"
-)
+// The product label is the one built-in layout: a 50 × 25 mm tag with the product's QR code, what a product's
+// Instant print QR code prints unless the company made a layout of its own for products (Settings → Printing → Products,
+// or a layout AnnexOne Desktop uses for the type).
+const productTagLayout = "preset-product-50x25"
 
-// presetLayouts are the built-in layouts, the only ones there are: the product tag first (the type's default), then
-// the product barcode.
+// presetLayouts are the built-in layouts, the only ones there are: the product label.
 func presetLayouts() []PrintingLayout {
-	m := func(v float64) MarginsConfig { return MarginsConfig{Top: v, Right: v, Bottom: v, Left: v} }
 	tail := fieldEl("p9", "size", "SIZE ", 45.6, 0, 4.4, 25, 6, true, "center")
 	tail.Rotate = 270
 	rule := el("p8", "line", "", 45.2, 0, 0.3, 25)
 	rule.Stroke = 0.3
-	barcode := el("k3", "barcode", "code", 3, 14, 44, 9)
-	barcode.BarcodeType, barcode.ShowValue = "CODE128", true
 	return []PrintingLayout{
 		{
-			ID: productTagLayout, Name: "Product tag 50 × 25 mm", Type: "product", Paper: "label", WidthMm: 50, HeightMm: 25, IsDefault: true, Preset: true,
+			ID: productTagLayout, Name: "Product QR label 50 × 25 mm", Type: "product", Paper: "label", WidthMm: 50, HeightMm: 25, IsDefault: true, Preset: true,
 			Elements: []LayoutElement{
 				fieldEl("p1", "name", "", 1, 0.8, 44, 4.6, 10, true, "center"),
 				fieldEl("p2", "grossWeight", "Gross Wt :", 1, 6.5, 30, 3.6, 7, false, "left"),
@@ -809,15 +804,6 @@ func presetLayouts() []PrintingLayout {
 				fieldEl("p7", "code", "", 31.5, 18, 13, 3, 5.5, false, "center"),
 				rule,
 				tail,
-			},
-		},
-		{
-			ID: productBarcodeLayout, Name: "Product barcode 50 × 25 mm", Type: "product", Paper: "label", WidthMm: 50, HeightMm: 25, Margins: m(1), Preset: true,
-			Elements: []LayoutElement{
-				fieldEl("k1", "name", "", 2, 1.5, 46, 5, 9, true, "center"),
-				fieldEl("k2", "netWeight", "Net ", 2, 7.5, 22, 4, 7, false, "left"),
-				fieldEl("k4", "touch", "Touch ", 26, 7.5, 22, 4, 7, false, "right"),
-				barcode,
 			},
 		},
 	}

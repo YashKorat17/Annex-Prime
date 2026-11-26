@@ -58,7 +58,7 @@ var businessVars = []LayoutVar{
 // layoutTypes are every layout type: product labels, and one for each kind of print page.
 var layoutTypes = []LayoutType{
 	{
-		Key: "product", Name: "Product tag", Paper: "label", Records: []string{"products"},
+		Key: "product", Name: "Product label", Paper: "label", Records: []string{"products"},
 		Description: "A tag or label on a product: its name, code, QR code, weights and touch. Weights typed when printing a tag go over the product's own.",
 		Variables: []LayoutVar{
 			lv("name", "Product name", "text", "Gold Ring 22K"),

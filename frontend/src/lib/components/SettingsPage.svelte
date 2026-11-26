@@ -15,7 +15,7 @@
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route, go } from '$lib/router.svelte';
  import { settingsTabsFor } from '$lib/menu';
- import { printPages, statementSheet, printPartsFor, pageCopies, pageTerms, logoOf, stateOf, type PagePrint, type PrintLayout, type PrintPage } from '$lib/types';
+ import { printPages, statementSheet, printPartsFor, pageCopies, pageTerms, logoOf, stateOf, printRoutesOf, type PagePrint, type PrintDoc, type PrintLayout, type PrintPage } from '$lib/types';
  import { getPrintLayouts } from '$lib/api';
  import { printing } from '$lib/printready.svelte';
  import { desktop } from '$lib/desktop';
@@ -130,6 +130,13 @@
  // Layouts AnnexOne Desktop made (and the built-in labels), for a page's Instant Print; they reload when the company's printing changes.
  let layouts=$state<PrintLayout[]>([]);let layoutsLoaded=$state(false);
  $effect(()=>{void store.changes.printing;if(tab!=='printing'||!hasFeature('printing'))return;untrack(()=>void getPrintLayouts().then(r=>{layouts=r.data??[];layoutsLoaded=true}).catch(()=>{layoutsLoaded=true}))});
+ // The kind of printer a page's Instant Print goes to (label, receipt or document, as AnnexOne Desktop reports it): the page's own
+ // computer and printer, else its document's route (Printing & I/O Devices), else the default computer's default printer. A label or
+ // receipt printer takes no sheet, so the page's paper, orientation, margins and text size are not offered for it.
+ const docOfPage=(key:PrintPage):PrintDoc=>key==='payments'?'payment':key==='statement'||key==='employee'?'statement':key==='racks'||key==='products'?'label':'invoice';
+ function printerKind(key:PrintPage){const pg=ps.pages[key],route=printRoutesOf(c)[docOfPage(key)],list=printing.devices,id=pg.deviceId||route.deviceId;
+  const dev=list.find(d=>d.id===id)??list.find(d=>d.connected&&d.isDefault)??list.find(d=>d.connected);const name=(pg.deviceId?pg.printer:route.printer)||dev?.defaultPrinter;
+  return dev?.printers?.find(x=>x.name===name)?.kind??''}
  let printBusy=$state(false);let printError=$state('');let printSaved=$state(false);
  // A sample invoice with the settings as they are on screen, saved or not, in a new tab opened by the click itself.
  let previewing=$state(false);
@@ -240,8 +247,11 @@
 </script>
 <!-- How a metal is counted: weight in g or kg, or, an imitation metal such as General, pieces (bills take pieces and a rate per piece). -->
 {#snippet unitPick(m:MetalSetting)}<NativeSelect class="w-full" aria-label="Count by" value={m.type==='imitation'&&m.qty==='pcs'?'pcs':m.unit} onchange={e=>{const v=e.currentTarget.value;if(v==='pcs'){m.qty='pcs';m.unit='g'}else{m.qty=undefined;m.unit=v as MetalSetting['unit']}}}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option>{#if m.type==='imitation'}<option value="pcs">Pieces (pcs)</option>{/if}</NativeSelect>{/snippet}
-{#snippet look(p:LookFields,key:string,general:boolean)}
-   <SettingsCard>
+{#snippet look(p:LookFields,key:string,general:boolean,printer='')}
+   {#if printer==='label'||printer==='receipt'}<SettingsCard>
+    {@render head('Paper and layout',`This page prints on a ${printer} printer, which takes no sheet: page size, orientation, copies on one page, margins and text size are not used for it. Instant Print below prints with a ${printer==='label'?'label':'receipt'} layout made in AnnexOne Desktop; choose another printer to set a sheet.`)}
+   </SettingsCard>
+   {:else}<SettingsCard>
     {@render head(general?'Paper and layout':'Paper and layout of this page',general?'The sheet, which way it lies, how many copies share it, the room around the edges and the size of the text. Every page without its own settings follows it; statements lie on their own sheet below.':'The sheet of this page alone, which way it lies, how many copies share it, the margins and the size of the text.')}
     <div class="grid gap-4 sm:grid-cols-2">
      <label class="grid gap-1.5"><span class="label">Page size</span><NativeSelect class="w-full" bind:value={p.pageSize}>{#each pageSizes as s}<option value={s}>{s}{s==='A4'?' (210 × 297 mm)':s==='A5'?' (148 × 210 mm)':s==='Letter'?' (8.5 × 11 in)':' (8.5 × 14 in)'}</option>{/each}</NativeSelect></label>
@@ -251,7 +261,7 @@
      <div class="grid gap-1.5"><span class="label">Margins</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={p.margin??''} onValueChange={v=>{p.margin=v as ''|'narrow'|'wide';queuePrint()}} aria-label={`${key} margins`}>{#each [['narrow','Narrow'],['','Normal'],['wide','Wide']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
      <div class="grid gap-1.5 sm:col-span-2"><span class="label">Text size</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={p.textSize??''} onValueChange={v=>{p.textSize=v as typeof p.textSize;queuePrint()}} aria-label={`${key} text size`}>{#each textSizes as [value,label,scale] (value)}<ToggleGroup.Item {value}><span style={`font-size: ${scale*0.875}rem`}>{label}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
     </div>
-   </SettingsCard>
+   </SettingsCard>{/if}
    {#if general}   <SettingsCard>
     {@render head('Statements','Customer, employee, settled and metal stock statements, and reports such as low stock, print on their own sheet: A4 portrait unless changed here, whatever invoices and payments use. Their details, colour and signature are the ones below; the logo is the business’s. Instant Print of a statement opens on this sheet.')}
     <div class="grid gap-4 sm:grid-cols-2">
@@ -590,20 +600,29 @@
     {#if printPage==='general'}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(ps,'general',true)}</fieldset>
      <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview('general')} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
-    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const choices=[...layouts].filter(l=>!l.hidden).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
+    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const kind=printerKind(meta.key)}{@const paper=meta.onLabel||kind==='label'?'label':kind==='receipt'?'roll':''}{@const choices=[...layouts].filter(l=>!l.hidden&&(!paper||l.paper===paper)).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
+      {#if meta.onLabel}
+       <!-- A label page prints labels, never a sheet: no paper, orientation or text size, only the label's size. -->
+       <SettingsCard>
+        {@render head(meta.label,`${meta.note}. Labels print one a label on the label printer, never on a sheet, so this page has no page size, orientation, copies on one page or text size.`)}
+       </SettingsCard>
+       {@render labelFields(meta.key==='racks'?'rack':'product','Label size (Print label)','The size Print label prints at in this browser, saved for this computer and its label printer (also under Label printing).')}
+      {:else}
       <SettingsCard>
        {@render head(meta.label,`${meta.note}.`)}
        <ToggleGroup.Root type="single" variant="outline" size="sm" value={String(!!pg.own)} onValueChange={v=>{if(!v)return;setOwn(meta.key,v==='true');queuePrint()}} aria-label={`${meta.label}: settings`}>{#each [['false','Follow General'],['true','Its own settings']] as [on,label] (on)}<ToggleGroup.Item value={on}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
        <p class="label">{pg.own?'This page prints with the settings below, whatever General says. They started as a copy of General.':meta.statement?'This page follows General’s details, colour and signature, on the statements’ sheet set under General.':'This page follows General. Give it its own settings to change its paper, copies, colour, what shows, signature, terms or footer alone. The logo is the business’s own, under Business.'}</p>
+       {#if !pg.own&&(kind==='label'||kind==='receipt')}<p class="label text-amber-700">Its printer is a {kind} printer: General’s sheet does not fit it, so Instant Print needs a {kind} layout below.</p>{/if}
       </SettingsCard>
-      {#if pg.own}{@render look(pg,meta.key,false)}{/if}
+      {#if pg.own}{@render look(pg,meta.key,false,kind)}{/if}
+      {/if}
       <SettingsCard>
        {@render head('Instant Print','How this page prints at once on AnnexOne Desktop. Print and PDF always use the design above.')}
        {#if hasFeature('printing')}
         <div class="grid gap-4 sm:grid-cols-2">
-         <label class="grid gap-1.5 sm:col-span-2"><span class="label">Layout</span><NativeSelect class="w-full" bind:value={pg.layoutId}><option value="">The design above (its PDF)</option>{#each choices as l (l.id)}<option value={l.id}>{l.name}{l.type&&l.type!==meta.layout?` · ${l.type}`:''}{l.widthMm?` · ${l.widthMm} × ${l.heightMm||'auto'} mm`:''}</option>{/each}{#if pg.layoutId&&!choices.some(l=>l.id===pg.layoutId)}<option value={pg.layoutId}>{layoutsLoaded?'A layout no longer there':'Loading…'}</option>{/if}</NativeSelect>
-          <span class="label">{choices.length?`${choices.length} layout${choices.length===1?'':'s'} available. A layout chosen here prints with this page’s figures in place of the PDF.`:`No layouts yet. Make one in AnnexOne Desktop (Layouts); it shows here at once.`}</span></label>
+         <label class="grid gap-1.5 sm:col-span-2"><span class="label">Layout</span><NativeSelect class="w-full" bind:value={pg.layoutId}><option value="">{meta.key==='products'?'AnnexOne’s QR label, or your layout for products':meta.onLabel?'AnnexOne’s rack label':'The design above (its PDF)'}</option>{#each choices as l (l.id)}<option value={l.id}>{l.name}{l.type&&l.type!==meta.layout?` · ${l.type}`:''}{l.widthMm?` · ${l.widthMm} × ${l.heightMm||'auto'} mm`:''}</option>{/each}{#if pg.layoutId&&!choices.some(l=>l.id===pg.layoutId)}<option value={pg.layoutId}>{layoutsLoaded?'A layout no longer there':'Loading…'}</option>{/if}</NativeSelect>
+          <span class="label">{choices.length?`${choices.length} ${paper==='label'?'label ':paper==='roll'?'receipt ':''}layout${choices.length===1?'':'s'} available. A layout chosen here prints with this page’s figures${meta.onLabel?'':' in place of the PDF'}.`:`No ${paper==='label'?'label ':paper==='roll'?'receipt ':''}layouts yet. Make one in AnnexOne Desktop (Layouts); it shows here at once.`}</span></label>
          {#if desktop}<Button type="button" variant="outline" size="sm" class="justify-self-start sm:col-span-2" onclick={()=>desktop?.settings('layouts')}><Printer data-icon="inline-start"/>Open AnnexOne Desktop layouts</Button>{/if}
          <label class="grid gap-1.5"><span class="label">Computer</span><NativeSelect class="w-full" bind:value={pg.deviceId} onchange={()=>pg.printer=''}><option value="">As Printing &amp; I/O Devices says</option>{#each printing.devices.filter(d=>d.connected||d.id===pg.deviceId) as d (d.id)}<option value={d.id}>{d.name}{d.online?'':' (offline)'}</option>{/each}</NativeSelect></label>
          <label class="grid gap-1.5"><span class="label">Printer</span><NativeSelect class="w-full" bind:value={pg.printer} disabled={!pg.deviceId}><option value="">{pg.deviceId?'Its default printer':'As Printing & I/O Devices says'}</option>{#each printing.devices.find(d=>d.id===pg.deviceId)?.printers??[] as x (x.name)}<option value={x.name}>{x.name}{x.isDefault?' (default)':''}</option>{/each}</NativeSelect></label>

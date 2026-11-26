@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -122,7 +123,10 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 		return f
 	}
 	m := metalBSON(metal)
-	invoices, err := a.findRecords(ctx, "invoices", live(bson.M{"c": m, "status": bson.M{"$ne": "draft"}}))
+	invoiceProj := options.Find().SetProjection(bson.M{
+		"code": 1, "date": 1, "type": 1, "status": 1, "amt": 1, "paid": 1, "cus_id": 1, "is_settle": 1, "lines": 1,
+	})
+	invoices, err := a.findRecords(ctx, "invoices", live(bson.M{"c": m, "status": bson.M{"$ne": "draft"}}), invoiceProj)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +140,10 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 			b.bills = append(b.bills, r)
 		}
 	}
-	retail, err := a.findRecords(ctx, "retail", live(bson.M{"c": m}))
+	retailProj := options.Find().SetProjection(bson.M{
+		"code": 1, "date": 1, "type": 1, "status": 1, "amt": 1, "paid": 1, "cus_id": 1, "name": 1, "phones": 1, "pays": 1, "is_settle": 1, "lines": 1,
+	})
+	retail, err := a.findRecords(ctx, "retail", live(bson.M{"c": m}), retailProj)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +169,12 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 			}
 		}
 	}
-	if b.products, err = a.findRecords(ctx, "products", live(bson.M{"c": m})); err != nil {
+	prodProj := options.Find().SetProjection(bson.M{
+		"code": 1, "name": 1, "grp": 1, "stk": 1, "c_at": 1,
+		"s_rate": 1, "p_rate": 1, "s_wst": 1, "p_wst": 1,
+		"pf_s_rate": 1, "pf_p_rate": 1, "pf_s_wst": 1, "pf_p_wst": 1, "prc": 1,
+	})
+	if b.products, err = a.findRecords(ctx, "products", live(bson.M{"c": m}), prodProj); err != nil {
 		return nil, err
 	}
 	var company Company
@@ -190,7 +202,10 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 	for _, c := range customers {
 		b.customers[c.ID] = c
 	}
-	if b.orders, err = a.findRecords(ctx, "orders", live(bson.M{"c": m})); err != nil {
+	orderProj := options.Find().SetProjection(bson.M{
+		"type": 1, "status": 1, "date": 1, "cus_id": 1, "conv_id": 1, "aes_to": 1, "lines": 1,
+	})
+	if b.orders, err = a.findRecords(ctx, "orders", live(bson.M{"c": m}), orderProj); err != nil {
 		return nil, err
 	}
 	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tid, "c": m, "status": "new"})
@@ -329,14 +344,15 @@ func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]fl
 			}
 			net := float64(lineNet(l))
 			metalLine := !b.imitation && ((retail && l.RateType == "retail" && l.RetailUnit != "fixed") || (!retail && l.RateType != "qty"))
-			saleW := cmp.Or(p.SaleWastageBps, l.WastageBps, b.metalDef.SaleWastageBps)
+			// Statistics' own profit figures first (they never change the product), then the product's, then the metal's.
+			saleW := cmp.Or(p.ProfitSaleWastageBps, p.SaleWastageBps, l.WastageBps, b.metalDef.SaleWastageBps)
 			if retail {
-				saleW = cmp.Or(l.WastageBps, p.SaleWastageBps, b.metalDef.SaleWastageBps)
+				saleW = cmp.Or(p.ProfitSaleWastageBps, l.WastageBps, p.SaleWastageBps, b.metalDef.SaleWastageBps)
 			}
-			buyW := cmp.Or(p.PurchaseWastageBps, b.metalDef.PurchaseWastageBps)
+			buyW := cmp.Or(p.ProfitPurchaseWastageBps, p.PurchaseWastageBps, b.metalDef.PurchaseWastageBps)
 			wastage := metalLine && saleW > 0 && buyW > 0
-			saleRate := cmp.Or(p.SaleRatePaise, b.metalDef.SaleRatePaise)
-			buyRate := cmp.Or(p.PurchaseRatePaise, b.metalDef.PurchaseRatePaise)
+			saleRate := cmp.Or(p.ProfitSaleRatePaise, p.SaleRatePaise, b.metalDef.SaleRatePaise)
+			buyRate := cmp.Or(p.ProfitPurchaseRatePaise, p.PurchaseRatePaise, b.metalDef.PurchaseRatePaise)
 			rate := (retail && buyRate > 0) || (!retail && saleRate > 0 && buyRate > 0)
 			if !wastage && !rate {
 				continue
@@ -1317,26 +1333,41 @@ func (a *App) insightsFor(ctx context.Context, tid string, metal Metal, imitatio
 func (a *App) insightsOf(ctx context.Context, tid string, d *intelData, metal Metal, imitation bool) gin.H {
 	b := d.b
 	cal, statsReport := a.evaluatePastPredictions(ctx, tid, metal, b)
-	rawForecast := map[string]salesForecast{}
-	forecast := map[string]salesForecast{"amount": b.forecast("amount"), "weight": b.forecast("weight")}
+	pAmtDay, pFineDay, pFirst, pTodayAmt, pTodayFine := b.profitDailySeries()
+
+	// Run the independent forecast ensembles concurrently.
+	var fAmt, fWeight, fFine, pfAmt, pfFine salesForecast
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); fAmt = b.forecast("amount") }()
+	go func() { defer wg.Done(); fWeight = b.forecast("weight") }()
+	go func() { defer wg.Done(); pfAmt = b.forecastSeries(pAmtDay, pFirst, pTodayAmt) }()
 	if !imitation {
-		forecast["fine"] = b.forecast("fine")
+		wg.Add(2)
+		go func() { defer wg.Done(); fFine = b.forecast("fine") }()
+		go func() { defer wg.Done(); pfFine = b.forecastSeries(pFineDay, pFirst, pTodayFine) }()
+	}
+	wg.Wait()
+
+	rawForecast := map[string]salesForecast{}
+	forecast := map[string]salesForecast{"amount": fAmt, "weight": fWeight}
+	if !imitation {
+		forecast["fine"] = fFine
 	}
 	for k, f := range forecast {
 		var rf salesForecast
-		applyForecastCalibration(&f, cal["sales_forecast"], &rf)
+		applyForecastCalibration(&f, calibrationFor(cal, "sales_forecast", k), &rf)
 		rawForecast[k] = rf
 		forecast[k] = f
 	}
-	pAmtDay, pFineDay, pFirst, pTodayAmt, pTodayFine := b.profitDailySeries()
 	rawProfitForecast := map[string]salesForecast{}
-	profitForecast := map[string]salesForecast{"amount": b.forecastSeries(pAmtDay, pFirst, pTodayAmt)}
+	profitForecast := map[string]salesForecast{"amount": pfAmt}
 	if !imitation {
-		profitForecast["fine"] = b.forecastSeries(pFineDay, pFirst, pTodayFine)
+		profitForecast["fine"] = pfFine
 	}
 	for k, f := range profitForecast {
 		var rf salesForecast
-		applyForecastCalibration(&f, cal["profit"], &rf)
+		applyForecastCalibration(&f, calibrationFor(cal, "profit", k), &rf)
 		rawProfitForecast[k] = rf
 		profitForecast[k] = f
 	}

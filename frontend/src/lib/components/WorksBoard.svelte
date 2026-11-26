@@ -32,7 +32,16 @@
  let openKey = $derived(rows.filter(r => r.open).map(r => `${r.id}:${r.rev ?? ''}:${r.date}`).join(','));
  $effect(() => { if (!openKey) { due = {}; return; } let live = true; loadWorkDue().then(d => { if (live) { due = Object.fromEntries(d.works.map(w => [w.id, w])); dueToday = d.today; } }).catch(() => {}); return () => { live = false; }; });
  const byDue = (a: ERPRecord, b: ERPRecord) => (due[b.id]?.late ?? 0) - (due[a.id]?.late ?? 0) || (due[a.id]?.dueDate ?? '').localeCompare(due[b.id]?.dueDate ?? '') || a.date.localeCompare(b.date);
- let list = $derived(rows.filter(r => inTab(r, tab)).sort((a, b) => Number(!!b.open) - Number(!!a.open) || (a.open && b.open ? byDue(a, b) : 0)));
+ // Employee tabs: everyone with works here, each with how many of theirs are unfinished (given out, not back), those with some first.
+ let who = $state('all');
+ let people = $derived.by(() => {
+  const by = new Map<string, { id: string; name: string; open: number; count: number }>();
+  for (const r of rows) { if (!r.customerId) continue; const p = by.get(r.customerId) ?? { id: r.customerId, name: r.customerName || 'Employee', open: 0, count: 0 }; p.count++; if (r.open) p.open++; by.set(r.customerId, p); }
+  return [...by.values()].sort((a, b) => Number(!b.open) - Number(!a.open) || a.name.localeCompare(b.name));
+ });
+ let openAll = $derived(rows.filter(r => r.open).length);
+ $effect(() => { if (who !== 'all' && !people.some(p => p.id === who)) who = 'all'; });
+ let list = $derived(rows.filter(r => inTab(r, tab) && (who === 'all' || r.customerId === who)).sort((a, b) => Number(!!b.open) - Number(!!a.open) || (a.open && b.open ? byDue(a, b) : 0)));
  let unfinished = $derived(list.filter(r => r.open));
  let lateCount = $derived(unfinished.filter(r => (due[r.id]?.late ?? 0) > 0).length);
  const daysTo = (d: string) => Math.round((Date.parse(d) - Date.parse(dueToday)) / 86400000);
@@ -109,6 +118,8 @@
  const someTicked = (list: ERPRecord[]) => list.some(r => chosen.includes(r.id)) && !allTicked(list);
  const tickAll = (list: ERPRecord[], on: boolean) => tick(list.filter(deletable).map(r => r.id), on);
 </script>
+<!-- How many of an employee's works are unfinished, on their tab. -->
+{#snippet badge(n: number)}{#if n}<span class="ml-1 grid min-w-5 place-items-center rounded-full bg-amber-500 px-1.5 text-[11px] leading-5 font-semibold text-white tabular-nums" title={`${n} unfinished`} aria-label={`${n} unfinished`}>{n}</span>{/if}{/snippet}
 {#snippet job(r: ERPRecord)}{@const product=productOf(r)}{@const step=stepOf(r)}
  {#if product && step}<a class="font-medium hover:underline" href={`/products/${product.id}`}>{product.name}</a><div class="label">{step.code ? `${step.code} · ` : ''}{step.name}{customerName(step.customerId) ? ` · for ${customerName(step.customerId)}` : ''}</div>
  {:else}<span class="label">—</span>{/if}
@@ -139,6 +150,12 @@
     {#if writable && canEdit(r)}<Button class="col-start-2 row-start-2 justify-self-end md:col-start-auto md:row-start-auto" variant="outline" size="sm" href={`/works/${r.id}/edit`} title="Fill in what came back"><PackageCheck data-icon="inline-start"/>Finish</Button>{:else}<span></span>{/if}
    </li>{/each}</ul>
  </section>{/if}
+ {#if people.length > 1}<Tabs.Root value={who} onValueChange={v => { if (v) { who = v; page = 1; } }} class="no-print">
+  <Tabs.List class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="Employees">
+   <Tabs.Trigger value="all" class="shrink-0">All employees{@render badge(openAll)}</Tabs.Trigger>
+   {#each people as p (p.id)}<Tabs.Trigger value={p.id} class="shrink-0" title={`${p.count} work${p.count === 1 ? '' : 's'}${p.open ? `, ${p.open} unfinished` : ''}`}>{p.name}{@render badge(p.open)}</Tabs.Trigger>{/each}
+  </Tabs.List>
+ </Tabs.Root>{/if}
  <div class="no-print flex flex-wrap items-center justify-between gap-2">
   <Tabs.Root value={tab} onValueChange={v => { if (v) pick(v as typeof tab) }}>
    <Tabs.List variant="line" class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="Work templates">
@@ -149,7 +166,7 @@
    <ToggleGroup.Root type="single" variant="outline" size="sm" value={view} onValueChange={v => { if (v) { view = v as typeof view; page = 1; } }} aria-label="View">
     {#each [['records', 'Records'], ['grouped', 'Grouped']] as [v, label] (v)}<ToggleGroup.Item value={v}>{label}</ToggleGroup.Item>{/each}
    </ToggleGroup.Root>
-   {#if writable}<Button href={template ? `/works/new?template=${template.id}` : '/works/new'}><Plus data-icon="inline-start"/>New {template?.name ?? 'work'}</Button>{/if}
+   {#if writable}<Button href={`/works/new?${new URLSearchParams({ ...(template ? { template: template.id } : {}), ...(who !== 'all' ? { employee: who } : {}) })}`}><Plus data-icon="inline-start"/>New {template?.name ?? 'work'}</Button>{/if}
   </div>
  </div>
  {#if writable && chosenCount}<div class="select-bar no-print" role="region" aria-label="Selected works">

@@ -36,7 +36,7 @@ export interface Stock { touchBps: number; weightMg: number; pieces?: number; ad
 export interface RackItem extends Omit<Stock,'addedAt'> { productId: string; productName: string }
 // One edit for many products: fields left out stay as they are.
 // group is the product or rack group; blank takes them out of their group. Racks take only this.
-export type BulkEdit = { ids: string[]; public?: boolean; onProfile?: boolean; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
+export type BulkEdit = { ids: string[]; public?: boolean; onProfile?: boolean; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number; profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number };
 // A range group (Products → Range groups): a named touch range of one metal, such as Chain 50–60, holding the products
 // chosen for it. Many may share a range under other names; each counts only its own products' stock lines with a touch
 // in its range, so stock bought or added at a touch lands in the groups of that product whose range holds it. Low at its
@@ -63,6 +63,9 @@ export interface ERPRecord {
  // group: a product's group such as Chain, or a rack's group; those sharing the name form it. "Shop / Front Counter" is a group inside a group.
  category: string; group: string; metal: string; metals?: string[]; purity: string; hsn: string; qrCode: string; images: string[];
  saleRatePaise: number; purchaseRatePaise: number; saleWastageBps: number; purchaseWastageBps: number; minStockMg: number; stocks: Stock[]; rackItems: RackItem[];
+ // Products: the rates and wastages Statistics counts profit with (AI insights → Statistics), for that count alone: they never change
+ // the product's own above, nor what bills fill in. Blank: the product's own, else the metal's default.
+ profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number;
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
  rackQty?: ''|RackQty; box?: boolean; soldIn?: string;
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
@@ -528,10 +531,11 @@ export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientati
 // own. Any page may name a layout AnnexOne Desktop made for its kind (layoutId: Instant Print prints with it in place of the
 // PDF), the computer and printer Instant Print sends it to (deviceId, printer; blank: the document's route) and how many times
 // it prints (prints).
-export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'delivery'|'estimates'|'orders'|'payments'|'works'|'racks'|'statement'|'employee';
+export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'delivery'|'estimates'|'orders'|'payments'|'works'|'racks'|'products'|'statement'|'employee';
 export type PagePrint = Partial<Omit<PrintSettings,'statement'|'pages'|'page'>> & { own?: boolean; layoutId?: string; deviceId?: string; printer?: string; prints?: number };
 // Each page: its label, what it prints, the layout type its layouts are made for, and whether it lies on the statements' sheet.
-export const printPages: { key: PrintPage; label: string; note: string; layout: string; statement?: boolean }[] = [
+// onLabel: the page prints labels on a label printer (at the label size of Settings → Label printing), never on a sheet.
+export const printPages: { key: PrintPage; label: string; note: string; layout: string; statement?: boolean; onLabel?: boolean }[] = [
  { key:'invoice-tax', label:'Invoice · with tax', note:'Tax invoices, purchases and returns with GST', layout:'invoice' },
  { key:'invoice', label:'Invoice · without tax', note:'Sales and purchase invoices without tax', layout:'invoice' },
  { key:'retail', label:'Retail bill', note:'Retail invoices', layout:'retail' },
@@ -540,7 +544,8 @@ export const printPages: { key: PrintPage; label: string; note: string; layout: 
  { key:'orders', label:'Order', note:'Orders and order slips', layout:'invoice' },
  { key:'payments', label:'Payment', note:'Payment receipts and vouchers', layout:'payment' },
  { key:'works', label:'Works', note:'Work entries', layout:'work' },
- { key:'racks', label:'Racks', note:'Rack labels', layout:'rack' },
+ { key:'racks', label:'Racks', note:'Rack labels', layout:'rack', onLabel:true },
+ { key:'products', label:'Products', note:'Product QR labels: Instant print QR code and Print label', layout:'product', onLabel:true },
  { key:'statement', label:'Customer statement', note:'Customer and settled statements', layout:'statement', statement:true },
  { key:'employee', label:'Employee statement', note:'Employee and settled work statements', layout:'employee', statement:true },
 ];
@@ -599,7 +604,7 @@ export const pageParts: Record<PrintPage, string[]> = {
  estimates: [...business, ...party, ...billParts], orders: [...business, ...party, ...billParts],
  payments: [...business, ...party, 'balance', 'notes', 'comments', 'signature', 'amountWords'],
  works: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'notes', 'comments', 'signature'],
- racks: [...business, 'notes'],
+ racks: [...business, 'notes'], products: [],
  statement: [...business, ...party, 'signature'], employee: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'signature'],
 };
 /** The details a page (or General, every one) can show, grouped as printParts groups them. */
@@ -682,8 +687,8 @@ export const printDocs: PrintDoc[] = ['invoice', 'payment', 'statement', 'label'
 export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => Object.fromEntries(printDocs.map(d => [d, { deviceId: c?.printRoutes?.[d]?.deviceId ?? '', printer: c?.printRoutes?.[d]?.printer ?? '' }])) as PrintRoutes;
 // The kind a record instant-prints as: payments, statements (customers, employees), labels (products, racks), else a document.
 export const printDocOf = (kind: string): PrintDoc => kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : kind === 'products' || kind === 'racks' ? 'label' : 'invoice';
-// The two label layouts (the API's built-ins) a product prints with on AnnexOne Desktop.
-export const productLabels = { tag: 'preset-product-50x25', barcode: 'preset-product-barcode-50x25' } as const;
+// The API's built-in product QR label, what Instant print QR code prints unless Settings → Printing → Products names another layout.
+export const productQrLayout = 'preset-product-50x25';
 
 // A computer running AnnexOne Desktop. userName signed it in at signedInAt; connected: it still holds its printer
 // token (signed out: false); online: its live stream is open now.

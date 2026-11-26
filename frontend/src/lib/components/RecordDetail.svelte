@@ -35,19 +35,21 @@
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { searchRecords } from '$lib/api';
- import { instantLabel, instantOff } from '$lib/printroute';
+ import { instantQr, instantOff } from '$lib/printroute';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
  import ProductLabels from './ProductLabels.svelte';
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
- import { printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
+ import { downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
  import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
- // A product's page: Edit, Delete, PDF and Print (Instant print while AnnexOne Desktop is online) show; the rest is under More,
- // with Generate barcodes (ProductLabels: labels with weight from the scale, without it, or for a box of pieces).
+ // A product's page prints only its QR code, three ways: Download QR code, Instant print QR code (while AnnexOne Desktop is
+ // online) and Print label (ProductLabels: labels with weight from the scale, without it, or for a box of pieces); ?label=1
+ // (a list's Print label) opens that window. Adjust stock and Call are under More.
  let labelsOpen=$state(false);
+ $effect(()=>{if(r.kind==='products'&&route.query.get('label')){labelsOpen=true;go(route.path,true)}});
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let sending=$state(false);let commentText=$state('');
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
  let slipOpen=$state(false);
@@ -149,11 +151,11 @@
  let instantReason=$derived(instantOff(store.printingDevices));
  let instantReady=$derived(!instantReason);
  // A customer's or employee's statement asks its page in the Instant Print window first; closing it prints nothing.
- async function instantNow(label?:'tag'|'barcode'){
-  const options=!label&&(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`,r.kind==='employees'?'employee':'statement'):undefined;
+ async function instantNow(){
+  const options=(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`,r.kind==='employees'?'employee':'statement'):undefined;
   if(options===null)return;
   instantBusy=true;error='';
-  try{toast.success(label?await instantLabel(company,r,label):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack'),options))}
+  try{toast.success(r.kind==='products'?await instantQr(company,r):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack'),options))}
   catch(e){toast.error((e as Error).message||'Could not send it to the printer')}finally{instantBusy=false}}
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
@@ -454,10 +456,15 @@
      instantBusy={instantBusy}
     />
    {:else}
+    {#if r.kind==='products'}
+     <Button variant="outline" onclick={()=>downloadQr(r).catch(e=>error=(e as Error).message)}><QrCode data-icon="inline-start"/>Download QR code</Button>
+     <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the QR label at once on the computer running AnnexOne Desktop (Settings → Printing → Products)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant print QR code'}</Button>
+     <Button variant="outline" onclick={()=>labelsOpen=true}><Tag data-icon="inline-start"/>Print label</Button>
+    {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
-    {#if r.kind==='products'}{#if instantReady}<Button onclick={()=>instantNow('tag')} disabled={instantBusy} title="Print the 50 × 25 mm tag at once on the computer running AnnexOne Desktop"><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant print'}</Button>{/if}
-    {:else if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
+    {#if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
     <Button variant="outline" onclick={printNow} disabled={pdfBusy}><Printer data-icon="inline-start"/>Print</Button>
+    {/if}
    {/if}
    {#if qr&&r.kind!=='products'}<Button variant="outline" href={qr} download={`${r.qrCode||r.code}-qr.png`}><Download data-icon="inline-start"/>QR code</Button><Button variant="outline" onclick={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer data-icon="inline-start"/>Label</Button>{/if}
   {/if}
@@ -477,16 +484,11 @@
    {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
    {#if canDelete(r)}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}
   {/if}
-  {#if r.kind==='products'}<DropdownMenu.Root>
+  {#if r.kind==='products'&&(writable||r.phones?.length)}<DropdownMenu.Root>
    <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} variant="outline"><Ellipsis data-icon="inline-start"/>More</Button>{/snippet}</DropdownMenu.Trigger>
    <DropdownMenu.Content align="end" class="min-w-56">
-    <DropdownMenu.Item class="justify-start" onSelect={()=>labelsOpen=true}><Tag/>Generate barcodes</DropdownMenu.Item>
     {#if writable}<DropdownMenu.Item class="justify-start" onSelect={()=>stockOpen=!stockOpen}><PackagePlus/>Adjust stock</DropdownMenu.Item>{/if}
-    <DropdownMenu.Separator/>
-    {#if instantReady}<DropdownMenu.Item class="justify-start" disabled={instantBusy} onSelect={()=>instantNow('barcode')}><Zap/>Instant print barcode</DropdownMenu.Item>{/if}
-    <DropdownMenu.Item class="justify-start" onSelect={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer/>Print label</DropdownMenu.Item>
-    {#if qr}<DropdownMenu.Item class="justify-start" onSelect={()=>{const a=Object.assign(document.createElement('a'),{href:qr,download:`${r.qrCode||r.code}-qr.png`});a.click()}}><QrCode/>Download QR code</DropdownMenu.Item>{/if}
-    {#if r.phones?.length}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
+    {#if r.phones?.length}{#if writable}<DropdownMenu.Separator/>{/if}<DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
    </DropdownMenu.Content>
   </DropdownMenu.Root>{/if}
  </div>

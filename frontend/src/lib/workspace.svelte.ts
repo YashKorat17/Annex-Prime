@@ -249,7 +249,7 @@ export class WorkspaceStore {
   if (use === 'products' || use === 'banners') form.append('thumb', await thumbImage(full), 'thumb.jpg');
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
- addUser(input: { name: string; email: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
+ addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }
  toggleUser(u: User) { return this.after(api(`/team/${u.id}`, 'PATCH', { role: u.role, active: !u.active })); }
  async updateAccount(username: string) { const reply = await api<Reply<User>>('/account', 'PATCH', { username }); this.user = reply.data; return reply; }
  // Changing the password, one address in two steps: the passwords email a code; the passwords and code change it, which signs out

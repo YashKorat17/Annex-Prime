@@ -1,12 +1,12 @@
 // The right-click menu (long-press on a phone) of a row in a list (TableMenu.svelte). A record's row has everything its buttons
-// do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexOne Desktop prints the same PDF at once; a product
-// its tag or barcode, a rack its label), its PDF, and Delete.
+// do: View, Edit, Print (this browser's print dialog), Instant Print (AnnexOne Desktop prints the same PDF at once; a rack its
+// label), its PDF, and Delete. A product has three: Download QR code, Instant print QR code and Print label.
 import type { Users } from '@lucide/svelte';
-import { Barcode, ClipboardList, Eye, FileDown, Pencil, Phone, Printer, Tag, Trash2, Truck, Zap } from '@lucide/svelte';
+import { ClipboardList, Eye, FileDown, Pencil, Phone, Printer, QrCode, Tag, Trash2, Truck, Zap } from '@lucide/svelte';
 import { toast } from 'svelte-sonner';
 import { go } from './router.svelte';
-import { getLabelSize, printLabels, printRackSheets, productLabel } from './labels';
-import { instantLabel, instantOff } from './printroute';
+import { downloadQr, getLabelSize, printRackSheets } from './labels';
+import { instantOff, instantQr } from './printroute';
 import { askPrintOptions } from './printoptions.svelte';
 import { deleteLock, editLock, hasDeliverySlip, kindPath, printsPDF, type Company, type ERPRecord, type Metal } from './types';
 
@@ -30,11 +30,11 @@ export async function printRow(r: ERPRecord, c: RecordMenu) {
   } catch (e) { fail(e); }
 }
 
-/** Instant Print on AnnexOne Desktop: a product's tag or barcode, else the record's PDF (a rack: its label). A customer's or
+/** Instant Print on AnnexOne Desktop: a product's QR label, else the record's PDF (a rack: its label). A customer's or
  * employee's statement asks its page in the Instant Print window first; closing it prints nothing. */
-export async function instantRow(r: ERPRecord, c: RecordMenu, label?: 'tag' | 'barcode') {
+export async function instantRow(r: ERPRecord, c: RecordMenu) {
   try {
-    if (label) { toast.success(await instantLabel(c.company, r, label)); return; }
+    if (r.kind === 'products') { toast.success(await instantQr(c.company, r)); return; }
     const options = r.kind === 'customers' || r.kind === 'employees' ? await askPrintOptions(c.company, `Statement · ${r.name}`, r.kind === 'employees' ? 'employee' : 'statement') : undefined;
     if (options === null) return;
     toast.success(await (await import('./pdf')).instantPrintRecord(r, c.company, c.records, c.metal, getLabelSize('rack'), options));
@@ -90,10 +90,10 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
     { label: 'Edit', icon: Pencil, href: `${recordHref(r)}/edit`, disabled: locked(editLock(r), 'edit') },
     ...callChoices,
     ...extra,
-    { label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true },
+    // A product prints only its QR code: as a picture, at once on AnnexOne Desktop, or as labels (its page's Print label window).
     ...(r.kind === 'products'
-      ? [{ label: 'Print label', icon: Tag, run: () => printLabels([productLabel(r)]).catch(fail) }, { label: 'Instant print tag', icon: Zap, run: () => instantRow(r, c, 'tag'), disabled: instant }, { label: 'Instant print barcode', icon: Barcode, run: () => instantRow(r, c, 'barcode'), disabled: instant }]
-      : [{ label: 'Instant Print', icon: Zap, run: () => instantRow(r, c), disabled: instant }]),
+      ? [{ label: 'Download QR code', icon: QrCode, run: () => downloadQr(r).catch(fail), separator: true }, { label: 'Instant print QR code', icon: Zap, run: () => instantRow(r, c), disabled: instant }, { label: 'Print label', icon: Tag, href: `${recordHref(r)}?label=1` }]
+      : [{ label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true }, { label: 'Instant Print', icon: Zap, run: () => instantRow(r, c), disabled: instant }]),
     pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
     // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.
     r.kind === 'orders' && { label: 'Print order slip', icon: ClipboardList, run: () => slipRow(r, c, false) },

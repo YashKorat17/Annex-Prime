@@ -30,6 +30,7 @@ var printPages = map[string]string{
 	"payments":    "payment",
 	"works":       "work",
 	"racks":       "rack",
+	"products":    "product", // product QR labels: Instant print QR code and Print label
 	"statement":   "statement", // customer statements
 	"employee":    "employee",  // employee statements
 }

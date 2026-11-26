@@ -1,8 +1,8 @@
 // Print opens this browser's print dialog with the PDF the app builds, always. Instant Print sends that very PDF to AnnexOne
 // Printing on the company's printing computer, which prints it at once, on the computer and printer Settings → Printing & I/O
-// Devices names for the kind of document; products print their tag or barcode label there instead (the API's two layouts).
+// Devices names for the kind of document; products print their QR label there instead (Settings → Printing → Products).
 import type { jsPDF } from 'jspdf';
-import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, productLabels, type Company, type ERPRecord, type PrintPage, type PrintingDevice } from './types.ts';
+import { hasFeature, pageOfRecord, pagePrintOf, printDocOf, printRoutesOf, type Company, type ERPRecord, type PrintPage, type PrintingDevice } from './types.ts';
 import { printing } from './printready.svelte.ts';
 
 export interface Printable { document: jsPDF; filename: string }
@@ -74,11 +74,14 @@ export async function instantPrint(company: Company, record: ERPRecord, build: (
   return (await submitPrintJob({ ...target(company, record.kind, page), type: 'pdf', base64: document.output('datauristring'), page: pageOf(document), title, copies: times })).message;
 }
 
-/** Instant Print of a product's tag or barcode (50 × 25 mm): the API fills the label from the product. */
-export async function instantLabel(company: Company, product: ERPRecord, label: keyof typeof productLabels): Promise<string> {
+/** Instant print QR code: the product's QR label at once on AnnexOne Desktop, with the layout Settings → Printing → Products
+ * names, else the company's own layout for products, else the built-in 50 × 25 mm QR label; the API fills it from the
+ * product. It prints on that page's computer and printer (else the Labels route), as many times as the page says. */
+export async function instantQr(company: Company, product: ERPRecord): Promise<string> {
   instantReady();
   const { submitPrintJob } = await import('./api.ts');
-  return (await submitPrintJob({ ...target(company, 'products'), layoutId: productLabels[label], record: { kind: 'products', id: product.id }, title: `${label === 'tag' ? 'Tag' : 'Barcode'} · ${product.name}` })).message;
+  const own = pagePrintOf(company, 'products');
+  return (await submitPrintJob({ ...target(company, 'products', 'products'), ...(own.layoutId ? { layoutId: own.layoutId } : { layoutType: 'product' }), record: { kind: 'products', id: product.id }, title: `QR code · ${product.name}`, copies: own.prints || 1 })).message;
 }
 
 /** Instant Print of a product label drawn from a layout AnnexOne Desktop made (Generate barcodes): the API fills the product's own

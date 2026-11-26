@@ -45,6 +45,7 @@ func (a *App) createUser(c *gin.Context) {
 	var in struct {
 		Name     string `json:"name"`
 		Email    string `json:"email"`
+		Username string `json:"username"`
 		Password string `json:"password"`
 		Role     string `json:"role"`
 	}
@@ -53,9 +54,22 @@ func (a *App) createUser(c *gin.Context) {
 		return
 	}
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
 	in.Name = titleWords(in.Name)
 	if len(in.Name) < 2 || len(in.Name) > 100 || !validEmail(in.Email) || !validPassword(in.Password) || !validRole(in.Role) {
-		fail(c, 400, "Provide name, email, role, and a 8–72 character initial password")
+		fail(c, 400, "Provide name, email, username, role, and a 8–72 character initial password")
+		return
+	}
+	// Every member has a username, like the owner: they sign in with it, and it stays theirs for good.
+	if !usernamePattern.MatchString(in.Username) {
+		fail(c, 400, usernameRule)
+		return
+	}
+	if words, err := a.taken(c.Request.Context(), in.Username, "", ""); err != nil {
+		dbError(c, err)
+		return
+	} else if words != "" {
+		fail(c, 409, words)
 		return
 	}
 	if actor(c).Role == "admin" && in.Role == "admin" {
@@ -70,7 +84,7 @@ func (a *App) createUser(c *gin.Context) {
 		fail(c, 500, "Cannot secure password")
 		return
 	}
-	u := User{ID: uuid.NewString(), TenantID: tenant(c), Name: in.Name, Email: in.Email, Role: in.Role, PasswordHash: string(hash), Active: true, CreatedAt: time.Now().UTC()}
+	u := User{ID: uuid.NewString(), TenantID: tenant(c), Name: in.Name, Email: in.Email, Username: in.Username, Role: in.Role, PasswordHash: string(hash), Active: true, CreatedAt: time.Now().UTC()}
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
 		if _, e := a.db.Collection("users").InsertOne(ctx, u); e != nil {
 			return e
