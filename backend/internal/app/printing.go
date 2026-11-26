@@ -192,21 +192,26 @@ type MarginsConfig struct {
 // printing that type's variables. There are only the two built in (presetLayouts), the product tag and the product
 // barcode; IsDefault marks the one a job that names no layout prints with (the tag).
 type PrintingLayout struct {
-	ID        string          `bson:"_id,omitempty" json:"id"`
-	TenantID  string          `bson:"tid,omitempty" json:"-"`
-	Name      string          `bson:"name,omitempty" json:"name"`
-	Type      string          `bson:"type,omitempty" json:"type"`
-	Paper     string          `bson:"paper,omitempty" json:"paper"` // label, roll or sheet
-	WidthMm   float64         `bson:"w_mm,omitempty" json:"widthMm"`
-	HeightMm  float64         `bson:"h_mm,omitempty" json:"heightMm"` // 0: as tall as what it prints (a roll)
-	Margins   MarginsConfig   `bson:"mrg" json:"margins"`
-	IsDefault bool            `bson:"is_def,omitempty" json:"isDefault"`
-	Preset    bool            `bson:"-" json:"preset,omitempty"`
-	Hidden    bool            `bson:"-" json:"hidden,omitempty"` // a built-in the company removed from its list
-	Elements  []LayoutElement `bson:"elements,omitempty" json:"elements"`
-	UpdatedBy string          `bson:"u_by,omitempty" json:"updatedBy,omitempty"`
-	CreatedAt time.Time       `bson:"c_at,omitempty" json:"createdAt,omitzero"`
-	UpdatedAt time.Time       `bson:"u_at,omitempty" json:"updatedAt,omitzero"`
+	ID          string          `bson:"_id,omitempty" json:"id"`
+	TenantID    string          `bson:"tid,omitempty" json:"-"`
+	Name        string          `bson:"name,omitempty" json:"name"`
+	Type        string          `bson:"type,omitempty" json:"type"`
+	Paper       string          `bson:"paper,omitempty" json:"paper"` // label, roll or sheet
+	WidthMm     float64         `bson:"w_mm,omitempty" json:"widthMm"`
+	HeightMm    float64         `bson:"h_mm,omitempty" json:"heightMm"` // 0: as tall as what it prints (a roll)
+	Margins     MarginsConfig   `bson:"mrg" json:"margins"`
+	IsDefault   bool            `bson:"is_def,omitempty" json:"isDefault"`
+	Preset      bool            `bson:"-" json:"preset,omitempty"`
+	Hidden      bool            `bson:"-" json:"hidden,omitempty"` // a built-in the company removed from its list
+	Elements    []LayoutElement `bson:"elements,omitempty" json:"elements"`
+	FontFamily  string          `bson:"font,omitempty" json:"fontFamily,omitempty"`
+	Background  string          `bson:"bg,omitempty" json:"background,omitempty"`
+	Description string          `bson:"desc,omitempty" json:"description,omitempty"`
+	UseForType  bool            `bson:"use_type,omitempty" json:"useForType,omitempty"`
+	Variables   []LayoutVar     `bson:"vars,omitempty" json:"variables,omitempty"`
+	UpdatedBy   string          `bson:"u_by,omitempty" json:"updatedBy,omitempty"`
+	CreatedAt   time.Time       `bson:"c_at,omitempty" json:"createdAt,omitzero"`
+	UpdatedAt   time.Time       `bson:"u_at,omitempty" json:"updatedAt,omitzero"`
 }
 
 // LayoutElement is one thing on a layout, placed in mm from the page's top left corner.
@@ -214,28 +219,56 @@ type PrintingLayout struct {
 //   - field: Label, then the variable Field's value, then Suffix ("Net Wt : 4.510 g").
 //   - qrcode, barcode: a QR code or barcode of the variable Field, or of Value (with {{key}}) when Field is blank.
 //   - table: the list variable Field, one row an item, in Columns.
-//   - line (along its longer side), box: drawn Stroke mm thick.
+//   - line (along its longer side), box, ellipse: drawn Stroke mm thick.
 //   - image: the picture at the URL Value or in the variable Field.
 type LayoutElement struct {
-	ID          string        `bson:"id" json:"id"`
-	Type        string        `bson:"type" json:"type"`
-	Field       string        `bson:"field,omitempty" json:"field,omitempty"`
-	Label       string        `bson:"label,omitempty" json:"label,omitempty"`
-	Value       string        `bson:"val,omitempty" json:"value,omitempty"`
-	Suffix      string        `bson:"suf,omitempty" json:"suffix,omitempty"`
-	X           float64       `bson:"x" json:"x"`
-	Y           float64       `bson:"y" json:"y"`
-	Width       float64       `bson:"w" json:"width"`
-	Height      float64       `bson:"h" json:"height"`
-	FontSize    float64       `bson:"font_size,omitempty" json:"fontSize,omitempty"` // points
-	FontWeight  string        `bson:"weight,omitempty" json:"fontWeight,omitempty"`  // normal or bold
-	Align       string        `bson:"align,omitempty" json:"align,omitempty"`        // left, center or right
-	Rotate      int           `bson:"rot,omitempty" json:"rotate,omitempty"`         // 0, 90, 180 or 270
-	Stroke      float64       `bson:"stroke,omitempty" json:"stroke,omitempty"`      // line and box, mm
-	Upper       bool          `bson:"upper,omitempty" json:"upper,omitempty"`        // capital letters
-	BarcodeType string        `bson:"barcode_type,omitempty" json:"barcodeType,omitempty"`
-	ShowValue   bool          `bson:"show_val,omitempty" json:"showValue,omitempty"` // barcode: its text under the bars
-	Columns     []TableColumn `bson:"cols,omitempty" json:"columns,omitempty"`
+	ID            string        `bson:"id" json:"id"`
+	Type          string        `bson:"type" json:"type"`
+	Field         string        `bson:"field,omitempty" json:"field,omitempty"`
+	Label         string        `bson:"label,omitempty" json:"label,omitempty"`
+	Value         string        `bson:"val,omitempty" json:"value,omitempty"`
+	Suffix        string        `bson:"suf,omitempty" json:"suffix,omitempty"`
+	X             float64       `bson:"x" json:"x"`
+	Y             float64       `bson:"y" json:"y"`
+	Width         float64       `bson:"w" json:"width"`
+	Height        float64       `bson:"h" json:"height"`
+	FontSize      float64       `bson:"font_size,omitempty" json:"fontSize,omitempty"` // points
+	FontWeight    string        `bson:"weight,omitempty" json:"fontWeight,omitempty"`  // normal or bold
+	Align         string        `bson:"align,omitempty" json:"align,omitempty"`        // left, center or right
+	Rotate        int           `bson:"rot,omitempty" json:"rotate,omitempty"`         // 0, 90, 180 or 270
+	Stroke        float64       `bson:"stroke,omitempty" json:"stroke,omitempty"`      // line and box, mm
+	Upper         bool          `bson:"upper,omitempty" json:"upper,omitempty"`        // capital letters
+	BarcodeType   string        `bson:"barcode_type,omitempty" json:"barcodeType,omitempty"`
+	ShowValue     bool          `bson:"show_val,omitempty" json:"showValue,omitempty"` // barcode: its text under the bars
+	Columns       []TableColumn `bson:"cols,omitempty" json:"columns,omitempty"`
+	Name          string        `bson:"name,omitempty" json:"name,omitempty"`
+	FontFamily    string        `bson:"font,omitempty" json:"fontFamily,omitempty"`
+	Italic        bool          `bson:"italic,omitempty" json:"italic,omitempty"`
+	Underline     bool          `bson:"ul,omitempty" json:"underline,omitempty"`
+	Color         string        `bson:"color,omitempty" json:"color,omitempty"`
+	Valign        string        `bson:"valign,omitempty" json:"valign,omitempty"`
+	LineHeight    float64       `bson:"lh,omitempty" json:"lineHeight,omitempty"`
+	LetterSpacing float64       `bson:"ls,omitempty" json:"letterSpacing,omitempty"`
+	LabelBold     bool          `bson:"lbold,omitempty" json:"labelBold,omitempty"`
+	Fill          string        `bson:"fill,omitempty" json:"fill,omitempty"`
+	BorderWidth   float64       `bson:"bw,omitempty" json:"borderWidth,omitempty"`
+	BorderColor   string        `bson:"bc,omitempty" json:"borderColor,omitempty"`
+	BorderStyle   string        `bson:"bs,omitempty" json:"borderStyle,omitempty"`
+	Radius        float64       `bson:"rad,omitempty" json:"radius,omitempty"`
+	Padding       float64       `bson:"pad,omitempty" json:"padding,omitempty"`
+	Opacity       float64       `bson:"op,omitempty" json:"opacity,omitempty"`
+	StrokeColor   string        `bson:"sc,omitempty" json:"strokeColor,omitempty"`
+	StrokeStyle   string        `bson:"ss,omitempty" json:"strokeStyle,omitempty"`
+	Ecc           string        `bson:"ecc,omitempty" json:"ecc,omitempty"`
+	TableBorder   string        `bson:"tb,omitempty" json:"tableBorder,omitempty"`
+	HeaderFill    string        `bson:"hf,omitempty" json:"headerFill,omitempty"`
+	HeaderColor   string        `bson:"hc,omitempty" json:"headerColor,omitempty"`
+	HeaderBold    bool          `bson:"hb,omitempty" json:"headerBold,omitempty"`
+	Zebra         string        `bson:"zebra,omitempty" json:"zebra,omitempty"`
+	Fit           string        `bson:"fit,omitempty" json:"fit,omitempty"`
+	ShowIf        string        `bson:"show_if,omitempty" json:"showIf,omitempty"`
+	Hidden        bool          `bson:"hidden,omitempty" json:"hidden,omitempty"`
+	Locked        bool          `bson:"locked,omitempty" json:"locked,omitempty"`
 }
 
 // TableColumn is one column of a table element: an item variable, its heading and its share of the width (%).
@@ -776,8 +809,21 @@ func (a *App) findLayout(ctx context.Context, tid, id, typeKey string) (Printing
 	if err != nil {
 		return PrintingLayout{}, err
 	}
+	if id != "" {
+		for _, p := range list {
+			if p.ID == id {
+				return p, nil
+			}
+		}
+		return PrintingLayout{}, businessError("That layout is no longer there; choose another, or print the PDF")
+	}
 	for _, p := range list {
-		if (id != "" && p.ID == id) || (id == "" && p.Type == typeKey) {
+		if !p.Preset && p.UseForType && p.Type == typeKey {
+			return p, nil
+		}
+	}
+	for _, p := range list {
+		if p.Type == typeKey {
 			return p, nil
 		}
 	}

@@ -1,7 +1,7 @@
 <script lang="ts">
  import { onDestroy, untrack } from 'svelte';
  import QRCode from 'qrcode';
- import { Box, Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
+ import { Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -10,35 +10,41 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import * as Table from '$lib/components/ui/table';
  import Combobox from './Combobox.svelte';
- import { api, controlDevicePort, listenDeviceInput, type Reply } from '$lib/api';
+ import ScaleBar from './ScaleBar.svelte';
+ import { api, type Reply } from '$lib/api';
+ import { scale } from '$lib/scale.svelte';
  import { instantLayoutLabel, instantOff, instantPrint, printInBrowser } from '$lib/printroute';
  import { getLabelSize, labelPresets, marginFor, setLabelSize } from '$lib/labels';
  import { labelCode, newLabelTag } from '$lib/scan';
  import { layoutLabelsPDF, layoutSvg, type LabelLayout, type LabelVars } from '$lib/layoutlabel';
  import { beep } from '$lib/tone';
- import { canWrite, hasFeature, isImitation, percent, settingsOf, unitOf, toUnit, fromUnit, unitStep, unitWeight, type DeviceInput, type ERPRecord, type PrintingDevice } from '$lib/types';
+ import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, type DeviceInput, type ERPRecord, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
  // Generate barcodes (a product's page → More): labels for products, a table of them, printed together or each at once.
- //  - With weight: the gross weight comes from the scale on the port AnnexOne Desktop opened (or is typed), less the bag weight,
- //    is the net weight; the label carries the touch, the net weight and its own ID in its code (scan.ts labelCode), so scanning it
- //    on a bill fills the line, and the same label cannot go on a bill twice. When the scale shows the same weight "steady"
- //    readings in a row, the label is added by itself.
+ //  - With weight: the gross weight comes from the scale on the port AnnexOne Desktop opened (or is typed / fetched via F9),
+ //    less the bag weight and any F10 auto-deduction, is the net weight; rounded to the chosen precision (default 2 decimals).
+ //    When the scale holds steady for ~1 s, the label can be added automatically.
  //  - Without weight: the code, name and QR code only (touch and size if chosen), as many copies as asked.
- //  - Box: one code for a box of so many pieces (12 rings): scanning it on a bill takes 12 pieces.
- // Print with: AnnexOne's own label (a PDF at the label size below), or a layout made in AnnexOne Desktop's Labels page, drawn here
- // for the preview, PDF and Print, and by AnnexOne Desktop for Instant Print. Auto-print sends each label to AnnexOne Desktop's label
- // printer as it is added; its row then shows Printed. Add to stock puts what the table holds into the products' stock, with the
- // touch and weight shown first to change.
- // A symbol, short text or a small image (a hallmark, the shop's mark), prints in the label's top corner.
+ // Print with: AnnexOne's own label (a PDF at the label size below), or any layout from AnnexOne Desktop.
  let { open = $bindable(false), product, store }: { open?: boolean; product: ERPRecord; store: WorkspaceStore } = $props();
- type Mode = 'weight' | 'plain' | 'box';
+ type Mode = 'weight' | 'plain';
+ type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
- type Row = { key: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; size: string; pieces: number; copies: number; mode: Mode; tag: string; printed: PrintState; stocked: boolean };
- // What the form remembers in this browser between labels and visits: the way of labelling, the scale's rules and the layout.
+ type Row = { key: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; printed: PrintState; stocked: boolean };
+
  const prefsKey = 'annexprime-label-maker';
- type Prefs = { mode: Mode; bag: number; steady: number; auto: boolean; autoPrint: boolean; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; boxOf: number; layoutId: string };
- const loadPrefs = (): Prefs => { const base: Prefs = { mode: 'weight', bag: 0, steady: 3, auto: false, autoPrint: false, symbolText: '', symbolImage: '', showTouch: true, showSize: true, boxOf: 12, layoutId: '' }; try { return { ...base, ...JSON.parse(localStorage.getItem(prefsKey) || '{}') }; } catch { return base; } };
+ type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
+ const loadPrefs = (): Prefs => {
+  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
+  try {
+   const raw = JSON.parse(localStorage.getItem(prefsKey) || '{}');
+   const mode: Mode = raw.mode === 'plain' ? 'plain' : 'weight';
+   const precision: Precision = raw.precision === 0 || raw.precision === 1 || raw.precision === 2 || raw.precision === 3 ? raw.precision : 2;
+   const steadySec = typeof raw.steadySec === 'number' && raw.steadySec >= 0.5 && raw.steadySec <= 10 ? raw.steadySec : 1;
+   return { ...base, ...raw, mode, precision, steadySec };
+  } catch { return base; }
+ };
  let prefs = $state<Prefs>(loadPrefs());
  $effect(() => { const p = $state.snapshot(prefs); try { localStorage.setItem(prefsKey, JSON.stringify(p)); } catch { /* no storage, or the image is too big for it */ } });
 
@@ -49,48 +55,60 @@
  let settings = $derived(settingsOf(store.company));
  let imit = $derived(isImitation(settings, picked.metal));
  let wUnit = $derived(unitOf(settings, picked.metal));
+ let prec = $derived<Precision>(prefs.precision === 0 || prefs.precision === 1 || prefs.precision === 2 || prefs.precision === 3 ? prefs.precision : 2);
+ const stepFor = (dec: Precision) => Number((1 / 10 ** dec).toFixed(dec));
+ const roundPrecMg = (mg: number, u: WeightUnit, dec: Precision) => {
+  const step = Math.round(mgPer(u) / 10 ** dec);
+  return step <= 1 ? mg : Math.round(mg / step) * step;
+ };
+ const fmtPrec = (mg: number, u: WeightUnit, dec: Precision) => `${(roundPrecMg(mg, u, dec) / mgPer(u)).toFixed(dec)} ${u}`;
  let options = $derived(products.map(p => ({ value: p.id, label: `${p.name} · ${p.metal}`, hint: `${p.code}${p.stocks.length ? ' · ' + p.stocks.map(s => s.touchBps ? percent(s.touchBps) : '').filter(Boolean).join(', ') : ''}`, text: `${p.name} ${p.code} ${p.qrCode}`, exact: [p.qrCode, p.code].filter(Boolean) })));
  // Touch: one the product holds stock at, or typed; none on an imitation metal.
  let touches = $derived(imit ? [] : [...new Set(picked.stocks.map(s => s.touchBps).filter(Boolean))].sort((a, b) => b - a));
  let touch = $state<number | undefined>();
- // A product picked starts at the highest touch it holds stock at; refreshed records (a new object, same product) leave a typed touch
- // alone. Another product also waits for the scale afresh, so its first piece is added by itself as the last one's was.
  let pickedId = $derived(picked.id);
- $effect(() => { void pickedId; untrack(() => { touch = touches[0] ? touches[0] / 100 : undefined; armed = true; recent = []; }); });
+ $effect(() => { void pickedId; untrack(() => { touch = touches[0] ? touches[0] / 100 : undefined; resetSteady(); }); });
  let gross = $state<number | undefined>();
+ let bagFocused = $state(false);
  let size = $state('');
  let copies = $state(1);
  let touchBps = $derived(imit ? 0 : Math.round((touch || 0) * 100));
- let grossMg = $derived(fromUnit(gross, wUnit));
- let bagMg = $derived(fromUnit(prefs.bag || undefined, wUnit));
- let netMg = $derived(Math.max(0, grossMg - bagMg));
- const w = (mg: number) => unitWeight(mg, wUnit);
- const code = (r: Pick<Row, 'code' | 'touchBps' | 'netMg' | 'pieces' | 'mode' | 'tag'>) => labelCode(r.code, { touchBps: r.mode === 'plain' && !prefs.showTouch ? 0 : r.touchBps, weightMg: r.mode === 'weight' ? r.netMg : 0, pieces: r.mode === 'box' ? r.pieces : 0, tag: r.mode === 'weight' ? r.tag : '' });
+ let grossMg = $derived(roundPrecMg(fromUnit(gross, wUnit), wUnit, prec));
+ let bagMg = $derived(roundPrecMg(fromUnit(prefs.bag || undefined, wUnit), wUnit, prec));
+ let netMg = $derived(roundPrecMg(Math.max(0, grossMg - bagMg), wUnit, prec));
+ const w = (mg: number, u: WeightUnit = wUnit, dec: Precision = prec) => fmtPrec(mg, u, dec);
+ const code = (r: Pick<Row, 'code' | 'touchBps' | 'netMg' | 'mode' | 'tag'>) => labelCode(r.code, { touchBps: r.mode === 'plain' && !prefs.showTouch ? 0 : r.touchBps, weightMg: r.mode === 'weight' ? r.netMg : 0, tag: r.mode === 'weight' ? r.tag : '' });
  function linesOf(r: Row): string[] {
+  const u = unitOf(settings, r.metal), d = r.precision ?? prec;
   const out = [r.code];
   if (r.touchBps && (r.mode !== 'plain' || prefs.showTouch)) out.push(`Touch ${percent(r.touchBps)}`);
-  if (r.mode === 'weight') { out.push(`G ${w(r.grossMg)}${r.bagMg ? ` · Bag ${w(r.bagMg)}` : ''}`); out.push(`Net ${w(r.netMg)}`); }
-  if (r.mode === 'box') out.push(`Box of ${r.pieces} pcs`);
+  if (r.mode === 'weight') { out.push(`G ${w(r.grossMg, u, d)}${r.bagMg ? ` · Bag ${w(r.bagMg, u, d)}` : ''}`); out.push(`Net ${w(r.netMg, u, d)}`); }
   if (r.size && (r.mode !== 'plain' || prefs.showSize)) out.push(`Size ${r.size}`);
   return out;
  }
  const specOf = (r: Row): ProductLabelSpec => ({ qr: code(r), name: r.name, lines: linesOf(r), copies: r.copies, symbol: prefs.symbolImage ? { image: prefs.symbolImage } : prefs.symbolText.trim() ? { text: prefs.symbolText.trim() } : undefined });
  // The label being made now, as it would print; its ID is drawn when it is added (the preview shows the one it will get).
  let nextTag = $state(newLabelTag());
- let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, size: size.trim(), pieces: Math.max(1, Math.round(prefs.boxOf || 1)), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, printed: 'no', stocked: false });
+ let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, printed: 'no', stocked: false });
  let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : '');
 
- // Layouts: AnnexOne Desktop's own (Settings → Printing & I/O Devices → Labels) for products, its two built-in ones after them.
+ // Layouts: show ALL non-hidden layouts (product & non-preset first, then all other layouts).
  let layouts = $state<LabelLayout[]>([]);
- $effect(() => { if (!open || !hasFeature('printing')) return; api<Reply<LabelLayout[]>>('/printing/layouts').then(r => { layouts = (r.data ?? []).filter(l => l.type === 'product').sort((a, b) => Number(!!a.preset) - Number(!!b.preset)); }).catch(() => layouts = []); });
+ $effect(() => {
+  void store.changes.printing;
+  if (!open || !hasFeature('printing')) return;
+  api<Reply<LabelLayout[]>>('/printing/layouts').then(r => {
+   layouts = (r.data ?? []).filter(l => !l.hidden).sort((a, b) => Number(a.type !== 'product') - Number(b.type !== 'product') || Number(!!a.preset) - Number(!!b.preset));
+  }).catch(() => layouts = []);
+ });
  let layout = $derived(layouts.find(l => l.id === prefs.layoutId));
- const grams = (mg: number) => mg ? (mg / 1000).toFixed(3) : '';
- // A label's values as a layout prints them (backend printvars.go): weights in grams with 3 decimals, the touch a percent with 2.
+ const gramsAt = (mg: number, dec: Precision = prec) => mg ? (roundPrecMg(mg, 'g', dec) / 1000).toFixed(dec) : '';
+ // A label's values as a layout prints them, rounded & formatted at the selected precision.
  function varsOf(r: Row): LabelVars {
-  const p = products.find(x => x.id === r.productId), c = store.company;
+  const p = products.find(x => x.id === r.productId), c = store.company, d = r.precision ?? prec;
   return { companyName: c.name, companyPhone: c.phone ?? '', companyCity: c.city ?? '', companyGstin: c.gstin ?? '', name: r.name, code: p?.code ?? r.code, qrCode: code(r), group: p?.group ?? '', category: p?.category ?? '', metal: r.metal, purity: p?.purity ?? '', hsn: p?.hsn ?? '',
-   touch: r.touchBps && (r.mode !== 'plain' || prefs.showTouch) ? (r.touchBps / 100).toFixed(2) : '', grossWeight: r.mode === 'weight' ? grams(r.grossMg) : '', lessWeight: r.mode === 'weight' ? grams(r.bagMg) : '', netWeight: r.mode === 'weight' ? grams(r.netMg) : '',
-   pieces: r.mode === 'box' ? String(r.pieces) : r.mode === 'weight' ? '1' : '', size: r.size && (r.mode !== 'plain' || prefs.showSize) ? r.size : '', mark: prefs.symbolText.trim(), wastage: p?.saleWastageBps ? (p.saleWastageBps / 100).toFixed(2) : '' };
+   touch: r.touchBps && (r.mode !== 'plain' || prefs.showTouch) ? (r.touchBps / 100).toFixed(2) : '', grossWeight: r.mode === 'weight' ? gramsAt(r.grossMg, d) : '', lessWeight: r.mode === 'weight' ? gramsAt(r.bagMg, d) : '', netWeight: r.mode === 'weight' ? gramsAt(r.netMg, d) : '',
+   pieces: r.mode === 'weight' ? '1' : String(r.copies || 1), size: r.size && (r.mode !== 'plain' || prefs.showSize) ? r.size : '', mark: prefs.symbolText.trim(), wastage: p?.saleWastageBps ? (p.saleWastageBps / 100).toFixed(2) : '' };
  }
  // What an Instant Print job sends over the product's own values.
  const jobData = (r: Row) => { const v = varsOf(r); return { qrCode: v.qrCode, touch: v.touch, grossWeight: v.grossWeight, lessWeight: v.lessWeight, netWeight: v.netWeight, pieces: v.pieces, size: v.size, mark: v.mark }; };
@@ -142,35 +160,72 @@
  }
  function remove(key: string) { rows = rows.filter(r => r.key !== key); }
 
- // The scale: readings from the port AnnexOne Desktop has open, live while this window is.
- let live = $state<number | null>(null);
- let streamOn = $state(false);
+ // The scale: shared stream, F9/F10 settings, auto-deduction, and ~1 second steady auto-add.
+ let live = $derived(scale.deductedWeightMg());
  let follow = $state(true);
- let recent: number[] = [];
- let armed = true, lastAdded = -1;
- const readMg = (d: DeviceInput) => { const n = typeof d.numericValue === 'number' && !isNaN(d.numericValue) ? d.numericValue : parseFloat(d.trimmedValue); return isNaN(n) ? null : Math.round(n * (d.unit?.toLowerCase() === 'kg' ? 1000000 : 1000)); };
- function heard(d: DeviceInput) {
-  const mg = readMg(d);
-  if (mg === null) return;
-  live = mg;
-  if (prefs.mode !== 'weight') return;
-  if (follow) gross = toUnit(Math.max(0, mg), wUnit);
-  const steady = Math.max(2, Math.min(20, Math.round(prefs.steady || 3)));
-  recent = [...recent, mg].slice(-steady);
-  // Once a label is added at a weight, the next waits for the scale to change (the piece lifted off, the next put on).
-  if (!armed && mg !== lastAdded) armed = true;
-  if (prefs.auto && armed && mg > bagMg && recent.length >= steady && recent.every(x => x === mg)) { armed = false; lastAdded = mg; add(true); }
+ let steadyTimer: ReturnType<typeof setTimeout> | null = null;
+ let armed = true, lastAdded = -1, steadyTarget = -1;
+ function resetSteady() {
+  if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
+  armed = true;
+  lastAdded = -1;
+  steadyTarget = -1;
  }
- let stop: (() => void) | null = null;
- $effect(() => { if (!open || !hasFeature('printing')) return; stop = listenDeviceInput(heard, c => streamOn = c); return () => { stop?.(); stop = null; }; });
- onDestroy(() => stop?.());
- let scales = $derived(store.printingDevices.filter(d => d.connected && d.online && (d.ports?.length || d.portConfig?.port)));
- let openPort = $derived(scales.find(d => d.portConfig?.open));
- let porting = $state(false);
- async function openScale(d: PrintingDevice) {
-  porting = true;
-  try { const r = await controlDevicePort(d.id, 'open', { ...(d.portConfig ?? {}), port: d.portConfig?.port || d.ports?.[0] || '', baudRate: d.portConfig?.baudRate || 9600, unit: d.portConfig?.unit || 'g' }); toast.success(r.message || 'Port opened'); await store.loadPrintingDevices(); }
-  catch (e) { toast.error((e as Error).message); } finally { porting = false; }
+ function heard(d: DeviceInput) {
+  if (!open || prefs.mode !== 'weight') return;
+  const raw = scale.rawWeightMg(d);
+  if (raw === null) return;
+  const mg = roundPrecMg(scale.applyDeduction(raw), wUnit, prec);
+  if (follow) gross = Number((mg / mgPer(wUnit)).toFixed(prec));
+  if (!armed && mg !== lastAdded) armed = true;
+  if (!prefs.auto || !armed || mg <= bagMg) {
+   if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
+   steadyTarget = mg;
+   return;
+  }
+  if (mg !== steadyTarget || !steadyTimer) {
+   if (steadyTimer) clearTimeout(steadyTimer);
+   steadyTarget = mg;
+   const delayMs = Math.max(400, Math.min(10000, Math.round((prefs.steadySec || 1) * 1000)));
+   steadyTimer = setTimeout(() => {
+    steadyTimer = null;
+    if (!open || prefs.mode !== 'weight' || !prefs.auto || !armed) return;
+    if (steadyTarget > bagMg) {
+     armed = false;
+     lastAdded = steadyTarget;
+     if (follow) gross = Number((steadyTarget / mgPer(wUnit)).toFixed(prec));
+     add(true);
+    }
+   }, delayMs);
+  }
+ }
+ $effect(() => {
+  if (!open || !hasFeature('printing')) { resetSteady(); return; }
+  const release = scale.acquire(heard);
+  return () => { release(); resetSteady(); };
+ });
+ onDestroy(() => resetSteady());
+
+ function applyF9() {
+  if (prefs.mode !== 'weight') return;
+  const r = scale.readF9();
+  if (r.error) { toast.error(r.error); return; }
+  if (r.field === 'pieces' || r.weightMg === undefined) { toast.error('Switch F9 setting (F10) to Weight or Unit weight for barcode weights'); return; }
+  const val = Number((roundPrecMg(r.weightMg, wUnit, prec) / mgPer(wUnit)).toFixed(prec));
+  if (bagFocused) {
+   prefs.bag = val;
+   toast.success(`Bag weight ${val.toFixed(prec)} ${wUnit} loaded`, { duration: 1500 });
+  } else {
+   follow = false;
+   gross = val;
+   toast.success(`Weight ${val.toFixed(prec)} ${wUnit} loaded`, { duration: 1500 });
+  }
+ }
+ function onWinKey(e: KeyboardEvent) {
+  if (open && e.key === 'F9' && prefs.mode === 'weight' && hasFeature('printing')) {
+   e.preventDefault();
+   applyF9();
+  }
  }
 
  // The symbol's image is kept small (96 px), as it prints a few millimetres wide and lives in this browser's storage.
@@ -189,7 +244,7 @@
  let printedCount = $derived(rows.filter(r => r.printed === 'yes').length);
 
  // Add to stock: the table's labels not yet in stock, a row for each product and touch with its weight (and pieces), to check and change.
- type StockRow = { productId: string; name: string; metal: string; imit: boolean; unit: ReturnType<typeof unitOf>; touch: number | undefined; weight: number | undefined; pieces: number; labels: number; keys: string[] };
+ type StockRow = { productId: string; name: string; metal: string; imit: boolean; unit: WeightUnit; precision: Precision; touch: number | undefined; weight: number | undefined; pieces: number; labels: number; keys: string[] };
  let stockOpen = $state(false);
  let stockRows = $state<StockRow[]>([]);
  let stocking = $state(false);
@@ -198,11 +253,11 @@
  function openStock() {
   const out: StockRow[] = [];
   for (const r of unstocked) {
-   const im = isImitation(settings, r.metal), unit = unitOf(settings, r.metal), touchBps = im ? 0 : r.touchBps;
+   const im = isImitation(settings, r.metal), unit = unitOf(settings, r.metal), touchBps = im ? 0 : r.touchBps, dec = r.precision ?? prec;
    let s = out.find(x => x.productId === r.productId && Math.round((x.touch || 0) * 100) === touchBps);
-   if (!s) { s = { productId: r.productId, name: r.name, metal: r.metal, imit: im, unit, touch: im ? undefined : touchBps ? touchBps / 100 : undefined, weight: 0, pieces: 0, labels: 0, keys: [] }; out.push(s); }
-   const pcs = r.mode === 'box' ? r.pieces * r.copies : r.mode === 'weight' ? 1 : r.copies;
-   s.weight = Number(((s.weight || 0) + (r.mode === 'weight' ? toUnit(r.netMg, unit) : 0)).toFixed(3)); s.pieces += pcs; s.labels += r.copies; s.keys.push(r.key);
+   if (!s) { s = { productId: r.productId, name: r.name, metal: r.metal, imit: im, unit, precision: dec, touch: im ? undefined : touchBps ? touchBps / 100 : undefined, weight: 0, pieces: 0, labels: 0, keys: [] }; out.push(s); }
+   const pcs = r.mode === 'weight' ? 1 : r.copies;
+   s.weight = Number(((s.weight || 0) + (r.mode === 'weight' ? toUnit(r.netMg, unit) : 0)).toFixed(dec)); s.pieces += pcs; s.labels += r.copies; s.keys.push(r.key);
   }
   for (const s of out) if (!s.weight) s.weight = undefined;
   stockRows = out; stockOpen = true;
@@ -228,19 +283,31 @@
  }
 </script>
 
+<svelte:window onkeydown={onWinKey} />
+
 <Dialog.Root bind:open>
  <Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-5xl">
   <Dialog.Header>
    <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Generate barcodes</Dialog.Title>
-   <Dialog.Description>Make labels for any product, check them in the table, then print them together. The QR code is the product’s code with what the label holds (touch, net weight and the label’s own ID), so scanning it on a bill fills the line, once.</Dialog.Description>
+   <Dialog.Description>Make labels for any product, check them in the table, then print them together. Press F9 to get scale weight, or F10 for scale settings &amp; auto-deduction.</Dialog.Description>
   </Dialog.Header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="grid gap-4" onkeydown={keys}>
-   <ToggleGroup.Root type="single" variant="outline" value={prefs.mode} onValueChange={v => { if (v) prefs.mode = v as Mode; }} class="flex-wrap justify-start" aria-label="What the label holds">
-    <ToggleGroup.Item value="weight" class="px-3"><Scale/>With weight</ToggleGroup.Item>
-    <ToggleGroup.Item value="plain" class="px-3"><Tag/>Without weight</ToggleGroup.Item>
-    <ToggleGroup.Item value="box" class="px-3"><Box/>Box of pieces</ToggleGroup.Item>
-   </ToggleGroup.Root>
+   <div class="flex flex-wrap items-center justify-between gap-2">
+    <ToggleGroup.Root type="single" variant="outline" value={prefs.mode} onValueChange={v => { if (v) prefs.mode = v as Mode; }} class="flex-wrap justify-start" aria-label="What the label holds">
+     <ToggleGroup.Item value="weight" class="px-3"><Scale/>With weight</ToggleGroup.Item>
+     <ToggleGroup.Item value="plain" class="px-3"><Tag/>Without weight</ToggleGroup.Item>
+    </ToggleGroup.Root>
+    <div class="flex items-center gap-2 text-xs">
+     <span class="label">Precision</span>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={String(prec)} onValueChange={v => { if (v !== '') prefs.precision = Number(v) as Precision; }} aria-label="Weight decimal precision">
+      <ToggleGroup.Item value="0" class="px-2">0</ToggleGroup.Item>
+      <ToggleGroup.Item value="1" class="px-2">1</ToggleGroup.Item>
+      <ToggleGroup.Item value="2" class="px-2">2</ToggleGroup.Item>
+      <ToggleGroup.Item value="3" class="px-2">3</ToggleGroup.Item>
+     </ToggleGroup.Root>
+    </div>
+   </div>
 
    <div class="grid gap-4 lg:grid-cols-[1fr_17rem]">
     <div class="grid content-start gap-3">
@@ -252,31 +319,26 @@
 
      {#if prefs.mode === 'weight'}
       <div class="grid gap-3 rounded-md border p-3">
-       <div class="flex flex-wrap items-center gap-2">
-        <Scale class="size-4"/><span class="font-medium">Scale</span>
-        {#if !hasFeature('printing')}<span class="label">The scale reads through AnnexOne Desktop, which your plan leaves out. Type the weight.</span>
-        {:else if openPort}<Badge variant="outline" class="border-emerald-300 text-emerald-700">Port {openPort.portConfig?.port} open · {openPort.name}</Badge>
-        {:else if scales.length}<Button type="button" size="sm" variant="outline" disabled={porting} onclick={() => openScale(scales[0])}>{porting ? 'Opening…' : `Open the scale port on ${scales[0].name}`}</Button>
-        {:else}<span class="label">No AnnexOne Desktop computer with a port is online. Type the weight, or set the scale up under Settings → Printing &amp; I/O Devices.</span>{/if}
-        {#if hasFeature('printing')}<span class="label ml-auto tabular-nums">{streamOn ? (live === null ? 'Waiting for a reading…' : `Reading ${w(live)}`) : 'Connecting…'}</span>{/if}
-       </div>
+       {#if hasFeature('printing')}
+        <ScaleBar onF9={applyF9} unit={wUnit} allowPieces={false} compact />
+       {:else}
+        <div class="flex flex-wrap items-center gap-2">
+         <Scale class="size-4"/><span class="font-medium">Scale</span>
+         <span class="label">The scale reads through AnnexOne Desktop, which your plan leaves out. Type the weight.</span>
+        </div>
+       {/if}
        <div class="grid grid-cols-3 gap-3">
-        <label class="field"><span class="label">Gross ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} bind:value={gross} oninput={() => follow = false}/></label>
-        <label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} bind:value={prefs.bag}/></label>
+        <label class="field"><span class="label">Gross ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={gross} onfocus={() => (bagFocused = false)} oninput={() => follow = false}/></label>
+        <label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={prefs.bag} onfocus={() => (bagFocused = true)}/></label>
         <div class="field"><span class="label">Net ({wUnit})</span><div class="flex h-9 items-center rounded-md bg-muted px-2.5 font-medium tabular-nums">{w(netMg)}</div></div>
        </div>
        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label class="flex items-center gap-2"><input type="checkbox" bind:checked={follow}/>Gross follows the scale</label>
         <label class="flex items-center gap-2"><input type="checkbox" bind:checked={prefs.auto}/>Add by itself when steady for</label>
-        <Input type="number" min="2" max="20" step="1" class="h-8 w-16" aria-label="Steady readings in a row" bind:value={prefs.steady}/><span class="label -ml-2">readings</span>
+        <Input type="number" min="0.5" max="10" step="0.5" class="h-8 w-16" aria-label="Steady seconds" bind:value={prefs.steadySec}/><span class="label -ml-2">sec</span>
+        {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
        </div>
       </div>
-     {:else if prefs.mode === 'box'}
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-       <label class="field"><span class="label">Pieces in the box</span><Input type="number" min="1" step="1" bind:value={prefs.boxOf}/></label>
-       <label class="field"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
-      </div>
-      <p class="label">Scanning this label on a bill takes {Math.max(1, Math.round(prefs.boxOf || 1))} pieces of {picked.name}.</p>
      {:else}
       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
        <label class="field w-28"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
@@ -310,7 +372,7 @@
       <label class="field"><span class="label flex items-center gap-1.5"><LayoutTemplate class="size-3.5"/>Print with</span>
        <select class="select" bind:value={prefs.layoutId} aria-label="Label layout">
         <option value="">AnnexOne label (PDF)</option>
-        {#each layouts as l (l.id)}<option value={l.id}>{l.name}{l.preset ? ' · built in' : ' · AnnexOne Desktop'}</option>{/each}
+        {#each layouts as l (l.id)}<option value={l.id}>{l.name}{l.preset ? ' · built in' : ` · ${l.type}`}</option>{/each}
        </select>
       </label>
      {/if}
@@ -349,11 +411,11 @@
         <Table.Cell class="tabular-nums">{i + 1}</Table.Cell>
         <Table.Cell><div class="font-medium" translate="no">{r.name}</div><code class="label" translate="no">{code(r)}</code></Table.Cell>
         <Table.Cell class="tabular-nums">{r.touchBps ? percent(r.touchBps) : '—'}</Table.Cell>
-        <Table.Cell class="text-right tabular-nums">{r.mode === 'weight' ? unitWeight(r.grossMg, unitOf(settings, r.metal)) : '—'}</Table.Cell>
-        <Table.Cell class="text-right tabular-nums">{r.mode === 'weight' && r.bagMg ? unitWeight(r.bagMg, unitOf(settings, r.metal)) : '—'}</Table.Cell>
-        <Table.Cell class="text-right font-medium tabular-nums">{r.mode === 'weight' ? unitWeight(r.netMg, unitOf(settings, r.metal)) : '—'}</Table.Cell>
+        <Table.Cell class="text-right tabular-nums">{r.mode === 'weight' ? w(r.grossMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
+        <Table.Cell class="text-right tabular-nums">{r.mode === 'weight' && r.bagMg ? w(r.bagMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
+        <Table.Cell class="text-right font-medium tabular-nums">{r.mode === 'weight' ? w(r.netMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
         <Table.Cell>{r.size || '—'}</Table.Cell>
-        <Table.Cell>{r.mode === 'box' ? `Box of ${r.pieces}` : r.mode === 'weight' ? 'Weighed' : 'Code only'}</Table.Cell>
+        <Table.Cell>{r.mode === 'weight' ? 'Weighed' : 'Code only'}</Table.Cell>
         <Table.Cell><div class="flex flex-wrap gap-1">
          {#if r.printed === 'yes'}<Badge class="bg-emerald-600 text-white hover:bg-emerald-600"><Check/>Printed</Badge>
          {:else if r.printed === 'busy'}<Badge variant="outline">Printing…</Badge>
@@ -384,7 +446,7 @@
     <div class="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
      <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}</div></div>
      {#if !s.imit}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" bind:value={s.touch}/></label>{:else}<div></div>{/if}
-     <label class="field"><span class="label">Weight ({s.unit})</span><Input type="number" min="0" step={unitStep(s.unit)} bind:value={s.weight} placeholder={s.imit ? 'Optional' : 'Weight'}/></label>
+     <label class="field"><span class="label">Weight ({s.unit})</span><Input type="number" min="0" step={stepFor(s.precision)} bind:value={s.weight} placeholder={s.imit ? 'Optional' : 'Weight'}/></label>
      {#if s.imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={s.pieces}/></label>{:else}<div class="label pb-2 text-right tabular-nums">{s.pieces} pc{s.pieces === 1 ? '' : 's'}</div>{/if}
     </div>
    {/each}

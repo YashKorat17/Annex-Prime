@@ -19,7 +19,7 @@ import (
 // each on one of these; the frontend's workTypes says which fields each form and table shows. Every type takes
 // product rows (WorkItems, optional). "multi" (net weight × rate over many products) was one of them until
 // 2026-11-14, when every template took many products: its works and templates are net weight × rate now (legacyType).
-var workTypes = map[string]func(r *Record) error{"weight": weightWork, "piece": pieceWork, "both": bothWork, "diff": diffWork}
+var workTypes = map[string]func(r *Record, step, gStep int64) error{"weight": weightWork, "piece": pieceWork, "both": bothWork, "diff": diffWork}
 
 // legacyType names a work type of an earlier version by the one that works it out now.
 func legacyType(t string) string {
@@ -90,17 +90,17 @@ func perGram(mg, rate int64) (int64, error) {
 	return (mg*rate + 500) / 1000, nil
 }
 
-// weightWork: net weight × rate. amount = net weight (typed) × rate per gram; ₹0 until the net weight is in.
-func weightWork(r *Record) (err error) {
+// weightWork: net weight × rate. amount = net weight (rounded to gStep) × rate per gram; ₹0 until the net weight is in.
+func weightWork(r *Record, _, gStep int64) (err error) {
 	if err = returned(r, true); err == nil {
-		r.AmountPaise, err = perGram(r.NetMg, r.RatePaise)
+		r.AmountPaise, err = perGram(roundFine(r.NetMg, gStep), r.RatePaise)
 	}
 	return err
 }
 
 // pieceWork: pieces × rate. Weight, return and net are kept; amount = Σ pieces × rate per piece of its rows. A row
 // may wait for its pieces (its name and rate typed when the work is given out): it comes to ₹0 until they are in.
-func pieceWork(r *Record) error {
+func pieceWork(r *Record, _, _ int64) error {
 	if err := returned(r, false); err != nil {
 		return err
 	}
@@ -123,17 +123,17 @@ func pieceWork(r *Record) error {
 }
 
 // bothWork: pieces × rate and net weight × rate at once (Wax: the pieces made and the wax by weight).
-// amount = Σ pieces × rate per piece of its rows + net weight (typed) × rate per gram.
-func bothWork(r *Record) error {
+// amount = Σ pieces × rate per piece of its rows + net weight (rounded to gStep) × rate per gram.
+func bothWork(r *Record, step, gStep int64) error {
 	if err := returned(r, true); err != nil {
 		return err
 	}
 	rate := r.RatePaise
-	if err := pieceWork(r); err != nil { // pieceWork clears the rate: a piece work has none of its own
+	if err := pieceWork(r, step, gStep); err != nil { // pieceWork clears the rate: a piece work has none of its own
 		return err
 	}
 	r.RatePaise = rate
-	byWeight, err := perGram(r.NetMg, rate)
+	byWeight, err := perGram(roundFine(r.NetMg, gStep), rate)
 	if err != nil {
 		return err
 	}
@@ -143,13 +143,13 @@ func bothWork(r *Record) error {
 	return nil
 }
 
-// diffWork: difference + rate. fine = weight − return weight; amount = weight × rate per gram.
-func diffWork(r *Record) (err error) {
+// diffWork: difference + rate. fine = roundFine(weight − return weight, step); amount = roundFine(weight, gStep) × rate per gram.
+func diffWork(r *Record, step, gStep int64) (err error) {
 	if err = weighed(r, true); err != nil {
 		return err
 	}
-	r.FineMg, r.NetMg = r.WeightMg-r.ReturnMg, 0
-	r.AmountPaise, err = perGram(r.WeightMg, r.RatePaise)
+	r.FineMg, r.NetMg = roundFine(r.WeightMg-r.ReturnMg, step), 0
+	r.AmountPaise, err = perGram(roundFine(r.WeightMg, gStep), r.RatePaise)
 	return err
 }
 
@@ -246,11 +246,11 @@ func (a *App) workStock(ctx context.Context, c *gin.Context, r Record, dir int64
 // priceWork fills a work entry from its template's type; the API always works out net weight, fine and
 // amount itself. Entries saved before templates name only their type ("weight").
 func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
+	var company Company
+	if err := a.readCompany(ctx, tid, &company); err != nil {
+		return err
+	}
 	if r.TemplateID != "" {
-		var company Company
-		if err := a.readCompany(ctx, tid, &company); err != nil {
-			return err
-		}
 		i := slices.IndexFunc(company.WorkTemplates, func(t WorkTemplate) bool { return t.ID == r.TemplateID })
 		if i < 0 {
 			return businessError("This work template was removed; choose another")
@@ -275,7 +275,8 @@ func (a *App) priceWork(ctx context.Context, tid string, r *Record) error {
 	if err := checkItems(r); err != nil {
 		return err
 	}
-	if err := price(r); err != nil {
+	s := settingsOf(company)
+	if err := price(r, fineStep(s, r.Metal), gramStep(s, r.Metal)); err != nil {
 		return err
 	}
 	r.Open = workOpen(*r)

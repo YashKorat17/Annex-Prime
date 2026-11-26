@@ -7,7 +7,7 @@ import JsBarcode from 'jsbarcode';
 import type { jsPDF } from 'jspdf';
 
 export interface LayoutElement { id: string; type: string; field?: string; label?: string; value?: string; suffix?: string; x: number; y: number; width: number; height: number; fontSize?: number; fontWeight?: string; align?: string; rotate?: number; stroke?: number; upper?: boolean; barcodeType?: string; showValue?: boolean }
-export interface LabelLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; margins?: { top: number; right: number; bottom: number; left: number }; isDefault?: boolean; preset?: boolean; elements: LayoutElement[] }
+export interface LabelLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; margins?: { top: number; right: number; bottom: number; left: number }; isDefault?: boolean; preset?: boolean; hidden?: boolean; elements: LayoutElement[] }
 export type LabelVars = Record<string, string>;
 
 const fill = (text: string, vars: LabelVars) => text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_, k: string) => vars[k] ?? '');

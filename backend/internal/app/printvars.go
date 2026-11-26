@@ -93,18 +93,63 @@ var layoutTypes = []LayoutType{
 			{Key: "lines", Label: "Lines", Kind: "list", Items: []LayoutVar{
 				lv("no", "No.", "number", "1"), lv("description", "Product", "text", "Gold Ring 22K"), lv("hsn", "HSN", "text", "7113"),
 				lv("touch", "Touch %", "percent", "91.60"), lv("weight", "Weight", "weight", "10.000"), lv("bagWeight", "Bag weight", "weight", "0.000"),
-				lv("netWeight", "Net weight", "weight", "10.000"), lv("wastage", "Wastage %", "percent", "2.00"), lv("fine", "Fine", "weight", "9.360"),
+				lv("less", "Less weight", "weight", "0.000"), lv("netWeight", "Net weight", "weight", "10.000"), lv("net", "Net", "weight", "10.000"),
+				lv("wastage", "Wastage %", "percent", "2.00"), lv("fine", "Fine", "weight", "9.360"),
 				lv("pieces", "Pieces", "number", "1"), lv("rate", "Rate", "money", "₹650.00"), lv("amount", "Amount", "money", "₹6,500.00"),
 				lv("tax", "GST", "money", "₹195.00"), lv("rack", "Rack", "text", "A-01"),
 			}},
-			lv("totalWeight", "Total weight", "weight", "10.000"), lv("totalFine", "Total fine", "weight", "9.360"), lv("totalPieces", "Total pieces", "number", "1"),
-			lv("subtotal", "Before tax", "money", "₹6,500.00"), lv("discount", "Discount", "money", ""), lv("taxTotal", "GST", "money", "₹195.00"),
+			lv("totalWeight", "Total weight", "weight", "10.000"), lv("totalNet", "Total net", "weight", "10.000"), lv("totalFine", "Total fine", "weight", "9.360"), lv("totalPieces", "Total pieces", "number", "1"),
+			lv("subtotal", "Before tax", "money", "₹6,500.00"), lv("discount", "Discount", "money", ""), lv("taxTotal", "GST", "money", "₹195.00"), lv("tax", "Tax", "money", "₹195.00"),
 			lv("cgst", "CGST", "money", "₹97.50"), lv("sgst", "SGST", "money", "₹97.50"), lv("igst", "IGST", "money", ""),
 			lv("total", "Total", "money", "₹6,695.00"), lv("totalWords", "Total in words", "text", "Rupees Six Thousand Six Hundred Ninety Five Only"),
 			lv("paid", "Paid", "money", "₹0.00"), lv("due", "Due", "money", "₹6,695.00"),
 			lv("balanceBefore", "Balance before", "text", "₹10,000.00 receivable"), lv("balanceAfter", "Balance after", "text", "₹16,695.00 receivable"),
 			lv("fineBefore", "Fine before", "text", "5.000 g receivable"), lv("fineAfter", "Fine after", "text", "14.360 g receivable"),
 			lv("terms", "Terms and conditions", "text", "Goods once sold will not be taken back."),
+		}),
+	},
+	{
+		Key: "retail", Name: "Retail invoice", Paper: "roll", Records: []string{"retail", "invoices", "estimates", "orders"},
+		Description: "Counter & retail bills, thermal receipts and customer copies.",
+		Variables: slices.Concat(docVars, partyVars, []LayoutVar{
+			lv("buyerName", "Buyer name", "text", "Anjali Verma"),
+			lv("buyerPhone", "Buyer phone", "text", "98765 43210"),
+			lv("buyerAddress", "Buyer address", "text", "22 Park Street"),
+			lv("buyerGstin", "Buyer GSTIN", "text", ""),
+			{Key: "lines", Label: "Items", Kind: "list", Items: []LayoutVar{
+				lv("no", "No.", "number", "1"), lv("description", "Item", "text", "Gold Necklace 22K"),
+				lv("weight", "Gross", "weight", "14.500"), lv("less", "Less", "weight", "0.500"), lv("net", "Net", "weight", "14.000"),
+				lv("pieces", "Pcs", "number", "1"), lv("rate", "Rate", "money", "₹6,800.00"), lv("amount", "Amount", "money", "₹1,01,500.00"),
+			}},
+			lv("subtotal", "Subtotal", "money", "₹1,01,500.00"), lv("tax", "GST", "money", "₹3,045.00"),
+			lv("total", "Total", "money", "₹1,04,545.00"), lv("paid", "Paid", "money", "₹1,04,545.00"), lv("due", "Due", "money", "₹0.00"),
+			lv("terms", "Terms", "text", "Thank you for your business."),
+		}),
+	},
+	{
+		Key: "rack", Name: "Rack label", Paper: "label", Records: []string{"racks", "products"},
+		Description: "A shelf, tray or safe label showing the rack code, name, items and weights.",
+		Variables: []LayoutVar{
+			lv("name", "Rack name", "text", "Counter Tray A1"),
+			lv("code", "Rack code", "text", "RK-A1"),
+			lv("qrCode", "QR code", "qr", "RK-A1"),
+			lv("location", "Location", "text", "Showroom Safe 1"),
+			lv("metal", "Metal", "text", "Gold"),
+			lv("capacity", "Capacity", "weight", "2500.000"),
+			lv("totalWeight", "Current weight", "weight", "842.650"),
+			lv("pieces", "Pieces", "number", "64"),
+			lv("notes", "Notes", "text", "22K Ring Trays"),
+		},
+	},
+	{
+		Key: "customer", Name: "Party card", Paper: "label", Records: []string{"customers", "employees"},
+		Description: "An address label, parcel sticker or ledger summary for a customer or employee.",
+		Variables: slices.Concat(partyVars, []LayoutVar{
+			lv("partyEmail", "Party email", "text", "party@example.com"),
+			lv("openingBalance", "Opening balance", "money", "₹10,000.00"),
+			lv("closingBalance", "Closing balance", "money", "₹16,695.00"),
+			lv("openingFine", "Opening fine", "weight", "5.000"),
+			lv("closingFine", "Closing fine", "weight", "12.360"),
 		}),
 	},
 	{
@@ -148,6 +193,11 @@ var layoutTypes = []LayoutType{
 				lv("paid", "Paid", "money", ""), lv("balance", "Balance", "text", "₹4,000.00 payable"),
 			}},
 		}),
+	},
+	{
+		Key: "custom", Name: "Custom layout", Paper: "label", Records: []string{"products", "invoices", "retail", "estimates", "orders", "payments", "works", "racks", "customers", "employees"},
+		Description: "Custom layouts with your own size, paper, and fields.",
+		Variables:   slices.Concat(docVars, partyVars),
 	},
 }
 
@@ -231,12 +281,8 @@ func businessData(company Company, by string) map[string]any {
 // layoutData fills a layout type's variables from one record of the company: the data of a print job sent with
 // {record}. The record's kind must be one the type prints (a product).
 func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id string) (map[string]any, error) {
-	t, found := layoutTypeOf(typeKey)
-	if !found {
+	if _, found := layoutTypeOf(typeKey); !found && typeKey != "" {
 		return nil, businessError("Unknown layout type " + typeKey)
-	}
-	if !slices.Contains(t.Records, kind) {
-		return nil, businessError("A " + strings.ToLower(t.Name) + " layout cannot print " + kind)
 	}
 	tid := tenant(c)
 	var company Company
@@ -254,25 +300,7 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 		qr = r.Code
 	}
 	out["qrCode"] = qr
-	if typeKey != "product" {
-		// The print pages' layouts: the record's own number and party; the web app sends the rest with the job.
-		party := r
-		if r.CustomerID != "" {
-			if p, e := a.getRecord(ctx, tid, "customers", r.CustomerID); e == nil {
-				party = p
-			} else if p, e := a.getRecord(ctx, tid, "employees", r.CustomerID); e == nil {
-				party = p
-			}
-		}
-		if kind != "customers" && kind != "employees" {
-			out["number"], out["date"], out["notes"] = r.Code, r.Date, r.Notes
-		}
-		out["partyName"], out["partyBusiness"], out["partyPhone"], out["partyGstin"], out["partyCode"] = party.Name, party.BusinessName, strings.Join(party.Phones, ", "), party.GSTIN, party.Code
-		out["partyAddress"] = strings.Join(slices.DeleteFunc([]string{party.Address, party.City, party.State}, func(x string) bool { return x == "" }), ", ")
-		return out, nil
-	}
-	switch typeKey {
-	case "product":
+	if kind == "products" || typeKey == "product" {
 		var weight, pieces int64
 		var latest Stock
 		for _, s := range r.Stocks {
@@ -284,6 +312,36 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 		out["name"], out["code"], out["group"], out["category"], out["metal"], out["purity"], out["hsn"] = r.Name, r.Code, productGroupNames(company)[r.ID], r.Category, string(r.Metal), r.Purity, r.HSN
 		out["touch"], out["wastage"], out["saleRate"], out["stockWeight"], out["pieces"] = touchText(latest.TouchBps), touchText(r.SaleWastageBps), moneyOpt(r.SaleRatePaise), gramsText(weight), countOpt(pieces)
 		out["grossWeight"], out["lessWeight"], out["netWeight"], out["size"], out["mark"], out["price"] = "", "", "", "", "", ""
+		if kind == "products" {
+			return out, nil
+		}
 	}
+	if kind == "racks" {
+		var weight, pieces int64
+		for _, item := range r.RackItems {
+			weight += item.WeightMg
+			pieces += item.Pieces
+		}
+		out["name"], out["code"], out["location"], out["metal"], out["notes"] = r.Name, r.Code, cmpOr(r.Group, r.Address), string(r.Metal), r.Notes
+		out["capacity"], out["totalWeight"], out["pieces"] = gramsText(r.WeightMg), gramsText(weight), countOpt(pieces)
+		return out, nil
+	}
+	// The print pages' layouts: the record's own number and party; the web app sends the rest with the job.
+	party := r
+	if r.CustomerID != "" {
+		if p, e := a.getRecord(ctx, tid, "customers", r.CustomerID); e == nil {
+			party = p
+		} else if p, e := a.getRecord(ctx, tid, "employees", r.CustomerID); e == nil {
+			party = p
+		}
+	}
+	if kind != "customers" && kind != "employees" {
+		out["number"], out["date"], out["notes"] = r.Code, r.Date, r.Notes
+	}
+	addr := strings.Join(slices.DeleteFunc([]string{party.Address, party.City, party.State}, func(x string) bool { return x == "" }), ", ")
+	phones := strings.Join(party.Phones, ", ")
+	out["partyName"], out["partyBusiness"], out["partyPhone"], out["partyGstin"], out["partyCode"], out["partyEmail"] = cmpOr(party.Name, r.CustomerName), party.BusinessName, phones, party.GSTIN, party.Code, party.Email
+	out["partyAddress"] = addr
+	out["buyerName"], out["buyerPhone"], out["buyerAddress"], out["buyerGstin"] = cmpOr(r.CustomerName, party.Name), phones, addr, party.GSTIN
 	return out, nil
 }

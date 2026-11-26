@@ -23,12 +23,13 @@ import (
 var printPages = map[string]string{
 	"invoice-tax": "invoice", // invoices with tax (the layout type each page's layouts are made for)
 	"invoice":     "invoice", // invoices without tax
-	"retail":      "invoice",
+	"retail":      "retail",
 	"delivery":    "invoice", // delivery slips of invoices and retail bills
 	"estimates":   "invoice",
 	"orders":      "invoice",
 	"payments":    "payment",
 	"works":       "work",
+	"racks":       "rack",
 	"statement":   "statement", // customer statements
 	"employee":    "employee",  // employee statements
 }
@@ -109,7 +110,7 @@ func cleanPages(pages map[string]*PagePrint) (map[string]*PagePrint, string) {
 
 // checkPages checks what the pages name in the database: their images, layouts and printing computers.
 func (a *App) checkPages(ctx context.Context, tid string, pages map[string]*PagePrint) error {
-	for key, p := range pages {
+	for _, p := range pages {
 		for _, id := range []string{p.SignImage, p.LogoImage} {
 			if id != "" {
 				if err := a.validImages(ctx, tid, []string{id}); err != nil {
@@ -118,12 +119,8 @@ func (a *App) checkPages(ctx context.Context, tid string, pages map[string]*Page
 			}
 		}
 		if p.LayoutID != "" {
-			l, err := a.findLayout(ctx, tid, p.LayoutID, "")
-			if err != nil {
+			if _, err := a.findLayout(ctx, tid, p.LayoutID, ""); err != nil {
 				return err
-			}
-			if l.Type != printPages[key] {
-				return businessError("The layout " + l.Name + " is not made for this page")
 			}
 		}
 		if p.DeviceID != "" {
@@ -178,16 +175,19 @@ func (a *App) listCompanyLayouts(c *gin.Context) {
 // cleanLayout checks a layout as AnnexOne Desktop sent it; the message says what to fix.
 func cleanLayout(l *PrintingLayout) string {
 	l.Name, l.Type, l.Paper = shortText(l.Name, 80), strings.TrimSpace(l.Type), strings.TrimSpace(l.Paper)
+	if l.Type == "" {
+		l.Type = "custom"
+	}
 	if _, ok := layoutTypeOf(l.Type); !ok {
 		return "Choose a layout type: " + strings.Join(layoutTypeKeys(), ", ")
 	}
 	switch {
-	case len(l.Name) < 2:
-		return "Name the layout in 2–80 characters"
+	case len(l.Name) < 1:
+		return "Name the layout in 1–80 characters"
 	case l.Paper != "" && l.Paper != "label" && l.Paper != "roll" && l.Paper != "sheet":
 		return "A layout prints on a label, a roll or a sheet"
-	case l.WidthMm < 10 || l.WidthMm > 1000 || l.HeightMm < 0 || l.HeightMm > 2000:
-		return "A layout is 10–1000 mm wide and up to 2000 mm tall (0: as tall as what it prints)"
+	case l.WidthMm < 5 || l.WidthMm > 2000 || l.HeightMm < 0 || l.HeightMm > 5000:
+		return "A layout is 5–2000 mm wide and up to 5000 mm tall (0: as tall as what it prints)"
 	case len(l.Elements) > 400:
 		return "A layout holds up to 400 elements"
 	}
@@ -198,7 +198,11 @@ func cleanLayout(l *PrintingLayout) string {
 	}
 	for i := range l.Elements {
 		e := &l.Elements[i]
-		if e.ID == "" || len(e.ID) > 64 || len(e.Type) > 20 || len(e.Value) > 4000 || len(e.Label) > 400 || len(e.Suffix) > 100 || len(e.Columns) > 30 {
+		maxVal := 10000
+		if e.Type == "image" {
+			maxVal = 2_000_000
+		}
+		if e.ID == "" || len(e.ID) > 64 || len(e.Type) > 20 || len(e.Value) > maxVal || len(e.Label) > 400 || len(e.Suffix) > 100 || len(e.Columns) > 30 {
 			return "An element of the layout is not valid"
 		}
 	}
@@ -257,6 +261,9 @@ func (a *App) saveLayout(c *gin.Context) {
 			dbError(c, err)
 			return
 		}
+	}
+	if in.UseForType {
+		_, _ = col.UpdateMany(ctx, bson.M{"tid": tid, "type": in.Type, "_id": bson.M{"$ne": in.ID}, "use_type": true}, bson.M{"$set": bson.M{"use_type": false}})
 	}
 	a.layoutsChanged(ctx, tid, in.ID)
 	ok(c, 200, in.Name+" saved", in)

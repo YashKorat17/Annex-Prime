@@ -17,7 +17,7 @@
  // and touch. With "Remove the weight from stock" ticked, saving takes each picked product's weight off its stock at that touch (the
  // API's workStock); a typed one is left alone. given is what the saved work already took, by product|touch, which counts as in stock
  // again while it is edited.
- let { rows = $bindable(), products, records, metal, imit, removeStock = $bindable(false), given = {}, label }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; label: string } = $props();
+ let { rows = $bindable(), products, records, metal, imit, removeStock = $bindable(false), given = {}, label, onfocusrow }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; label: string; onfocusrow?: (i: number) => void } = $props();
  let el = $state<HTMLDivElement>(); let error = $state('');
  const key = (id: string, touchBps: number) => `${id}|${imit ? 0 : touchBps}`;
  const touchOf = (row: WorkRow) => imit ? 0 : Math.round((row.touch || 0) * 100);
@@ -75,7 +75,7 @@
   {@const k = row.productId ? key(row.productId, touchOf(row)) : ''}{@const have = row.productId ? held(row) : 0}{@const short = removeStock && !!k && (wanted[k] ?? 0) > have}
   <div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]">
    <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or touch'} {options} {search} value={picked(row)} typed={row.productId ? undefined : row.name} onchange={v => pick(row, i, v)} free={t => typeName(row, i, t)}/></div>
-   <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onkeydown={e => next(e, i, false)}/>
+   <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onfocus={() => onfocusrow?.(i)} onkeydown={e => next(e, i, false)}/>
    {#if imit}<span></span>{:else}<Input aria-label={`Touch of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Touch %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>
     {#if row.productId}<datalist id={`work-touches-${i}`}>{#each products.find(x => x.id === row.productId)?.stocks ?? [] as s (s.touchBps)}<option value={s.touchBps / 100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}{/if}
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove work product ${i + 1}`} onclick={() => rows.splice(i, 1)}><Trash2/></Button>

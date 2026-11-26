@@ -944,7 +944,8 @@ export async function printDeliverySlip(record: ERPRecord, company: Company, rec
 /** Instant Print: the delivery slip on the computer and printer its page names (else the document's route), as many times as it says. */
 export async function instantDeliverySlip(record: ERPRecord, company: Company, records: ERPRecord[]): Promise<string> {
   const page = forPage(company, 'delivery');
-  return instantPrint(page, record, () => buildDeliverySlipPDF(record, page, records), `Delivery slip ${record.code}`);
+  return instantPrint(page, record, () => buildDeliverySlipPDF(record, page, records), `Delivery slip ${record.code}`, undefined,
+    () => import('./layoutvars').then(m => m.documentVars(record, page)));
 }
 
 // The cost estimate's colours, the same as on screen: cost red, cash price blue, debit price violet, profit green, GST amber.

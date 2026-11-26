@@ -28,15 +28,23 @@ export function documentVars(r: ERPRecord, company: Company) {
  const subtotal = r.lines.reduce((t, l) => t + l.amountPaise, 0), tax = r.lines.reduce((t, l) => t + l.taxPaise, 0);
  const gst = gstRows(r.lines, r.igst), part = (prefix: string) => gst.filter(g => g.label.startsWith(prefix)).reduce((t, g) => t + g.paise, 0);
  const total = r.amountPaise || subtotal + tax;
+ const totalWeight = weight(r.lines.reduce((t, l) => t + l.weightMg, 0));
+ const totalNet = weight(r.lines.reduce((t, l) => t + l.netWeightMg, 0));
+ const paid = money(r.paidPaise), due = money(Math.max(0, total - r.paidPaise));
+ const balanceBefore = r.balance ? owed(r.balance.beforePaise, money) : '';
+ const balanceAfter = r.balance ? owed(r.balance.afterPaise, money) : '';
+ const fineBefore = r.balance ? owed(r.balance.beforeFineMg, grams) : '';
+ const fineAfter = r.balance ? owed(r.balance.afterFineMg, grams) : '';
  return {
   ...common(r), dueDate: r.dueDate ? dateLabel(r.dueDate) : '', metal: r.metal,
-  lines: r.lines.map((l, i) => ({ no: String(i + 1), description: l.label || l.description, hsn: l.hsn, touch: touch(l.touchBps), weight: weight(l.weightMg), bagWeight: weight(l.bagWeightMg), netWeight: weight(l.netWeightMg),
+  buyerName: r.name || r.customerName || '', buyerPhone: r.phones?.join(', ') || '', buyerAddress: [r.address, r.city, r.state].filter(Boolean).join(', '), buyerGstin: r.gstin || '',
+  lines: r.lines.map((l, i) => ({ no: String(i + 1), description: l.label || l.description, hsn: l.hsn, touch: touch(l.touchBps), weight: weight(l.weightMg), bagWeight: weight(l.bagWeightMg), less: weight(l.bagWeightMg), netWeight: weight(l.netWeightMg), net: weight(l.netWeightMg),
    wastage: touch(l.wastageBps), fine: weight(l.fineMg), pieces: l.pieces ? String(l.pieces) : '', rate: rupees(l.ratePaise), amount: rupees(l.amountPaise), tax: rupees(l.taxPaise), rack: l.rackName })),
-  totalWeight: weight(r.lines.reduce((t, l) => t + l.weightMg, 0)), totalFine: weight(docFine(r)), totalPieces: piecesOf(r.lines) ? String(piecesOf(r.lines)) : '',
-  subtotal: money(subtotal), discount: rupees(r.discountPaise), taxTotal: rupees(tax), cgst: rupees(part('CGST')), sgst: rupees(part('SGST')), igst: rupees(part('IGST')),
-  total: money(total), totalWords: amountInWords(total), paid: money(r.paidPaise), due: money(Math.max(0, total - r.paidPaise)),
-  balanceBefore: r.balance ? owed(r.balance.beforePaise, money) : '', balanceAfter: r.balance ? owed(r.balance.afterPaise, money) : '',
-  fineBefore: r.balance ? owed(r.balance.beforeFineMg, grams) : '', fineAfter: r.balance ? owed(r.balance.afterFineMg, grams) : '',
+  totalWeight, totalNet, totalFine: weight(docFine(r)), totalPieces: piecesOf(r.lines) ? String(piecesOf(r.lines)) : '',
+  subtotal: money(subtotal), discount: rupees(r.discountPaise), taxTotal: rupees(tax), tax: rupees(tax), cgst: rupees(part('CGST')), sgst: rupees(part('SGST')), igst: rupees(part('IGST')),
+  total: money(total), totalWords: amountInWords(total), paid, due,
+  balanceBefore, balanceAfter, fineBefore, fineAfter,
+  openingBalance: balanceBefore, closingBalance: balanceAfter, openingFine: fineBefore, closingFine: fineAfter,
   // The terms of the bill's own print page (Settings → Printing), else General's.
   terms: printOf(forPage(company, pageOfRecord(r))).terms ?? '',
  };
@@ -44,11 +52,27 @@ export function documentVars(r: ERPRecord, company: Company) {
 
 /** A payment: each part (cash, fine, fine cut) and the balance after it. */
 export function paymentVars(r: ERPRecord) {
+ const received = r.direction === 'received' ? money(r.amountPaise) : '';
+ const paid = r.direction === 'paid' ? money(r.amountPaise) : '';
+ const balanceBefore = r.balance ? owed(r.balance.beforePaise, money) : '';
+ const balanceAfter = r.balance ? owed(r.balance.afterPaise, money) : '';
+ const fineBefore = r.balance ? owed(r.balance.beforeFineMg, grams) : '';
+ const fineAfter = r.balance ? owed(r.balance.afterFineMg, grams) : '';
  return {
   ...common(r), direction: r.direction === 'paid' ? 'Paid' : 'Received', amount: money(r.amountPaise), amountWords: amountInWords(r.amountPaise), method: r.method,
-  fine: weight(r.fineMg), cutFine: weight(r.cutFineMg), cutAmount: rupees(r.cutPaise),
+  received, paid, fine: weight(r.fineMg), cutFine: weight(r.cutFineMg), cutAmount: rupees(r.cutPaise),
   parts: paymentParts(r).map(p => ({ kind: p.label, detail: p.short, value: p.value })),
-  balanceAfter: r.balance ? owed(r.balance.afterPaise, money) : '', fineAfter: r.balance ? owed(r.balance.afterFineMg, grams) : '',
+  balanceBefore, balanceAfter, fineBefore, fineAfter,
+ };
+}
+
+/** A rack: its code, name, location/group, capacity, current weight & items. */
+export function rackVars(r: ERPRecord) {
+ const totalMg = (r.rackItems ?? []).reduce((s, x) => s + (x.weightMg || 0), 0);
+ const pcs = piecesOf(r.rackItems ?? []);
+ return {
+  name: r.name, code: r.code, qrCode: r.qrCode || r.code, location: r.group || r.address || '', metal: r.metal,
+  capacity: weight(r.weightMg), totalWeight: weight(totalMg), pieces: pcs ? String(pcs) : '', notes: r.notes,
  };
 }
 
@@ -64,9 +88,12 @@ export function workVars(r: ERPRecord, company: Company, records: ERPRecord[]) {
 /** A customer's statement for a period: every bill and payment with the running balance. */
 export function customerStatementVars(customer: ERPRecord, records: ERPRecord[], range: StatementRange = {}, metal: Metal = 'Gold') {
  const s = buildCustomerStatement(customer.id, records, range, metal);
+ const opening = owed(s.openingPaise, money), closing = owed(s.closingPaise, money);
+ const fineOpening = owed(s.openingFine, grams), fineClosing = owed(s.closingFine, grams);
  return {
-  from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening: owed(s.openingPaise, money), closing: owed(s.closingPaise, money),
-  fineOpening: owed(s.openingFine, grams), fineClosing: owed(s.closingFine, grams),
+  from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening, closing,
+  openingBalance: opening, closingBalance: closing,
+  fineOpening, fineClosing, openingFine: fineOpening, closingFine: fineClosing,
   entries: s.entries.map(e => ({ date: dateLabel(e.date), reference: e.reference, description: e.description, debit: rupees(e.debitPaise), credit: rupees(e.creditPaise), fine: weight(e.fineMg), balance: owed(e.balancePaise, money) })),
  };
 }
@@ -74,8 +101,10 @@ export function customerStatementVars(customer: ERPRecord, records: ERPRecord[],
 /** An employee's statement: works and payments with the running balance. */
 export function employeeStatementVars(employee: ERPRecord, records: ERPRecord[], company: Company, range: WorkRange = {}) {
  const s = buildEmployeeStatement(employee, records, company, range);
+ const opening = owed(s.openingPaise, money), closing = owed(s.closingPaise, money);
  return {
-  from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening: owed(s.openingPaise, money), closing: owed(s.closingPaise, money),
+  from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening, closing,
+  openingBalance: opening, closingBalance: closing,
   workTotal: money(s.workPaise), paidTotal: money(s.paidPaise),
   entries: s.entries.map(e => ({ date: dateLabel(e.date), reference: e.reference, description: [e.title, e.name].filter(Boolean).join(' · '), weight: weight(e.weightMg), pieces: e.pieces ? String(e.pieces) : '',
    work: e.kind === 'work' ? rupees(e.workPaise) : '', paid: e.kind === 'wage' ? rupees(e.paidPaise) : '', balance: owed(e.balancePaise, money) })),
@@ -88,5 +117,6 @@ export async function recordVars(r: ERPRecord, company: Company, records: ERPRec
  if (r.kind === 'employees') return employeeStatementVars(r, records, company);
  if (r.kind === 'payments') return paymentVars(r);
  if (r.kind === 'works') return workVars(r, company, records);
+ if (r.kind === 'racks') return rackVars(r);
  return documentVars(r, company);
 }

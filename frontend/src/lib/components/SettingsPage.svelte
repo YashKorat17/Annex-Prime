@@ -566,7 +566,7 @@
     {#if printPage==='general'}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>{@render look(ps,'general',true)}</fieldset>
      <div class="flex flex-wrap gap-2"><Button variant="outline" class="max-sm:w-full" onclick={()=>preview('general')} disabled={previewing}><Eye data-icon="inline-start"/>{previewing?'Making the preview…':'Preview a sample invoice'}</Button></div>
-    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const choices=layouts.filter(l=>l.type===meta.layout)}
+    {:else}{@const meta=printPages.find(x=>x.key===printPage)!}{@const pg=ps.pages[meta.key]!}{@const choices=[...layouts].filter(l=>!l.hidden).sort((a,b)=>Number(a.type!==meta.layout)-Number(b.type!==meta.layout)||Number(!!a.preset)-Number(!!b.preset))}
      <fieldset class="grid min-w-0 gap-4" disabled={!canEdit} onchange={queuePrint}>
       <section class={card}>
        {@render head(meta.label,`${meta.note}.`)}
@@ -578,8 +578,8 @@
        {@render head('Instant Print','How this page prints at once on AnnexOne Desktop. Print and PDF always use the design above.')}
        {#if hasFeature('printing')}
         <div class="grid gap-4 sm:grid-cols-2">
-         <label class="grid gap-1.5 sm:col-span-2"><span class="label">Layout</span><select class="select" bind:value={pg.layoutId}><option value="">The design above (its PDF)</option>{#each choices as l (l.id)}<option value={l.id}>{l.name}{l.widthMm?` · ${l.widthMm} × ${l.heightMm||'auto'} mm`:''}</option>{/each}{#if pg.layoutId&&!choices.some(l=>l.id===pg.layoutId)}<option value={pg.layoutId}>{layoutsLoaded?'A layout no longer there':'Loading…'}</option>{/if}</select>
-          <span class="label">{choices.length?`${choices.length} layout${choices.length===1?'':'s'} AnnexOne Desktop made for ${meta.layout} pages. A layout chosen here prints with this page’s figures in place of the PDF.`:`No layout made for ${meta.layout} pages yet. Make one in AnnexOne Desktop (Settings → Layouts, type “${meta.layout}”); it shows here at once.`}</span></label>
+         <label class="grid gap-1.5 sm:col-span-2"><span class="label">Layout</span><select class="select" bind:value={pg.layoutId}><option value="">The design above (its PDF)</option>{#each choices as l (l.id)}<option value={l.id}>{l.name}{l.type&&l.type!==meta.layout?` · ${l.type}`:''}{l.widthMm?` · ${l.widthMm} × ${l.heightMm||'auto'} mm`:''}</option>{/each}{#if pg.layoutId&&!choices.some(l=>l.id===pg.layoutId)}<option value={pg.layoutId}>{layoutsLoaded?'A layout no longer there':'Loading…'}</option>{/if}</select>
+          <span class="label">{choices.length?`${choices.length} layout${choices.length===1?'':'s'} available. A layout chosen here prints with this page’s figures in place of the PDF.`:`No layouts yet. Make one in AnnexOne Desktop (Layouts); it shows here at once.`}</span></label>
          {#if desktop}<Button type="button" variant="outline" size="sm" class="justify-self-start sm:col-span-2" onclick={()=>desktop?.settings('layouts')}><Printer data-icon="inline-start"/>Open AnnexOne Desktop layouts</Button>{/if}
          <label class="grid gap-1.5"><span class="label">Computer</span><select class="select" bind:value={pg.deviceId} onchange={()=>pg.printer=''}><option value="">As Printing &amp; I/O Devices says</option>{#each printing.devices.filter(d=>d.connected||d.id===pg.deviceId) as d (d.id)}<option value={d.id}>{d.name}{d.online?'':' (offline)'}</option>{/each}</select></label>
          <label class="grid gap-1.5"><span class="label">Printer</span><select class="select" bind:value={pg.printer} disabled={!pg.deviceId}><option value="">{pg.deviceId?'Its default printer':'As Printing & I/O Devices says'}</option>{#each printing.devices.find(d=>d.id===pg.deviceId)?.printers??[] as x (x.name)}<option value={x.name}>{x.name}{x.isDefault?' (default)':''}</option>{/each}</select></label>

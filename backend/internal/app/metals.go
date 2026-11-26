@@ -53,6 +53,22 @@ func fineStep(s Settings, m Metal) int64 {
 	return 1
 }
 
+// gramStep is the smallest gram weight shown for metal m at its Settings decimals (3 decimals: 1 mg; 2 decimals: 10 mg).
+// Used where weights and rates stay in grams (retail, With Tax lines, and works), regardless of whether heavy bills use kg.
+func gramStep(s Settings, m Metal) int64 {
+	for _, x := range metalsOf(s) {
+		if x.Name != string(m) {
+			continue
+		}
+		step := int64(1000)
+		for range min(max(x.Decimals, 0), 3) {
+			step /= 10
+		}
+		return step
+	}
+	return 1
+}
+
 // roundFine rounds a fine to its metal's step (fineStep), half away from zero, so a minus row rounds as its plus row does.
 func roundFine(mg, step int64) int64 {
 	if step <= 1 {

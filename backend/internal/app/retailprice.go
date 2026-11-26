@@ -88,17 +88,18 @@ func cleanRetailPrice(in *RetailPrice) (*RetailPrice, error) {
 }
 
 // priceRetail prices a retail line: the metal's value (net × fine rate × (touch + wastage), none on a fixed price)
-// and its rate by the gram, the piece or a fixed price a piece (RetailUnit).
-func priceRetail(line *Line) error {
+// and its rate by the gram, the piece or a fixed price a piece (RetailUnit). Weight is rounded to gStep (Settings decimals).
+func priceRetail(line *Line, gStep int64) error {
 	if !validRetailUnit(line.RetailUnit) {
 		line.RetailUnit = ""
 	}
+	calcMg := roundFine(line.NetWeightMg, gStep)
 	rate := retailRate(*line)
 	metal := func() (int64, error) {
-		if rate > 0 && line.NetWeightMg > maxMoney*1000/rate {
+		if rate > 0 && calcMg > maxMoney*1000/rate {
 			return 0, businessError("Line total exceeds the supported amount")
 		}
-		return (line.NetWeightMg*rate + 500) / 1000, nil
+		return (calcMg*rate + 500) / 1000, nil
 	}
 	switch line.RetailUnit {
 	case "pc", "fixed":
@@ -118,11 +119,11 @@ func priceRetail(line *Line) error {
 		}
 		line.AmountPaise = value + line.Pieces*line.RatePaise
 	default:
-		if rate+line.RatePaise > 0 && line.NetWeightMg > maxMoney*1000/(rate+line.RatePaise) {
+		if rate+line.RatePaise > 0 && calcMg > maxMoney*1000/(rate+line.RatePaise) {
 			return businessError("Line total exceeds the supported amount")
 		}
 		line.Pieces = max(line.Pieces, 0)
-		line.AmountPaise = (line.NetWeightMg*rate+500)/1000 + (line.NetWeightMg*line.RatePaise+500)/1000
+		line.AmountPaise = (calcMg*rate+500)/1000 + (calcMg*line.RatePaise+500)/1000
 	}
 	return nil
 }

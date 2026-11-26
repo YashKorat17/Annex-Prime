@@ -18,7 +18,9 @@
  import LineTable from './LineTable.svelte';
  import StockShortages from './StockShortages.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
- import { listenDeviceInput, searchRecords } from '$lib/api';
+ import ScaleBar from './ScaleBar.svelte';
+ import { scale } from '$lib/scale.svelte';
+ import { searchRecords } from '$lib/api';
  import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
@@ -180,31 +182,137 @@
  let instantReady=$derived(!instantReason);
  let pendingAfterSave=$state<AfterSave|undefined>(undefined);
  function triggerSaveWith(after:AfterSave){pendingAfterSave=after;formEl?.requestSubmit()}
- let scaleInput=$state<DeviceInput|null>(null);
- let scaleWeight=$state<number|null>(null);
- let scaleConnected=$state(false);
- let stopDeviceStream:(()=>void)|null=null;
- onMount(()=>{
-  if(isDocument&&hasFeature('printing')){
-   stopDeviceStream=listenDeviceInput(data=>{
-    scaleInput=data;
-    if(typeof data.numericValue==='number'&&!isNaN(data.numericValue))scaleWeight=data.numericValue;
-    else if(data.trimmedValue){const num=parseFloat(data.trimmedValue);if(!isNaN(num))scaleWeight=num}
-   },connected=>scaleConnected=connected);
-  }
+ let scaleTarget = $state<{ kind: string; index?: number; key?: string } | null>(null);
+ let hasScaleBar = $derived(isDocument || kind === 'racks' || kind === 'works' || kind === 'products' || kind === 'commodities' || kind === 'payments');
+ let stopScaleStream: (() => void) | null = null;
+ onMount(() => {
+  if (hasScaleBar && hasFeature('printing')) stopScaleStream = scale.acquire();
  });
- onDestroy(()=>{if(stopDeviceStream)stopDeviceStream()});
- function applyScaleWeight(){
-  if(scaleWeight===null||scaleWeight===undefined||isNaN(scaleWeight)){toast.error('No weight received from scale port');return}
-  lineWeight=entry==='full'?toUnit(Math.round(scaleWeight*1000),wUnit):scaleWeight;
-  // A counting scale sends its pieces too (a line of the device made in AnnexOne Desktop).
-  const pcs=scaleInput?.values?.find(v=>v.field==='pieces')?.numericValue;
-  if(pcs&&pcs>0)linePieces=Math.round(pcs);
-  toast.success(`Weight ${scaleWeight} g${pcs?` and ${Math.round(pcs)} pieces`:''} loaded from scale`,{duration:1500});
-  setTimeout(()=>{
-   if(!imit){const el=formEl?.querySelector<HTMLInputElement>('input[list="line-touches"]');el?.focus();el?.select()}
-   else{const el=formEl?.querySelector<HTMLInputElement>('input[list="line-rates"]');el?.focus();el?.select()}
-  },50);
+ onDestroy(() => { stopScaleStream?.(); });
+ function scaleReadingGrams(): number | null {
+  const mg = scale.deductedWeightMg();
+  return mg === null ? null : Number((mg / 1000).toFixed(3));
+ }
+ let scaleWeight = $derived(scaleReadingGrams());
+ const toDisplayWeight = (mg: number, u: WeightUnit) => Number((u === 'kg' ? mg / 1_000_000 : mg / 1000).toFixed(u === 'kg' ? 6 : 3));
+ function applyScaleWeight() {
+  const r = scale.readF9();
+  if (r.error) { toast.error(r.error); return; }
+  const pcs = r.pieces;
+  const mg = r.weightMg;
+  const target = scaleTarget;
+
+  if (isDocument) {
+   if (r.field === 'pieces') {
+    if (pcs === undefined) { toast.error('Scale reading has no pieces'); return; }
+    linePieces = pcs;
+    toast.success(`Loaded ${pcs} pcs from scale`, { duration: 1500 });
+    return;
+   }
+   if (mg === undefined) { toast.error('No weight received from scale'); return; }
+   if (target?.kind === 'doc-bag' && target.index !== undefined && bagRows[target.index]) {
+    bagRows[target.index].bag = toDisplayWeight(mg, wUnit);
+    toast.success(`Bag weight ${toDisplayWeight(mg, wUnit)} ${wUnit} loaded from scale`, { duration: 1500 });
+    return;
+   }
+   const u = entry === 'full' ? wUnit : 'g';
+   lineWeight = toDisplayWeight(mg, u);
+   if (pcs && pcs > 0) linePieces = pcs;
+   toast.success(`Weight ${toDisplayWeight(mg, u)} ${u}${pcs ? ` and ${pcs} pcs` : ''} loaded from scale`, { duration: 1500 });
+   setTimeout(() => {
+    if (!imit) { const el = formEl?.querySelector<HTMLInputElement>('input[list="line-touches"]'); el?.focus(); el?.select(); }
+    else { const el = formEl?.querySelector<HTMLInputElement>('input[list="line-rates"]'); el?.focus(); el?.select(); }
+   }, 50);
+   return;
+  }
+
+  if (kind === 'racks') {
+   const idx = Math.min(Math.max(0, target?.kind === 'rack' ? (target.index ?? 0) : 0), Math.max(0, rackRows.length - 1));
+   const row = rackRows[idx];
+   if (!row) return;
+   if (r.field === 'pieces') {
+    if (pcs === undefined) { toast.error('Scale reading has no pieces'); return; }
+    row.pieces = pcs;
+    toast.success(`Rack row ${idx + 1}: ${pcs} pcs loaded`, { duration: 1500 });
+   } else if (mg !== undefined) {
+    if (counts.weight) {
+     row.weight = toDisplayWeight(mg, wUnit);
+     if (counts.pieces && pcs && pcs > 0) row.pieces = pcs;
+     toast.success(`Rack row ${idx + 1}: ${row.weight} ${wUnit} loaded`, { duration: 1500 });
+    } else if (counts.pieces && pcs !== undefined) {
+     row.pieces = pcs;
+     toast.success(`Rack row ${idx + 1}: ${pcs} pcs loaded`, { duration: 1500 });
+    }
+   }
+   return;
+  }
+
+  if (kind === 'products') {
+   const idx = Math.min(Math.max(0, target?.kind === 'stock' ? (target.index ?? 0) : 0), Math.max(0, stockRows.length - 1));
+   const row = stockRows[idx];
+   if (!row) return;
+   if (r.field === 'pieces') {
+    if (!imit) { toast.error('Only piece-counted metals take pieces in stock'); return; }
+    row.pieces = pcs;
+    toast.success(`Stock pieces: ${pcs} loaded`, { duration: 1500 });
+   } else if (mg !== undefined) {
+    row.weight = toDisplayWeight(mg, wUnit);
+    if (imit && pcs && pcs > 0) row.pieces = pcs;
+    toast.success(`Stock weight: ${row.weight} ${wUnit} loaded`, { duration: 1500 });
+   }
+   return;
+  }
+
+  if (kind === 'commodities') {
+   if (mg === undefined) { toast.error('No weight received from scale'); return; }
+   metalWeight = toDisplayWeight(mg, wUnit);
+   toast.success(`${recordMetal} weight: ${metalWeight} ${wUnit} loaded`, { duration: 1500 });
+   return;
+  }
+
+  if (kind === 'payments') {
+   const idx = target?.kind === 'pay' && target.index !== undefined ? target.index : payRows.findIndex(p => p.mode !== 'cash');
+   const row = payRows[idx];
+   if (!row || row.mode === 'cash') { toast.error('Focus a Fine or Fine cut row to insert scale weight'); return; }
+   if (mg === undefined) { toast.error('No weight received from scale'); return; }
+   row.weight = toDisplayWeight(mg, wUnit);
+   toast.success(`Payment row ${idx + 1}: ${row.weight} ${wUnit} loaded`, { duration: 1500 });
+   return;
+  }
+
+  if (kind === 'works') {
+   if (r.field === 'pieces') {
+    if (!hasPieces(workType)) { toast.error('This work template does not count pieces'); return; }
+    const idx = Math.min(Math.max(0, target?.kind === 'work-piece' ? (target.index ?? 0) : pieceRows.length - 1), Math.max(0, pieceRows.length - 1));
+    if (pieceRows[idx] && pcs !== undefined) {
+     pieceRows[idx].pieces = pcs;
+     toast.success(`Work pieces: ${pcs} loaded`, { duration: 1500 });
+    }
+    return;
+   }
+   if (mg === undefined) { toast.error('No weight received from scale'); return; }
+   const g = toDisplayWeight(mg, 'g');
+   if (target?.kind === 'work-item' && target.index !== undefined && itemRows[target.index]) {
+    itemRows[target.index].weight = g;
+    toast.success(`Work product ${target.index + 1}: ${g} g loaded`, { duration: 1500 });
+    return;
+   }
+   let key: WorkKey | undefined = target?.kind === 'work-field' && target.key ? (target.key as WorkKey) : undefined;
+   if (!key || !workHas(key)) {
+    if (workHas('weightMg') && !workIn.weightMg) key = 'weightMg';
+    else if (workHas('returnMg') && !workIn.returnMg) key = 'returnMg';
+    else if (workHas('netMg') && !workIn.netMg) key = 'netMg';
+    else if (workHas('weightMg')) key = 'weightMg';
+   }
+   if (key) {
+    workIn[key] = g;
+    capWork(key);
+    toast.success(`Work weight: ${workIn[key]} g loaded`, { duration: 1500 });
+   } else if (itemRows.length) {
+    itemRows[0].weight = g;
+    toast.success(`Work product 1: ${g} g loaded`, { duration: 1500 });
+   }
+  }
  }
  // What the line entry asks for: retail, With Tax (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag entry.
  // A tax bill saved with full lines keeps the full entry.
@@ -332,7 +440,7 @@
  // The products' total fills the weight, until a different weight is typed.
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
  $effect(()=>{const mg=itemsMg;if(kind!=='works')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});
- let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[]}));
+ let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[]},recordMetal));
  // The return weight is never more than the weight, and the net weight never more than the return weight (the weight, when nothing
  // came back), as the API's weighed and returned check: the inputs stop at that limit as they are typed, and a limit that falls under
  // them later (the weight made smaller) shows in red under the fields and stops the save.
@@ -526,9 +634,9 @@
   if(e.key==='F2'&&hit(isDocument,()=>focusField('input[aria-label="Product"]')))return;
   if(e.key==='F4'&&hit(isDocument||kind==='payments',()=>focusField('input[aria-label="Customer"],input[aria-label="Supplier"],input[aria-label="Vendor"]')))return;
   if(e.key==='F8'&&hit(isDocument,()=>pairing=!pairing))return;
-  if(e.key==='F9'&&hit(isDocument,applyScaleWeight))return;
+  if(e.key==='F9'&&hit(hasScaleBar,applyScaleWeight))return;
   if(!e.altKey||e.ctrlKey||e.metaKey)return;
-  if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(isDocument,applyScaleWeight))return;
+  if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(hasScaleBar,applyScaleWeight))return;
   if(e.code==='KeyS'&&hit(true,()=>formEl?.requestSubmit()))return;
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&!e.shiftKey&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
@@ -709,7 +817,7 @@
 {#snippet partyFacts(c:ERPRecord)}<dl class="grid gap-x-4 gap-y-2 rounded-md bg-muted px-3 py-2.5 text-sm sm:grid-cols-[2fr_1fr]"><div><dt class="label">Phone and address</dt><dd class="font-medium break-words">{[c.phones.join(', '),c.address,c.city,c.state].filter(Boolean).join(' · ')||'—'}</dd></div><div><dt class="label">GSTIN</dt><dd class="font-medium">{c.gstin||'—'}</dd></div></dl>{/snippet}
 <!-- A worked-out value in a row of inputs: never typed, so Tab passes over it. -->
 <!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
-{#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`}/>{/snippet}
+{#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`} onfocusrow={i => (scaleTarget = { kind: 'work-item', index: i })}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
 {#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
@@ -728,7 +836,7 @@
  <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
-  <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale weight · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
+  <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':''}Alt S saves</span>
   <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
@@ -745,6 +853,7 @@
   {/if}
   {#if shortLines}<p class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900" role="alert"><TriangleAlert class="size-4 shrink-0"/>Not enough stock for {shortLines} line{shortLines===1?'':'s'}. <a class="underline" href="#stock-short" onclick={e=>{e.preventDefault();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'})}}>Add it under Lines</a> or change {shortLines===1?'that line':'those lines'}.</p>{/if}
  </div>
+ {#if hasScaleBar && hasFeature('printing')}<ScaleBar onF9={applyScaleWeight} unit={wUnit} allowPieces={isDocument || (kind === 'racks' && counts.pieces) || (kind === 'products' && imit) || (kind === 'works' && hasPieces(workType))} />{/if}
  {#if kind==='customers'}
   <div class="grid gap-4 md:grid-cols-2">
    <section class="form-card md:col-span-2 border-border/80 shadow-xs">
@@ -879,9 +988,9 @@
     </div>
    </section>
    <section class="form-card">{@render head(Package,editing?'Stock':'Opening stock',imit?`${recordMetal} has no touch: stock is a weight and a number of pieces.${editing?' A change needs a reason, kept in the activity log; racks holding more than the new stock give up the difference.':''}`:editing?'One line per touch. A changed weight needs a reason, kept in the activity log; racks holding more than the new stock give up the difference.':'One line per touch (purity).')}
-    {#if imit}{@const row=stockRows[0]}{#if row}<div class="grid grid-cols-2 gap-2"><label class="field"><span class="label">Weight ({wUnit})</span><Input aria-label={`Weight (${wUnit})`} type="number" min="0" step={unitStep(wUnit)} placeholder={`Weight ${wUnit}`} bind:value={row.weight}/></label><label class="field"><span class="label">Pieces</span><Input aria-label="Pieces" type="number" min="0" step="1" placeholder="Pieces" bind:value={row.pieces}/></label></div>{/if}
+    {#if imit}{@const row=stockRows[0]}{#if row}<div class="grid grid-cols-2 gap-2"><label class="field"><span class="label">Weight ({wUnit})</span><Input aria-label={`Weight (${wUnit})`} type="number" min="0" step={unitStep(wUnit)} placeholder={`Weight ${wUnit}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'stock', index: 0 })}/></label><label class="field"><span class="label">Pieces</span><Input aria-label="Pieces" type="number" min="0" step="1" placeholder="Pieces" bind:value={row.pieces} onfocus={() => (scaleTarget = { kind: 'stock', index: 0 })}/></label></div>{/if}
     {:else}<div class="grid gap-2">
-     {#each stockRows as row,i}{@const goes=rangesFor(row.touch)}<div class="grid grid-cols-[1fr_1fr_auto] gap-2"><Input aria-label="Touch (%)" type="number" min="0.01" max="100" step="0.01" placeholder="Touch %" bind:value={row.touch}/><Input aria-label={`Weight (${wUnit})`} type="number" min={editing?0:unitStep(wUnit)} step={unitStep(wUnit)} placeholder={`Weight ${wUnit}`} bind:value={row.weight}/><Button type="button" variant="ghost" size="icon" aria-label="Remove stock line" onclick={()=>stockRows.splice(i,1)}><Trash2/></Button>{#if goes.length}<span class="label col-span-3 -mt-1">Counts in {goes.map(g=>g.name).join(', ')}</span>{/if}</div>{/each}
+     {#each stockRows as row,i}{@const goes=rangesFor(row.touch)}<div class="grid grid-cols-[1fr_1fr_auto] gap-2"><Input aria-label="Touch (%)" type="number" min="0.01" max="100" step="0.01" placeholder="Touch %" bind:value={row.touch}/><Input aria-label={`Weight (${wUnit})`} type="number" min={editing?0:unitStep(wUnit)} step={unitStep(wUnit)} placeholder={`Weight ${wUnit}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'stock', index: i })}/><Button type="button" variant="ghost" size="icon" aria-label="Remove stock line" onclick={()=>stockRows.splice(i,1)}><Trash2/></Button>{#if goes.length}<span class="label col-span-3 -mt-1">Counts in {goes.map(g=>g.name).join(', ')}</span>{/if}</div>{/each}
      <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>stockRows.push({})}><Plus data-icon="inline-start"/>Add touch</Button>
     </div>{/if}
     {#if editing}<p class="label tabular-nums">Total {qtyLabel(stockLines.reduce((s,x)=>s+x.weightMg,0),piecesOf(stockLines))}, was {qtyLabel(stockTotal(start),piecesOf(start.stocks))}</p>
@@ -945,8 +1054,8 @@
       {:else}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} bind:value={row.productId} onchange={id=>{const s=products.find(x=>x.id===id)?.stocks[0];if(!row.touch&&s)row.touch=s.touchBps/100}}/>
       <Input aria-label="Touch (%)" type="number" min="0.01" max="100" step="0.01" placeholder="Touch %" list={`rack-touch-${i}`} bind:value={row.touch}/>
       <datalist id={`rack-touch-${i}`}>{#each p?.stocks??[] as s}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}
-      {#if counts.weight}<Input aria-label={`Weight (${wUnit})`} type="number" min={counts.pieces?0:unitStep(wUnit)} step={unitStep(wUnit)} placeholder={imit&&p?.stocks[0]?`Weight ${wUnit} · ${grams(p.stocks[0].weightMg)} in stock`:`Weight ${wUnit}`} bind:value={row.weight}/>{/if}
-      {#if counts.pieces}<Input aria-label="Pieces" type="number" min="0" step="1" placeholder={imit&&p?.stocks[0]?.pieces?`Pieces · ${p.stocks[0].pieces} in stock`:'Pieces'} bind:value={row.pieces}/>{/if}
+      {#if counts.weight}<Input aria-label={`Weight (${wUnit})`} type="number" min={counts.pieces?0:unitStep(wUnit)} step={unitStep(wUnit)} placeholder={imit&&p?.stocks[0]?`Weight ${wUnit} · ${grams(p.stocks[0].weightMg)} in stock`:`Weight ${wUnit}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'rack', index: i })}/>{/if}
+      {#if counts.pieces}<Input aria-label="Pieces" type="number" min="0" step="1" placeholder={imit&&p?.stocks[0]?.pieces?`Pieces · ${p.stocks[0].pieces} in stock`:'Pieces'} bind:value={row.pieces} onfocus={() => (scaleTarget = { kind: 'rack', index: i })}/>{/if}
       <Button type="button" variant="ghost" size="icon" aria-label="Remove rack line" onclick={()=>rackRows.splice(i,1)}><Trash2/></Button>
      </div>{/each}
      {/if}</Tabs.Content>
@@ -1021,8 +1130,8 @@
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
        {@render productField()}
        <label class="field"><span class="label">HSN code</span><Input maxlength={8} inputmode="numeric" pattern={patterns.hsn} title="4–8 digits" bind:value={lineHsn}/></label>
-       {#if byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl}/></label>
-       {:else}<label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>{/if}
+       {#if byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>
+       {:else}<label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
        <label class="field"><span class="label">Rate (₹ / {byPiece?'piece':'g'})</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineGst}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
@@ -1036,7 +1145,7 @@
      {:else if entry==='retail'}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
        {@render productField()}
-       <label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl}/></label>
+       <label class="field"><span class="label flex items-center justify-between"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>
        <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wstg (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>
        {@render worked('Rate fine (₹ / g)',draft?money(retailRate(draft)):'—')}
@@ -1055,8 +1164,8 @@
        <!-- A metal without touch (General) bills by weight or by pieces: the rate type picks which one is entered (always pieces when
             Settings counts it by piece, byPiece). -->
        {#if imit&&!byPiece}<label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></select></label>{/if}
-       {#if !byPiece&&(!imit||lineRateType==='weight')}<label class="field"><span class="label flex items-center justify-between"><span>Weight ({wUnit})</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl}/></label>{/if}
-       {#if imit}{#if byPiece||lineRateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl}/></label>{/if}
+       {#if !byPiece&&(!imit||lineRateType==='weight')}<label class="field"><span class="label flex items-center justify-between"><span>Weight ({wUnit})</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
+       {#if imit}{#if byPiece||lineRateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
        {:else}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>{/if}
       </div>
@@ -1072,7 +1181,7 @@
        <div class="grid gap-2 border-t p-3">
         {#each bagRows as b,i}<div class="grid grid-cols-[1fr_1fr_auto] items-center gap-2 sm:grid-cols-[1fr_1fr_6rem_auto]">
          <Input data-bag-count aria-label={`Bag row ${i+1}: bags`} type="number" min="1" step="1" placeholder="Bags" bind:value={b.count}/>
-         <Input aria-label={`Bag row ${i+1}: weight of one bag (${wUnit})`} type="number" min="0" step={unitStep(wUnit)} placeholder={`Bag weight ${wUnit}`} bind:value={b.bag} onkeydown={e=>bagKey(e,i)}/>
+         <Input aria-label={`Bag row ${i+1}: weight of one bag (${wUnit})`} type="number" min="0" step={unitStep(wUnit)} placeholder={`Bag weight ${wUnit}`} bind:value={b.bag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: i })} onkeydown={e=>bagKey(e,i)}/>
          <span class="label text-right tabular-nums max-sm:hidden">{b.count&&b.bag?`= ${unitWeight(Math.round(b.count)*fromUnit(b.bag,wUnit),wUnit)}`:''}</span>
          <Button type="button" variant="ghost" size="icon" aria-label={`Remove bag row ${i+1}`} disabled={bagRows.length===1} onclick={()=>bagRows.splice(i,1)}><Trash2/></Button></div>{/each}
         <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>bagRows.push({})}><Plus data-icon="inline-start"/>Add bag row</Button>
@@ -1139,7 +1248,7 @@
          <label class="field"><span class="label">Amount (₹)</span><Input type="number" step="0.01" placeholder="0.00" bind:value={row.amount}/></label>
          <label class="field"><span class="label">Method</span><select class="select" bind:value={row.method}>{#each payMethods as m}<option>{m}</option>{/each}</select></label>
         {:else}
-         <label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" step={unitStep(wUnit)} placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight}/></label>
+         <label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" step={unitStep(wUnit)} placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'pay', index: i })}/></label>
          <label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" inputmode="decimal" placeholder="100" aria-label={`Row ${i+1}: purity in percent, 100 when blank`} bind:value={row.touch}/></label>
          {#if row.mode==='fine'}<label class="field"><span class="label">Fine {recordMetal.toLowerCase()} ({wUnit})</span><Input type="text" readonly tabindex={-1} class="bg-muted font-semibold tabular-nums" aria-label={`Row ${i+1}: fine, worked out`} value={weightIn(p.fineMg,wUnit)}/></label>
          {:else}<label class="field"><span class="label">Rate (₹ per {wUnit})</span><Input type="number" min="0" step="0.01" placeholder="0.00" bind:value={row.rate}/></label>{/if}
@@ -1217,10 +1326,10 @@
      {:else if f.type==='text'}<label class="field col-span-2 sm:col-span-3"><span class="label">{f.label}</span><Input name={f.key} required minlength={2} maxlength={160} bind:value={workName} placeholder="e.g. Ring Polish"/></label>
      {:else if f.type==='comment'}<label class="field col-span-full"><span class="label">{f.label}</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes} placeholder="Anything to remember about this work"/></label>
      {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
-      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
+      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
      {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or touch, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
-     {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}{@const max=f.key==='returnMg'||f.key==='netMg'?workLimit[f.key]:undefined}{@const over=!!workTooMuch&&(f.key==='returnMg'?(workNum.returnMg??0)>(workNum.weightMg??0):f.key==='netMg'&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0))}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}{#if max!==undefined}<span class="text-muted-foreground font-normal">&nbsp;· up to {max} g</span>{/if}</span><Input type="number" min={must?step:0} {max} {step} required={must} aria-invalid={over||undefined} class={over?'border-destructive':''} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} oninput={()=>capWork(f.key)}/></label>{/if}
+     {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}{@const max=f.key==='returnMg'||f.key==='netMg'?workLimit[f.key]:undefined}{@const over=!!workTooMuch&&(f.key==='returnMg'?(workNum.returnMg??0)>(workNum.weightMg??0):f.key==='netMg'&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0))}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}{#if max!==undefined}<span class="text-muted-foreground font-normal">&nbsp;· up to {max} g</span>{/if}</span><Input type="number" min={must?step:0} {max} {step} required={must} aria-invalid={over||undefined} class={over?'border-destructive':''} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }} oninput={()=>capWork(f.key)}/></label>{/if}
     {/each}
    </div>
    {#if workTooMuch}<p class="text-destructive text-sm" role="alert">{workTooMuch}</p>{/if}

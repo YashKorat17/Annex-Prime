@@ -350,7 +350,7 @@ func sumBags(line *Line) error {
 // (per kg of net weight, or per piece), or the rates of a With Tax or retail line (see Line);
 // the API always works out net weight, fine, amount and tax itself. An imitation metal's line has no
 // touch, wastage or fine, and may be counted in pieces alone.
-func priceLine(line *Line, p Record, imitation bool) error {
+func priceLine(line *Line, p Record, imitation bool, step, gStep int64) error {
 	hsn, gst := line.HSN, line.TaxBps
 	if p.ID != "" {
 		line.Description, line.HSN, line.Metal, line.TaxBps = p.Name, p.HSN, p.Metal, p.TaxBps
@@ -377,7 +377,7 @@ func priceLine(line *Line, p Record, imitation bool) error {
 	if line.RateType != "retail" {
 		line.FineRatePaise, line.RetailUnit = 0, ""
 	}
-	units, per := line.NetWeightMg, int64(1000000) // rate is per kg; weight is in mg
+	units, per := roundFine(line.NetWeightMg, step), int64(1000000) // rate is per kg; weight is in mg
 	switch line.RateType {
 	case "piece":
 		if line.Pieces < 1 {
@@ -389,12 +389,13 @@ func priceLine(line *Line, p Record, imitation bool) error {
 			return businessError("HSN code must be 4–8 digits, and GST between 0 and 100 percent")
 		}
 		line.HSN, line.TaxBps, line.FineMg, per = hsn, gst, 0, 1000
+		units = roundFine(line.NetWeightMg, gStep)
 		if imitation && line.NetWeightMg == 0 { // a metal counted in pieces (General): its rate is a piece's
 			units, per = line.Pieces, 1
 		}
 	case "retail":
 		line.FineMg = 0
-		return priceRetail(line)
+		return priceRetail(line, gStep)
 	default:
 		line.RateType, line.Pieces = "weight", max(line.Pieces, 0)
 	}
@@ -466,7 +467,8 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		r.NoTax = true
 	}
 	r.IGST = !r.NoTax && r.Kind != "retail" && interState(company, party)
-	imitation, step := isImitation(settingsOf(company), r.Metal), fineStep(settingsOf(company), r.Metal)
+	s := settingsOf(company)
+	imitation, step, gStep := isImitation(s, r.Metal), fineStep(s, r.Metal), gramStep(s, r.Metal)
 	if imitation && r.Type == "retail" {
 		return businessError(string(r.Metal) + " has no touch, so it has no retail invoices; use a sales invoice")
 	}
@@ -558,7 +560,7 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 		if r.NoTax && line.RateType == "qty" {
 			return businessError("A without-tax bill cannot hold With Tax lines")
 		}
-		if err = priceLine(line, p, imitation); err != nil {
+		if err = priceLine(line, p, imitation, step, gStep); err != nil {
 			return err
 		}
 		// The fine kept is the one the bill shows: to the metal's decimals, so its lines add up to its total and the

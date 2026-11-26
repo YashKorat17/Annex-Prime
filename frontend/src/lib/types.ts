@@ -159,7 +159,7 @@ export type WorkKey = 'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'rate
 export interface WorkField { key:WorkKey; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean; need?:boolean }
 export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[] };
 export type WorkOut = { weightMg: number; netMg: number; diffMg: number; fineMg: number; amountPaise: number };
-export interface WorkTypeDef { label:string; fields:WorkField[]; price:(w:WorkInput)=>WorkOut }
+export interface WorkTypeDef { label:string; fields:WorkField[]; price:(w:WorkInput,metal?:string)=>WorkOut }
 // Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back); left blank, the work is unfinished.
 // The difference is weight − return weight. Products (workItems) come on every type, right after the name.
 const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'>) => weightMg - (w.returnMg ?? 0);
@@ -169,14 +169,14 @@ const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1
 const worked = (w: WorkInput, o: Partial<WorkOut>): WorkOut => ({ weightMg:w.weightMg, netMg:w.netMg??0, diffMg:diffOf(w.weightMg,w), fineMg:0, amountPaise:0, ...o });
 export const workTypes: Record<WorkType,WorkTypeDef> = {
  weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,wf.rate,wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:perGram(w.netMg??0,w.ratePaise)}) },
+  price:(w,metal)=>worked(w,{amountPaise:perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise)}) },
  piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.items,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
   price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
  // Both at once: the pieces made and the weight (Wax). amount = Σ pieces × rate + net weight × rate per gram.
  both: { label:'Pieces × rate + net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.rate,wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)+perGram(w.netMg??0,w.ratePaise)}) },
+  price:(w,metal)=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)+perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise)}) },
  diff: { label:'Difference + rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
-  price:w=>worked(w,{netMg:0,diffMg:0,fineMg:w.weightMg-(w.returnMg??0),amountPaise:perGram(w.weightMg,w.ratePaise)}) },
+  price:(w,metal)=>worked(w,{netMg:0,diffMg:0,fineMg:roundFine(w.weightMg-(w.returnMg??0),fineStep(metal)),amountPaise:perGram(roundFine(w.weightMg,gramFineStep(metal)),w.ratePaise)}) },
 };
 // An affiliate partner's commission entries are works of their own kind: a group of their own in work tables and statements.
 export const commissionWork: WorkTypeDef = { label:'Affiliate commission', fields:[wf.date,{...wf.name,label:'Commission on'},wf.amount], price:w=>worked(w,{}) };
@@ -537,23 +537,24 @@ export interface PrintSettings { pageSize: 'A4'|'A5'|'Letter'|'Legal'; orientati
 // own. Any page may name a layout AnnexOne Desktop made for its kind (layoutId: Instant Print prints with it in place of the
 // PDF), the computer and printer Instant Print sends it to (deviceId, printer; blank: the document's route) and how many times
 // it prints (prints).
-export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'delivery'|'estimates'|'orders'|'payments'|'works'|'statement'|'employee';
+export type PrintPage = 'invoice-tax'|'invoice'|'retail'|'delivery'|'estimates'|'orders'|'payments'|'works'|'racks'|'statement'|'employee';
 export type PagePrint = Partial<Omit<PrintSettings,'statement'|'pages'|'page'>> & { own?: boolean; layoutId?: string; deviceId?: string; printer?: string; prints?: number };
 // Each page: its label, what it prints, the layout type its layouts are made for, and whether it lies on the statements' sheet.
 export const printPages: { key: PrintPage; label: string; note: string; layout: string; statement?: boolean }[] = [
  { key:'invoice-tax', label:'Invoice · with tax', note:'Tax invoices, purchases and returns with GST', layout:'invoice' },
  { key:'invoice', label:'Invoice · without tax', note:'Sales and purchase invoices without tax', layout:'invoice' },
- { key:'retail', label:'Retail bill', note:'Retail invoices', layout:'invoice' },
+ { key:'retail', label:'Retail bill', note:'Retail invoices', layout:'retail' },
  { key:'delivery', label:'Delivery slip', note:'The delivery slip of a saved invoice or retail bill: the goods handed over, for the party to sign', layout:'invoice' },
  { key:'estimates', label:'Estimate', note:'Estimates', layout:'invoice' },
  { key:'orders', label:'Order', note:'Orders and order slips', layout:'invoice' },
  { key:'payments', label:'Payment', note:'Payment receipts and vouchers', layout:'payment' },
  { key:'works', label:'Works', note:'Work entries', layout:'work' },
+ { key:'racks', label:'Racks', note:'Rack labels', layout:'rack' },
  { key:'statement', label:'Customer statement', note:'Customer and settled statements', layout:'statement', statement:true },
  { key:'employee', label:'Employee statement', note:'Employee and settled work statements', layout:'employee', statement:true },
 ];
-// The page a record prints on; none for what has no page (racks, products, expenses…).
-export const pageOfRecord = (r: Pick<ERPRecord,'kind'|'noTax'>): PrintPage | '' => ({ invoices: r.noTax ? 'invoice' : 'invoice-tax', retail: 'retail', estimates: 'estimates', orders: 'orders', payments: 'payments', works: 'works', customers: 'statement', employees: 'employee' } as Partial<Record<Kind, PrintPage>>)[r.kind] ?? '';
+// The page a record prints on; none for what has no page (products, expenses…).
+export const pageOfRecord = (r: Pick<ERPRecord,'kind'|'noTax'>): PrintPage | '' => ({ invoices: r.noTax ? 'invoice' : 'invoice-tax', retail: 'retail', estimates: 'estimates', orders: 'orders', payments: 'payments', works: 'works', racks: 'racks', customers: 'statement', employees: 'employee' } as Partial<Record<Kind, PrintPage>>)[r.kind] ?? '';
 // The company as a page prints: the general settings, or the page's own over them; a statement page's own sheet becomes the
 // statements' sheet. Made once: settings already made for a page stay as they are (an Instant Print window's choice on them too).
 export function forPage(c: Company, page: PrintPage | ''): Company {
@@ -568,7 +569,7 @@ export function forPage(c: Company, page: PrintPage | ''): Company {
 // A page's own entry (empty: it follows the general settings and prints the PDF the usual way).
 export const pagePrintOf = (c: Company | null | undefined, page: PrintPage | ''): PagePrint => (page && c?.print?.pages?.[page]) || {};
 // A company layout AnnexOne Desktop made (the API's PrintingLayout); preset: built in (the product labels).
-export interface PrintLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; preset?: boolean; updatedBy?: string; updatedAt?: string }
+export interface PrintLayout { id: string; name: string; type: string; paper: string; widthMm: number; heightMm: number; preset?: boolean; hidden?: boolean; useForType?: boolean; updatedBy?: string; updatedAt?: string }
 // Statements' own sheet (Settings → Printing → Statements), apart from the bills' and payments' above; none is A4 portrait.
 // textSize: blank prints at the invoices' size; 'normal' is normal whatever they use.
 export interface StatementPrint { pageSize: PrintSettings['pageSize']; orientation: ''|'landscape'; margin: ''|'narrow'|'wide'; perPage: 1|2; textSize?: TextSize|'normal' }
@@ -607,6 +608,7 @@ export const pageParts: Record<PrintPage, string[]> = {
  estimates: [...business, ...party, ...billParts], orders: [...business, ...party, ...billParts],
  payments: [...business, ...party, 'balance', 'notes', 'comments', 'signature', 'amountWords'],
  works: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'notes', 'comments', 'signature'],
+ racks: [...business, 'notes'],
  statement: [...business, ...party, 'signature'], employee: [...business, 'partyAddress', 'partyPhone', 'partyEmail', 'signature'],
 };
 /** The details a page (or General, every one) can show, grouped as printParts groups them. */
@@ -767,8 +769,13 @@ export const setWeightFormat = (m: Pick<MetalSetting,'decimals'|'unit'>) => { we
 // to their totals and to the balance. Mirrors the API's fineStep and roundFine; setFineSteps keeps the company's.
 export const fineStepOf = (m: Pick<MetalSetting,'decimals'|'unit'>) => (m.unit === 'kg' ? 1_000_000 : 1000) / 10 ** Math.min(3, Math.max(0, m.decimals || 0));
 let fineSteps: Record<string, number> = {};
-export const setFineSteps = (s: Settings) => { fineSteps = Object.fromEntries(s.metals.map(m => [m.name, fineStepOf(m)])); };
+let gramFineSteps: Record<string, number> = {};
+export const setFineSteps = (s: Settings) => {
+ fineSteps = Object.fromEntries(s.metals.map(m => [m.name, fineStepOf(m)]));
+ gramFineSteps = Object.fromEntries(s.metals.map(m => [m.name, fineStepOf({ unit: 'g', decimals: m.decimals })]));
+};
 export const fineStep = (metal?: string) => (metal && fineSteps[metal]) || 1;
+export const gramFineStep = (metal?: string) => (metal && gramFineSteps[metal]) || 1;
 export const roundFine = (mg: number, step: number) => step <= 1 ? mg : Math.sign(mg) * Math.round(Math.abs(mg) / step) * step;
 const fixed = (n: number) => weightFormat.format(n);
 export const weightNumber = (mg: number) => fixed(mg / 1000);
@@ -1039,10 +1046,12 @@ export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineI
  const bagWeightMg = bags.reduce((s, b) => s + b.count * b.bagWeightMg, 0);
  const netWeightMg = weightMg - bagWeightMg;
  const rupees = input.rateType === 'qty' || input.rateType === 'retail';
- const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(p?.metal || input.metal));
- const amountPaise = input.rateType === 'retail' ? retailMetal({ ...input, netWeightMg }) + retailLabour({ netWeightMg, ratePaise: input.ratePaise, retailUnit: input.retailUnit, pieces: input.pieces })
-  : input.rateType === 'qty' ? (netWeightMg === 0 && input.pieces > 0 ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000))
-  : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(netWeightMg * input.ratePaise / 1000000);
+ const metalKey = p?.metal || input.metal;
+ const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(metalKey));
+ const calcWeightMg = roundFine(netWeightMg, rupees ? gramFineStep(metalKey) : fineStep(metalKey));
+ const amountPaise = input.rateType === 'retail' ? retailMetal({ ...input, netWeightMg: calcWeightMg }) + retailLabour({ netWeightMg: calcWeightMg, ratePaise: input.ratePaise, retailUnit: input.retailUnit, pieces: input.pieces })
+  : input.rateType === 'qty' ? (netWeightMg === 0 && input.pieces > 0 ? input.pieces * input.ratePaise : Math.round(calcWeightMg * input.ratePaise / 1000))
+  : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(calcWeightMg * input.ratePaise / 1000000);
  const [hsn, taxBps] = input.rateType === 'qty' ? [input.hsn ?? p?.hsn ?? '', input.taxBps ?? p?.taxBps ?? 0] : [p?.hsn ?? input.hsn ?? '', p?.taxBps ?? input.taxBps ?? 0];
  return { ...input, rackId: input.rackId ?? '', rackName: input.rackName ?? '', bags, weightMg, bagCount, bagWeightMg, productId: p?.id ?? '', description: p?.name ?? input.description ?? '', hsn, metal: p?.metal ?? input.metal ?? ('' as Metal), netWeightMg, fineMg, taxBps, amountPaise, taxPaise: Math.round(amountPaise * taxBps / 10000) };
 }
