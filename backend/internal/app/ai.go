@@ -96,9 +96,12 @@ type aiBook struct {
 	metal     Metal
 	imitation bool
 	today     int
+	company   Company
+	metalDef  MetalSetting
 	bills     []Record // sales, retail and sales returns
 	purchases []Record // purchase invoices
 	products  []Record
+	works     []Record
 	byProduct map[string]Record
 	customers map[string]Record
 	orders    []Record
@@ -166,9 +169,19 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 	if err = a.readCompany(ctx, tid, &company); err != nil {
 		return nil, err
 	}
+	b.company = company
+	for _, ms := range metalsOf(company.Settings) {
+		if ms.Name == string(metal) {
+			b.metalDef = ms
+			break
+		}
+	}
 	b.groupOf = productGroupNames(company)
 	for _, p := range b.products {
 		b.byProduct[p.ID] = p
+	}
+	if b.works, err = a.findRecords(ctx, "works", live(bson.M{"c": m}), options.Find().SetProjection(bson.M{"date": 1, "amt": 1, "type": 1, "net": 1, "wt": 1, "w_pcs": 1, "prc_id": 1, "prc_own": 1, "prc_g_rate": 1, "prc_pcs": 1, "prc_p_rate": 1})); err != nil {
+		return nil, err
 	}
 	customers, err := a.findRecords(ctx, "customers", live(nil), options.Find().SetProjection(bson.M{"name": 1, "bus_n": 1, "phones": 1, "gstin": 1, "uname": 1, "aes_ok": 1, "tid": 1}))
 	if err != nil {
@@ -255,7 +268,6 @@ type salesForecast struct {
 func ptr(v float64) *float64 { return &v }
 
 func (b *aiBook) forecast(measure string) salesForecast {
-	end := b.today - 1
 	byDay, first, todaySoFar := map[int]float64{}, 0, 0.0
 	for _, r := range b.bills {
 		d, ok := dayNumber(r.Date)
@@ -266,7 +278,7 @@ func (b *aiBook) forecast(measure string) salesForecast {
 		if d == b.today {
 			todaySoFar += v
 		}
-		if d > end {
+		if d > b.today-1 {
 			continue
 		}
 		byDay[d] += v
@@ -274,6 +286,129 @@ func (b *aiBook) forecast(measure string) salesForecast {
 			first = d
 		}
 	}
+	return b.forecastSeries(byDay, first, todaySoFar)
+}
+
+// profitDailySeries computes daily rupee profit (paise) and fine profit (mg) using product-wise rates/wastages with
+// metal-wide General defaults as fallback, plus customer process works profit.
+func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]float64, first int, todayAmt, todayFine float64) {
+	amtDay, fineDay = map[int]float64{}, map[int]float64{}
+	end := b.today - 1
+	add := func(d int, amt, fine float64) {
+		if d == b.today {
+			todayAmt += amt
+			todayFine += fine
+		}
+		if d > end {
+			return
+		}
+		if amt != 0 {
+			amtDay[d] += amt
+		}
+		if fine != 0 {
+			fineDay[d] += fine
+		}
+		if (amt != 0 || fine != 0) && (first == 0 || d < first) {
+			first = d
+		}
+	}
+	for _, r := range b.bills {
+		sign := saleSign(r)
+		d, ok := dayNumber(r.Date)
+		if sign == 0 || !ok {
+			continue
+		}
+		retail := r.Kind == "retail" || r.Type == "retail"
+		for _, l := range r.Lines {
+			if l.ProductID == "" {
+				continue
+			}
+			p, known := b.byProduct[l.ProductID]
+			if !known {
+				continue
+			}
+			net := float64(lineNet(l))
+			metalLine := !b.imitation && ((retail && l.RateType == "retail" && l.RetailUnit != "fixed") || (!retail && l.RateType != "qty"))
+			saleW := cmp.Or(p.SaleWastageBps, l.WastageBps, b.metalDef.SaleWastageBps)
+			if retail {
+				saleW = cmp.Or(l.WastageBps, p.SaleWastageBps, b.metalDef.SaleWastageBps)
+			}
+			buyW := cmp.Or(p.PurchaseWastageBps, b.metalDef.PurchaseWastageBps)
+			wastage := metalLine && saleW > 0 && buyW > 0
+			saleRate := cmp.Or(p.SaleRatePaise, b.metalDef.SaleRatePaise)
+			buyRate := cmp.Or(p.PurchaseRatePaise, b.metalDef.PurchaseRatePaise)
+			rate := (retail && buyRate > 0) || (!retail && saleRate > 0 && buyRate > 0)
+			if !wastage && !rate {
+				continue
+			}
+			var da, df float64
+			if retail {
+				if wastage {
+					da += sign * math.Round(net*float64(l.FineRatePaise)*float64(saleW-buyW)/10000.0/1000.0)
+				}
+				if rate {
+					metalSold := 0.0
+					if l.RetailUnit != "fixed" {
+						metalSold = math.Round(net * float64(retailRate(l)) / 1000.0)
+					}
+					making := float64(l.AmountPaise-l.DiscountPaise) - metalSold
+					cost := float64(l.Pieces * buyRate)
+					if l.RateType != "piece" && l.RetailUnit != "pc" && l.RetailUnit != "fixed" {
+						cost = math.Round(net * float64(buyRate) / 1000.0)
+					}
+					da += sign * (making - cost)
+				}
+			} else {
+				if wastage {
+					df += math.Round(sign * net * float64(saleW-buyW) / 10000.0)
+				}
+				if rate {
+					da += math.Round(sign * net * float64(saleRate-buyRate) / 1000.0)
+				}
+			}
+			add(d, da, df)
+		}
+	}
+	byStep := map[string][]Record{}
+	for _, w := range b.works {
+		if w.ProcessID != "" {
+			byStep[w.ProcessID] = append(byStep[w.ProcessID], w)
+		}
+	}
+	for _, p := range b.products {
+		for _, step := range p.Processes {
+			if step.CustomerID == "" || step.CustomerID == selfCustomer {
+				continue
+			}
+			sw := byStep[step.ID]
+			if len(sw) > 0 {
+				carried := false
+				for _, w := range sw {
+					billed := workCharge(b.company, step, w, !carried)
+					carried = carried || !w.ProcessOwn
+					if d, ok := dayNumber(w.Date); ok {
+						add(d, float64(billed-w.AmountPaise), 0)
+					}
+				}
+			} else if step.Status == "done" && step.CompletedAt != nil {
+				dayStr := step.CompletedAt.In(istZone).Format("2006-01-02")
+				if d, ok := dayNumber(dayStr); ok {
+					billed := workCharge(b.company, step, Record{}, true)
+					grams, pieces := rateBasis(b.company, step.TemplateID)
+					cost := int64(0)
+					if !grams && !pieces {
+						cost = step.EmpRate
+					}
+					add(d, float64(billed-cost), 0)
+				}
+			}
+		}
+	}
+	return amtDay, fineDay, first, todayAmt, todayFine
+}
+
+func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar float64) salesForecast {
+	end := b.today - 1
 	t0 := dayTime(b.today)
 	monthKey := func(k int) string {
 		return time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
@@ -1172,19 +1307,47 @@ func (a *App) insightsFor(ctx context.Context, tid string, metal Metal, imitatio
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(insightsOf(d, metal, imitation))
+		return json.Marshal(a.insightsOf(ctx, tid, d, metal, imitation))
 	})
 	return raw, err
 }
 
-// insightsOf works out the AI page from the books.
-func insightsOf(d *intelData, metal Metal, imitation bool) gin.H {
+// insightsOf works out the AI page from the books, evaluates past predictions against actuals in statistics,
+// applies historical calibration feedback, and persists the new predictions back to statistics.
+func (a *App) insightsOf(ctx context.Context, tid string, d *intelData, metal Metal, imitation bool) gin.H {
 	b := d.b
+	cal, statsReport := a.evaluatePastPredictions(ctx, tid, metal, b)
+	rawForecast := map[string]salesForecast{}
 	forecast := map[string]salesForecast{"amount": b.forecast("amount"), "weight": b.forecast("weight")}
 	if !imitation {
 		forecast["fine"] = b.forecast("fine")
 	}
+	for k, f := range forecast {
+		var rf salesForecast
+		applyForecastCalibration(&f, cal["sales_forecast"], &rf)
+		rawForecast[k] = rf
+		forecast[k] = f
+	}
+	pAmtDay, pFineDay, pFirst, pTodayAmt, pTodayFine := b.profitDailySeries()
+	rawProfitForecast := map[string]salesForecast{}
+	profitForecast := map[string]salesForecast{"amount": b.forecastSeries(pAmtDay, pFirst, pTodayAmt)}
+	if !imitation {
+		profitForecast["fine"] = b.forecastSeries(pFineDay, pFirst, pTodayFine)
+	}
+	for k, f := range profitForecast {
+		var rf salesForecast
+		applyForecastCalibration(&f, cal["profit"], &rf)
+		rawProfitForecast[k] = rf
+		profitForecast[k] = f
+	}
 	demand := b.demand(b.seasonAhead(forecast["weight"].factors))
+	rawDemand := append([]productDemand{}, demand...)
+	if dCal := cal["demand"]; dCal.bias != 1 {
+		for i := range demand {
+			demand[i].Next30 = math.Max(0, demand[i].Next30*dCal.bias)
+			demand[i].PerDay = math.Max(0, demand[i].PerDay*dCal.bias)
+		}
+	}
 	rhythms := d.rhythms()
 	for i := range demand {
 		if r, ok := rhythms[demand[i].ID]; ok {
@@ -1194,6 +1357,12 @@ func insightsOf(d *intelData, metal Metal, imitation bool) gin.H {
 	groups := groupsOf(demand)
 	groupMix(groups, demand, d)
 	customers := b.customerReport(1000)
+	if cCal := cal["customers"]; cCal.bias != 1 {
+		for i := range customers.List {
+			customers.List[i].Amount.Value12 = math.Max(0, customers.List[i].Amount.Value12*cCal.bias)
+			customers.List[i].Fine.Value12 = math.Max(0, customers.List[i].Fine.Value12*cCal.bias)
+		}
+	}
 	if chance, auc, ok := d.buyChances(); ok {
 		customers.BuyAUC = &auc
 		for i := range customers.List {
@@ -1203,7 +1372,235 @@ func insightsOf(d *intelData, metal Metal, imitation bool) gin.H {
 		}
 	}
 	customers.Pay = d.payInsight()
-	return gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "forecast": forecast, "demand": demand, "groups": groups, "customers": customers, "engine": d.brief()}
+	patterns := b.discoverPatterns(forecast["amount"], profitForecast["amount"], pAmtDay, demand, customers, statsReport)
+	todayStr := dayString(b.today)
+	out := gin.H{
+		"metal": metal, "imitation": imitation, "today": todayStr,
+		"forecast": forecast, "profitForecast": profitForecast, "demand": demand, "groups": groups, "customers": customers,
+		"engine": d.brief(), "statistics": statsReport, "patterns": patterns,
+	}
+	a.persistAIInsights(ctx, tid, metal, todayStr, forecast, rawForecast, profitForecast, rawProfitForecast, demand, rawDemand, customers, out)
+	return out
+}
+
+type aiPattern struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"` // weekday | monthly | seasonal | product | customer | learning
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	Metric string `json:"metric,omitempty"`
+	Impact string `json:"impact,omitempty"` // positive | negative | neutral
+}
+
+type aiPatterns struct {
+	Items       []aiPattern `json:"items"`
+	MonthPart   []float64   `json:"monthPart"`   // average daily sales: days 1–10, 11–20, 21–31
+	MonthProfit []float64   `json:"monthProfit"` // average daily profit: days 1–10, 11–20, 21–31
+	BestWeekday string      `json:"bestWeekday,omitempty"`
+	SlowWeekday string      `json:"slowWeekday,omitempty"`
+	PeakMonth   string      `json:"peakMonth,omitempty"`
+	ErrorTrend  string      `json:"errorTrend,omitempty"`
+}
+
+func (b *aiBook) discoverPatterns(salesF, profitF salesForecast, profitByDay map[int]float64, demand []productDemand, customers customerReport, stats aiStatisticsReport) aiPatterns {
+	out := aiPatterns{
+		Items:       []aiPattern{},
+		MonthPart:   make([]float64, 3),
+		MonthProfit: make([]float64, 3),
+		ErrorTrend:  "pending",
+	}
+	if len(salesF.Weekday) == 7 && slices.ContainsFunc(salesF.Weekday, func(v float64) bool { return v > 0 }) {
+		bestI, slowI := 0, 0
+		var sum float64
+		var nonzero int
+		for i, v := range salesF.Weekday {
+			sum += v
+			if v > salesF.Weekday[bestI] {
+				bestI = i
+			}
+			if v < salesF.Weekday[slowI] {
+				slowI = i
+			}
+			if v > 0 {
+				nonzero++
+			}
+		}
+		avg := sum / 7
+		if avg > 0 && nonzero >= 2 {
+			out.BestWeekday, out.SlowWeekday = weekdayNames[bestI], weekdayNames[slowI]
+			lift := (salesF.Weekday[bestI] - avg) / avg * 100
+			out.Items = append(out.Items, aiPattern{
+				ID:     "weekday-peak",
+				Kind:   "weekday",
+				Title:  fmt.Sprintf("%s is your peak sales day", weekdayNames[bestI]),
+				Detail: fmt.Sprintf("Sales on %s average %+.0f%% vs your daily mean; %s is the quietest day.", weekdayNames[bestI], lift, weekdayNames[slowI]),
+				Metric: fmt.Sprintf("%+.0f%%", lift),
+				Impact: "positive",
+			})
+		}
+	}
+
+	var sSum, pSum [3]float64
+	var sCnt [3]int
+	seenDays := map[int]bool{}
+	daySales := map[int]float64{}
+	for _, r := range b.bills {
+		d, ok := dayNumber(r.Date)
+		if !ok || d < b.today-365 || d >= b.today {
+			continue
+		}
+		daySales[d] += saleSign(r) * float64(r.AmountPaise)
+		seenDays[d] = true
+	}
+	for d := range seenDays {
+		dom := dayTime(d).Day()
+		bucket := 0
+		if dom > 20 {
+			bucket = 2
+		} else if dom > 10 {
+			bucket = 1
+		}
+		sSum[bucket] += daySales[d]
+		pSum[bucket] += profitByDay[d]
+		sCnt[bucket]++
+	}
+	bestPart := -1
+	for i := 0; i < 3; i++ {
+		if sCnt[i] > 0 {
+			out.MonthPart[i] = roundTo(sSum[i]/float64(sCnt[i]), 0)
+			out.MonthProfit[i] = roundTo(pSum[i]/float64(sCnt[i]), 0)
+			if bestPart < 0 || out.MonthPart[i] > out.MonthPart[bestPart] {
+				bestPart = i
+			}
+		}
+	}
+	if bestPart >= 0 && slices.ContainsFunc(out.MonthPart, func(v float64) bool { return v > 0 }) {
+		partNames := []string{"Early month (1st–10th)", "Mid month (11th–20th)", "Late month (21st–end)"}
+		avgP := (out.MonthPart[0] + out.MonthPart[1] + out.MonthPart[2]) / 3
+		if avgP > 0 {
+			lift := (out.MonthPart[bestPart] - avgP) / avgP * 100
+			out.Items = append(out.Items, aiPattern{
+				ID:     "month-cycle",
+				Kind:   "monthly",
+				Title:  fmt.Sprintf("%s drives the strongest daily sales", partNames[bestPart]),
+				Detail: fmt.Sprintf("Across the past year, %s averages %+.0f%% above the overall daily average.", strings.ToLower(partNames[bestPart]), lift),
+				Metric: fmt.Sprintf("%+.0f%%", lift),
+				Impact: "neutral",
+			})
+		}
+	}
+
+	var peakM string
+	var peakV float64
+	for _, m := range salesF.Months {
+		if m.Actual != nil && *m.Actual > peakV {
+			peakV = *m.Actual
+			peakM = m.Month
+		}
+	}
+	if peakM != "" && peakV > 0 {
+		out.PeakMonth = peakM
+		if t, err := time.Parse("2006-01", peakM); err == nil {
+			label := t.Format("Jan 2006")
+			out.Items = append(out.Items, aiPattern{
+				ID:     "seasonal-peak",
+				Kind:   "seasonal",
+				Title:  fmt.Sprintf("%s recorded your highest monthly volume", label),
+				Detail: map[bool]string{true: "13+ months of history detected; festival and wedding seasonality weights are active in sales and profit forecasts.", false: "Seasonal festival weighting joins automatically once 13 full months of bills accumulate."}[salesF.Festival],
+				Metric: label,
+				Impact: "positive",
+			})
+		}
+	}
+
+	rising, rhythms := 0, 0
+	var topRhythm string
+	for _, d := range demand {
+		if d.Trend == "rising" || d.Trend == "new" {
+			rising++
+		}
+		if d.Rhythm != nil && d.Rhythm.Regular {
+			rhythms++
+			if topRhythm == "" {
+				topRhythm = d.Name
+			}
+		}
+	}
+	if rising > 0 || rhythms > 0 {
+		out.Items = append(out.Items, aiPattern{
+			ID:     "product-velocity",
+			Kind:   "product",
+			Title:  fmt.Sprintf("%d rising products · %d repeating weekly rhythms", rising, rhythms),
+			Detail: map[bool]string{true: fmt.Sprintf("Berlekamp–Massey detected repeating weekly purchase cycles led by %s.", topRhythm), false: "Mann-Kendall trend detection tracks significant product growth across your weekly sales."}[topRhythm != ""],
+			Metric: fmt.Sprintf("%d active", rising+rhythms),
+			Impact: "positive",
+		})
+	}
+
+	if profitF.Ready && profitF.Change != nil {
+		chg := *profitF.Change * 100
+		out.Items = append(out.Items, aiPattern{
+			ID:     "profit-momentum",
+			Kind:   "monthly",
+			Title:  fmt.Sprintf("Profit forecast %s by %.0f%% vs last 30 days", map[bool]string{true: "up", false: "down"}[chg >= 0], math.Abs(chg)),
+			Detail: "Computed from your historical sales, retail margins, works profit, and product/general rate & wastage defaults.",
+			Metric: fmt.Sprintf("%+.0f%%", chg),
+			Impact: map[bool]string{true: "positive", false: "negative"}[chg >= 0],
+		})
+	}
+
+	if len(customers.Pairs) > 0 {
+		top := customers.Pairs[0]
+		out.Items = append(out.Items, aiPattern{
+			ID:     "basket-pair",
+			Kind:   "customer",
+			Title:  fmt.Sprintf("%s and %s are bought together %.1f× more than chance", top.A, top.B, top.Lift),
+			Detail: fmt.Sprintf("In %d bills (%.0f%% confidence), buyers of %s also bought %s.", top.Bills, top.Confidence*100, top.A, top.B),
+			Metric: fmt.Sprintf("%.1f× lift", top.Lift),
+			Impact: "positive",
+		})
+	}
+
+	if stats.Evaluated >= 4 && len(stats.ErrorHistory) >= 4 {
+		n := len(stats.ErrorHistory)
+		half := n / 2
+		var earlyErr, lateErr float64
+		for i := 0; i < half; i++ {
+			earlyErr += stats.ErrorHistory[i].PctError
+		}
+		for i := half; i < n; i++ {
+			lateErr += stats.ErrorHistory[i].PctError
+		}
+		earlyAvg := earlyErr / float64(half)
+		lateAvg := lateErr / float64(n-half)
+		diff := lateAvg - earlyAvg
+		switch {
+		case diff <= -2.0:
+			out.ErrorTrend = "improving"
+		case diff >= 2.0:
+			out.ErrorTrend = "widening"
+		default:
+			out.ErrorTrend = "stable"
+		}
+		out.Items = append(out.Items, aiPattern{
+			ID:     "learning-loop",
+			Kind:   "learning",
+			Title:  fmt.Sprintf("Self-correction loop: %.1f%% hit rate across %d checks", stats.AccuracyPct, stats.Evaluated),
+			Detail: fmt.Sprintf("Recent average error is %.1f%% (vs %.1f%% earlier). Learned calibration automatically adjusts future sales, profit, and demand predictions.", lateAvg, earlyAvg),
+			Metric: fmt.Sprintf("%.1f%% err", lateAvg),
+			Impact: map[bool]string{true: "positive", false: "neutral"}[lateAvg <= earlyAvg],
+		})
+	} else if !stats.Empty {
+		out.Items = append(out.Items, aiPattern{
+			ID:     "learning-baseline",
+			Kind:   "learning",
+			Title:  fmt.Sprintf("%d predictions stored in statistics database", stats.TotalPredictions),
+			Detail: "As target windows complete, actual bills and profits are checked against predictions to learn error patterns and calibrate future forecasts.",
+			Metric: fmt.Sprintf("%d pending", stats.Pending),
+			Impact: "neutral",
+		})
+	}
+	return out
 }
 
 // ---------- Reordering ----------
@@ -1384,7 +1781,16 @@ func (a *App) aiReorder(c *gin.Context) {
 		return
 	}
 	weight := b.forecast("weight")
+	cal, statsReport := a.evaluatePastPredictions(ctx, tenant(c), metal, b)
 	demand := b.demand(b.seasonAhead(weight.factors))
+	// Adjust demand expectations by learned historical accuracy ratios between demand & reorder models.
+	reorderBias := clampFloat(0.5*(cal["demand"].bias+cal["reorder"].bias), 0.75, 1.35)
+	if reorderBias != 1 {
+		for i := range demand {
+			demand[i].Next30 = math.Max(0, demand[i].Next30*reorderBias)
+			demand[i].PerDay = math.Max(0, demand[i].PerDay*reorderBias)
+		}
+	}
 
 	// Step 2: lead times, by supplier and for the company.
 	leads := b.leadTimes()
@@ -1759,7 +2165,9 @@ func (a *App) aiReorder(c *gin.Context) {
 		return cmp.Or(cmp.Compare(rank[x.Urgency], rank[y.Urgency]), cmp.Compare(ox, oy), cmp.Compare(x.Name, y.Name))
 	})
 	learnRules(items, newIntelData(b, nil, ""), service)
-	ok(c, 200, "Reorder plan", gin.H{"metal": metal, "imitation": imitation, "today": dayString(b.today), "service": service, "cover": cover, "lead": company, "defaultLead": defLead, "fineRatePaise": b.fineRate, "items": items})
+	todayStr := dayString(b.today)
+	a.persistReorderPredictions(ctx, tenant(c), metal, todayStr, cover, items)
+	ok(c, 200, "Reorder plan", gin.H{"metal": metal, "imitation": imitation, "today": todayStr, "service": service, "cover": cover, "lead": company, "defaultLead": defLead, "fineRatePaise": b.fineRate, "items": items, "statistics": statsReport})
 }
 
 // latestTouch is the touch a product's stock last came in at.

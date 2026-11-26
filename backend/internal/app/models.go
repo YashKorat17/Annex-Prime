@@ -15,6 +15,7 @@ type Company struct {
 	ID           string `bson:"_id,omitempty" json:"id"`
 	Name         string `bson:"name,omitempty" json:"name"`
 	Slug         string `bson:"slug,omitempty" json:"slug"`
+	Username     string `bson:"uname,omitempty" json:"username,omitempty"`
 	Currency     string `bson:"cur,omitempty" json:"currency"`
 	BusinessType string `bson:"b_type,omitempty" json:"businessType"`
 	// WorksIn: what the business deals in, chosen on registering: "gold", "silver" or "general" (neither: an imitation
@@ -1174,6 +1175,7 @@ type Ticket struct {
 	Name      string          `bson:"name,omitempty" json:"name"`
 	Phone     string          `bson:"phone,omitempty" json:"phone"`
 	Email     string          `bson:"email,omitempty" json:"email"`
+	LinkID    string          `bson:"lnk_id,omitempty" json:"linkId,omitempty"`
 	LinkName  string          `bson:"lnk_n,omitempty" json:"linkName"`
 	Messages  []TicketMessage `bson:"msgs,omitempty" json:"messages"`
 	CreatedAt time.Time       `bson:"c_at,omitempty" json:"createdAt"`

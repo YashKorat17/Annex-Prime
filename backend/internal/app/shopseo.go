@@ -54,10 +54,12 @@ func shopImage(base string, link Link, id string) string {
 	return origin + "/api/public/links/" + url.PathEscape(key) + "/images/" + url.PathEscape(id)
 }
 
-func shopTitle(link Link, co Company) string {
+func shopTitle(link Link, site *Site, co Company) string {
 	title := link.Name
 	if link.BannerTitle != "" {
 		title = link.BannerTitle
+	} else if site != nil && site.Title != "" {
+		title = site.Title
 	}
 	if co.Name != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(co.Name)) {
 		title += " | " + co.Name
@@ -194,9 +196,25 @@ func (a *App) shopHead(ctx context.Context, c *gin.Context, link Link, co Compan
 	}
 	found = product != "" && len(cat.products) == 1
 	base := a.shopBase(c, link)
-	shop := shopTitle(link, co)
-	title, description, canonical, image, kind := shop, shopDescription(link, cat.site, co), base+"/", shopImage(base, link, link.BannerImage), "website"
-	graph := []any{shopStoreLD(base, link, co, description, image), map[string]any{"@type": "WebSite", "@id": base + "/#site", "url": base + "/", "name": shop, "inLanguage": "en-IN", "publisher": map[string]any{"@id": base + "/#store"}}}
+	shop := shopTitle(link, cat.site, co)
+	imgID := link.BannerImage
+	if imgID == "" && cat.site != nil {
+		imgID = cat.site.OGImage
+	}
+	title, description, canonical, image, kind := shop, shopDescription(link, cat.site, co), base+"/", shopImage(base, link, imgID), "website"
+	if strings.HasPrefix(imgID, "http://") || strings.HasPrefix(imgID, "https://") {
+		image = imgID
+	}
+	graph := []any{
+		shopStoreLD(base, link, co, description, image),
+		map[string]any{
+			"@type": "WebSite", "@id": base + "/#site", "url": base + "/", "name": shop, "description": description, "inLanguage": "en-IN",
+			"publisher": map[string]any{"@id": base + "/#store"},
+			"potentialAction": map[string]any{
+				"@type": "SearchAction", "target": base + "/#products?q={search_term_string}", "query-input": "required name=search_term_string",
+			},
+		},
+	}
 	var price int64
 	if found {
 		p := cat.products[0]
@@ -226,6 +244,14 @@ func (a *App) shopHead(ctx context.Context, c *gin.Context, link Link, co Compan
 	}
 	ld, _ := json.Marshal(map[string]any{"@context": "https://schema.org", "@graph": graph}) // HTML-safe: <, > and & are escaped
 
+	kw := link.Keywords
+	if len(kw) == 0 && cat.site != nil {
+		kw = cat.site.Keywords
+	}
+	author := co.Name
+	if cat.site != nil && cat.site.Author != "" {
+		author = cat.site.Author
+	}
 	e := html.EscapeString
 	var b strings.Builder
 	meta := func(attr, name, value string) {
@@ -235,19 +261,24 @@ func (a *App) shopHead(ctx context.Context, c *gin.Context, link Link, co Compan
 	}
 	b.WriteString("\n<title>" + e(title) + "</title>")
 	meta("name", "description", description)
-	meta("name", "keywords", strings.Join(link.Keywords, ", "))
-	robots := "index, follow, max-image-preview:large"
+	meta("name", "keywords", strings.Join(kw, ", "))
+	meta("name", "author", author)
+	robots := "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
 	if link.NoIndex {
 		robots = "noindex, nofollow"
 	}
 	meta("name", "robots", robots)
 	b.WriteString(`<link rel="canonical" href="` + e(canonical) + `">`)
+	b.WriteString(`<link rel="alternate" hreflang="en-IN" href="` + e(canonical) + `">`)
 	meta("property", "og:type", kind)
 	meta("property", "og:site_name", shop)
 	meta("property", "og:title", title)
 	meta("property", "og:description", description)
 	meta("property", "og:url", canonical)
 	meta("property", "og:image", image)
+	if image != "" {
+		meta("property", "og:image:alt", title)
+	}
 	meta("property", "og:locale", "en_IN")
 	if price > 0 {
 		meta("property", "product:price:amount", fmt.Sprintf("%.2f", float64(price)/100))
@@ -261,6 +292,9 @@ func (a *App) shopHead(ctx context.Context, c *gin.Context, link Link, co Compan
 	meta("name", "twitter:title", title)
 	meta("name", "twitter:description", description)
 	meta("name", "twitter:image", image)
+	if image != "" {
+		meta("name", "twitter:image:alt", title)
+	}
 	b.WriteString(`<script type="application/ld+json">` + string(ld) + `</script>`)
 	// A deeper path than the shop's root: the site's own files stay relative to its root, and a product's address opens
 	// the site's product route.

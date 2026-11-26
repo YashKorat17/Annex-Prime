@@ -110,9 +110,10 @@ func (a *App) firmByPassword(ctx context.Context, u User, password string) (Comp
 	return Company{}, false
 }
 
-// passwordTaken says a new firm password is one the account already has: its own, or another firm's.
+// passwordTaken says a new company password is one the account already has on another company:
+// the primary company's password (when checking an added firm), or any other firm's password.
 func (a *App) passwordTaken(ctx context.Context, u User, firm, password string) bool {
-	if accountPassword(a.withHash(ctx, u), password) {
+	if firm != u.TenantID && accountPassword(a.withHash(ctx, u), password) {
 		return true
 	}
 	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": u.Firms, "$ne": firm}, "fpw_h": bson.M{"$exists": true}}, options.Find().SetProjection(bson.M{"fpw_h": 1}))
@@ -233,27 +234,27 @@ func (a *App) firmPassword(c *gin.Context) {
 	}
 	update, words := bson.M{}, ""
 	if in.Password == "" {
-		if company.Private {
-			fail(c, 409, company.Name+" is private, so it keeps a password: it opens with nothing else")
-			return
-		}
-		update, words = bson.M{"$unset": bson.M{"fpw_h": ""}}, company.Name+" no longer has a password of its own"
-	} else {
-		if !validPassword(in.Password) {
-			fail(c, 400, "A password is 8 to 72 characters")
-			return
-		}
-		if a.passwordTaken(ctx, u, company.ID, in.Password) {
-			fail(c, 409, "Your account or another of its companies has this password. Each company needs its own.")
-			return
-		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-		if err != nil {
-			fail(c, 500, "Could not set the password")
-			return
-		}
-		update, words = bson.M{"$set": bson.M{"fpw_h": string(hash)}}, company.Name+" opens with its own password now"
+		fail(c, 409, "Every company needs its own password. Choose a new password of 8 to 72 characters.")
+		return
 	}
+	if !validPassword(in.Password) {
+		fail(c, 400, "A password is 8 to 72 characters")
+		return
+	}
+	if company.FirmPassword != "" && bcrypt.CompareHashAndPassword([]byte(company.FirmPassword), []byte(in.Password)) == nil {
+		fail(c, 409, "Choose a new password different from the current password of "+company.Name)
+		return
+	}
+	if a.passwordTaken(ctx, u, company.ID, in.Password) {
+		fail(c, 409, "Your account or another of its companies has this password. Each company needs its own.")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil {
+		fail(c, 500, "Could not set the password")
+		return
+	}
+	update, words = bson.M{"$set": bson.M{"fpw_h": string(hash)}}, company.Name+" opens with its own password now"
 	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID}, update); err != nil {
 		dbError(c, err)
 		return

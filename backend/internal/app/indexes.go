@@ -59,6 +59,7 @@ func indexModels() map[string][]mongo.IndexModel {
 		// set.rc_on: the hourly rack auto-remove reads only the companies that turned it on.
 		"companies": {
 			{Keys: one("slug"), Options: unique()},
+			once("uname"),
 			{Keys: one("email"), Options: unique().SetPartialFilterExpression(bson.M{"email": bson.M{"$gt": ""}, "own": nil})},
 			once("gstin"),
 			{Keys: bson.D{{Key: "email", Value: 1}, {Key: "own", Value: 1}}},
@@ -244,6 +245,9 @@ func (a *App) ensureIndexes(ctx context.Context) error {
 				log.Printf("index on %s %v was not built: %v", name, m.Keys, err)
 			}
 		}
+	}
+	if err := a.ensureStatsIndexes(ctx); err != nil {
+		log.Printf("statistics indexes: %v", err)
 	}
 	go safely("indexes", func() { a.buildIndexes(later) })
 	return nil

@@ -1,10 +1,11 @@
 <script lang="ts">
  import { onMount, untrack } from 'svelte';
- import { Ban, BrainCircuit, CalendarClock, CircleCheck, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
+ import { Ban, BrainCircuit, CalendarClock, CircleCheck, Coins, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import AiStatisticsPanel from './AiStatisticsPanel.svelte';
  import { route, go } from '$lib/router.svelte';
  import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
  import { canWrite, dateLabel, grams, money, percent, today } from '$lib/types';
@@ -12,7 +13,7 @@
  // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
  let {store}:{store:WorkspaceStore}=$props();
- const tabs=[['overview','Overview',Sparkles],['demand','Demand',TrendingUp],['reorder','Reordering',ShoppingCart],['forecast','Sales forecast',CalendarClock],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
+ const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
  type Tab=(typeof tabs)[number][0];
  let tab=$derived<Tab>((tabs.find(t=>t[0]===route.query.get('tab'))?.[0])??'overview');
  const open=(t:Tab)=>go(`/ai${t==='overview'?'':`?tab=${t}`}`,true);
@@ -27,10 +28,12 @@
  let seenIntel=store.changes.intel??0;
  $effect(()=>{const n=store.changes.intel??0;if(n!==seenIntel){seenIntel=n;untrack(()=>void load())}});
 
- // The forecast in the measure chosen; fine only for a metal with touch.
+ // The forecast in the measure and series (sales or profit) chosen; fine only for a metal with touch.
+ let forecastKind=$state<'sales'|'profit'>('sales');
  let measure=$state<Measure>('amount');
- let measures=$derived<[Measure,string][]>(ai?.imitation?[['amount','Amount'],['weight','Weight']]:[['amount','Amount'],['weight','Weight'],['fine','Fine']]);
- let forecast=$derived(ai?(ai.forecast[measure]??ai.forecast.amount):null);
+ let measures=$derived<[Measure,string][]>(forecastKind==='profit'?(ai?.imitation?[['amount','Amount']]:[['amount','Amount'],['fine','Fine']]):ai?.imitation?[['amount','Amount'],['weight','Weight']]:[['amount','Amount'],['weight','Weight'],['fine','Fine']]);
+ let activeMeasure=$derived<Measure>(measures.some(([m])=>m===measure)?measure:'amount');
+ let forecast=$derived(ai?(forecastKind==='profit'?(ai.profitForecast?.[activeMeasure==='fine'?'fine':'amount']??ai.profitForecast?.amount??ai.forecast.amount):(ai.forecast[activeMeasure]??ai.forecast.amount)):null);
  let selling=$derived((ai?.demand??[]).filter(d=>d.perDay>0));
  let groups=$derived(ai?.groups??[]);
  let people=$derived(ai?.customers);
@@ -42,7 +45,7 @@
  let atRisk=$derived((people?.list??[]).filter(c=>c[side].segment==='atRisk'||c[side].segment==='cantLose'));
 
  const pct=(x:number)=>`${Math.round(x*100)}%`;
- const show=(v:number,m:Measure=measure)=>m==='amount'?money(Math.round(v)):grams(Math.round(v));
+ const show=(v:number,m:Measure=activeMeasure)=>m==='amount'?money(Math.round(v)):grams(Math.round(v));
  const showRange=(r:{low:number;high:number})=>`${show(r.low)} – ${show(r.high)}`;
  const value=(v:number)=>side==='amount'?money(Math.round(v)):`${grams(Math.round(v))} fine`;
  const lasts=(days:number|null)=>days===null?'—':days<1?'Under a day':`${Math.floor(days)} day${Math.floor(days)===1?'':'s'}`;
@@ -56,6 +59,8 @@
  // The briefing: the few things worth knowing today, in words.
  let briefing=$derived.by(()=>{const out:{text:string;tab:Tab}[]=[];if(!ai)return out;const f=ai.forecast.amount;
   if(f.ready){const c=f.change;out.push({tab:'forecast',text:`Expect about ${money(Math.round(f.next30.value))} of ${store.metal.toLowerCase()} sales in the next 30 days${c!==null?`, ${Math.abs(Math.round(c*100))}% ${c>=0?'more':'less'} than the pace of the last 30`:''}${f.early?' (an early estimate from your first days of sales)':''}.`})}
+  const pf=ai.profitForecast?.amount;
+  if(pf?.ready){const pc=pf.change;out.push({tab:'statistics',text:`Expected rupee profit over the next 30 days is about ${money(Math.round(pf.next30.value))}${pc!==null?` (${pc>=0?'+':''}${Math.round(pc*100)}% vs last 30 days)`:''}.`})}
   if(f.ready&&f.trend.p<0.1)out.push({tab:'forecast',text:`Weekly sales are ${f.trend.slope>0?'rising':'falling'} by about ${Math.abs(Math.round(f.trendShare*100))}% of a usual week each week (${pValue(f.trend.p)}).`});
   const week=selling.filter(d=>d.prob7>=0.5);
   if(week.length)out.push({tab:'demand',text:`${week.length} product${week.length===1?' is':'s are'} likely to sell this week, led by ${week.slice(0,3).map(d=>d.name).join(', ')}.`});
@@ -88,7 +93,7 @@
  let actualPath=$derived(weeks.map((w,i)=>w.actual!==undefined?`${x(i)},${y(w.actual)}`:'').filter(Boolean).join(' '));
  let forecastPath=$derived(split<0?'':[...(split>0&&weeks[split-1].actual!==undefined?[`${x(split-1)},${y(weeks[split-1].actual!)}`]:[]),...weeks.slice(split).map((w,i)=>`${x(split+i)},${y(w.forecast!)}`)].join(' '));
  let band=$derived(split<0?'':[...weeks.slice(split).map((w,i)=>`${x(split+i)},${y(w.high!)}`),...weeks.slice(split).map((w,i)=>`${x(split+i)},${y(w.low!)}`).reverse()].join(' '));
- const axis=(v:number)=>measure==='amount'?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',notation:'compact',maximumFractionDigits:1}).format(v/100):`${Math.round(v/1000).toLocaleString('en-IN')} g`;
+ const axis=(v:number)=>activeMeasure==='amount'?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',notation:'compact',maximumFractionDigits:1}).format(v/100):`${Math.round(v/1000).toLocaleString('en-IN')} g`;
  function track(e:MouseEvent){const box=(e.currentTarget as HTMLElement).getBoundingClientRect();hover=Math.round((e.clientX-box.left)/box.width*(weeks.length-1))}
  const monthName=(ym:string)=>new Intl.DateTimeFormat('en-IN',{month:'short',year:'2-digit',timeZone:'UTC'}).format(new Date(ym+'-01T00:00:00Z'));
  let monthTop=$derived(nice(Math.max(1,...(forecast?.months??[]).map(m=>Math.max(m.actual??0,m.high??m.forecast??0)))));
@@ -225,6 +230,13 @@
    ['R̂','Below about 1.05 the sampler\'s two chains agree, so its answer can be trusted.'],
    ['ms · cache','Time each model took. "From the cache": kept in Redis and worked out again when your books change.'],
   ],
+  statistics:[
+   ['Date range (1m · 2m · 6m)','Filters sales, profit, top products, top customers, product groups, and prediction error history across the chosen window.'],
+   ['General vs product defaults','Profit uses product-wise rates and wastages first; where a product has none, your General defaults for the metal fill in so profit stays accurate.'],
+   ['Statistics database','Stores every sales, profit, demand, reorder and customer prediction permanently in MongoDB so outcomes can be verified later.'],
+   ['Achievements & errors','Once a prediction target date passes, actual ledger data is compared against the stored forecast and interval.'],
+   ['Self-correction & patterns','Historical ratios of actual to predicted outcomes adjust future forecasts within bounded limits, while weekday, monthly cycle, and seasonal patterns highlight recurring business behavior.'],
+  ],
  };
  const steps=['Demand and trend: what each product sells, its class, and whether the trend is real (Mann-Kendall).','Lead time: how long your purchase orders took to arrive, by supplier.','Supplier: who you usually order it from (your past purchase orders), else who sold it to you for the best margin; one on AnnexOne gets the order on AES.','Purity and quantity: the touches customers buy lately blended with the touches you ordered before; your usual order size when demand takes it.','Stock-out: when stock less open orders runs out at the forecast pace, and the day to order before it.','Send: the ticked lines go as purchase orders, one for each supplier.'];
 </script>
@@ -253,12 +265,44 @@
    <div class="border-b px-4 py-3">{@render head(Sparkles,'Today\'s briefing','What the models see in your bills, most useful first.')}</div>
    <ul>{#each briefing as b,i (i)}<li class="border-b last:border-0"><button type="button" class="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted" onclick={()=>open(b.tab)}><span class="label tabular-nums">{i+1}</span><span class="flex-1">{b.text}</span><span class="label shrink-0">Open</span></button></li>{:else}<li>{@render empty('Not enough bills yet. Insights start after your first full day of sales.')}</li>{/each}</ul>
   </section>
-  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-   {@render tile('Next 30 days',ai.forecast.amount.ready?money(Math.round(ai.forecast.amount.next30.value)):'—',ai.forecast.amount.ready?`${ai.forecast.amount.early?'Early estimate · ':''}Likely ${money(Math.round(ai.forecast.amount.next30.low))} – ${money(Math.round(ai.forecast.amount.next30.high))}`:'Needs a full day of sales')}
+  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+   {@render tile('Next 30d sales',ai.forecast.amount.ready?money(Math.round(ai.forecast.amount.next30.value)):'—',ai.forecast.amount.ready?`${ai.forecast.amount.early?'Early estimate · ':''}Likely ${money(Math.round(ai.forecast.amount.next30.low))} – ${money(Math.round(ai.forecast.amount.next30.high))}`:'Needs a full day of sales')}
+   {@render tile('Next 30d profit',ai.profitForecast?.amount?.ready?money(Math.round(ai.profitForecast.amount.next30.value)):'—',ai.profitForecast?.amount?.ready?`Likely ${money(Math.round(ai.profitForecast.amount.next30.low))} – ${money(Math.round(ai.profitForecast.amount.next30.high))}`:'Set product or general rates')}
    {@render tile('Likely to sell this week',String(selling.filter(d=>d.prob7>=0.5).length),'Products, 1 in 2 chance or better')}
    {@render tile('Due to buy',String(due.length),'Customers, next two weeks')}
    {@render tile('Forecast accuracy',ai.forecast.amount.accuracy!==null?pct(ai.forecast.amount.accuracy):'—',ai.forecast.amount.accuracy!==null?'On the last 4 weeks, held back':'Needs 12 weeks of sales')}
   </div>
+  {#if ai.patterns?.items?.length}
+   <section class="rounded-lg border">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+     {@render head(Sparkles,'Patterns from past data','Recurring weekday, monthly, seasonal, product, and prediction-error patterns.')}
+     <Button variant="outline" size="sm" onclick={()=>open('statistics')}>Open Statistics &amp; Profit</Button>
+    </div>
+    <div class="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+     {#each ai.patterns.items.slice(0,6) as p (p.id)}
+      <div class="rounded-lg border p-3">
+       <div class="flex items-start justify-between gap-2"><span class="font-medium">{p.title}</span>{#if p.metric}<span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs font-semibold tabular-nums">{p.metric}</span>{/if}</div>
+       <p class="label mt-1">{p.detail}</p>
+      </div>
+     {/each}
+    </div>
+   </section>
+  {/if}
+  {#if ai.statistics}
+   {@const st=ai.statistics}
+   <section class="rounded-lg border">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+     {@render head(CircleCheck,`Statistics database (${st.database})`,st.note||(st.evaluated?`${st.achievements} achieved · ${st.errors} errors across ${st.evaluated} evaluated predictions (${st.pending} awaiting maturity)`:`${st.totalPredictions} predictions saved; evaluating as target dates complete`))}
+     <Button variant="outline" size="sm" onclick={()=>open('statistics')}>View statistics &amp; charts</Button>
+    </div>
+    <div class="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
+     {@render tile('Stored predictions',String(st.totalPredictions),`${st.pending} upcoming · ${st.evaluated} checked`)}
+     {@render tile('Achievements',String(st.achievements),st.evaluated?`${st.accuracyPct.toFixed(1)}% hit rate`:'Pending first evaluation')}
+     {@render tile('Errors',String(st.errors),st.evaluated?`Avg error ${st.meanPctError.toFixed(1)}%`:'—')}
+     {@render tile('Win streak',String(st.streak),'Consecutive achieved checks')}
+    </div>
+   </section>
+  {/if}
   <details class="rounded-lg border px-4 py-3"><summary class="cursor-pointer font-medium">How the models work</summary>
    <ul class="label mt-2 grid list-disc gap-1.5 pl-5">
     <li><b>Sales forecast:</b> six models — damped Holt-Winters with a weekly pattern, the Theta method, a harmonic regression (trend, weekdays and yearly festival waves, ridge least squares), a seasonal naive, SARIMA (its order picked by AIC) and a Kalman filter (local linear trend, damped) — each weighed by how well it foretold the last four weeks held back. Ranges come from those held-back errors, widened when one day's error runs into the next. Festival and wedding months join once 13 months of bills exist.</li>
@@ -272,10 +316,13 @@
   {@render meaning('overview')}
  {:else if tab==='forecast'&&ai&&forecast}
   <div class="flex flex-wrap items-center justify-between gap-3">
-   <p class="label">{store.metal} sales from issued sales and retail bills, less returns{measure==='amount'?', with tax':measure==='fine'?', in fine':', in net weight'}. The range holds 8 in 10 likely outcomes.</p>
-   {@render toggle(measures,measure,v=>measure=v as Measure,'Measure')}
+   <p class="label">{store.metal} {forecastKind==='profit'?'profit':'sales'} from issued sales and retail bills, less returns{activeMeasure==='amount'?(forecastKind==='profit'?', in rupee profit':', with tax'):activeMeasure==='fine'?', in fine':', in net weight'}. The range holds 8 in 10 likely outcomes.</p>
+   <div class="flex flex-wrap gap-2">
+    {@render toggle([['sales','Sales'],['profit','Profit']],forecastKind,v=>forecastKind=v as 'sales'|'profit','Forecast series')}
+    {@render toggle(measures,activeMeasure,v=>measure=v as Measure,'Measure')}
+   </div>
   </div>
-  {#if !forecast.ready}<p class="rounded-lg border px-4 py-6 text-center">The forecast starts after your first full day of {store.metal.toLowerCase()} sales.</p>
+  {#if !forecast.ready}<p class="rounded-lg border px-4 py-6 text-center">{forecastKind==='profit'?'Profit forecast starts once bills have products with rates/wastage (or General defaults in Statistics & Profit).':`The forecast starts after your first full day of ${store.metal.toLowerCase()} sales.`}</p>
   {:else}
    {#if forecast.early}<p class="rounded-lg border bg-muted px-4 py-3 text-sm">Early estimate from your first days of sales: your average day so far, held for the days ahead. The forecasting models, with weekdays and trend, take over after 14 days of sales.</p>{/if}
    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -285,7 +332,7 @@
     {@render tile('Accuracy',forecast.accuracy!==null?pct(forecast.accuracy):'—',forecast.accuracy!==null?'On the last 4 weeks, held back':'Needs 12 weeks of sales')}
    </div>
    <section class="min-w-0 rounded-lg border">
-    <div class="border-b px-4 py-3">{@render head(TrendingUp,'Weekly sales and forecast','The last 26 weeks, and the next 13 with their likely range.')}</div>
+    <div class="border-b px-4 py-3">{@render head(TrendingUp,forecastKind==='profit'?'Weekly profit and forecast':'Weekly sales and forecast','The last 26 weeks, and the next 13 with their likely range.')}</div>
     <div class="p-4">
      <div class="relative h-56 pl-14">
       {#each [1,0.5,0] as f (f)}<div class={['absolute right-0 left-14 border-t',f?'border-dashed':'border-foreground/40']} style:bottom={`${f*100}%`}><span class="label absolute top-0 -left-14 w-12 -translate-y-1/2 text-right tabular-nums">{axis(top*f)}</span></div>{/each}
@@ -302,18 +349,18 @@
         <span class="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-black" style:left={`${x(hover)/W*100}%`} style:top={`${y(w.actual??w.forecast??0)/H*100}%`}></span>
         <div class="pointer-events-none absolute top-0 z-10 grid min-w-44 gap-0.5 rounded-md border bg-white px-3 py-2 text-xs shadow-md" style:left={`${x(hover)/W*100}%`} style:transform={`translateX(${hover<4?'0':hover>weeks.length-5?'-100%':'-50%'})`}>
          <div class="font-medium">Week of {dateLabel(w.label)}</div>
-         {#if w.actual!==undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">Sales</span><span class="tabular-nums">{show(w.actual)}</span></div>{/if}
+         {#if w.actual!==undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">{forecastKind==='profit'?'Profit':'Sales'}</span><span class="tabular-nums">{show(w.actual)}</span></div>{/if}
          {#if w.forecast!==undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">Forecast</span><span class="tabular-nums">{show(w.forecast)}</span></div><div class="flex justify-between gap-4"><span class="text-muted-foreground">Likely</span><span class="tabular-nums">{show(w.low!)} – {show(w.high!)}</span></div>{/if}
         </div>
        {/if}
       </div>
      </div>
      <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-      <span class="label inline-flex items-center gap-1.5"><span class="h-0.5 w-5 bg-black"></span>Sales</span>
+      <span class="label inline-flex items-center gap-1.5"><span class="h-0.5 w-5 bg-black"></span>{forecastKind==='profit'?'Profit':'Sales'}</span>
       <span class="label inline-flex items-center gap-1.5"><span class="w-5 border-t-2 border-dashed border-black"></span>Forecast</span>
       <span class="label inline-flex items-center gap-1.5"><span class="h-3 w-5 rounded-sm bg-neutral-200"></span>Likely range</span>
       <details class="ml-auto"><summary class="label cursor-pointer hover:text-black">Show as a table</summary>
-       <table class="data-table mt-2 w-full"><thead><tr><th>Week of</th><th class="num">Sales</th><th class="num">Forecast</th><th class="num">Likely range</th></tr></thead><tbody>{#each weeks as w (w.label)}<tr><td>{dateLabel(w.label)}</td><td class="num">{w.actual!==undefined?show(w.actual):'—'}</td><td class="num">{w.forecast!==undefined?show(w.forecast):'—'}</td><td class="num">{w.forecast!==undefined?`${show(w.low!)} – ${show(w.high!)}`:'—'}</td></tr>{/each}</tbody></table>
+       <table class="data-table mt-2 w-full"><thead><tr><th>Week of</th><th class="num">{forecastKind==='profit'?'Profit':'Sales'}</th><th class="num">Forecast</th><th class="num">Likely range</th></tr></thead><tbody>{#each weeks as w (w.label)}<tr><td>{dateLabel(w.label)}</td><td class="num">{w.actual!==undefined?show(w.actual):'—'}</td><td class="num">{w.forecast!==undefined?show(w.forecast):'—'}</td><td class="num">{w.forecast!==undefined?`${show(w.low!)} – ${show(w.high!)}`:'—'}</td></tr>{/each}</tbody></table>
       </details>
      </div>
     </div>
@@ -323,19 +370,19 @@
      <div class="border-b px-4 py-3">{@render head(CalendarClock,'By month',forecast.festival?'Festival and wedding months are in the forecast.':'Festival months join the forecast once 13 months of bills exist.')}</div>
      <ol class="grid gap-2 p-4">{#each forecast.months as m (m.month)}<li class="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-center gap-3 text-sm">
       <span class={['label',m.month===today().slice(0,7)&&'font-semibold text-foreground']}>{monthName(m.month)}</span>
-      <span class="relative block h-3 overflow-hidden rounded-full bg-muted">{#if m.forecast!==undefined}<span class="absolute inset-y-0 left-0 rounded-full border border-dashed border-muted-foreground bg-[repeating-linear-gradient(135deg,var(--input)_0_2px,transparent_2px_6px)]" style:width={`${m.forecast/monthTop*100}%`}></span>{/if}{#if m.actual}<span class="absolute inset-y-0 left-0 rounded-full bg-black" style:width={`${m.actual/monthTop*100}%`}></span>{/if}</span>
+      <span class="relative block h-3 overflow-hidden rounded-full bg-muted">{#if m.forecast!==undefined}<span class="absolute inset-y-0 left-0 rounded-full border border-dashed border-muted-foreground bg-[repeating-linear-gradient(135deg,var(--input)_0_2px,transparent_2px_6px)]" style:width={`${Math.max(0,m.forecast)/monthTop*100}%`}></span>{/if}{#if m.actual}<span class="absolute inset-y-0 left-0 rounded-full bg-black" style:width={`${Math.max(0,m.actual)/monthTop*100}%`}></span>{/if}</span>
       <span class="text-right tabular-nums">{m.forecast!==undefined?`${show(m.forecast)}`:show(m.actual??0)}{#if m.forecast!==undefined}<span class="label block">{m.actual?'so far + forecast':'forecast'}</span>{/if}</span>
      </li>{/each}</ol>
     </section>
     <div class="grid content-start gap-6">
      <section class="min-w-0 rounded-lg border">
-      <div class="border-b px-4 py-3">{@render head(CalendarClock,'By day of the week','Average sales a day, the last six months.')}</div>
-      <ol class="grid gap-2 p-4">{#each weekdays as d,i (d)}<li class="grid grid-cols-[6rem_minmax(0,1fr)_auto] items-center gap-3 text-sm"><span>{d}</span><span class="block h-2 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${forecast.weekday[i]/dayTop*100}%`}></span></span><span class="tabular-nums">{show(forecast.weekday[i])}</span></li>{/each}</ol>
+      <div class="border-b px-4 py-3">{@render head(CalendarClock,'By day of the week',`Average ${forecastKind==='profit'?'profit':'sales'} a day, the last six months.`)}</div>
+      <ol class="grid gap-2 p-4">{#each weekdays as d,i (d)}<li class="grid grid-cols-[6rem_minmax(0,1fr)_auto] items-center gap-3 text-sm"><span>{d}</span><span class="block h-2 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${Math.max(0,forecast.weekday[i])/dayTop*100}%`}></span></span><span class="tabular-nums">{show(forecast.weekday[i])}</span></li>{/each}</ol>
      </section>
      <section class="min-w-0 rounded-lg border">
       <div class="border-b px-4 py-3">{@render head(BrainCircuit,'The models','Each one\'s share of the forecast, by its error on the held-back weeks.')}</div>
       <ul class="grid gap-2 p-4">{#each forecast.models as m (m.name)}<li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-sm"><span><span class="font-medium">{m.name}</span>{#if m.error}<span class="label block">Off by {show(m.error)} a day</span>{/if}</span><span class="tabular-nums">{pct(m.weight)}</span></li>{/each}</ul>
-      <p class="label border-t px-4 py-2">Trend of weekly sales: {forecast.trend.p<0.1?`${forecast.trend.slope>0?'rising':'falling'}, about ${show(Math.abs(forecast.trend.slope))} a week each week`:'no clear trend'} (Mann-Kendall, {pValue(forecast.trend.p)}).</p>
+      <p class="label border-t px-4 py-2">Trend of weekly {forecastKind==='profit'?'profit':'sales'}: {forecast.trend.p<0.1?`${forecast.trend.slope>0?'rising':'falling'}, about ${show(Math.abs(forecast.trend.slope))} a week each week`:'no clear trend'} (Mann-Kendall, {pValue(forecast.trend.p)}).</p>
      </section>
     </div>
    </div>
@@ -506,6 +553,9 @@
    {:else}<li>{@render empty(people.baskets<20?'Needs more bills with several product groups.':'No two groups sell together more than chance.')}</li>{/each}</ul>
   </section>
   {@render meaning('customers')}
+ {:else if tab==='statistics'}
+  <AiStatisticsPanel {store} {ai} onRefresh={load}/>
+  {@render meaning('statistics')}
  {/if}
 </div>
 

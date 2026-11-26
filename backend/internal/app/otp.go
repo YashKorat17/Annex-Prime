@@ -70,20 +70,47 @@ func otpHash(purpose, email, code string) string {
 func (a *App) sendOTP(c *gin.Context) {
 	var in struct {
 		Email    string `json:"email"`
+		Login    string `json:"login"`
 		Purpose  string `json:"purpose"`
 		Username string `json:"username"`
 		Slug     string `json:"slug"`
 		GSTIN    string `json:"gstin"`
 	}
 	email := ""
+	login := ""
 	if c.ShouldBindJSON(&in) == nil {
 		email = strings.ToLower(strings.TrimSpace(in.Email))
+		login = strings.ToLower(strings.TrimSpace(in.Login))
 	}
-	if !validEmail(email) || (in.Purpose != "register" && in.Purpose != "reset") {
+	ctx := c.Request.Context()
+	if in.Purpose == "reset" {
+		target := cmpOr(email, login)
+		if target == "" {
+			fail(c, 400, "Enter your email or username")
+			return
+		}
+		if !validEmail(target) {
+			if strings.Contains(target, "@") || !usernamePattern.MatchString(target) {
+				fail(c, 400, "Enter a valid email or username")
+				return
+			}
+			// Username provided: resolve the owner's email silently if present; preserve non-enumerating reply otherwise.
+			if u, _, _, err := a.findLoginTarget(ctx, target); err == nil && u.Email != "" {
+				email = u.Email
+			} else {
+				ok(c, 200, "If an account uses "+target+", we sent a 6-digit code to its email. It expires in 10 minutes.", nil)
+				return
+			}
+		} else {
+			email = target
+		}
+		a.mailCode(c, in.Purpose, email)
+		return
+	}
+	if !validEmail(email) || in.Purpose != "register" {
 		fail(c, 400, "Enter a valid email")
 		return
 	}
-	ctx := c.Request.Context()
 	if in.Purpose == "register" {
 		if words, err := a.taken(ctx, strings.ToLower(strings.TrimSpace(in.Username)), strings.ToLower(strings.TrimSpace(in.Slug)), strings.ToUpper(strings.TrimSpace(in.GSTIN))); err != nil {
 			dbError(c, err)

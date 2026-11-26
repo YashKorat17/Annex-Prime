@@ -11,7 +11,7 @@ import (
 )
 
 type Config struct {
-	Addr, MongoURI, Database, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	Addr, MongoURI, Database, StatsDatabase, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
 	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
 	// UploadDir holds every upload (images and files).
 	UploadDir, BackupDir, QdrantCollection string
@@ -83,7 +83,7 @@ func LoadConfig() (Config, error) {
 			return Config{}, err
 		}
 	}
-	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
+	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), StatsDatabase: env("STATISTICS_DATABASE", "statistics"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
@@ -105,7 +105,7 @@ func LoadConfig() (Config, error) {
 	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
 	// once), with its own search collection and backups, so trying things never touches the business's records.
 	if !production {
-		c.Database, c.QdrantCollection, c.BackupDir = env("DEV_MONGODB_DATABASE", "annexprime_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
+		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_MONGODB_DATABASE", "annexprime_dev"), env("DEV_STATISTICS_DATABASE", "statistics_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
 		c.LogDir = env("DEV_LOG_DIR", "data/logs-dev")
 	}
 	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.

@@ -1071,6 +1071,9 @@ func (a *App) visitorAudit(c *gin.Context, tid, who, action, entity, id, detail 
 	if err := a.saveAudit(c.Request.Context(), event); err != nil {
 		log.Printf("activity log for link %s failed: %v", id, err)
 	}
+	if action == "link sign-in refused" && entity == "links" && id != "" {
+		a.recordShopSafety(c.Request.Context(), id, tid, "signin_refused", "warn", who, c.ClientIP(), detail)
+	}
 }
 
 func customerBuyer(p Record) WebBuyer {
@@ -1131,6 +1134,9 @@ func (a *App) annexCustomer(ctx context.Context, tid string, co Company) (Record
 		return party, "", err
 	}
 	sure := bson.A{bson.M{"aes_ok": co.ID}}
+	if co.Username != "" {
+		sure = append(sure, bson.M{"uname": co.Username})
+	}
 	for _, u := range members {
 		sure = append(sure, bson.M{"uname": u.Username})
 	}
@@ -1161,12 +1167,16 @@ func (a *App) annexSignIn(c *gin.Context, link Link, login, password string) *li
 		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
 		return nil
 	}
-	u, company, err := a.findAccount(ctx, login)
-	hash := u.PasswordHash
-	if err != nil || hash == "" {
-		hash = dummyHash
+	u, company, targetCompanyID, err := a.findLoginTarget(ctx, login)
+	if err != nil {
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+		a.countFail(ctx, fails)
+		a.visitorAudit(c, link.TenantID, "Link visitor", "link sign-in refused", "links", link.ID, "Wrong AnnexOne sign-in on "+link.Name)
+		fail(c, 401, "Email, username or password is incorrect")
+		return nil
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || err != nil {
+	company, _, matched := a.authenticateLogin(ctx, u, company, targetCompanyID, password, u.Role == "owner")
+	if !matched {
 		a.countFail(ctx, fails)
 		a.visitorAudit(c, link.TenantID, "Link visitor", "link sign-in refused", "links", link.ID, "Wrong AnnexOne sign-in on "+link.Name)
 		fail(c, 401, "Email, username or password is incorrect")
@@ -1598,6 +1608,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.syncShopOrder(ctx, w)
 	if _, err = a.db.Collection("links").UpdateOne(ctx, bson.M{"_id": link.ID}, bson.M{"$inc": bson.M{"orders": 1}}); err != nil {
 		log.Printf("counting an order on link %s failed: %v", link.ID, err)
 	}
@@ -1669,6 +1680,7 @@ func (a *App) refreshWebPay(ctx context.Context, w *WebOrder, force bool) error 
 	if w.Status == "unpaid" {
 		w.Status = "new"
 	}
+	a.syncShopOrder(ctx, *w)
 	if w.Pay.Gateway == "" { // only AnnexOne's gateway holds a business's share to pay out
 		a.recordSplit(ctx, w.TenantID, "web", w.ID, w.Code, w.Buyer.Name, order, w.Pay.AmountPaise, paid)
 	}
@@ -1702,6 +1714,7 @@ func (a *App) refundWebPay(ctx context.Context, w *WebOrder) error {
 		return err
 	}
 	w.Pay.State, w.Pay.RefundID = "refunded", id
+	a.syncShopOrder(ctx, *w)
 	if w.Pay.Gateway == "" {
 		a.refundSplit(ctx, w.Pay.Order, id)
 	}
@@ -2087,6 +2100,7 @@ func (a *App) acceptWebOrder(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.syncShopOrder(c.Request.Context(), w)
 	a.indexRecords(append(made, order)...)
 	ok(c, 200, "Order "+order.Code+" made from "+w.Code, order)
 }
@@ -2154,6 +2168,7 @@ func (a *App) rejectWebOrder(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.syncShopOrder(ctx, w)
 	if refunded {
 		ok(c, 200, "Order "+w.Code+" rejected; "+rupees(w.Pay.AmountPaise)+" goes back to the buyer on PhonePe", nil)
 		return

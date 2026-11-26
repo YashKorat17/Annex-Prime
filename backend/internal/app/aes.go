@@ -33,6 +33,12 @@ func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, 
 	var company Company
 	err := mongo.ErrNoDocuments
 	if username != "" {
+		if err = a.db.Collection("companies").FindOne(ctx, bson.M{"uname": username}).Decode(&company); err == nil {
+			return company, true, nil
+		}
+		if !errors.Is(err, mongo.ErrNoDocuments) {
+			return company, false, err
+		}
 		var u User
 		if err = a.db.Collection("users").FindOne(ctx, bson.M{"uname": username, "active": true}).Decode(&u); err == nil {
 			return company, true, a.readCompany(ctx, u.TenantID, &company)
@@ -337,6 +343,9 @@ func (a *App) claimInvoices(ctx context.Context, company Company) (int64, []Reco
 	if company.GSTIN != "" {
 		match = append(match, bson.M{"gstin": company.GSTIN})
 	}
+	if company.Username != "" {
+		match = append(match, bson.M{"uname": company.Username})
+	}
 	for _, u := range members {
 		match = append(match, bson.M{"uname": u.Username})
 	}
@@ -626,6 +635,9 @@ func (a *App) aesParties(ctx context.Context, company Company) ([]Record, error)
 	if company.GSTIN != "" {
 		match = append(match, bson.M{"gstin": company.GSTIN})
 	}
+	if company.Username != "" {
+		match = append(match, bson.M{"uname": company.Username})
+	}
 	for _, u := range members {
 		match = append(match, bson.M{"uname": u.Username})
 	}
@@ -864,11 +876,15 @@ func (a *App) findAES(c *gin.Context) {
 	default:
 		// The seller sees these details before saving the customer, which confirms the company.
 		found := Record{Name: company.Name, GSTIN: company.GSTIN, Email: company.Email, Phones: []string{company.Phone}, Address: company.Address, City: company.City, State: company.State, AESOk: company.ID}
-		var u User
-		if a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"tid": company.ID, "role": "owner", "active": true}).Decode(&u) == nil && u.Username != "" {
-			found.Username = u.Username
-		} else if named {
-			found.Username = strings.ToLower(q)
+		if company.Username != "" {
+			found.Username = company.Username
+		} else {
+			var u User
+			if a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"tid": company.ID, "role": "owner", "active": true}).Decode(&u) == nil && u.Username != "" {
+				found.Username = u.Username
+			} else if named {
+				found.Username = strings.ToLower(q)
+			}
 		}
 		ok(c, 200, "Found "+company.Name, found)
 	}

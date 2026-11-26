@@ -266,6 +266,7 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	ai := api.Group("/ai", a.rateLimit("ai", 30, time.Minute))
 	ai.GET("", a.aiInsights)
 	ai.GET("/reorder", a.aiReorder)
+	ai.GET("/statistics", a.aiStatistics)
 	// The analytics engine (intel.go): every model, gated by the data it needs, cached in Redis until the books change.
 	ai.GET("/models", a.aiModels)
 	ai.POST("/reorder", a.rateLimit("ai-send", 20, 10*time.Minute), a.aiSendReorder)
@@ -347,6 +348,7 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	links.DELETE("/:id", a.ownData(ownLink), a.deleteLink)
 	// The shop accounts buyers made on a shop's site, kept in the shop's own database (shopdb.go).
 	links.GET("/:id/customers", a.ownData(ownLink), a.shopCustomers)
+	links.GET("/:id/data", a.ownData(ownLink), a.shopSiteData)
 	// The sites a shopping link can show, built in AnnexOne Desktop (sites.go).
 	api.GET("/sites", a.listSites)
 	api.GET("/web-orders", a.listWebOrders)

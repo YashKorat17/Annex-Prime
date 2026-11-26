@@ -84,6 +84,7 @@ func (a *App) openTicket(c *gin.Context) {
 	if filter := linkFilter(in.Link); filter != nil {
 		var link Link
 		if err = a.db.Collection("links").FindOne(ctx, filter).Decode(&link); err == nil {
+			t.LinkID = link.ID
 			t.LinkName = link.Name
 			err = a.readCompany(ctx, link.TenantID, &company)
 		}
@@ -102,6 +103,10 @@ func (a *App) openTicket(c *gin.Context) {
 	if _, err = a.db.Collection("tickets").InsertOne(ctx, t); err != nil {
 		dbError(c, err)
 		return
+	}
+	a.syncShopCareTicket(ctx, t)
+	if slices.Contains(safetyTopics, t.Topic) {
+		a.recordShopSafety(ctx, t.LinkID, t.TenantID, "safety_report", "high", t.Name, c.ClientIP(), t.Code+" ("+t.Topic+"): "+shortText(t.Messages[0].Text, 120))
 	}
 	a.spawn("care notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -186,6 +191,7 @@ func (a *App) answerTicket(c *gin.Context) {
 		return
 	}
 	t.Messages, t.Status = append(t.Messages, m), "open"
+	a.syncShopCareTicket(c.Request.Context(), t)
 	a.spawn("care notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -312,6 +318,7 @@ func (a *App) replyTicket(c *gin.Context) {
 		return
 	}
 	t.Messages, t.Status = append(t.Messages, m), "working"
+	a.syncShopCareTicket(ctx, t)
 	if err = a.auditChange(ctx, c, "replied to report", "tickets", t.ID, t.Code, nil, map[string]any{"text": m.Text}); err != nil {
 		log.Printf("activity log for %s failed: %v", t.Code, err)
 	}
@@ -344,6 +351,7 @@ func (a *App) setTicketStatus(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.syncShopCareTicket(c.Request.Context(), t)
 	ok(c, 200, t.Code+" updated", t)
 }
 

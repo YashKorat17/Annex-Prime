@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -84,7 +85,7 @@ func printerUser(u User) gin.H {
 }
 
 func printerCompany(c Company) gin.H {
-	return gin.H{"id": c.ID, "name": c.Name, "city": c.City}
+	return gin.H{"id": c.ID, "name": c.Name, "username": c.Username, "city": c.City}
 }
 
 // printerLogin: POST /api/printer/login {login, password, clientId, name, hostname, os, version} signs the app in
@@ -114,14 +115,15 @@ func (a *App) printerLogin(c *gin.Context) {
 		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
 		return
 	}
-	u, company, err := a.findAccount(ctx, login)
+	u, company, targetCompanyID, err := a.findLoginTarget(ctx, login)
 	if err != nil {
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(in.Password))
 		a.countFail(ctx, fails)
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
-	if !accountPassword(u, in.Password) {
+	company, _, matched := a.authenticateLogin(ctx, u, company, targetCompanyID, in.Password, u.Role == "owner")
+	if !matched {
 		a.countFail(ctx, fails)
 		fail(c, 401, "Email, username or password is incorrect")
 		return
@@ -332,36 +334,52 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 		return
 	}
 
-	// Verify M-Pin (or account password if main firm)
+	fails := failKey(c.ClientIP(), "pswitch:"+u.ID)
+	if a.lockedOut(ctx, fails) {
+		fail(c, 429, "Too many wrong M-PIN or password attempts. Try again in 15 minutes.")
+		return
+	}
+	// Verify a live, non-aged M-Pin for this user+company OR that company's own password.
 	matched := false
 	cur, err := a.db.Collection("mpins").Find(ctx, bson.M{"uid": u.ID, "tid": in.CompanyID})
 	if err == nil {
 		var pins []MPin
 		if err = cur.All(ctx, &pins); err == nil {
 			for _, p := range pins {
-				if subtle.ConstantTimeCompare(a.pinHash(p.Device, p.TenantID, in.MPin, p.Salt), p.Hash) == 1 {
+				if a.pinLive(p) && subtle.ConstantTimeCompare(a.pinHash(p.Device, p.TenantID, in.MPin, p.Salt), p.Hash) == 1 {
 					matched = true
 					break
 				}
 			}
 		}
 	}
-	if !matched && (in.CompanyID == u.TenantID || accountPassword(u, in.MPin)) {
-		matched = accountPassword(u, in.MPin)
+	if !matched {
+		if targetCompany.ID == u.TenantID {
+			matched = accountPassword(a.withHash(ctx, u), in.MPin)
+		} else if targetCompany.FirmPassword != "" {
+			matched = len(in.MPin) <= 72 && bcrypt.CompareHashAndPassword([]byte(targetCompany.FirmPassword), []byte(in.MPin)) == nil
+		} else {
+			// Legacy firm added before mandatory firm passwords
+			matched = accountPassword(a.withHash(ctx, u), in.MPin)
+		}
 	}
 	if !matched {
-		fail(c, 422, "Incorrect M-PIN for "+targetCompany.Name)
+		a.countFail(ctx, fails)
+		fail(c, 422, "Incorrect M-PIN or password for "+targetCompany.Name)
 		return
 	}
+	_ = a.redis.Del(ctx, fails).Err()
 
+	cid := cmp.Or(dev.ClientID, dev.ID)
 	token, now := printerTokenPrefix+randomToken(), time.Now().UTC()
 	devices := a.db.Collection("printing_devices")
 	var newDev PrintingDevice
-	err = devices.FindOneAndUpdate(ctx, bson.M{"tid": targetCompany.ID, "cid": dev.ClientID},
+	err = devices.FindOneAndUpdate(ctx, bson.M{"tid": targetCompany.ID, "cid": cid},
 		bson.M{
 			"$set": bson.M{
 				"name": dev.Name, "hostname": dev.Hostname, "os": dev.OS, "ver": dev.Version,
 				"ip": c.ClientIP(), "seen": now, "uid": u.ID, "in_at": now, "tok_h": printerTokenHash(token),
+				"ports": dev.Ports,
 			},
 			"$setOnInsert": bson.M{"_id": uuid.NewString(), "c_at": now},
 		},
@@ -369,6 +387,11 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 	if err != nil {
 		dbError(c, err)
 		return
+	}
+	if n, e := devices.CountDocuments(ctx, bson.M{"tid": targetCompany.ID, "is_def": true}); e == nil && n == 0 {
+		if _, e = devices.UpdateOne(ctx, bson.M{"_id": newDev.ID}, bson.M{"$set": bson.M{"is_def": true}}); e == nil {
+			newDev.IsDefault = true
+		}
 	}
 
 	// Unset old device token so previous connection retires

@@ -347,7 +347,7 @@ export interface AesAcceptance { at: string; byName: string; sign?: string; undo
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
 // industry: what kind of business it is (industry.ts); worksIn: gold, silver or general, chosen on registering.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
+export interface Company { id: string; name: string; slug: string; username?: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -511,7 +511,7 @@ export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:
 // One of the businesses an owner's account runs (up to 5), each with its own GSTIN, details and books; main is the one it registered,
 // which also opens with the account's password. pin: this device keeps an M-Pin for it (Settings → Devices); every switch asks for it.
 // password: it has a password of its own (signs in straight to it); private: off the company switch, no M-Pin (privacy.go).
-export interface Firm { id: string; name: string; gstin: string; city: string; main: boolean; pin: boolean; password?: boolean; private?: boolean }
+export interface Firm { id: string; name: string; username?: string; gstin: string; city: string; main: boolean; pin: boolean; password?: boolean; private?: boolean }
 export const maxFirms = 5;
 // How documents print, shared by the company: page size and orientation (blank: portrait; two copies on one sheet are always
 // landscape), copies on one sheet, which copies, which details, the signature. accent: the colour of the title, rules and table

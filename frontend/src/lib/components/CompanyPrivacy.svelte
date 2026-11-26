@@ -73,7 +73,6 @@
     </fieldset>
     {#if pw.error}<p class="text-destructive text-sm" role="alert">{pw.error}</p>{/if}
     <div class="flex flex-wrap gap-2"><Button type="submit" size="sm" disabled={pw.busy}>{pw.busy ? 'Saving…' : 'Save password'}</Button>
-     {#if f.password && !f.private}<Button type="button" size="sm" variant="ghost" disabled={pw.busy || !pw.account} title={pw.account ? '' : 'Enter your account’s password first'} onclick={e => savePassword(e as unknown as SubmitEvent, true)}>Remove its password</Button>{/if}
      <Button type="button" size="sm" variant="ghost" onclick={() => openPw('')}>Cancel</Button></div>
     <p class="label">A changed password signs {f.name} out on your other devices.</p>
    </form>{/if}

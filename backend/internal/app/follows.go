@@ -434,7 +434,7 @@ func (a *App) discover(c *gin.Context) {
 		if handle != "" {
 			_ = a.db.Collection("users").Distinct(ctx, "tid", bson.M{"uname": bson.M{"$regex": "^" + handle, "$options": "i"}, "role": "owner"}).Decode(&owners)
 		}
-		cur, err := a.db.Collection("companies").Find(ctx, bson.M{"$or": bson.A{bson.M{"name": bson.M{"$regex": pattern, "$options": "i"}}, bson.M{"city": bson.M{"$regex": "^" + pattern, "$options": "i"}}, bson.M{"slug": bson.M{"$regex": "^" + handle, "$options": "i"}}, bson.M{"_id": bson.M{"$in": owners}}}},
+		cur, err := a.db.Collection("companies").Find(ctx, bson.M{"$or": bson.A{bson.M{"name": bson.M{"$regex": pattern, "$options": "i"}}, bson.M{"city": bson.M{"$regex": "^" + pattern, "$options": "i"}}, bson.M{"slug": bson.M{"$regex": "^" + handle, "$options": "i"}}, bson.M{"uname": bson.M{"$regex": "^" + handle, "$options": "i"}}, bson.M{"_id": bson.M{"$in": owners}}}},
 			options.Find().SetProjection(bson.M{"_id": 1}).SetLimit(200))
 		var rows []companyCard
 		if err == nil {

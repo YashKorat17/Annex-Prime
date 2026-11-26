@@ -31,7 +31,7 @@ import (
 //   metals:<kind>:<tid>          the metals looked at lately on each, for the background work (7 days)
 
 // intelCode changes whenever the models or the report's shape change.
-const intelCode = "2"
+const intelCode = "3"
 
 // IntelReport is GET /ai/models.
 type IntelReport struct {

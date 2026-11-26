@@ -97,6 +97,8 @@
   if(!stateOf(f.state)){firmError='State: choose the state from the list.';return}
   if(!firmInd){firmError='Choose what kind of business it is: jewellery, clothing, catering…';return}
   if(firmInd.gold&&firmWorksIn!=='gold'&&firmWorksIn!=='silver'){firmError='A jewellery company works in gold or silver: choose one.';return}
+  if(!new RegExp(patterns.username).test((f.username??'').trim().toLowerCase())){firmError='Username must be 3–30 letters, numbers, dots, hyphens or underscores, starting with a letter or number.';return}
+  f.username=f.username.trim().toLowerCase();
   if((f.password??'').length<8){firmError='Give the company a password of 8 to 72 characters.';return}
   if(f.password!==f.again){firmError='The two passwords do not match.';return}
   delete f.again;
@@ -104,7 +106,7 @@
   firmBusy=true;try{
    if(!firmCode.sent){toast.success((await store.addFirm(body)).message);firmCode={sent:true,code:''};return}
    const reply=await store.addFirm({...body,code:firmCode.code.trim()});const made=reply.data;firmCode={sent:false,code:''};
-   for(const n of ['name','pan','password','again'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmIndustry='';firmWorksIn='';firmCountBy='g';firmGstin='';firmGstTouched=false;
+   for(const n of ['name','username','pan','password','again'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmIndustry='';firmWorksIn='';firmCountBy='g';firmGstin='';firmGstTouched=false;
    toast.success(reply.message,{action:made?{label:'Switch to it',onClick:()=>void switchTo(made.id)}:undefined})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  async function resendFirmCode(){firmCode={sent:false,code:''};firmError='';toast.info('Check the details, then press Register company for a new code.')}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
@@ -375,7 +377,7 @@
   <SettingsCard>
    {@render head('Your companies','Switch company from the top of the sidebar. Every switch asks for the M-Pin the company has on this device (the one you registered also takes your password); a company not on this device yet opens with your account’s password. Add a company to a device, and set or change its M-Pin, under Devices and safety while working in it: each device has only the companies you add to it.')}
    <ul class="grid gap-2">{#each store.firms as f (f.id)}<li class="grid gap-3 rounded-md border px-3 py-2">
-    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-48 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Not on this device · opens with your account’s or its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device · opens with your account’s password{/if}<span>· {[f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
+    <div class="flex flex-wrap items-center gap-3"><Building class="text-muted-foreground size-5 shrink-0"/><div class="min-w-48 flex-1"><div class="truncate font-medium">{f.name}{f.main?' · registered first':''}</div><div class="label flex flex-wrap items-center gap-x-1.5">{#if f.private}<LockKeyhole class="size-3.5"/>Private · opens with {f.main?'your account’s':'its own'} password{:else if f.pin}<KeyRound class="size-3.5"/>M-Pin on this device{f.main?' · or your account’s password':f.password?' · or its own password':''}{:else if f.main}<LockKeyhole class="size-3.5"/>Opens with your account’s password{:else if f.password}<LockKeyhole class="size-3.5"/>Not on this device · opens with its own password{:else}<LockKeyholeOpen class="size-3.5"/>Not on this device · opens with your account’s password{/if}<span>· {[f.username?`@${f.username}`:'',f.gstin||'No GSTIN',f.city].filter(Boolean).join(' · ')}</span></div></div>
      {#if f.private}<span class="label inline-flex items-center gap-1" title="Off the company switch, no M-Pin: it opens with its own password">Private</span>{:else if !f.pin&&f.id===c.id}<Button size="sm" variant="ghost" href={`/settings?tab=devices&add=${encodeURIComponent(f.id)}`}><Plus data-icon="inline-start"/>Add to this device</Button>{/if}
      {#if f.id===c.id}<span class="label inline-flex items-center gap-1"><Check class="size-4"/>Working here</span>{:else}<Button size="sm" variant="outline" onclick={()=>switchTo(f.id)}><LockKeyhole data-icon="inline-start"/>Switch</Button>{/if}
      {#if !f.main&&f.id!==c.id&&firmDel.id!==f.id}<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={()=>openFirmDelete(f.id)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}</div>
@@ -395,10 +397,11 @@
   <CompanyPrivacy {store}/>
   <SettingsCard>
    {#if store.firms.length<maxFirms}
-    {@render head('Register another company','It starts empty, working in the metal you choose, with a password of its own; we email a code to confirm. Switch to it with your account’s password and add it to this device with an M-Pin under Devices and safety; your email with its own password also signs in straight to it.')}
+    {@render head('Register another company','It starts empty, working in the metal you choose, with its own unique username and password; we email a code to confirm. Switch to it with its own password, add it to this device with an M-Pin under Devices and safety, or sign in directly with its username or your email and its own password.')}
     <form class="grid gap-4" onsubmit={register}>
      <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
-      <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
+      <label class="grid gap-1.5"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
+      <label class="grid gap-1.5"><span class="label">Company username (unique · for login, AnnexMart &amp; AES)</span><Input name="username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="shreeji.silver" title="3–30 letters, numbers, dots, hyphens or underscores"/></label>
       <div class="grid gap-3 sm:col-span-2"><IndustryPicker bind:industry={firmIndustry} bind:worksIn={firmWorksIn} bind:countBy={firmCountBy} label="Company type: what kind of business"/></div>
       <label class="grid gap-1.5"><span class="label">Business type</span><NativeSelect class="w-full" name="businessType">{#each businessTypes as t}<option selected={t===c.businessType}>{t}</option>{/each}</NativeSelect></label>
       <label class="grid gap-1.5"><span class="label">Business email (yours, or one only this company uses)</span><Input name="email" type="email" required maxlength={254} value={store.user?.email??''}/></label>
@@ -453,6 +456,22 @@
     <span class="label">Decimals and unit set how weights show on screen. Weights as weighed and stock keep every milligram.</span>
     <span class="label">Fine is kept to these decimals: each bill line and payment row rounds its fine, so bills, statements and balances add up to what they show. Changing them works out the fine of open bills and payments again from their weights, and balances follow; settled ones stay as they were.</span>
     {#if canEdit}{@const fine=store.settings.metals.filter(m=>m.type!=='imitation')}{#if fine.length}<div class="flex flex-wrap items-center gap-2"><span class="label">Bills and payments made before this kept fine to the milligram:</span>{#each fine as m (m.name)}<Button type="button" size="sm" variant="outline" disabled={rounding!==''} onclick={()=>roundFine(m.name)}>{rounding===m.name?'Rounding…':`Round open ${m.name} entries to ${m.decimals} decimal${m.decimals===1?'':'s'}`}</Button>{/each}</div>{/if}{/if}
+   </SettingsCard>
+   <SettingsCard>
+    {@render head('Default rates and wastage (for profit)','Used in AI Insights → Statistics & Profit when a product does not have its own sale/purchase rate or wastage set.')}
+    <div class="grid gap-3">
+     {#each metalRows as m,i (i)}
+      <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-2 lg:grid-cols-5">
+       <div class="flex items-center gap-2 font-medium sm:col-span-2 lg:col-span-1"><span class={['metal-dot',m.name.toLowerCase()]}></span>{m.name||'Metal'}</div>
+       <label class="grid gap-1"><span class="label">Sale rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" value={m.saleRatePaise?m.saleRatePaise/100:''} oninput={e=>{m.saleRatePaise=Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100));queueSettings()}}/></label>
+       <label class="grid gap-1"><span class="label">Purchase rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" value={m.purchaseRatePaise?m.purchaseRatePaise/100:''} oninput={e=>{m.purchaseRatePaise=Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100));queueSettings()}}/></label>
+       {#if m.type!=='imitation'}
+        <label class="grid gap-1"><span class="label">Sale wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" value={m.saleWastageBps?m.saleWastageBps/100:''} oninput={e=>{m.saleWastageBps=Math.min(10000,Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100)));queueSettings()}}/></label>
+        <label class="grid gap-1"><span class="label">Purchase wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" value={m.purchaseWastageBps?m.purchaseWastageBps/100:''} oninput={e=>{m.purchaseWastageBps=Math.min(10000,Math.max(0,Math.round((Number(e.currentTarget.value)||0)*100)));queueSettings()}}/></label>
+       {/if}
+      </div>
+     {/each}
+    </div>
    </SettingsCard>
    <SettingsCard>
     {@render head('The metal switch',mode==='both'?'The metal switch in the header changes the metal for that browser tab.':`The app always works in ${mode.toLowerCase()}, without the metal switch.`)}
@@ -532,7 +551,8 @@
   </SettingsCard>
   <SettingsCard>
    {@render head('How others find you')}
-   <p class="rounded-md bg-muted px-3 py-2">Others find you by {store.user?.username?`the username ${store.user.username}`:'a username'}{c.gstin?` or the GSTIN ${c.gstin}`:''}.{store.user?.username?'':' Set yours under Your account.'}</p>
+   {@const activeUsername=c.username||store.user?.username}
+   <p class="rounded-md bg-muted px-3 py-2">Others find you by {activeUsername?`the username ${activeUsername}`:'a username'}{c.gstin?` or the GSTIN ${c.gstin}`:''}.{activeUsername?'':' Set yours under Your account.'}</p>
   </SettingsCard>
   {@render settingsSave('these settings','aes')}
  </Tabs.Content>

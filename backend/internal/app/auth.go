@@ -7,11 +7,13 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 	"log"
@@ -365,7 +367,16 @@ func (a *App) register(c *gin.Context) {
 // is emailed or spent; the unique indexes stay the final word. Email stays out of it: telling who has an
 // account takes the code sent to that address.
 func (a *App) taken(ctx context.Context, username, slug, gstin string) (string, error) {
-	for _, t := range []struct{ collection, field, value string }{{"users", "uname", username}, {"companies", "slug", slug}, {"companies", "gstin", gstin}} {
+	if username != "" {
+		for _, col := range []string{"users", "companies"} {
+			if n, err := a.db.Collection(col).CountDocuments(ctx, bson.M{"uname": username}); err != nil {
+				return "", err
+			} else if n > 0 {
+				return takenWords["uname"], nil
+			}
+		}
+	}
+	for _, t := range []struct{ collection, field, value string }{{"companies", "slug", slug}, {"companies", "gstin", gstin}} {
 		if t.value == "" {
 			continue
 		}
@@ -441,7 +452,7 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 		fail(c, 500, "Unable to secure password")
 		return
 	}
-	company.ID, company.Currency, company.CreatedAt = uuid.NewString(), "INR", time.Now().UTC()
+	company.ID, company.Username, company.Currency, company.CreatedAt = uuid.NewString(), username, "INR", time.Now().UTC()
 	u := User{ID: uuid.NewString(), TenantID: company.ID, Name: name, Username: username, Email: company.Email, PasswordHash: string(hash), Role: "owner", Active: true, CreatedAt: time.Now().UTC()}
 	c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID})
 	c.Set("user", u)
@@ -477,17 +488,95 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 	a.newSession(c, u, company, true)
 }
 
-// findAccount finds an active user by email or username; each belongs to one account.
-func (a *App) findAccount(ctx context.Context, login string) (User, Company, error) {
+// syncCompanyUsernames copies each owner's primary username onto their primary company where missing.
+func (a *App) syncCompanyUsernames(ctx context.Context) {
+	cur, err := a.db.Collection("users").Find(ctx, bson.M{"role": "owner", "uname": bson.M{"$gt": ""}, "active": true}, options.Find().SetProjection(bson.M{"tid": 1, "uname": 1}))
+	if err != nil {
+		return
+	}
+	var owners []User
+	if cur.All(ctx, &owners) != nil {
+		return
+	}
+	for _, u := range owners {
+		_, _ = a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": u.TenantID, "$or": bson.A{bson.M{"uname": ""}, bson.M{"uname": bson.M{"$exists": false}}}}, bson.M{"$set": bson.M{"uname": u.Username}})
+	}
+}
+
+// findLoginTarget resolves an email or username (account username OR firm username) into the active User,
+// its Company, and targetedCompanyID (non-empty when a specific company username was used).
+func (a *App) findLoginTarget(ctx context.Context, login string) (User, Company, string, error) {
 	var u User
 	var company Company
 	login = strings.ToLower(strings.TrimSpace(login))
-	if err := a.db.Collection("users").FindOne(ctx, bson.M{"$or": bson.A{bson.M{"email": login}, bson.M{"uname": login}}, "active": true}).Decode(&u); err != nil {
-		return u, company, err
+	if err := a.db.Collection("users").FindOne(ctx, bson.M{"$or": bson.A{bson.M{"email": login}, bson.M{"uname": login}}, "active": true}).Decode(&u); err == nil {
+		if err = a.readCompany(ctx, u.TenantID, &company); err != nil {
+			return u, company, "", err
+		}
+		target := ""
+		if u.Username == login && !strings.Contains(login, "@") {
+			target = u.TenantID
+		}
+		return u, company, target, nil
+	} else if !errors.Is(err, mongo.ErrNoDocuments) {
+		return u, company, "", err
 	}
-	err := a.readCompany(ctx, u.TenantID, &company)
+	if !strings.Contains(login, "@") && login != "" {
+		if err := a.db.Collection("companies").FindOne(ctx, bson.M{"uname": login}).Decode(&company); err != nil {
+			return u, company, "", err
+		}
+		ownerFilter := bson.M{"$or": bson.A{bson.M{"_id": company.Owner}, bson.M{"tid": company.ID}, bson.M{"firms": company.ID}}, "role": "owner", "active": true}
+		if company.Owner == "" {
+			ownerFilter = bson.M{"$or": bson.A{bson.M{"tid": company.ID}, bson.M{"firms": company.ID}}, "role": "owner", "active": true}
+		}
+		if err := a.db.Collection("users").FindOne(ctx, ownerFilter).Decode(&u); err != nil {
+			return u, company, "", err
+		}
+		return u, company, company.ID, nil
+	}
+	return u, company, "", mongo.ErrNoDocuments
+}
+
+// findAccount finds an active user by email or username (including firm usernames).
+func (a *App) findAccount(ctx context.Context, login string) (User, Company, error) {
+	u, company, _, err := a.findLoginTarget(ctx, login)
 	return u, company, err
 }
+
+// authenticateLogin verifies the password against the targeted company (when logging in by company username)
+// or across the owner's distinct-password companies (when logging in by email).
+func (a *App) authenticateLogin(ctx context.Context, u User, company Company, targetCompanyID, password string, allowFirms bool) (Company, bool, bool) {
+	if targetCompanyID != "" {
+		if targetCompanyID == u.TenantID {
+			if accountPassword(u, password) {
+				return company, true, true
+			}
+			return company, true, false
+		}
+		if !allowFirms {
+			_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+			return Company{}, false, false
+		}
+		if company.ID != targetCompanyID && a.readCompany(ctx, targetCompanyID, &company) != nil {
+			return Company{}, false, false
+		}
+		if company.FirmPassword == "" {
+			_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+			return company, false, false
+		}
+		return company, false, bcrypt.CompareHashAndPassword([]byte(company.FirmPassword), []byte(password)) == nil
+	}
+	if accountPassword(u, password) {
+		return company, true, true
+	}
+	if allowFirms {
+		if firm, found := a.firmByPassword(ctx, u, password); found {
+			return firm, false, true
+		}
+	}
+	return company, false, false
+}
+
 func (a *App) login(c *gin.Context) {
 	var in struct {
 		Login    string `json:"login"`
@@ -504,27 +593,20 @@ func (a *App) login(c *gin.Context) {
 		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
 		return
 	}
-	u, company, err := a.findAccount(c.Request.Context(), in.Login)
+	u, company, targetCompanyID, err := a.findLoginTarget(c.Request.Context(), in.Login)
 	if err != nil {
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(in.Password))
 		a.countFail(c.Request.Context(), fails)
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
-	// The account's password opens the company it registered (firms.go); a firm opens with its own password, if it has
-	// one (privacy.go), or with its M-Pin on a device. The master console takes the account's password alone.
-	home := true
-	if !accountPassword(u, in.Password) {
-		firm, found := Company{}, false
-		if !a.onMaster(c) {
-			firm, found = a.firmByPassword(c.Request.Context(), u, in.Password)
-		}
-		if !found {
-			a.countFail(c.Request.Context(), fails)
-			fail(c, 401, "Email, username or password is incorrect")
-			return
-		}
-		company, home = firm, false
+	// The account's password opens the company it registered (firms.go); a firm opens with its own unique password
+	// or its own username + password (privacy.go), or with its M-Pin on a device. The master console takes the account's password alone.
+	company, home, matched := a.authenticateLogin(c.Request.Context(), u, company, targetCompanyID, in.Password, !a.onMaster(c))
+	if !matched {
+		a.countFail(c.Request.Context(), fails)
+		fail(c, 401, "Email, username or password is incorrect")
+		return
 	}
 	// The master console (master.go) signs in the root account alone; anyone else hears what a wrong password hears.
 	if a.onMaster(c) && !u.Root {
@@ -551,34 +633,57 @@ func (a *App) login(c *gin.Context) {
 	if !a.lockIn(c, &u, &company, in.Keep) {
 		return
 	}
-	if old, e := c.Cookie("annexprime_session"); e == nil {
-		_ = a.redis.Del(c.Request.Context(), sessionKey(old)).Err()
+	if old, e := c.Cookie("annexprime_session"); e == nil && len(old) == 64 {
+		sk := sessionKey(old)
+		_ = a.redis.Del(c.Request.Context(), sk).Err()
+		_ = a.redis.SRem(c.Request.Context(), userSessionsKey(u.ID), sk).Err()
 	}
 	a.newSession(c, u, company, home)
 }
 
 // resetPassword sets a new password once the emailed code is confirmed, and ends every session of that account.
+// It accepts email or username (account or firm username) so secondary companies can reset their own passwords too.
 func (a *App) resetPassword(c *gin.Context) {
 	var in struct {
 		Email    string `json:"email"`
+		Login    string `json:"login"`
 		OTP      string `json:"otp"`
 		Password string `json:"password"`
 	}
-	email := ""
+	login := ""
 	if c.ShouldBindJSON(&in) == nil {
-		email = strings.ToLower(strings.TrimSpace(in.Email))
+		login = strings.ToLower(strings.TrimSpace(cmpOr(in.Login, in.Email)))
 	}
-	if !validEmail(email) || !validPassword(in.Password) {
-		fail(c, 400, "Enter your email, the code and a new 8–72 character password")
+	if login == "" || !validPassword(in.Password) {
+		fail(c, 400, "Enter your email or username, the code and a new 8–72 character password")
 		return
 	}
-	if err := a.checkOTP(c.Request.Context(), "reset", email, in.OTP); err != nil {
-		operationError(c, err)
-		return
-	}
-	u, company, err := a.findAccount(c.Request.Context(), email)
+	u, company, targetCompanyID, err := a.findLoginTarget(c.Request.Context(), login)
 	if err != nil {
+		fail(c, 404, "We could not find an active account for that email or username")
+		return
+	}
+	if err := a.checkOTP(c.Request.Context(), "reset", u.Email, in.OTP); err != nil {
 		operationError(c, err)
+		return
+	}
+	if targetCompanyID == "" {
+		targetCompanyID = u.TenantID
+	}
+	isFirm := targetCompanyID != u.TenantID
+	if isFirm {
+		if company.FirmPassword != "" && bcrypt.CompareHashAndPassword([]byte(company.FirmPassword), []byte(in.Password)) == nil {
+			fail(c, 409, "Choose a new password different from the current password of "+company.Name)
+			return
+		}
+	} else {
+		if accountPassword(u, in.Password) {
+			fail(c, 409, "Choose a new password different from your current password")
+			return
+		}
+	}
+	if a.passwordTaken(c.Request.Context(), u, targetCompanyID, in.Password) {
+		fail(c, 409, "Another company on this account already uses this password. Each company needs its own.")
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
@@ -586,9 +691,15 @@ func (a *App) resetPassword(c *gin.Context) {
 		fail(c, 500, "Unable to secure password")
 		return
 	}
-	c.Set("session", Session{UserID: u.ID, TenantID: u.TenantID})
+	c.Set("session", Session{UserID: u.ID, TenantID: targetCompanyID})
 	c.Set("user", u)
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
+		if isFirm {
+			if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID}, bson.M{"$set": bson.M{"fpw_h": string(hash)}}); e != nil {
+				return e
+			}
+			return a.auditChange(ctx, c, "reset firm password", "companies", company.ID, u.Name+" reset the password of "+company.Name+" with an email code", map[string]any{"passwordChanged": false}, map[string]any{"passwordChanged": true})
+		}
 		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, "tid": u.TenantID}, bson.M{"$set": bson.M{"pwd_h": string(hash)}}); e != nil {
 			return e
 		}
@@ -605,8 +716,8 @@ func (a *App) resetPassword(c *gin.Context) {
 	if err = a.dropPins(c.Request.Context(), u.ID, ""); err != nil {
 		log.Printf("password reset: could not remove the M-Pins of %s: %v", u.ID, err)
 	}
-	a.changed(u.TenantID, "devices", "")
-	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username)).Err()
+	a.changed(targetCompanyID, "devices", "")
+	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username), failKey(c.ClientIP(), company.Username)).Err()
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
 }
 
@@ -624,6 +735,10 @@ func (a *App) passwordChange(c *gin.Context, in *passwordInput) bool {
 		fail(c, 400, "Enter your current password and a new 8–72 character password")
 		return false
 	}
+	if in.Current == in.Password {
+		fail(c, 422, "Choose a new password different from your current password")
+		return false
+	}
 	u := actor(c)
 	if u.MainDevice != "" && c.MustGet("session").(Session).Device != u.MainDevice {
 		fail(c, 403, "Change your password on your main device, or reset it by email from the sign-in page")
@@ -631,6 +746,10 @@ func (a *App) passwordChange(c *gin.Context, in *passwordInput) bool {
 	}
 	if bcrypt.CompareHashAndPassword([]byte(a.withHash(c.Request.Context(), u).PasswordHash), []byte(in.Current)) != nil {
 		fail(c, 422, "Your current password is not right")
+		return false
+	}
+	if a.passwordTaken(c.Request.Context(), u, u.TenantID, in.Password) {
+		fail(c, 409, "Another company on your account already uses this password. Each company needs its own.")
 		return false
 	}
 	return true
@@ -706,10 +825,22 @@ func (a *App) updateAccount(c *gin.Context) {
 		fail(c, 409, "A username cannot change once it is set")
 		return
 	}
+	if words, err := a.taken(c.Request.Context(), in.Username, "", ""); err != nil {
+		dbError(c, err)
+		return
+	} else if words != "" {
+		fail(c, 409, words)
+		return
+	}
 	after.Username = in.Username
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": before.ID, "tid": before.TenantID}, bson.M{"$set": bson.M{"uname": in.Username}}); e != nil {
 			return e
+		}
+		if before.Role == "owner" {
+			if _, e := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": before.TenantID}, bson.M{"$set": bson.M{"uname": in.Username}}); e != nil {
+				return e
+			}
 		}
 		return a.auditChange(ctx, c, "updated username", "users", before.ID, before.Name, before, after)
 	})

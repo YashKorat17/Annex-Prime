@@ -60,12 +60,16 @@ type SiteRule struct {
 
 // Site is one uploaded site of a company. Env holds each secret sealed under the server key; only their names are sent.
 type Site struct {
-	ID        string            `bson:"_id" json:"id"`
-	TenantID  string            `bson:"tid" json:"-"`
-	Owner     string            `bson:"own" json:"-"`
-	Name      string            `bson:"name" json:"name"`
-	About     string            `bson:"desc,omitempty" json:"description"` // for search, when its link has none
-	Version   int               `bson:"ver,omitempty" json:"version"`
+	ID          string            `bson:"_id" json:"id"`
+	TenantID    string            `bson:"tid" json:"-"`
+	Owner       string            `bson:"own" json:"-"`
+	Name        string            `bson:"name" json:"name"`
+	Title       string            `bson:"title,omitempty" json:"title,omitempty"`
+	About       string            `bson:"desc,omitempty" json:"description"` // for search, when its link has none
+	Keywords    []string          `bson:"kw,omitempty" json:"keywords,omitempty"`
+	Author      string            `bson:"author,omitempty" json:"author,omitempty"`
+	OGImage     string            `bson:"og_img,omitempty" json:"ogImage,omitempty"`
+	Version     int               `bson:"ver,omitempty" json:"version"`
 	Files     int               `bson:"files,omitempty" json:"files"`
 	Bytes     int64             `bson:"bytes,omitempty" json:"bytes"`
 	Env       map[string][]byte `bson:"env,omitempty" json:"-"`
@@ -282,8 +286,12 @@ type siteFile struct {
 // siteUpload is a built site as AnnexOne Desktop sends it. Env: values typed now (blank keeps the stored one);
 // EnvNames: every env variable the site has (stored ones not named are dropped).
 type siteUpload struct {
-	Name        string `json:"name"`
-	Description string `json:"description"` // what search shows of a shop with this site when its link has none
+	Name        string   `json:"name"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"` // what search shows of a shop with this site when its link has none
+	Keywords    []string `json:"keywords"`
+	Author      string   `json:"author"`
+	OGImage     string   `json:"ogImage"`
 
 	Files    []siteFile        `json:"files"`
 	Env      map[string]string `json:"env"`
@@ -361,6 +369,19 @@ func (a *App) fillSite(s *Site, in siteUpload) string {
 	if s.About = strings.Join(strings.Fields(in.Description), " "); len([]rune(s.About)) > 300 {
 		return "Keep a site's description to 300 characters"
 	}
+	s.Title = clipText(in.Title, 80)
+	s.Author = clipText(in.Author, 80)
+	s.OGImage = shortText(in.OGImage, 300)
+	if len(in.Keywords) > 30 {
+		return "Use up to 30 SEO keywords"
+	}
+	kw := make([]string, 0, len(in.Keywords))
+	for _, k := range in.Keywords {
+		if k = clipText(k, 40); k != "" {
+			kw = append(kw, k)
+		}
+	}
+	s.Keywords = kw
 	if len(in.Vars) > maxSiteVars || len(in.EnvNames) > maxSiteVars {
 		return fmt.Sprintf("A site has up to %d variables of each kind", maxSiteVars)
 	}

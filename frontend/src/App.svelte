@@ -33,7 +33,6 @@
  import Team from '$lib/components/Team.svelte';
  import SettingsPage from '$lib/components/SettingsPage.svelte';
  import GlobalSearch from '$lib/components/GlobalSearch.svelte';
- import Statistics from '$lib/components/Statistics.svelte';
  import RackAlerts from '$lib/components/RackAlerts.svelte';
  import PrintOptionsDialog from '$lib/components/PrintOptionsDialog.svelte';
  import Notices from '$lib/components/Notices.svelte';
@@ -79,7 +78,7 @@
  // Every address and what it shows is in routes.ts: the public site, signing in, and the workspace's pages.
  let view=$derived<View>(viewOf(route.path));
  // An alias, an old address or a stray slash is put right in the address bar first, so each page has one address.
- $effect(()=>{const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
+ $effect(()=>{if(route.path==='/statistics'){go('/ai?tab=statistics',true);return}const to=canonical(route.path);if(to)go(to+location.search+location.hash,true)});
  let record=$derived('id' in view&&view.id?store.records.find(x=>x.id===view.id&&x.kind===view.kind):undefined);
  // The list a record's page goes back to: Retail invoices (/retail) are a table of their own.
  let listHome=$derived('kind' in view?{label:kindLabels[view.kind].many,href:`/${kindPath(view.kind)}`}:{label:'',href:'/'});
@@ -253,7 +252,6 @@
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
   {:else if view.page==='care'}<CareDesk {store}/>
-  {:else if view.page==='statistics'}<Statistics records={store.view} company={store.company} metal={store.metal}/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>

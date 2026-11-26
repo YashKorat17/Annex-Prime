@@ -37,9 +37,10 @@ const maxFirms = 5
 
 // Firm is one of an account's firms as the account menu lists it.
 type Firm struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	GSTIN string `json:"gstin"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Username string `json:"username,omitempty"`
+	GSTIN    string `json:"gstin"`
 	City  string `json:"city"`
 	Main  bool   `json:"main"` // the company the account registered: it also opens with the password
 	Pin   bool   `json:"pin"`  // this device keeps an M-Pin for it, so the switch can ask for it
@@ -65,7 +66,7 @@ func firmIDs(u User) []string { return append([]string{u.TenantID}, u.Firms...) 
 // firmCompanies reads the account's companies in order, the registered one first, with what the menu shows. A team
 // member's account has its one company.
 func (a *App) firmCompanies(ctx context.Context, u User) ([]Company, error) {
-	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, options.Find().SetProjection(bson.M{"name": 1, "gstin": 1, "city": 1, "priv": 1, "fpw_h": 1}))
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"_id": bson.M{"$in": firmIDs(u)}}, options.Find().SetProjection(bson.M{"name": 1, "uname": 1, "gstin": 1, "city": 1, "priv": 1, "fpw_h": 1}))
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +113,7 @@ func (a *App) firmList(ctx context.Context, u User, s Session) []Firm {
 			continue
 		}
 		_, pin := pins[f.ID]
-		out = append(out, Firm{ID: f.ID, Name: f.Name, GSTIN: f.GSTIN, City: f.City, Main: f.ID == u.TenantID, Pin: pin && !f.Private, Password: f.FirmPassword != "", Private: f.Private})
+		out = append(out, Firm{ID: f.ID, Name: f.Name, Username: f.Username, GSTIN: f.GSTIN, City: f.City, Main: f.ID == u.TenantID, Pin: pin && !f.Private, Password: f.FirmPassword != "", Private: f.Private})
 	}
 	return out
 }
@@ -189,13 +190,19 @@ func (a *App) createFirm(c *gin.Context) {
 	}
 	var in struct {
 		Company
+		Username string    `json:"username"`
 		CountBy  string    `json:"countBy"` // General only: g, kg or pcs; blank: the industry's
 		GST      *GSTSetup `json:"gst"`
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Password string    `json:"password"`
+		Code     string    `json:"code"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid company details", err)
+		return
+	}
+	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
+	if !usernamePattern.MatchString(in.Username) {
+		fail(c, 400, usernameRule)
 		return
 	}
 	firm, msg := cleanCompany(Company{Name: in.Name, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
@@ -216,7 +223,7 @@ func (a *App) createFirm(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if words, err := a.taken(ctx, "", "", firm.GSTIN); err != nil {
+	if words, err := a.taken(ctx, in.Username, "", firm.GSTIN); err != nil {
 		dbError(c, err)
 		return
 	} else if words != "" {
@@ -253,7 +260,7 @@ func (a *App) createFirm(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	firm.ID, firm.Slug, firm.Currency, firm.CreatedAt, firm.Owner, firm.FirmPassword = uuid.NewString(), slug, "INR", time.Now().UTC(), u.ID, string(hash)
+	firm.ID, firm.Slug, firm.Username, firm.Currency, firm.CreatedAt, firm.Owner, firm.FirmPassword = uuid.NewString(), slug, in.Username, "INR", time.Now().UTC(), u.ID, string(hash)
 	err = a.tx(ctx, func(ctx context.Context) error {
 		// The count is checked again here, so two firms added at once cannot pass the limit.
 		res, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID, fmt.Sprintf("firms.%d", maxFirms-2): bson.M{"$exists": false}}, bson.M{"$push": bson.M{"firms": firm.ID}})
@@ -277,12 +284,13 @@ func (a *App) createFirm(c *gin.Context) {
 	a.forgetUser(ctx, u.ID)
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
+	a.linkAnnexUserByPhone(ctx, firm, firm.Username)
 	a.spawn("firm registered email", func() {
-		if e := a.mail(u.Email, firm.Name+" is on your AnnexOne account", firm.Name+" was registered on your AnnexOne account on "+dayLabel(firm.CreatedAt)+". It opens with your email and its own password.\r\n\r\nIf you did not do this, sign in and change your password at once.\r\n"); e != nil {
+		if e := a.mail(u.Email, firm.Name+" is on your AnnexOne account", firm.Name+" (username "+firm.Username+") was registered on your AnnexOne account on "+dayLabel(firm.CreatedAt)+". It opens with its username "+firm.Username+" or your email and its own password.\r\n\r\nIf you did not do this, sign in and change your password at once.\r\n"); e != nil {
 			log.Printf("firm registered email to %s failed: %v", u.Email, e)
 		}
 	})
-	ok(c, 201, firm.Name+" registered. Switch to it with your account's password, then add it to this device with an M-Pin under Settings → Devices; your email with its own password also signs in straight to it.", firm)
+	ok(c, 201, firm.Name+" registered. Switch to it with its own password, add it to this device with an M-Pin under Settings → Devices, or sign in directly with "+firm.Username+" or your email.", firm)
 }
 
 // firmToDelete checks a company may be deleted from the account (Settings → Companies → Delete): one the owner added,
@@ -462,9 +470,20 @@ func (a *App) switchFirm(c *gin.Context) {
 			fail(c, 429, "Too many wrong passwords. Try again in 15 minutes.")
 			return
 		}
-		if !accountPassword(a.withHash(ctx, u), in.Password) {
+		validPass := false
+		wrongMsg := "That is not the password of " + company.Name
+		if id == u.TenantID {
+			validPass = accountPassword(a.withHash(ctx, u), in.Password)
+			wrongMsg = "That is not your account's password"
+		} else if company.FirmPassword != "" {
+			validPass = len(in.Password) <= 72 && bcrypt.CompareHashAndPassword([]byte(company.FirmPassword), []byte(in.Password)) == nil
+		} else {
+			// Legacy firm added before every firm held a mandatory password: still verify owner account password.
+			validPass = accountPassword(a.withHash(ctx, u), in.Password)
+		}
+		if !validPass {
 			a.countFail(ctx, fails)
-			fail(c, 422, "That is not your account's password")
+			fail(c, 422, wrongMsg)
 			return
 		}
 		_ = a.redis.Del(ctx, fails).Err()

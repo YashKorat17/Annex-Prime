@@ -28,12 +28,13 @@ const aliases: Record<string, string> = {
  '/home': '/', '/index.html': '/', '/dashboard': '/', '/overview': '/', '/pricing': '/plans', '/download': '/downloads',
  '/privacy-policy': '/privacy', '/terms-of-service': '/terms', '/signin': '/login', '/sign-in': '/login', '/signup': '/register',
  '/sign-up': '/register', '/forgot': '/forgot-password', '/reset-password': '/forgot-password', '/commodities': '/metal-stock',
+ '/statistics': '/ai',
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['reels', 'scanner', 'statistics', 'backups', 'team', 'activity', 'settings', 'links', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root'] as const;
+export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'links', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', statistics: 'Statistics', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console' };
+export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

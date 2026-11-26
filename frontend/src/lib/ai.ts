@@ -72,9 +72,37 @@ export interface EngineBrief {
  rate?: { now: number; nowSd: number; ahead: number; aheadSd: number };
  matches?: PaymentMatch[];
 }
+export interface AIPredictionRecord {
+ id: string; metal: Metal; kind: 'sales_forecast' | 'demand' | 'reorder' | 'customers' | string; measure?: string;
+ targetId?: string; targetName: string; madeDay: string; targetDay: string; horizonDays: number;
+ rawPredicted: number; predicted: number; low?: number; high?: number; status: 'pending' | 'evaluated';
+ actual?: number; absError?: number; pctError?: number; withinRange?: boolean; achieved: boolean; note?: string; evaluatedAt?: string; createdAt: string;
+}
+export interface AIKindStats {
+ total: number; evaluated: number; pending: number; achievements: number; errors: number;
+ accuracyPct: number; meanPctError: number; biasFactor: number; rangeScale: number;
+}
+export interface ErrorPoint {
+ day: string; kind: string; targetName: string; predicted: number; actual: number; pctError: number; achieved: boolean;
+}
+export interface AIStatistics {
+ database: string; empty: boolean; totalPredictions: number; evaluated: number; pending: number;
+ achievements: number; errors: number; accuracyPct: number; meanPctError: number; streak: number;
+ byKind: Record<string, AIKindStats>; recent: AIPredictionRecord[]; errorHistory?: ErrorPoint[]; note?: string;
+}
+export interface PatternItem {
+ id: string; kind: string; title: string; detail: string; metric?: string; impact?: 'positive' | 'negative' | 'neutral';
+}
+export interface PatternsReport {
+ items: PatternItem[]; monthPart: number[]; monthProfit: number[];
+ bestWeekday?: string; slowWeekday?: string; peakMonth?: string; errorTrend?: string;
+}
 export interface Insights {
- metal: Metal; imitation: boolean; today: string; forecast: { amount: SalesForecast; weight: SalesForecast; fine?: SalesForecast };
+ metal: Metal; imitation: boolean; today: string;
+ forecast: { amount: SalesForecast; weight: SalesForecast; fine?: SalesForecast };
+ profitForecast?: { amount: SalesForecast; fine?: SalesForecast };
  demand: Demand[]; groups: GroupDemand[]; customers: CustomerReport; engine?: EngineBrief;
+ statistics?: AIStatistics; patterns?: PatternsReport;
 }
 
 // Reordering, step by step: demand and trend, lead time, the supplier with the best margin, the purity mix, when stock runs out.
@@ -110,6 +138,7 @@ export interface PurchaseOrder { vendorId: string; dueDate?: string; notes?: str
 
 export const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 export const loadInsights = async (metal: Metal, fresh = false) => (await api<Reply<Insights>>(`/ai?metal=${encodeURIComponent(metal)}${fresh ? '&fresh=1' : ''}`)).data;
+export const loadStatistics = async (metal: Metal) => (await api<Reply<AIStatistics>>(`/ai/statistics?metal=${encodeURIComponent(metal)}`)).data;
 // every: list every product, those without demand too (the low stock tab).
 export const loadReorder = async (metal: Metal, o: ReorderOptions, every = false) => (await api<Reply<ReorderPlan>>(`/ai/reorder?metal=${encodeURIComponent(metal)}&lead=${o.lead}&cover=${o.cover}&service=${o.service}${every ? '&all=1' : ''}`)).data;
 export const sendReorder = (metal: Metal, orders: PurchaseOrder[]) => api<Reply<ReorderSent[]>>('/ai/reorder', 'POST', { metal, orders });

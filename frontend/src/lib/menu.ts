@@ -1,4 +1,4 @@
-import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog } from '@lucide/svelte';
+import { Calculator, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog } from '@lucide/svelte';
 import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -29,11 +29,11 @@ export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
 ]);
-// More apps: AI insights, Statistics, Scanner, Orders, Racks, Annex Reminder, Planner, all of Work, Online, Team, Backups and the Activity log.
+// More apps: AI insights, Scanner, Orders, Racks, Annex Reminder, Planner, all of Work, Online, Team, Backups and the Activity log.
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
-  { title: 'Insights', items: [{ href: '/ai', label: 'AI insights', icon: Sparkles, about: 'What will sell, what to buy, what looks wrong' }, { href: '/statistics', label: 'Statistics', icon: ChartColumn, about: 'Sales, stock and forecasts' }, { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
+  { title: 'Insights', items: [{ href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' }, { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
   { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }] },
   { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }] },
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills, orders and milestones due' }] },

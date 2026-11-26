@@ -607,6 +607,7 @@ func (a *App) setPin(c *gin.Context) {
 		agent = agent[:300]
 	}
 	device, now, names := s.Device, time.Now().UTC(), []string{}
+	existingPins := a.devicePins(ctx, u.ID, device)
 	type saved struct {
 		pin  MPin
 		had  bool
@@ -614,6 +615,16 @@ func (a *App) setPin(c *gin.Context) {
 	}
 	list := []saved{}
 	for _, f := range picked {
+		// Every company on this device must use a distinct 6-digit M-Pin so no two companies share the same PIN.
+		for cid, other := range existingPins {
+			if cid == f.ID || !a.pinLive(other) {
+				continue
+			}
+			if subtle.ConstantTimeCompare(a.pinHash(device, cid, in.Pin, other.Salt), other.Hash) == 1 {
+				fail(c, 409, "Another company on this device already uses this M-Pin. Each company needs its own.")
+				return
+			}
+		}
 		salt := make([]byte, 16)
 		if _, err = rand.Read(salt); err != nil {
 			fail(c, 500, "Unable to secure the M-Pin")

@@ -324,15 +324,19 @@ func (a *App) profileContact(c *gin.Context) {
 		fail(c, 404, "Profile not found")
 		return
 	}
-	var owner struct {
-		Username string `bson:"uname"`
+	uname := co.Username
+	if uname == "" {
+		var owner struct {
+			Username string `bson:"uname"`
+		}
+		_ = a.db.Collection("users").FindOne(ctx, bson.M{"tid": tid, "role": "owner"}).Decode(&owner)
+		uname = owner.Username
 	}
-	_ = a.db.Collection("users").FindOne(ctx, bson.M{"tid": tid, "role": "owner"}).Decode(&owner)
 	// A customer already made from it (its username or GSTIN) opens instead of a second one.
 	existing := ""
 	or := bson.A{}
-	if owner.Username != "" {
-		or = append(or, bson.M{"uname": owner.Username})
+	if uname != "" {
+		or = append(or, bson.M{"uname": uname})
 	}
 	if co.GSTIN != "" {
 		or = append(or, bson.M{"gstin": co.GSTIN})
@@ -345,7 +349,7 @@ func (a *App) profileContact(c *gin.Context) {
 			existing = found.ID
 		}
 	}
-	ok(c, 200, co.Name, gin.H{"name": co.Name, "phone": co.Phone, "email": co.Email, "address": co.Address, "city": co.City, "state": co.State, "pincode": co.Pincode, "gstin": co.GSTIN, "username": owner.Username, "customerId": existing})
+	ok(c, 200, co.Name, gin.H{"name": co.Name, "phone": co.Phone, "email": co.Email, "address": co.Address, "city": co.City, "state": co.State, "pincode": co.Pincode, "gstin": co.GSTIN, "username": uname, "customerId": existing})
 }
 
 // trendingTags: GET /posts/trending, the hashtags most used on posts and reels this company may see in the last 30

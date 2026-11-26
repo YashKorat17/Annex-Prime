@@ -863,6 +863,8 @@ func (a *App) controlDevicePort(c *gin.Context) {
 		in.Unit = "g"
 	}
 
+	var dev PrintingDevice
+	_ = a.db.Collection("printing_devices").FindOne(ctx, bson.M{"_id": id, "tid": tid}).Decode(&dev)
 	cfg := &DevicePortConfig{
 		Port:       in.Port,
 		BaudRate:   in.BaudRate,
@@ -872,6 +874,13 @@ func (a *App) controlDevicePort(c *gin.Context) {
 		SliceEnd:   in.SliceEnd,
 		Regex:      in.Regex,
 		Unit:       in.Unit,
+	}
+	if dev.PortConfig != nil {
+		cfg.Name = dev.PortConfig.Name
+		cfg.Lines = dev.PortConfig.Lines
+		if cfg.Port == "" {
+			cfg.Port = dev.PortConfig.Port
+		}
 	}
 	_, _ = a.db.Collection("printing_devices").UpdateOne(ctx,
 		bson.M{"_id": id, "tid": tid},

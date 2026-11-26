@@ -38,5 +38,5 @@ document.addEventListener('click', e => {
 // Links saved before path routing used the hash: #invoices/new. Only those (a module or page after the #) move; /#features is a
 // place on the home page.
 const oldHash = /^#(customers|products|racks|invoices|retail|estimates|payments|orders|expenses|commodities|metal-stock|employees|works|wages|settings|team|activity|backups|statistics|scanner|aes|links|care|processes|reminders|ai|apps|marginer)(\/|$)/;
-if (location.pathname === '/' && oldHash.test(location.hash)) go('/' + location.hash.slice(1).replace(/^commodities/, 'metal-stock'), true);
+if (location.pathname === '/' && oldHash.test(location.hash)) go('/' + location.hash.slice(1).replace(/^commodities/, 'metal-stock').replace(/^statistics(?=$|\/)/, 'ai?tab=statistics'), true);
 else if (location.hash) toHash(location.hash, false);

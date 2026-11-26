@@ -141,6 +141,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	a.claimRoot(ctx)
+	a.syncCompanyUsernames(ctx)
 	a.dropFirmPasswords(ctx)
 	a.moveBankToDetails(ctx)
 	a.moveLogos(ctx)

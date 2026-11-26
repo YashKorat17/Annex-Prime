@@ -52,13 +52,13 @@
   if(step===1){if(!industry){error='Choose what kind of business it is: jewellery, clothing, catering…';return}if(industry.gold&&biz.worksIn!=='gold'&&biz.worksIn!=='silver'){error='A jewellery business works in gold or silver: choose one.';return}if(!biz.gstin.trim()!==(gst.scheme==='none')){error=biz.gstin.trim()?'A business with a GSTIN is registered for GST: choose Regular or Composition.':'Enter the GSTIN, or set GST registration to Not registered.';return}if(!stateOf(biz.state)){error='State: choose the state from the list.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
   void run(async()=>{const {confirm:_,...details}=biz;await authenticate(await api<AuthResponse>('/auth/register','POST',{...details,gst,company:titleWords(details.company),name:titleWords(details.name),city:titleWords(details.city),state:titleWords(details.state)}))})}
- async function sendCode(purpose:'register'|'reset',email:string,details={}){let sent=false;await run(async()=>{const r=await api<Reply>('/auth/otp','POST',{...details,email,purpose});notice=r.message;sent=true});return sent}
+ async function sendCode(purpose:'register'|'reset',email:string,details={}){let sent=false;await run(async()=>{const payload=purpose==='reset'?{...details,login:email.trim(),email:email.includes('@')?email.trim():'',purpose}:{...details,email,purpose};const r=await api<Reply>('/auth/otp','POST',payload);notice=r.message;sent=true});return sent}
  // A taken username, company ID or GSTIN is refused here, before a code is emailed.
  const registerCode=()=>sendCode('register',biz.email,{username:biz.username,slug:biz.slug,gstin:biz.gstin});
  function forgot(e:SubmitEvent){e.preventDefault();error='';
   if(!codeSent){void sendCode('reset',reset.email).then(sent=>codeSent=sent);return}
   if(reset.password!==reset.confirm){error='The two passwords do not match.';return}
-  void run(async()=>{const {confirm:_,...input}=reset;const r=await api<Reply>('/auth/reset','POST',input);toast.success(r.message);go('/login')})}
+  void run(async()=>{const {confirm:_,email:target,...rest}=reset;const r=await api<Reply>('/auth/reset','POST',{...rest,login:target.trim(),email:target.includes('@')?target.trim():''});toast.success(r.message);go('/login')})}
  $effect(()=>{if(!slugEdited)biz.slug=slugFrom(biz.company)});
  $effect(()=>{void mode;error='';notice='';step=1;codeSent=false});
 </script>
@@ -146,9 +146,9 @@
     </form>
     <p class="label text-sm">Already registered? <a href="/login" class="font-medium text-black underline underline-offset-2">Sign in</a></p>
    {:else}
-    <div><h2 class="text-2xl font-semibold tracking-tight">Reset your password</h2><p class="label mt-1 text-sm">{codeSent?'Enter the code from the email and choose a new password.':'We email a 6-digit code to your account email.'}</p></div>
+    <div><h2 class="text-2xl font-semibold tracking-tight">Reset your password</h2><p class="label mt-1 text-sm">{codeSent?'Enter the code from the email and choose a new password.':'Enter your account email or company username to receive a 6-digit code on the account email.'}</p></div>
     <form class="grid gap-4" onsubmit={forgot}>
-     <label class="grid gap-1.5"><span class="label">Email</span><Input bind:value={reset.email} type="email" required maxlength={254} autocomplete="username" readonly={codeSent}/></label>
+     <label class="grid gap-1.5"><span class="label">Email or company username</span><Input bind:value={reset.email} type="text" required maxlength={254} autocapitalize="none" autocomplete="username" placeholder="you@example.com or company.username" readonly={codeSent}/></label>
      {#if codeSent}
       {#if notice}<div class="flex gap-3 rounded-md border p-3"><MailCheck class="size-5 shrink-0"/><p>{notice}</p></div>{/if}
       <label class="grid gap-1.5"><span class="label">Verification code</span><Input bind:value={reset.otp} required pattern={patterns.otp} inputmode="numeric" maxlength={6} autocomplete="one-time-code" class="text-center text-lg tracking-[0.5em]"/></label>
