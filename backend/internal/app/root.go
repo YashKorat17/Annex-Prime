@@ -454,7 +454,7 @@ func (a *App) giveSubscription(c *gin.Context) {
 	if sub.EndsAt != nil {
 		text += ", until " + dayLabel(sub.EndsAt.Add(-time.Second))
 	}
-	a.notice(ctx, owner.TenantID, text, "/settings?tab=account", false)
+	a.notice(ctx, owner.TenantID, Notice{Kind: noticeAccount, Text: text, Link: "/settings?tab=account", From: "AnnexOne"}, false)
 	ok(c, 200, owner.Name+" is on "+name, sub)
 }
 
@@ -485,7 +485,7 @@ func (a *App) endSubscription(c *gin.Context) {
 		return
 	}
 	a.accessChanged(ctx, owner.ID)
-	a.notice(ctx, owner.TenantID, "AnnexOne ended your account's subscription", "/settings?tab=account", false)
+	a.notice(ctx, owner.TenantID, Notice{Kind: noticeAccount, Text: "AnnexOne ended your account's subscription", Link: "/settings?tab=account", From: "AnnexOne"}, false)
 	ok(c, 200, owner.Name+"'s subscription ended", nil)
 }
 
@@ -539,7 +539,7 @@ func (a *App) suspendAccount(c *gin.Context) {
 		ok(c, 200, owner.Name+"'s account is suspended", nil)
 		return
 	}
-	a.notice(ctx, owner.TenantID, "AnnexOne lifted the suspension of your account", "/", false)
+	a.notice(ctx, owner.TenantID, Notice{Kind: noticeAccount, Text: "AnnexOne lifted the suspension of your account", Link: "/", From: "AnnexOne"}, false)
 	ok(c, 200, owner.Name+"'s account works again", nil)
 }
 
@@ -615,6 +615,8 @@ func cleanPlan(p *Plan) string {
 		return "Team members are 0 (any number) to 1,000"
 	case p.MaxFirms < 0 || p.MaxFirms > maxFirms:
 		return fmt.Sprintf("Companies are 0 (up to %d) to %d", maxFirms, maxFirms)
+	case p.MaxSites < 0 || p.MaxSites > 100:
+		return fmt.Sprintf("Sites are 0 (%d) to 100", defaultSites)
 	case p.Default && !p.Active:
 		return "The default plan must be on"
 	}

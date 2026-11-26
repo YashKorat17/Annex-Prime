@@ -189,7 +189,8 @@ func (a *App) createFirm(c *gin.Context) {
 	}
 	var in struct {
 		Company
-		CountBy string `json:"countBy"` // General only: g, kg or pcs
+		CountBy  string    `json:"countBy"` // General only: g, kg or pcs; blank: the industry's
+		GST      *GSTSetup `json:"gst"`
 		Password string `json:"password"`
 		Code     string `json:"code"`
 	}
@@ -202,10 +203,9 @@ func (a *App) createFirm(c *gin.Context) {
 		fail(c, 400, msg)
 		return
 	}
-	// What it works in: gold, silver or general, as a company registered on its own chooses.
-	firm.WorksIn = strings.ToLower(strings.TrimSpace(in.WorksIn))
-	if firm.Settings = worksInSettings(firm.WorksIn, in.CountBy); firm.Settings == nil {
-		fail(c, 400, "Choose what the company works in: gold, silver or general")
+	// Its industry and what it works in, as a company registered on its own chooses.
+	if msg = startIndustry(&firm, in.Industry, in.WorksIn, in.CountBy, in.GST); msg != "" {
+		fail(c, 400, msg)
 		return
 	}
 	if len(firmIDs(u)) >= maxFirms {

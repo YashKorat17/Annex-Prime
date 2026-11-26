@@ -670,7 +670,7 @@ func (a *App) markLinkPaid(ctx context.Context, l *PayLink, paid PaidBy) bool {
 	}
 	l.Status, l.Paid = "paid", &paid
 	how := map[string]string{"phonepe": "on PhonePe", "upi": "by UPI", "bank": "by bank transfer", "cash": "in cash"}[paid.Method]
-	a.notice(ctx, l.TenantID, cmpOr(l.Name, "A customer")+" paid "+rupees(l.AmountPaise)+" "+how+" on payment link "+l.Code, "/links?tab=pay", false)
+	a.notice(ctx, l.TenantID, Notice{Kind: noticePayment, Text: cmpOr(l.Name, "A customer")+" paid "+rupees(l.AmountPaise)+" "+how+" on payment link "+l.Code, Link: "/links?tab=pay", From: l.Name, Ref: l.Code}, false)
 	a.changed(l.TenantID, "paylinks", "")
 	return true
 }
@@ -876,7 +876,7 @@ func (a *App) claimPayLink(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.notice(ctx, l.TenantID, cmpOr(claim.Name, l.Name, "A customer")+" says they paid "+rupees(l.AmountPaise)+" directly for "+l.Code+" (reference "+claim.Ref+"); check your bank, then mark it paid", "/links?tab=pay", false)
+	a.notice(ctx, l.TenantID, Notice{Kind: noticePayment, Text: cmpOr(claim.Name, l.Name, "A customer")+" says they paid "+rupees(l.AmountPaise)+" directly for "+l.Code+" (reference "+claim.Ref+"); check your bank, then mark it paid", Link: "/links?tab=pay", From: cmpOr(claim.Name, l.Name), Ref: l.Code}, false)
 	a.changed(l.TenantID, "paylinks", "")
 	ok(c, 200, "Thank you. "+"The business will confirm your payment once it reaches them.", nil)
 }
@@ -1138,7 +1138,7 @@ func (a *App) planPaid(ctx context.Context, o *PlanOrder, paid PaidBy) error {
 	if sub.EndsAt != nil {
 		text += " until " + dayLabel(sub.EndsAt.Add(-time.Second))
 	}
-	a.notice(ctx, o.TenantID, text, "/plans", false)
+	a.notice(ctx, o.TenantID, Notice{Kind: noticePlan, Text: text, Link: "/plans", Ref: o.PlanName}, false)
 	return nil
 }
 
@@ -1214,7 +1214,7 @@ func (a *App) decidePlanOrder(c *gin.Context) {
 			fail(c, 409, "Only a bank transfer waiting to be checked can be turned down")
 			return
 		}
-		a.notice(ctx, o.TenantID, "AnnexOne could not find your transfer "+o.Ref+" for "+o.PlanName+strings.TrimSuffix(": "+why, ": "), "/plans", false)
+		a.notice(ctx, o.TenantID, Notice{Kind: noticePlan, Text: "AnnexOne could not find your transfer "+o.Ref+" for "+o.PlanName+strings.TrimSuffix(": "+why, ": "), Link: "/plans", Ref: o.Ref}, false)
 		_ = a.auditChange(ctx, c, "rejected plan payment", "plan_orders", o.ID, o.Company+" · "+o.PlanName, nil, nil)
 		ok(c, 200, "Turned down", nil)
 	default:

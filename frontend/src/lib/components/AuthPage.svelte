@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { untrack } from 'svelte';
  import { ArrowLeft, ArrowRight, MailCheck, ShieldCheck, Gem, Warehouse, ReceiptText, Building2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -8,8 +9,11 @@
  import { prove } from '$lib/devicekey';
  import { api, type AuthResponse, type Reply } from '$lib/api';
  import { go } from '$lib/router.svelte';
- import { businessTypes, stateOf, type PinStatus } from '$lib/types';
+ import { businessTypes, stateOf, type GSTSetup, type PinStatus } from '$lib/types';
  import StatePicker from './StatePicker.svelte';
+ import IndustryPicker from './IndustryPicker.svelte';
+ import GstSetupFields from './GstSetupFields.svelte';
+ import { industries, industryByKey, startGST, type IndustryKey } from '$lib/industry';
  import { patterns, upper, validPhone, validGSTIN, titleWords, title } from '$lib/validate';
  let {mode, authenticate}:{mode:'login'|'register'|'forgot';authenticate:(r:AuthResponse)=>Promise<void>}=$props();
  // M-Pin: a device with M-Pins asks for one instead of the password (mpin.go). It lists the companies added to this device (Settings →
@@ -29,11 +33,13 @@
  let busy=$state(false);let error=$state('');let notice=$state('');
  // Register: three steps; the values stay while moving between them.
  let step=$state(1);
- let biz=$state({company:'',slug:'',businessType:'Retailer',worksIn:'general',countBy:'g',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
+ let biz=$state({company:'',slug:'',businessType:'Retailer',industry:'' as IndustryKey|'',worksIn:'general',countBy:'g',phone:'',gstin:'',pan:'',address:'',city:'',state:'Gujarat',pincode:'',name:'',username:'',email:'',password:'',confirm:'',otp:''});
  let slugEdited=$state(false);
- // What the business deals in: its one metal from the start (gold or silver), or General, neither: no touch or fine. More can be added in Settings.
- // General comes first and is chosen until the owner picks gold or silver.
- const worksIn=[['general','General','Any goods, by weight or piece'],['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles']] as const;
+ // What kind of business it is (IndustryPicker): jewellery works in gold or silver, any other in General (no touch or fine). Its GST setup
+ // starts as the industry's and follows a change of industry until the owner changes it; with no GSTIN it starts Not registered.
+ let gst=$state<GSTSetup>(startGST(industries[industries.length-1],'none'));let gstTouched=$state(false);
+ let industry=$derived(industryByKey(biz.industry));
+ $effect(()=>{const ind=industry,has=!!biz.gstin.trim();untrack(()=>{if(ind&&!gstTouched)gst=startGST(ind,has?'':'none');else if(!has&&gst.scheme!=='none')gst={...gst,scheme:'none'};else if(has&&gst.scheme==='none')gst={...gst,scheme:''}})});
  // Forgot password
  let reset=$state({email:'',otp:'',password:'',confirm:''});let codeSent=$state(false);
  const slugFrom=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,50);
@@ -43,9 +49,9 @@
  function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));
   void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/login','POST',{...f,keep:keepable&&keep}))}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
  function next(e:SubmitEvent){e.preventDefault();error='';
-  if(step===1){if(!biz.worksIn){error='Choose what your business works in: gold, silver or general.';return}if(!stateOf(biz.state)){error='State: choose the state from the list.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
+  if(step===1){if(!industry){error='Choose what kind of business it is: jewellery, clothing, catering…';return}if(industry.gold&&biz.worksIn!=='gold'&&biz.worksIn!=='silver'){error='A jewellery business works in gold or silver: choose one.';return}if(!biz.gstin.trim()!==(gst.scheme==='none')){error=biz.gstin.trim()?'A business with a GSTIN is registered for GST: choose Regular or Composition.':'Enter the GSTIN, or set GST registration to Not registered.';return}if(!stateOf(biz.state)){error='State: choose the state from the list.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
-  void run(async()=>{const {confirm:_,...details}=biz;await authenticate(await api<AuthResponse>('/auth/register','POST',{...details,company:titleWords(details.company),name:titleWords(details.name),city:titleWords(details.city),state:titleWords(details.state)}))})}
+  void run(async()=>{const {confirm:_,...details}=biz;await authenticate(await api<AuthResponse>('/auth/register','POST',{...details,gst,company:titleWords(details.company),name:titleWords(details.name),city:titleWords(details.city),state:titleWords(details.state)}))})}
  async function sendCode(purpose:'register'|'reset',email:string,details={}){let sent=false;await run(async()=>{const r=await api<Reply>('/auth/otp','POST',{...details,email,purpose});notice=r.message;sent=true});return sent}
  // A taken username, company ID or GSTIN is refused here, before a code is emailed.
  const registerCode=()=>sendCode('register',biz.email,{username:biz.username,slug:biz.slug,gstin:biz.gstin});
@@ -61,7 +67,7 @@
  <aside class="hidden flex-col justify-between bg-black p-10 text-white lg:flex">
   <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition"><img src="/brand.svg" alt="" class="size-8 invert"/><span class="text-lg font-semibold">AnnexOne</span><span class="label ml-2 text-white/60">← Home</span></a>
   <div class="grid max-w-md gap-8">
-   <h1 class="text-4xl leading-tight font-semibold tracking-tight">Your whole business in one place, made for gold and silver.</h1>
+   <h1 class="text-4xl leading-tight font-semibold tracking-tight">Your whole business in one place: jewellery, clothing, catering and every trade.</h1>
    <ul class="grid gap-4 text-sm text-white/80">
     <li class="flex gap-3"><ReceiptText class="size-5 shrink-0"/>Invoices, estimates, orders, payments and stock for any trade, by weight or by piece.</li>
     <li class="flex gap-3"><Gem class="size-5 shrink-0"/>Gold and silver built in: stock by touch, fine metal, fine cuts and live rates.</li>
@@ -108,12 +114,8 @@
     <form class="grid gap-4" onsubmit={next}>
      {#if step===1}
       <label class="grid gap-1.5"><span class="label">Business name</span><Input bind:value={biz.company} oninput={title} required minlength={2} maxlength={100} autocomplete="organization"/></label>
-      <div class="grid gap-1.5" role="radiogroup" aria-label="Your business works in">
-       <span class="label">Your business works in</span>
-       <div class="grid grid-cols-3 gap-2">{#each worksIn as [value,label,hint] (value)}<button type="button" role="radio" aria-checked={biz.worksIn===value} class={['grid gap-0.5 rounded-lg border p-2.5 text-left transition hover:bg-muted',biz.worksIn===value&&'border-black ring-1 ring-black']} onclick={()=>{biz.worksIn=value;error=''}}><span class="flex items-center gap-1.5 font-medium"><span class={['metal-dot',value]}></span>{label}</span><span class="label text-xs leading-tight">{hint}</span></button>{/each}</div>
-      </div>
-      <!-- General goods are counted by weight or by piece: bills follow it (Settings → Metal and weights changes it later). -->
-      {#if biz.worksIn==='general'}<label class="grid gap-1.5"><span class="label">Count your goods by</span><select class="select" bind:value={biz.countBy}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option><option value="pcs">Pieces (pcs): bills take pieces and a rate per piece</option></select></label>{/if}
+      <!-- Jewellery works in gold or silver; the rest in General, counted by weight or by piece (Settings → Metal and weights changes it later). -->
+      <IndustryPicker bind:industry={biz.industry} bind:worksIn={biz.worksIn} bind:countBy={biz.countBy} label="What kind of business is it?"/>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">Company ID (for sign-in links)</span><Input bind:value={biz.slug} oninput={()=>slugEdited=true} required pattern={patterns.slug} minlength={3} maxlength={50} autocapitalize="none" placeholder="annex-jewellers"/></label>
        <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" bind:value={biz.businessType}>{#each businessTypes as t}<option>{t}</option>{/each}</select></label>
@@ -122,6 +124,7 @@
        <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input bind:value={biz.pan} oninput={upper} pattern={patterns.pan} maxlength={10} placeholder="ABCDE1234F"/></label>
        <label class="grid gap-1.5"><span class="label">PIN code</span><Input bind:value={biz.pincode} required pattern={patterns.pincode} inputmode="numeric" maxlength={6} autocomplete="postal-code"/></label>
       </div>
+      {#if industry}<fieldset class="grid gap-2 rounded-lg border p-3" onchangecapture={()=>gstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))gstTouched=true}}><legend class="px-1 text-sm font-medium">GST setup</legend><GstSetupFields bind:gst {industry} gstin={biz.gstin}/></fieldset>{/if}
       <label class="grid gap-1.5"><span class="label">Address</span><Input bind:value={biz.address} required minlength={5} maxlength={500} autocomplete="street-address"/></label>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">City</span><Input bind:value={biz.city} oninput={title} required minlength={2} maxlength={80} autocomplete="address-level2"/></label>

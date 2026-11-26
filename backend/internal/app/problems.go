@@ -105,7 +105,7 @@ func (a *App) reportProblem(c *gin.Context) {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if root, e := a.rootUser(noticeCtx); e == nil {
-			a.notice(noticeCtx, root.TenantID, "New problem report "+p.Code+" from "+p.Company, "/root?tab=problems", false)
+			a.notice(noticeCtx, root.TenantID, Notice{Kind: noticeProblem, Text: "New problem report "+p.Code+" from "+p.Company, Link: "/root?tab=problems", From: p.Company, Ref: p.Code}, false)
 			a.changed(root.TenantID, "root", "")
 		}
 		if a.cfg.CareEmail != "" {
@@ -159,7 +159,7 @@ func (a *App) addProblemMessage(c *gin.Context) {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if root, e := a.rootUser(noticeCtx); e == nil {
-			a.notice(noticeCtx, root.TenantID, p.Company+" wrote more on "+p.Code, "/root?tab=problems", false)
+			a.notice(noticeCtx, root.TenantID, Notice{Kind: noticeProblem, Text: p.Company+" wrote more on "+p.Code, Link: "/root?tab=problems", From: p.Company, Ref: p.Code}, false)
 			a.changed(root.TenantID, "root", "")
 		}
 	})
@@ -250,7 +250,7 @@ func (a *App) answerProblem(c *gin.Context) {
 	a.spawn("problem answer", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		a.notice(noticeCtx, p.TenantID, "AnnexOne answered your problem report "+p.Code, "/care?tab=problems", false)
+		a.notice(noticeCtx, p.TenantID, Notice{Kind: noticeProblem, Text: "AnnexOne answered your problem report "+p.Code, Link: "/care?tab=problems", From: "AnnexOne", Ref: p.Code}, false)
 		a.changed(p.TenantID, "problems", "")
 		if p.Email != "" {
 			body := "AnnexOne answered your problem report " + p.Code + ":\r\n\r\n" + m.Text + "\r\n\r\nRead it and answer in AnnexOne under Customer care, Problems: " + a.publicURL() + "/care?tab=problems\r\n"

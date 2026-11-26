@@ -8,8 +8,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// GET /api/status, open to anyone: JSON with one field, {"status":"ok"} (200) while MongoDB and Redis answer, or
-// {"status":"down"} (503) when either does not. AnnexOne Desktop (finding the server) and scripts/Production.ps1 read it.
+// GET /api/status, open to anyone: {"app":"AnnexOne","status":"ok"} (200) while MongoDB and Redis answer, or
+// {"app":"AnnexOne","status":"down"} (503) when either does not. AnnexOne Desktop reads app to know the address is an
+// AnnexOne server (it refused one without it: "No AnnexOne server answers"), and scripts/Production.ps1 reads status.
 // There is no HTML page and no other detail: what runs where, and how busy it is, is nobody's business outside.
 //
 // The answer is worked out at most once every 3 seconds and shared, and it never touches the rate limit on the way in,
@@ -28,10 +29,10 @@ type statusCache struct {
 // status: GET /api/status.
 func (a *App) status(c *gin.Context) {
 	if a.statusOK(c.Request.Context()) {
-		c.JSON(200, gin.H{"status": "ok"})
+		c.JSON(200, gin.H{"app": "AnnexOne", "status": "ok"})
 		return
 	}
-	c.JSON(503, gin.H{"status": "down"})
+	c.JSON(503, gin.H{"app": "AnnexOne", "status": "down"})
 }
 
 // statusOK is the shared answer, checked afresh when it is older than statusFresh.

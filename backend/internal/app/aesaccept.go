@@ -183,7 +183,7 @@ func (a *App) acceptNotice(ctx context.Context, r Record, from, text string) {
 	if other == r.TenantID {
 		link = "/" + r.Kind + "/" + r.ID
 	}
-	a.notice(ctx, other, text, link, false)
+	a.notice(ctx, other, Notice{Kind: noticeAES, Text: text, Link: link, Ref: r.Code}, false)
 	a.changed(r.TenantID, "records", "")
 	a.changed(r.AESTo, "records", "")
 }

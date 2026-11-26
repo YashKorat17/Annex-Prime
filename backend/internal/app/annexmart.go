@@ -242,7 +242,7 @@ func (a *App) likePost(c *gin.Context) {
 		if delta > 0 && p.TenantID != me {
 			cards, _ := a.companyCards(ctx, []string{me})
 			if name := cards[me].Name; name != "" {
-				a.notice(ctx, p.TenantID, name+" liked your "+map[bool]string{true: "reel", false: "post"}[p.Kind == "reel"], "/profile", false)
+				a.notice(ctx, p.TenantID, Notice{Kind: noticeSocial, Text: name+" liked your "+map[bool]string{true: "reel", false: "post"}[p.Kind == "reel"], Link: "/profile", From: name}, false)
 			}
 		}
 	}

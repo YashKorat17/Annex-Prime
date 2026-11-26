@@ -205,9 +205,18 @@ func logSlow(c *gin.Context) {
 
 // static serves the built frontend (STATIC_DIR, frontend/dist) in production, so one HTTPS address
 // serves the app and its API. Paths that are not files get index.html; the app's router takes them.
+// A shop's own address, <slug>.<DOMAIN>, serves the site its link shows (sites.go), not the app.
 func (a *App) static(c *gin.Context) {
 	p := c.Request.URL.Path
 	if strings.HasPrefix(p, "/api/") || (c.Request.Method != "GET" && c.Request.Method != "HEAD") {
+		fail(c, 404, "Not found")
+		return
+	}
+	if slug := a.hostSlug(c.Request.Host); slug != "" {
+		a.serveSite(c, slug, p)
+		return
+	}
+	if a.cfg.StaticDir == "" {
 		fail(c, 404, "Not found")
 		return
 	}

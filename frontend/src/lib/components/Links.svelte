@@ -16,7 +16,7 @@
  import LinkComments from './LinkComments.svelte';
  import { api, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canWrite, dateLabel, grams, linkKind, linkPath, linkState, matchLabels, money, percent, verifiedMatch, whenLabel, type Link, type WebOrder } from '$lib/types';
+ import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, money, percent, verifiedMatch, whenLabel, type Link, type Site, type WebOrder } from '$lib/types';
  import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Links: pages shared with people outside the company, and the orders that came in on them. The open tab is in the address, as in Settings.
@@ -31,7 +31,10 @@
  let order=$state<WebOrder|null>(null);let customerId=$state('');let asNew=$state(false);let touches=$state<(number|undefined)[]>([]);let weights=$state<(number|undefined)[]>([]);let refusing=$state(false);let reason=$state('');
  // Asking for payment of an accepted order: a payment link for the amount, shown on the buyer's tracking page too.
  let asking=$state(false);let askRupees=$state<number|undefined>();
- onMount(()=>{Promise.all([canLink?store.loadLinks():null,canOrder?store.loadWebOrders():null]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
+ // A shopping link shows a site built in AnnexOne Desktop: its template's name.
+ let sites=$state<Site[]>([]);
+ const siteLabel=(l:Link)=>{const s=sites.find(x=>x.id===l.siteId);return s?`${s.name} · version ${s.version}`:'No template yet: edit it to choose a site'};
+ onMount(()=>{Promise.all([canLink?store.loadLinks():null,canOrder?store.loadWebOrders():null,canLink?api<Reply<Site[]>>('/sites').then(r=>sites=r.data??[]):null]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
  let shops=$derived(store.links.filter(l=>l.type==='shop'));let accounts=$derived(store.links.filter(l=>l.type==='customer'));
  let waiting=$derived(store.webOrders.filter(w=>w.status==='new').length);
  // Web orders added up: how many came in, how many wait for an answer, what was paid online and what the live ones are worth.
@@ -39,7 +42,7 @@
  let customers=$derived(store.records.filter(r=>r.kind==='customers').map(c=>({value:c.id,label:c.name,hint:c.phones[0]||c.code,text:[c.name,c.businessName,c.code,...c.phones].join(' ')})));
  // On this machine or its own network, a link opens only for people on the same network.
  const localOnly=/^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
- // A shop with its own web address is shared at <slug>.<DOMAIN>, served like this app (same scheme and port); /s/<token> keeps working too.
+ // A shop with its own web address is shared at <slug>.<DOMAIN>, served like this app (same scheme and port); /w/<token>/ keeps working too.
  const url=(l:Link)=>l.slug&&domain?`${location.protocol}//${l.slug}.${domain}${location.port&&`:${location.port}`}`:location.origin+linkPath(l);
  async function copy(text:string,words='Link copied'){try{await navigator.clipboard.writeText(text);toast.success(words)}catch{toast.error('Copying is blocked in this browser. Select the text and copy it.')}}
  async function showCode(l:Link){code={link:l,src:await QRCode.toDataURL(url(l),{width:320,margin:2})}}
@@ -59,13 +62,13 @@
 {#snippet rows(list:Link[],customer:boolean)}
  <!-- Phones: a card per link; tablets and wider: the table. -->
  {#if list.length}<TableMenu rows={list} menu={linkMenu} class="grid gap-2 md:hidden">{#each list as l,i (l.id)}<article class="record-card" data-menu={i}>
-  <div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="truncate font-semibold">{l.name}</div><div class="label truncate">{customer?`User ID ${l.login} · ${l.customerName}`:`${linkKind(l)==='retail'?'Retail':'Wholesale'} · ${l.metal}`}</div></div><Status value={linkState(l)}/></div>
+  <div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="truncate font-semibold">{l.name}</div><div class="label truncate">{customer?`User ID ${l.login} · ${l.customerName}`:siteLabel(l)}</div></div><Status value={linkState(l)}/></div>
   <div class="flex items-center justify-between gap-2"><span class="label">{l.expiresAt?`Ends ${whenLabel(l.expiresAt)}`:'No end'} · {l.views} opened{customer?'':` · ${l.orders} orders`}</span>
    <div class="flex shrink-0 gap-0.5"><Button variant="ghost" size="icon-sm" aria-label={`Copy ${l.name}`} onclick={()=>copy(url(l))}><Copy/></Button><Button variant="ghost" size="icon-sm" aria-label={`Open ${l.name}`} href={url(l)} target="_blank" rel="noopener"><ExternalLink/></Button><Button variant="ghost" size="icon-sm" aria-label={`QR code of ${l.name}`} onclick={()=>showCode(l)}><QrCode/></Button><Button variant="ghost" size="icon-sm" aria-label={`Edit ${l.name}`} onclick={()=>form={type:l.type,link:l}}><Pencil/></Button></div></div>
  </article>{/each}</TableMenu>{/if}
  <TableMenu rows={list} menu={linkMenu} class={`overflow-x-auto rounded-lg border px-2${list.length?' max-md:hidden':''}`}>{#if list.length}<table class="data-table w-full"><thead><tr><th>Link</th>{#if customer}<th>Customer</th>{/if}<th>Status</th><th>Ends</th><th class="num">Opened</th>{#if !customer}<th class="num">Orders</th>{/if}<th class="text-right">Actions</th></tr></thead><tbody>
   {#each list as l,i (l.id)}<tr data-menu={i}>
-   <td><div class="font-medium">{l.name}</div><div class="label">{customer?`User ID ${l.login}`:`${linkKind(l)==='retail'?'Retail':'Wholesale'} · ${l.productIds?.length?`${l.productIds.length} products · ${l.metal}`:l.categories?.length?`${l.categories.join(', ')} · ${l.metal}`:l.group?`${l.group} · ${l.metal}`:`All ${l.metal.toLowerCase()} products`}`}</div></td>
+   <td><div class="font-medium">{l.name}</div><div class="label">{customer?`User ID ${l.login}`:siteLabel(l)}</div></td>
    {#if customer}<td>{l.customerName}</td>{/if}
    <td><Status value={linkState(l)}/></td>
    <td class="whitespace-nowrap">{l.expiresAt?whenLabel(l.expiresAt):'No end'}</td>

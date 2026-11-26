@@ -795,6 +795,6 @@ func (a *App) chatEvent(ctx context.Context, e Event) error {
 	if e.First {
 		text = from + " started a conversation with you"
 	}
-	a.notice(ctx, e.To, text, "/chat/"+e.TID, false)
+	a.notice(ctx, e.To, Notice{Kind: noticeMessage, Text: text, Link: "/chat/"+e.TID, From: from}, false)
 	return nil
 }

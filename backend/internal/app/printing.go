@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -74,6 +75,15 @@ type DevicePortConfig struct {
 	SliceEnd   int    `bson:"slice_e,omitempty" json:"sliceEnd"`   // e.g. 8
 	Regex      string `bson:"regex,omitempty" json:"regex"`        // regex pattern
 	Unit       string `bson:"unit,omitempty" json:"unit"`          // "g", "kg", "pcs"
+	// The device as made in AnnexOne Desktop (2026-11-26): its name and what each line of a reading is.
+	Name  string           `bson:"name,omitempty" json:"name,omitempty"`
+	Lines []DevicePortLine `bson:"lines,omitempty" json:"lines,omitempty"`
+}
+
+// DevicePortLine is one line of a scale's reading: weight, unitWeight, pieces or other, and its label.
+type DevicePortLine struct {
+	Field string `bson:"f" json:"field"`
+	Label string `bson:"l,omitempty" json:"label,omitempty"`
 }
 
 // DeviceInput represents real-time data received from a hardware port (scale, scanner, sensor). Kind says what sends it,
@@ -89,6 +99,35 @@ type DeviceInput struct {
 	Unit         string    `bson:"unit,omitempty" json:"unit,omitempty"`
 	Kind         string    `bson:"kind,omitempty" json:"kind,omitempty"`
 	Timestamp    time.Time `bson:"at" json:"timestamp"`
+	// A scale that sends several lines a reading (2026-11-26): the device made in AnnexOne Desktop and each line's
+	// value, such as weight, unit weight and pieces. NumericValue stays the weight, as forms read it.
+	Scale  string        `bson:"scale,omitempty" json:"scale,omitempty"`
+	Values []DeviceValue `bson:"vals,omitempty" json:"values,omitempty"`
+}
+
+// DeviceValue is one line of a scale's reading. Field: weight, unitWeight, pieces or other.
+type DeviceValue struct {
+	Field   string  `bson:"f" json:"field"`
+	Label   string  `bson:"l,omitempty" json:"label,omitempty"`
+	Trimmed string  `bson:"t" json:"trimmedValue"`
+	Numeric float64 `bson:"n,omitempty" json:"numericValue,omitempty"`
+	Unit    string  `bson:"u,omitempty" json:"unit,omitempty"`
+}
+
+// cleanDeviceValues keeps up to 6 lines of a reading, each a known field with short text.
+func cleanDeviceValues(in []DeviceValue) []DeviceValue {
+	out := []DeviceValue{}
+	for _, v := range in[:min(len(in), 6)] {
+		if v.Field != "weight" && v.Field != "unitWeight" && v.Field != "pieces" {
+			v.Field = "other"
+		}
+		v.Label, v.Trimmed, v.Unit = shortText(strings.TrimSpace(v.Label), 30), shortText(strings.TrimSpace(v.Trimmed), 60), shortText(strings.TrimSpace(v.Unit), 8)
+		if math.IsNaN(v.Numeric) || math.IsInf(v.Numeric, 0) {
+			v.Numeric = 0
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // PrintJob is one print job for one printing computer, in the shape AnnexOne Desktop reads (its jobs.js).
@@ -217,6 +256,11 @@ func (a *App) printDeviceKey(tid, deviceID string) string {
 	return "annexprime:" + a.cfg.Database + ":print:device:" + tid + ":" + deviceID
 }
 
+// printBeatKey lives while the computer's heartbeats keep coming (printerBeatTTL).
+func (a *App) printBeatKey(tid, deviceID string) string {
+	return a.printDeviceKey(tid, deviceID) + ":beat"
+}
+
 func (a *App) printChannel(tid, deviceID string) string {
 	return "annexprime:" + a.cfg.Database + ":print:chan:" + tid + ":" + deviceID
 }
@@ -261,20 +305,22 @@ func (a *App) withPrinterState(ctx context.Context, list []PrintingDevice) {
 	}
 }
 
-// onlineDevices says, in one Redis round trip, which of the computers have their live stream open now.
+// onlineDevices says, in one Redis round trip, which of the computers are online now: their live stream is open
+// and their heartbeat is recent (printerBeatDefault says why the stream alone is not enough).
 func (a *App) onlineDevices(ctx context.Context, list []PrintingDevice) []bool {
 	out := make([]bool, len(list))
 	if len(list) == 0 {
 		return out
 	}
 	pipe := a.redis.Pipeline()
-	checks := make([]*redis.IntCmd, len(list))
+	streams, beats := make([]*redis.IntCmd, len(list)), make([]*redis.IntCmd, len(list))
 	for i, d := range list {
-		checks[i] = pipe.Exists(ctx, a.printDeviceKey(d.TenantID, d.ID))
+		streams[i] = pipe.Exists(ctx, a.printDeviceKey(d.TenantID, d.ID))
+		beats[i] = pipe.Exists(ctx, a.printBeatKey(d.TenantID, d.ID))
 	}
 	_, _ = pipe.Exec(ctx)
-	for i, cmd := range checks {
-		out[i] = cmd.Val() > 0
+	for i := range list {
+		out[i] = streams[i].Val() > 0 && beats[i].Val() > 0
 	}
 	return out
 }
@@ -838,6 +884,7 @@ func (a *App) printerDeviceInput(c *gin.Context) {
 	in.DeviceID = dev.ID
 	in.DeviceName = dev.Name
 	in.Timestamp = time.Now().UTC()
+	in.Scale, in.Values = shortText(strings.TrimSpace(in.Scale), 60), cleanDeviceValues(in.Values)
 
 	// Update device's last input in Mongo
 	_, _ = a.db.Collection("printing_devices").UpdateOne(ctx,

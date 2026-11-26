@@ -1,6 +1,8 @@
 package app
 
 import (
+	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,6 +42,11 @@ func (a *App) Router() *gin.Engine {
 	r.GET("/api/status", a.status)
 	r.GET("/robots.txt", a.robots)
 	r.GET("/sitemap.xml", a.sitemap)
+	// A shop's site on a server without shops' own addresses (sites.go); with a DOMAIN, <slug>.<DOMAIN> serves it (static).
+	r.GET("/w/:key", func(c *gin.Context) {
+		c.Redirect(http.StatusMovedPermanently, "/w/"+url.PathEscape(c.Param("key"))+"/")
+	})
+	r.GET("/w/:key/*path", a.rateLimit("site-files", 1200, time.Minute), a.siteFiles)
 	a.authRoutes(r)
 	a.printerRoutes(r)
 	a.publicRoutes(r)
@@ -60,9 +67,7 @@ func (a *App) Router() *gin.Engine {
 	a.postRoutes(api)
 	a.chatRoutes(api)
 	a.rootRoutes(api)
-	if a.cfg.StaticDir != "" {
-		r.NoRoute(a.static)
-	}
+	r.NoRoute(a.static)
 	return r
 }
 
@@ -109,6 +114,11 @@ func (a *App) printerRoutes(r *gin.Engine) {
 	p.PUT("/print-settings", a.printerSavePrintSettings)
 	p.POST("/input", a.printerDeviceInput)
 	p.POST("/ports", a.printerUpdatePorts)
+	// The site builder's sites (sites.go): upload a built site, list and delete them. Room is the plan's (defaultSites).
+	p.GET("/sites", a.printerSites)
+	p.POST("/sites", a.printerSaveSite)
+	p.PUT("/sites/:id", a.printerSaveSite)
+	p.DELETE("/sites/:id", a.printerDeleteSite)
 }
 
 // publicRoutes: pages people outside the company open: links, customer care and the public site. Nothing here reads a
@@ -134,6 +144,8 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.GET("/orders/:track", a.trackWebOrder)
 	// Paying a web order online again, after a try failed or was left (links.go).
 	open.POST("/orders/:track/pay", a.rateLimit("web-pay", 20, time.Hour), a.payWebOrder)
+	// The buyer calls off an order not yet answered (sites.go).
+	open.POST("/orders/:track/cancel", a.rateLimit("web-cancel", 10, time.Hour), a.cancelWebOrder)
 	open.GET("/shop-host", a.shopHost)
 	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
 	open.GET("/plans", a.sitePlans)
@@ -322,6 +334,7 @@ func (a *App) aesRoutes(api *gin.RouterGroup) {
 	api.POST("/aes/matches", a.decideMatch)
 	api.GET("/notices", a.listNotices)
 	api.POST("/notices/read", a.readNotices)
+	api.POST("/notices/archive", a.archiveNotices)
 }
 
 // linkRoutes: shopping and customer links, the web orders they bring and customer care (links.go, care.go).
@@ -332,6 +345,8 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	// {active} pauses or resumes a link and {newAddress: true} moves it; any other body edits it.
 	links.PATCH("/:id", a.ownData(ownLink), byPart(a.updateLink, part{key: "active", handle: a.setLinkState}, part{key: "newAddress", handle: a.setLinkState}))
 	links.DELETE("/:id", a.ownData(ownLink), a.deleteLink)
+	// The sites a shopping link can show, built in AnnexOne Desktop (sites.go).
+	api.GET("/sites", a.listSites)
 	api.GET("/web-orders", a.listWebOrders)
 	// Orders → Received: a link order's buyer, address and payment; Orders → Sent: orders placed on other shops (weborders.go).
 	api.GET("/web-orders/of/:order", a.webOrderOf)

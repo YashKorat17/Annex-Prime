@@ -24,14 +24,14 @@
  const label=(key:string)=>list?.features.find(f=>f.key===key)?.label??key;
  // The form keeps the price in rupees as typed; the API stores paise.
  type Form=Omit<PlanInput,'pricePaise'|'features'>&{rupees:string;features:string[]};
- const blank=():Form=>({name:'',about:'',rupees:'0',days:30,features:[],maxUsers:0,maxCompanies:0,default:false,active:true});
+ const blank=():Form=>({name:'',about:'',rupees:'0',days:30,features:[],maxUsers:0,maxCompanies:0,maxSites:0,default:false,active:true});
  let editing=$state<string|null>(null);let form=$state<Form>(blank());
- function edit(p?:Plan){editing=p?.id??'';form=p?{name:p.name,about:p.about,rupees:String(p.pricePaise/100),days:p.days,features:[...(p.features??[])],maxUsers:p.maxUsers,maxCompanies:p.maxCompanies,default:p.default,active:p.active}:blank()}
+ function edit(p?:Plan){editing=p?.id??'';form=p?{name:p.name,about:p.about,rupees:String(p.pricePaise/100),days:p.days,features:[...(p.features??[])],maxUsers:p.maxUsers,maxCompanies:p.maxCompanies,maxSites:p.maxSites??0,default:p.default,active:p.active}:blank()}
  const has=(key:string)=>form.features.includes(key);
  function tick(key:string,on:boolean){form.features=on?[...form.features.filter(k=>k!==key),key]:form.features.filter(k=>k!==key)}
  function tickAll(keys:string[],on:boolean){form.features=on?[...new Set([...form.features,...keys])]:form.features.filter(k=>!keys.includes(k))}
  async function save(e:SubmitEvent){e.preventDefault();if(editing===null)return;const rupees=Number(form.rupees);if(!Number.isFinite(rupees)||rupees<0){toast.error('Enter a price of ₹0 or more');return}
-  busy=true;try{const {rupees:_,...rest}=form;toast.success((await savePlan(editing,{...rest,name:form.name.trim(),about:form.about.trim(),pricePaise:Math.round(rupees*100),days:Number(form.days)||0,maxUsers:Number(form.maxUsers)||0,maxCompanies:Number(form.maxCompanies)||0})).message);editing=null;await load()}catch(err){if(!locked(err))toast.error((err as Error).message)}finally{busy=false}}
+  busy=true;try{const {rupees:_,...rest}=form;toast.success((await savePlan(editing,{...rest,name:form.name.trim(),about:form.about.trim(),pricePaise:Math.round(rupees*100),days:Number(form.days)||0,maxUsers:Number(form.maxUsers)||0,maxCompanies:Number(form.maxCompanies)||0,maxSites:Number(form.maxSites)||0})).message);editing=null;await load()}catch(err){if(!locked(err))toast.error((err as Error).message)}finally{busy=false}}
  let removing=$state<Plan|null>(null);
  async function remove(p:Plan){busy=true;try{toast.success((await deletePlan(p.id)).message);removing=null;await load()}catch(e){if(!locked(e))toast.error((e as Error).message)}finally{busy=false}}
 </script>
@@ -68,6 +68,7 @@
    <label class="field"><span class="label">Runs for (days; 0: no end)</span><Input type="number" min={0} max={3660} bind:value={form.days} required/></label>
    <label class="field"><span class="label">Team members besides the owner (0: any)</span><Input type="number" min={0} max={1000} bind:value={form.maxUsers} required/></label>
    <label class="field"><span class="label">Companies (0: up to {list?.maxCompanies??5})</span><Input type="number" min={0} max={list?.maxCompanies??5} bind:value={form.maxCompanies} required/></label>
+   <label class="field"><span class="label">Sites in AnnexOne Desktop's site builder (0: 3)</span><Input type="number" min={0} max={100} bind:value={form.maxSites} required/></label>
   </div>
   <fieldset class="grid gap-3"><legend class="label mb-1 font-medium uppercase">Features</legend>
    {#each groups as g (g.name)}<div class="grid gap-1.5 rounded-lg border p-3">

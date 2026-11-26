@@ -311,11 +311,11 @@ func (a *App) noticeLate(ctx context.Context, company Company) error {
 		lines = append(lines, lateLine(r, d, b.templates))
 	}
 	if len(lines) > 3 {
-		a.notice(ctx, tid, fmt.Sprintf("%d works are past their due dates and not finished: %s…", len(lines), strings.Join(lines[:3], "; ")), "/works", false)
+		a.notice(ctx, tid, Notice{Kind: noticeWorkDue, Text: fmt.Sprintf("%d works are past their due dates and not finished: %s…", len(lines), strings.Join(lines[:3], "; ")), Link: "/works"}, false)
 		return nil
 	}
 	for _, line := range lines {
-		a.notice(ctx, tid, line, link, false)
+		a.notice(ctx, tid, Notice{Kind: noticeWorkDue, Text: line, Link: link}, false)
 	}
 	return nil
 }

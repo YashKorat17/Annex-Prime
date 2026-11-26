@@ -142,7 +142,10 @@ func (l Link) state(now time.Time) string {
 // range group's place, such as "Chain") and the groups inside it, else all of its metal; never one kept off links
 // (ProductSell.NoLinks).
 func shopFilter(l Link, company Company) bson.M {
-	filter := bson.M{"tid": l.TenantID, "c": l.Metal, "is_delete": bson.M{"$ne": true}, "sell.nol": bson.M{"$ne": true}}
+	filter := bson.M{"tid": l.TenantID, "is_delete": bson.M{"$ne": true}, "sell.nol": bson.M{"$ne": true}}
+	if l.Metal != "" { // a link with a site (sites.go) shows the public products of every metal
+		filter["c"] = l.Metal
+	}
 	if len(l.ProductIDs) > 0 {
 		filter["_id"] = bson.M{"$in": l.ProductIDs}
 	} else if len(l.Categories) > 0 {
@@ -175,6 +178,9 @@ type linkInput struct {
 	CustomerID  string     `json:"customerId"`
 	Login       string     `json:"login"`
 	Password    string     `json:"password"`
+	// A shopping link: its template (a site built in AnnexOne Desktop) and the values of the site's local variables.
+	SiteID string            `json:"siteId"`
+	Vars   map[string]string `json:"vars"`
 }
 
 // fillLink checks the form and copies it onto a link. The password is hashed before the transaction opens.
@@ -219,73 +225,19 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 		l.CustomerID, l.CustomerName, l.Login = party.ID, party.Name, login
 		return nil
 	}
-	set, e := a.settingsFor(ctx, tid)
+	// A shopping link is a site built in AnnexOne Desktop (sites.go), at its own address. Its products are the company's
+	// public products of every metal (Public product on each, Change catalog on many), each with what it shows.
+	site, e := a.companySite(ctx, tid, in.SiteID)
 	if e != nil {
+		return businessError("Choose a template: a site built and uploaded in AnnexOne Desktop's site builder")
+	}
+	if l.Vars, e = cleanLinkVars(site, in.Vars); e != nil {
 		return e
 	}
-	if !knownMetal(set, in.Metal) {
-		return businessError("Select a metal from Settings → Metal and weights")
-	}
-	switch in.Kind {
-	case Retail:
-		l.Kind, l.Pay = Retail, cmpOr(in.Pay, PayBoth)
-		if l.Pay != PayOnline && l.Pay != PayBoth && l.Pay != PayLater {
-			return businessError("Choose how retail orders are paid: online, online or later, or later")
-		}
-	case Wholesale, "":
-		l.Kind, l.Pay = Wholesale, ""
-	default:
-		return businessError("A shopping link is retail or wholesale")
-	}
-	l.NoComments = in.NoComments
-	l.Show = []string{}
-	for _, field := range in.Show {
-		if field == "calls" {
-			continue // a link saved while calls were on still names them; calls are gone
-		}
-		if !slices.Contains(linkFields, field) {
-			return businessError("Choose what customers can see from the list")
-		}
-		if !slices.Contains(fieldsFor(l.Kind), field) {
-			continue // a retail link shows a price a piece, never weight, touch, rate or wastage
-		}
-		if !slices.Contains(l.Show, field) {
-			l.Show = append(l.Show, field)
-		}
-	}
-	ids := slices.Compact(slices.Sorted(slices.Values(in.ProductIDs)))
-	if len(ids) > maxLinkProducts {
-		return businessError(fmt.Sprintf("A link can show up to %d products", maxLinkProducts))
-	}
-	found, e := a.recordsByID(ctx, tid, "products", ids)
-	if e != nil {
-		return e
-	}
-	if len(found) != len(ids) {
-		return businessError("A chosen product is unavailable; reload and try again")
-	}
-	for _, p := range found {
-		if p.Metal != in.Metal {
-			return businessError("Every product on a " + string(in.Metal) + " link must be " + string(in.Metal) + "; " + p.Name + " is " + string(p.Metal))
-		}
-	}
-	// Categories are the company's (categories.go), in their spelling.
-	known, cats := a.categories(ctx, tid), []string{}
-	for _, raw := range in.Categories {
-		i := slices.IndexFunc(known, func(k string) bool { return strings.EqualFold(k, strings.TrimSpace(raw)) })
-		if i < 0 {
-			return businessError("Choose categories from the list")
-		}
-		if !slices.Contains(cats, known[i]) {
-			cats = append(cats, known[i])
-		}
-	}
-	// One source of products: those chosen, else categories, else a range group, else all of the metal.
-	l.Metal, l.Group, l.ProductIDs, l.Categories = in.Metal, groupPath(in.Group), ids, cats
-	if len(ids) > 0 {
-		l.Group, l.Categories = "", nil
-	} else if len(cats) > 0 {
-		l.Group = ""
+	l.Site, l.Metal, l.Group, l.ProductIDs, l.Categories, l.Show, l.NoComments = site.ID, "", "", nil, nil, slices.Clone(linkFields), true
+	l.Kind, l.Pay = Wholesale, ""
+	if site.priced() {
+		l.Kind, l.Pay = Retail, site.Pay
 	}
 	return nil
 }
@@ -532,6 +484,10 @@ type shopProduct struct {
 	// Buyers' comments: how many, and their stars on average in tenths (45 is 4.5), of those that gave stars.
 	Comments int   `json:"comments,omitempty"`
 	Stars    int64 `json:"stars,omitempty"`
+	// A link with a site (sites.go): the product's metal, and what the site's pricing rules work out for it (price, in
+	// rupees a piece, is PricePaise too).
+	Metal Metal          `json:"metal,omitempty"`
+	Calc  map[string]any `json:"calc,omitempty"`
 }
 
 // variantAt is a variant as an order of qty pieces buys it: the wastage and rate of the highest quantity price it reaches.
@@ -928,10 +884,26 @@ func (a *App) linkPage(c *gin.Context) {
 			dbError(c, err)
 			return
 		}
+		site, err := a.linkSite(ctx, link)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		kind, vars := link.kindOf(), linkVars(site, link)
+		if site != nil {
+			kind = map[bool]string{true: Retail, false: Wholesale}[site.priced()]
+		}
 		products, places := make([]shopProduct, len(rows)), productGroupNames(company)
 		for i, p := range rows {
 			p.Stocks = freeStock(p, held)
-			products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
+			if site == nil {
+				products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
+				continue
+			}
+			// A site gets every field links can show; the server prices each product by the site's rules.
+			products[i] = shownProduct(p, linkFields, places[p.ID], Wholesale)
+			products[i].Metal, products[i].Calc = p.Metal, site.calc(p, vars)
+			products[i].PricePaise = sitePrice(products[i].Calc)
 		}
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
 			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
@@ -939,16 +911,26 @@ func (a *App) linkPage(c *gin.Context) {
 		if !link.NoComments {
 			a.commentCounts(ctx, link.TenantID, products)
 		}
-		page["metal"], page["show"], page["products"] = link.Metal, shownFields(link.Show, link.kindOf()), products
-		page["kind"], page["comments"] = link.kindOf(), !link.NoComments
-		// How a retail order can be paid now: online only when AnnexOne's gateway is on and the business has an account
-		// for its shares; a link set to online only takes no order while it is not.
-		if link.kindOf() == Retail {
+		page["metal"], page["show"], page["products"] = link.Metal, shownFields(link.Show, kind), products
+		page["kind"], page["comments"] = kind, !link.NoComments
+		if site != nil {
+			page["vars"], page["site"] = vars, gin.H{"name": site.Name, "version": site.Version}
+		}
+		// How a retail order can be paid now: online only when the gateway is on (the site's own, or AnnexOne's with the
+		// business's account for its shares); a link set to online only takes no order while it is not.
+		if kind == Retail {
+			mode, online := link.Pay, a.onlineFor(ctx, company)
+			if site != nil {
+				mode, online = site.Pay, a.siteOnline(site)
+				if online {
+					page["gateway"] = site.Gateway
+				}
+			}
 			ways := []string{}
-			if link.Pay != PayLater && a.onlineFor(ctx, company) {
+			if mode != PayLater && online {
 				ways = append(ways, PayOnline)
 			}
-			if link.Pay != PayOnline {
+			if mode != PayOnline {
 				ways = append(ways, PayLater)
 			}
 			page["pay"] = ways
@@ -1375,17 +1357,27 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		fail(c, 400, fmt.Sprintf("Add between 1 and %d products", maxWebLines))
 		return
 	}
-	retail := link.kindOf() == Retail
+	// A link with a site (sites.go) sells as its pricing rules say, and is paid on the business's own gateway.
+	site, err := a.linkSite(ctx, link)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	vars := linkVars(site, link)
+	retail, mode := link.kindOf() == Retail, link.Pay
+	if site != nil {
+		retail, mode = site.priced(), site.Pay
+	}
 	online := false
 	if retail {
 		switch {
-		case link.Pay == PayOnline || (link.Pay == PayBoth && in.Pay == PayOnline):
+		case mode == PayOnline || (mode == PayBoth && in.Pay == PayOnline):
 			online = true
 		case in.Pay != PayLater && in.Pay != "":
 			fail(c, 400, "Choose how to pay")
 			return
 		}
-		if online && !a.onlineFor(ctx, company) {
+		if online && (site == nil && !a.onlineFor(ctx, company) || site != nil && !a.siteOnline(site)) {
 			fail(c, 409, "Online payment is not available right now. Contact "+company.Name+" to order.")
 			return
 		}
@@ -1411,6 +1403,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	}
 	lines := make([]WebLine, 0, len(in.Lines))
 	var total int64
+	metal := link.Metal
 	for _, l := range in.Lines {
 		i := slices.IndexFunc(rows, func(p Record) bool { return p.ID == l.ProductID })
 		if i < 0 {
@@ -1418,6 +1411,13 @@ func (a *App) placeWebOrder(c *gin.Context) {
 			return
 		}
 		p := rows[i]
+		// An order is of one metal, as orders in the books are; a site shows every metal, so its cart may hold two.
+		if metal == "" {
+			metal = p.Metal
+		} else if p.Metal != metal {
+			fail(c, 409, "Order one metal at a time: "+p.Name+" is "+string(p.Metal)+". Order it on its own.")
+			return
+		}
 		line := WebLine{ProductID: p.ID, Name: p.Name, Code: p.Code, Note: strings.TrimSpace(l.Note)}
 		if len(line.Note) > 300 {
 			fail(c, 400, "Keep each product's note to 300 characters")
@@ -1429,6 +1429,9 @@ func (a *App) placeWebOrder(c *gin.Context) {
 				return
 			}
 			price, v := retailPrice(p, l.VariantID)
+			if site != nil {
+				price, v = sitePrice(site.calc(p, vars)), nil
+			}
 			if price <= 0 {
 				fail(c, 409, p.Name+" has no price online now. Remove it, or contact "+company.Name+" for it.")
 				return
@@ -1512,7 +1515,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	w := WebOrder{ID: uuid.NewString(), TenantID: link.TenantID, Track: newToken(), LinkID: link.ID, LinkName: link.Name, Metal: link.Metal, Status: "new", Buyer: buyer, Note: in.Note, Lines: lines, TotalPaise: total, CreatedAt: now, UpdatedAt: now}
+	w := WebOrder{ID: uuid.NewString(), TenantID: link.TenantID, Track: newToken(), LinkID: link.ID, LinkName: link.Name, Metal: metal, Status: "new", Buyer: buyer, Note: in.Note, Lines: lines, TotalPaise: total, CreatedAt: now, UpdatedAt: now}
 	if retail {
 		w.Kind = Retail
 	}
@@ -1527,8 +1530,16 @@ func (a *App) placeWebOrder(c *gin.Context) {
 			w.CustomerID, w.CustomerName, w.Match = party.ID, party.Name, how
 		}
 	}
-	redirect := ""
-	if online {
+	redirect, reply := "", gin.H{}
+	if online && site != nil {
+		w.Status, w.Pay = "unpaid", &WebPay{AmountPaise: total, TriedAt: now, State: "pending", Gateway: site.Gateway, Site: site.ID}
+		order, page, extra, e := a.siteCheckout(ctx, site, w, company, requestOrigin(c))
+		if e != nil {
+			operationError(c, e)
+			return
+		}
+		w.Pay.Orders, w.Pay.URL, redirect, reply = []string{order}, page, page, extra
+	} else if online {
 		order := "AOW" + randomWord(20, payAlphabet)
 		page, e := a.checkout(ctx, order, total, "Order "+w.Code+" from "+company.Name, a.siteBase(c)+"/t/"+w.Track, company)
 		if e != nil {
@@ -1552,7 +1563,8 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		ok(c, 201, "Order "+w.Code+" placed", gin.H{"code": w.Code, "track": w.Track})
 		return
 	}
-	ok(c, 201, "Opening PhonePe to pay for "+w.Code, gin.H{"code": w.Code, "track": w.Track, "redirectUrl": redirect})
+	reply["code"], reply["track"], reply["redirectUrl"] = w.Code, w.Track, redirect
+	ok(c, 201, "Pay for "+w.Code+" to place it", reply)
 }
 
 // tellWebOrder tells the team of a web order: when it is placed, or when an online one is paid.
@@ -1564,7 +1576,7 @@ func (a *App) tellWebOrder(w WebOrder, paid string) {
 		if paid != "" {
 			text += ", paid " + paid + " online"
 		}
-		a.notice(ctx, w.TenantID, text, "/links?tab=orders", false)
+		a.notice(ctx, w.TenantID, Notice{Kind: noticeOrder, Text: text, Link: "/links?tab=orders", From: w.Buyer.Name, Ref: w.Code}, false)
 		a.mailCompany(w.TenantID, "New web order "+w.Code+" on AnnexOne", text+".\r\n\r\nAccept or reject it in AnnexOne under Links, Web orders.\r\n")
 	})
 }
@@ -1579,7 +1591,15 @@ func (a *App) refreshWebPay(ctx context.Context, w *WebOrder, force bool) error 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	_, _ = a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID}, bson.M{"$set": bson.M{"pay.chk": now}})
 	w.Pay.CheckedAt = now
-	order, paid, done, err := a.firstPaid(ctx, w.Pay.Orders)
+	var order string
+	var paid PaidBy
+	var done bool
+	var err error
+	if w.Pay.Gateway != "" {
+		order, paid, done, err = a.siteFirstPaid(ctx, *w) // the business's own gateway (sites.go)
+	} else {
+		order, paid, done, err = a.firstPaid(ctx, w.Pay.Orders)
+	}
 	if err != nil {
 		return err
 	}
@@ -1603,7 +1623,9 @@ func (a *App) refreshWebPay(ctx context.Context, w *WebOrder, force bool) error 
 	if w.Status == "unpaid" {
 		w.Status = "new"
 	}
-	a.recordSplit(ctx, w.TenantID, "web", w.ID, w.Code, w.Buyer.Name, order, w.Pay.AmountPaise, paid)
+	if w.Pay.Gateway == "" { // only AnnexOne's gateway holds a business's share to pay out
+		a.recordSplit(ctx, w.TenantID, "web", w.ID, w.Code, w.Buyer.Name, order, w.Pay.AmountPaise, paid)
+	}
 	if w.Status == "rejected" {
 		a.refundWebPay(ctx, w)
 		return nil
@@ -1622,7 +1644,11 @@ func (a *App) refundWebPay(ctx context.Context, w *WebOrder) error {
 	if id == "" {
 		id = "AOR" + randomWord(20, payAlphabet)
 	}
-	if err := a.refund(ctx, w.Pay.Order, id, w.Pay.AmountPaise); err != nil {
+	refund := func() error { return a.refund(ctx, w.Pay.Order, id, w.Pay.AmountPaise) }
+	if w.Pay.Gateway != "" {
+		refund = func() error { return a.siteRefund(ctx, *w, id) }
+	}
+	if err := refund(); err != nil {
 		_, _ = a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID}, bson.M{"$set": bson.M{"pay.rf": id}})
 		return err
 	}
@@ -1630,7 +1656,9 @@ func (a *App) refundWebPay(ctx context.Context, w *WebOrder) error {
 		return err
 	}
 	w.Pay.State, w.Pay.RefundID = "refunded", id
-	a.refundSplit(ctx, w.Pay.Order, id)
+	if w.Pay.Gateway == "" {
+		a.refundSplit(ctx, w.Pay.Order, id)
+	}
 	return nil
 }
 
@@ -1657,6 +1685,10 @@ func (a *App) payWebOrder(c *gin.Context) {
 	var co Company
 	if err := a.readCompany(ctx, w.TenantID, &co); err != nil {
 		dbError(c, err)
+		return
+	}
+	if w.Pay.Gateway != "" {
+		a.paySiteOrderAgain(c, w, co)
 		return
 	}
 	if w.Pay.State == "pending" && w.Pay.URL != "" && time.Since(w.Pay.TriedAt) < 15*time.Minute {
@@ -1782,14 +1814,20 @@ func (a *App) trackWebOrder(c *gin.Context) {
 		}
 	}
 	code := a.lookup(ctx, "orders", "code", bson.M{"tid": w.TenantID}, []string{w.OrderID})[w.OrderID]
-	page := gin.H{"code": w.Code, "status": a.webStatus(ctx, w), "kind": w.Kind, "totalPaise": w.TotalPaise, "name": w.Buyer.Name, "metal": w.Metal, "lines": lines, "note": w.Note, "reason": w.Reason, "orderCode": code, "createdAt": w.CreatedAt, "seller": sellerOf(company)}
+	page := gin.H{"code": w.Code, "status": a.webStatus(ctx, w), "kind": w.Kind, "totalPaise": w.TotalPaise, "name": w.Buyer.Name, "metal": w.Metal, "lines": lines, "note": w.Note, "reason": w.Reason, "orderCode": code, "createdAt": w.CreatedAt, "seller": sellerOf(company), "canCancel": w.Status == "new" || w.Status == "unpaid"}
 	if w.Pay != nil {
 		pay := gin.H{"state": w.Pay.State, "amountPaise": w.Pay.AmountPaise}
 		if w.Pay.Paid != nil {
 			pay["at"], pay["mode"] = w.Pay.Paid.At, w.Pay.Paid.Mode
 		}
 		page["pay"] = pay
-		page["canPay"] = w.Status == "unpaid" && time.Since(w.CreatedAt) < unpaidLife && a.onlineFor(ctx, company)
+		online := a.onlineFor(ctx, company)
+		if w.Pay.Gateway != "" {
+			s, e := a.companySite(ctx, w.TenantID, w.Pay.Site)
+			online = e == nil && a.siteOnline(&s)
+			pay["gateway"] = w.Pay.Gateway
+		}
+		page["canPay"] = w.Status == "unpaid" && time.Since(w.CreatedAt) < unpaidLife && online
 	}
 	// Payment links the business made for this order: paid or open, each to pay on its own page.
 	var asks []PayLink

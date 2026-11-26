@@ -459,6 +459,12 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 			return businessError("Select a customer from this company")
 		}
 	}
+	// A business under the composition scheme, or not registered, charges no GST: what it sells goes without tax
+	// (its purchases still carry their seller's).
+	gst := gstOf(company)
+	if gst.taxFree() && (r.Kind == "retail" || r.Kind == "estimates" || (r.Kind == "invoices" && (r.Type == "sales" || r.Type == "sales_return"))) {
+		r.NoTax = true
+	}
 	r.IGST = !r.NoTax && r.Kind != "retail" && interState(company, party)
 	imitation, step := isImitation(settingsOf(company), r.Metal), fineStep(settingsOf(company), r.Metal)
 	if imitation && r.Type == "retail" {
@@ -590,6 +596,9 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 	for i := range r.Lines {
 		line := &r.Lines[i]
 		taxable := line.AmountPaise - line.DiscountPaise
+		if line.ProductID != "" && line.RateType != "qty" {
+			line.TaxBps = gst.slabFor(*line, products[line.ProductID].TaxByPrice, taxable)
+		}
 		switch {
 		case r.NoTax:
 			line.TaxBps, line.TaxPaise = 0, 0
@@ -790,7 +799,7 @@ func (a *App) createRecord(c *gin.Context) {
 	}
 	// A new form starts with every field's default (GST 3%, Bank transfer); only the kinds that use them keep them.
 	if kind != "products" {
-		r.TaxBps = 0
+		r.TaxBps, r.TaxByPrice = 0, false
 	}
 	if kind != "payments" && kind != "expenses" && kind != "wages" {
 		r.Method = ""
@@ -1251,6 +1260,7 @@ func (a *App) updateRecord(c *gin.Context) {
 				return e
 			}
 			r.Name, r.Category, r.HSN, r.TaxBps, r.QRCode, r.Notes, r.Images, r.Phones = in.Name, in.Category, in.HSN, in.TaxBps, strings.TrimSpace(in.QRCode), in.Notes, in.Images, cleanList(in.Phones)
+			r.TaxByPrice = in.TaxByPrice
 			r.SaleRatePaise, r.PurchaseRatePaise, r.SaleWastageBps, r.PurchaseWastageBps, r.MinStockMg = in.SaleRatePaise, in.PurchaseRatePaise, in.SaleWastageBps, in.PurchaseWastageBps, in.MinStockMg
 			if r.Sell, e = a.cleanSell(ctx, tenant(c), in.Sell); e != nil {
 				return e
@@ -1469,6 +1479,9 @@ type bulkEdit struct {
 	SaleWastageBps     *int64   `json:"saleWastageBps"`
 	PurchaseWastageBps *int64   `json:"purchaseWastageBps"`
 	MinStockMg         *int64   `json:"minStockMg"`
+	// Change catalog: whether the products are public (on every shopping link's site) and on the AnnexMart profile.
+	Public    *bool `json:"public"`
+	OnProfile *bool `json:"onProfile"`
 }
 
 // apply changes one product.
@@ -1486,6 +1499,15 @@ func (in bulkEdit) apply(r *Record) {
 	}
 	if in.HSN != nil {
 		r.HSN = strings.TrimSpace(*in.HSN)
+	}
+	if in.Public != nil {
+		if r.Sell == nil {
+			r.Sell = &ProductSell{}
+		}
+		r.Sell.NoLinks = !*in.Public
+	}
+	if in.OnProfile != nil {
+		r.OnProfile = *in.OnProfile
 	}
 }
 

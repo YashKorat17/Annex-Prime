@@ -20,7 +20,10 @@ type Company struct {
 	// WorksIn: what the business deals in, chosen on registering: "gold", "silver" or "general" (neither: an imitation
 	// metal named General, with no touch or fine). It sets the company's first metals (worksInSettings); blank before v1.8.
 	WorksIn string `bson:"works_in,omitempty" json:"worksIn,omitempty"`
-	Email   string `bson:"email,omitempty" json:"email"`
+	// Industry: what kind of business it is (industry.go): jewellery, clothing, catering… Blank before v1.23: read
+	// from WorksIn (industryOf).
+	Industry string `bson:"ind,omitempty" json:"industry,omitempty"`
+	Email    string `bson:"email,omitempty" json:"email"`
 	Phone   string `bson:"phone,omitempty" json:"phone"`
 	Address string `bson:"addr,omitempty" json:"address"`
 	City    string `bson:"city,omitempty" json:"city"`
@@ -232,6 +235,27 @@ type Settings struct {
 	// a signature (the person's own saved one, or drawn on the pad there and then).
 	RetailNoTax bool   `bson:"rt_ntx,omitempty" json:"retailNoTax"`
 	AESAccept   string `bson:"aes_acc,omitempty" json:"aesAccept"`
+	// GST is the company's GST setup (Settings → GST; industry.go); nil: its industry's, registered.
+	GST *GSTSetup `bson:"gst,omitempty" json:"gst,omitempty"`
+}
+
+// GSTSetup is how the business charges GST. Scheme: "" registered (regular), "composition" (a bill of supply, no
+// tax charged) or "none" (not registered: no tax charged). TaxBps and HSN: what a new product starts with.
+// PriceSlab: products taxed by price take its low or high slab by the value of one piece (clothing, footwear).
+// ITC: a restaurant or caterer takes input tax credit, so its services are 18%, not 5% (it sets the usual slab).
+type GSTSetup struct {
+	Scheme    string     `bson:"scheme,omitempty" json:"scheme"`
+	TaxBps    int64      `bson:"tax,omitempty" json:"taxBps"`
+	HSN       string     `bson:"hsn,omitempty" json:"hsn"`
+	PriceSlab *PriceSlab `bson:"slab,omitempty" json:"priceSlab,omitempty"`
+	ITC       bool       `bson:"itc,omitempty" json:"itc,omitempty"`
+}
+
+// PriceSlab: a piece worth up to LimitPaise (before tax) is taxed LowBps, above it HighBps.
+type PriceSlab struct {
+	LimitPaise int64 `bson:"lim" json:"limitPaise"`
+	LowBps     int64 `bson:"low" json:"lowBps"`
+	HighBps    int64 `bson:"high" json:"highBps"`
 }
 
 // PrintSettings: page size, which way the sheet lies, how many copies share one sheet, which copies print (Original,
@@ -751,6 +775,8 @@ type Record struct {
 	AmountPaise   int64          `bson:"amt,omitempty" json:"amountPaise,omitempty"`
 	PaidPaise     int64          `bson:"paid,omitempty" json:"paidPaise,omitempty"`
 	TaxBps        int64          `bson:"tax,omitempty" json:"taxBps,omitempty"`
+	// TaxByPrice: a product taxed by its price (GSTSetup.PriceSlab), not by TaxBps, on bills.
+	TaxByPrice    bool           `bson:"tax_bp,omitempty" json:"taxByPrice,omitempty"`
 	NoTax         bool           `bson:"no_tax,omitempty" json:"noTax,omitempty"`       // invoices: a without-tax bill charges no tax on any line
 	IGST          bool           `bson:"igst,omitempty" json:"igst,omitempty"`          // bills: the party was in another state when saved, so tax is IGST, not CGST + SGST
 	DiscountPaise int64          `bson:"disc,omitempty" json:"discountPaise,omitempty"` // retail invoices: taken off before tax
@@ -950,15 +976,42 @@ type Image struct {
 	CreatedBy string    `bson:"c_by,omitempty" json:"-"`
 }
 
-// Notice is one entry in a company's notifications; reading it reads it for everyone in the company.
+// Notice is one entry in a company's notifications; reading or archiving it does so for everyone in the company.
+// Kind is what it is about (the notice* names below), From whom it came or whom it is about, Ref the code or
+// reference it names (an invoice, an order, a report). Notices from before kinds have none: the app reads the
+// kind from the page they open.
 type Notice struct {
 	ID       string    `bson:"_id,omitempty" json:"id"`
 	TenantID string    `bson:"tid,omitempty" json:"-"`
+	Kind     string    `bson:"kind,omitempty" json:"kind,omitempty"`
 	Text     string    `bson:"text,omitempty" json:"text"`
 	Link     string    `bson:"link,omitempty" json:"link"` // the page it opens
+	From     string    `bson:"from,omitempty" json:"from,omitempty"`
+	Ref      string    `bson:"ref,omitempty" json:"ref,omitempty"`
 	Read     bool      `bson:"read,omitempty" json:"read"`
+	Archived bool      `bson:"arch,omitempty" json:"archived,omitempty"`
 	At       time.Time `bson:"at,omitempty" json:"at"`
 }
+
+// The kinds of notification. The app gives each its name, icon and filter (Notices.svelte noticeKinds).
+const (
+	noticeAES      = "aes"      // invoices, payments and orders between companies on AnnexOne
+	noticeMatch    = "match"    // a company holds a customer's GSTIN: confirm it
+	noticeProcess  = "process"  // a maker finished a step of a customer's process
+	noticeOrder    = "order"    // an order from a shopping link
+	noticePayment  = "payment"  // a payment link was paid, or a customer says they paid
+	noticeComment  = "comment"  // a buyer commented on a product
+	noticeCare     = "care"     // a customer care report or reply
+	noticeProblem  = "problem"  // a problem report to AnnexOne, or its answer
+	noticeDue      = "due"      // customers who have not paid for their due days
+	noticeWorkDue  = "work-due" // works past their due dates
+	noticeMessage  = "message"  // a message from another business
+	noticeSocial   = "social"   // follows and likes on AnnexMart
+	noticeSecurity = "security" // a device blocked after suspicious activity
+	noticePlan     = "plan"     // the account's plan was paid for, or a transfer was not found
+	noticeAccount  = "account"  // AnnexOne changed the account's plan or suspension
+	noticePayout   = "payout"   // AnnexOne paid out online payments
+)
 
 // Link is a page shared outside the company and opened by its token (see links.go): a shopping link
 // ("shop") or one customer's account behind a user ID and password ("customer"). ExpiresAt blank: no end.
@@ -976,8 +1029,12 @@ type Link struct {
 	// The link's About us page, and whether its Contact us page shows the business address.
 	About       string `bson:"abt,omitempty" json:"about"`
 	ShowAddress bool   `bson:"s_addr,omitempty" json:"showAddress"`
-	// A shopping link's own web address, <Slug>.<DOMAIN>, unique across companies; blank: only /s/<token>.
+	// A shopping link's own web address, <Slug>.<DOMAIN>, unique across companies; blank: only /w/<token>/.
 	Slug string `bson:"site,omitempty" json:"slug"`
+	// Site: the template, a site built in AnnexOne Desktop (sites.go) that the link's address shows. Vars: the link's
+	// values of the site's local variables (the site's own defaults fill the rest).
+	Site string            `bson:"tpl,omitempty" json:"siteId"`
+	Vars map[string]string `bson:"vars,omitempty" json:"vars"`
 	// Kind is what a shopping link sells: retail (a price a piece, no wastage or touch, paid at checkout) or wholesale
 	// (by weight and touch, variants and quantity prices; the business confirms the price). Blank, links saved before
 	// kinds, is wholesale. Pay is how a retail order is paid: online (on PhonePe at checkout, through AnnexOne's
@@ -1049,6 +1106,10 @@ type WebPay struct {
 	Order       string    `bson:"ord,omitempty" json:"-"` // the try that was paid
 	CheckedAt   time.Time `bson:"chk,omitempty" json:"-"`
 	RefundID    string    `bson:"rf,omitempty" json:"-"`
+	// Gateway: razorpay or phonepe when it is paid on the business's own account through its site (Site), blank on
+	// AnnexOne's PhonePe.
+	Gateway string `bson:"gw,omitempty" json:"gateway,omitempty"`
+	Site    string `bson:"site,omitempty" json:"-"`
 }
 
 // WebOrder is an order placed on a shopping link. It waits here, outside the books, until the team

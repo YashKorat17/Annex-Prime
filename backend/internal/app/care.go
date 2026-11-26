@@ -106,7 +106,7 @@ func (a *App) openTicket(c *gin.Context) {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		text := "New customer care report " + t.Code + " from " + t.Name
-		a.notice(noticeCtx, t.TenantID, text, "/care", false)
+		a.notice(noticeCtx, t.TenantID, Notice{Kind: noticeCare, Text: text, Link: "/care", From: t.Name, Ref: t.Code}, false)
 		a.mailCompany(t.TenantID, "New customer care report "+t.Code, text+":\r\n\r\n"+in.Text+"\r\n\r\nAnswer it in AnnexOne under Customer care.\r\n")
 		if a.cfg.CareEmail != "" && slices.Contains(safetyTopics, t.Topic) {
 			body := fmt.Sprintf("Business: %s (%s)\r\nTopic: %s\r\nFrom: %s, %s %s\r\n\r\n%s\r\n", company.Name, company.Slug, t.Topic, t.Name, t.Phone, t.Email, in.Text)
@@ -188,7 +188,7 @@ func (a *App) answerTicket(c *gin.Context) {
 	a.spawn("care notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		a.notice(noticeCtx, t.TenantID, t.Name+" replied on "+t.Code, "/care", false)
+		a.notice(noticeCtx, t.TenantID, Notice{Kind: noticeCare, Text: t.Name+" replied on "+t.Code, Link: "/care", From: t.Name, Ref: t.Code}, false)
 	})
 	ok(c, 200, "Message sent", a.publicTicket(c.Request.Context(), t))
 }

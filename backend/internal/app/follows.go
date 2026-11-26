@@ -526,7 +526,7 @@ func (a *App) followChanged(ctx context.Context, e Event) error {
 			if back > 0 {
 				text = from + " followed you back"
 			}
-			a.notice(ctx, e.ID, text, "/profile/"+e.TID, false)
+			a.notice(ctx, e.ID, Notice{Kind: noticeSocial, Text: text, Link: "/profile/"+e.TID, From: from}, false)
 		}
 		if _, err := a.db.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": e.TID}, bson.M{"$inc": bson.M{"owners." + e.ID: algorithms.Heat(algorithms.WeightFollow, e.At)}}, options.UpdateOne().SetUpsert(true)); err != nil {
 			return err

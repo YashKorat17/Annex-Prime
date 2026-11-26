@@ -10,10 +10,7 @@
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
- import VariantsEditor, { toRow as variantRow, toVariant as rowVariant, type Row as VariantRow } from '$lib/sell/VariantsEditor.svelte';
  import RetailPriceEditor, { toRows as retailRows, toPrice as retailPriceOf } from './RetailPriceEditor.svelte';
- import BlocksEditor from '$lib/sell/BlocksEditor.svelte';
- import type { Block as SellBlock } from '$lib/sell/types';
  import WorkProducts, { type WorkRow } from './WorkProducts.svelte';
  import ProcessLink from './ProcessLink.svelte';
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
@@ -28,6 +25,7 @@
  import { findLabel, type Scan } from '$lib/scan';
  import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
+ import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
  import { stockShortages } from '$lib/stockcheck';
  import type { AfterSave } from '$lib/rowmenu';
@@ -88,7 +86,13 @@
  // Retail bills have their own table (kind retail); an invoice of type retail is one made before it, still editable.
  // Orders are a customer's order (sales) or a purchase order to a supplier (purchase; ?type=purchase opens one).
  const startType=(()=>kind==='retail'?'retail':!start.id&&kind==='invoices'&&route.query.has('retail')&&!imit?'retail':!start.id&&kind==='orders'&&route.query.get('type')==='purchase'?'purchase':start.type||'sales')();
- let invType=$state(startType);let noTax=$state(!start.id&&kind==='retail'?!!settingsOf(company).retailNoTax:start.noTax);let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
+ // The GST setup (industry.ts): a business under the composition scheme or not registered charges no GST on what it sells (the API
+ // saves those bills without tax whatever is sent); products taxed by price take the setup's slab by one piece's value on each line.
+ let gstSet=$derived(gstOf(company));let gstInd=$derived(industryOf(company));
+ let invType=$state(startType);let noTax=$state(!start.id&&kind==='retail'?!!settingsOf(company).retailNoTax:start.noTax);
+ let gstFree=$derived(taxFree(gstSet)&&(kind==='retail'||kind==='estimates'||(kind==='invoices'&&(invType==='sales'||invType==='sales_return'))));
+ $effect(()=>{if(gstFree&&!noTax)noTax=true});
+ let gstNote=$derived(gstSet.scheme==='composition'?'Composition scheme: no GST is charged (a bill of supply). Settings → Business → GST setup.':'Not registered for GST: no GST is charged. Settings → Business → GST setup.');let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
  const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??''});
  const startCustomer=(()=>records.find(x=>x.id===start.customerId))();
@@ -121,14 +125,8 @@
  let bagsOpen=$state(false);
  // rackAuto: the rack came with a suggested touch, so the suggestions stay on all the product's stock.
  let rackAuto=$state(false);
- // Products: how they show to buyers on shopping links, with a description and variants. On links unless kept off.
- let sellLinks=$state(!start.sell?.noLinks);let sellUploads=$state(0);
- // The price a piece on retail links, in rupees (taxes included); a variant with its own price wins over it.
- let sellPiece=$state<number|undefined>(start.sell?.piecePaise?start.sell.piecePaise/100:undefined);
- let sellBlocks=$state<SellBlock[]>((start.sell?.blocks??[]).map(b=>({...b})));let sellRows=$state<VariantRow[]>((start.sell?.variants??[]).map(variantRow));
- // A first set of variants from the product: one for each touch in stock (one for a metal without touch), at its sale wastage.
- function seedVariants(){const touches=[...new Set((start.stocks??[]).map(x=>x.touchBps).filter(Boolean))];
-  sellRows=(touches.length?touches:[0]).map(t=>({...variantRow({id:'',name:t?`${percent(t)} touch`:'Standard',touchBps:t,wastageBps:t?start.saleWastageBps:0,ratePaise:0,rateUnit:'',tiers:[],weightMg:0,pricePaise:0,minQty:0,inStock:true})}))}
+ // Products: public (on shopping links' sites) unless kept off. The sites show and price them; nothing more is set here.
+ let sellLinks=$state(!start.sell?.noLinks);
  let formError=$state('');
  // Every error and warning of the form shows as a toast (one at a time of each, so typing does not stack them).
  $effect(()=>{if(formError)toast.error(formError,{id:'form-error'})});let uploading=$state(false);let formEl=$state<HTMLFormElement>();let weightEl=$state<HTMLInputElement|null>(null);
@@ -139,6 +137,10 @@
  // Parties are of the document's metal: each metal has its own customers and employees.
  let customers=$derived(records.filter(x=>x.kind===(forEmployee?'employees':'customers')&&(inMetal(x,recordMetal)||x.id===start.customerId)));
  let products=$derived(records.filter(x=>x.kind==='products'));
+ // A new product starts with the GST setup's slab and HSN (and taxed by price, where the setup has a slab by price); a copy keeps its own.
+ const freshProduct=untrack(()=>kind==='products'&&!start.id&&!start.name),gstStart=untrack(()=>gstSet);
+ let prodHsn=$state(freshProduct?start.hsn||gstStart.hsn:start.hsn);let prodTax=$state<number|undefined>((freshProduct?gstStart.taxBps:start.taxBps)/100);
+ let prodByPrice=$state(freshProduct?!!gstStart.priceSlab:!!start.taxByPrice);
  // A bill's lines go on or come off racks of its own metal.
  let racks=$derived(records.filter(x=>x.kind==='racks'&&x.metal===recordMetal));
  let metalProducts=$derived(products.filter(p=>p.metal===recordMetal));
@@ -195,7 +197,10 @@
  function applyScaleWeight(){
   if(scaleWeight===null||scaleWeight===undefined||isNaN(scaleWeight)){toast.error('No weight received from scale port');return}
   lineWeight=entry==='full'?toUnit(Math.round(scaleWeight*1000),wUnit):scaleWeight;
-  toast.success(`Weight ${scaleWeight} g loaded from scale`,{duration:1500});
+  // A counting scale sends its pieces too (a line of the device made in AnnexOne Desktop).
+  const pcs=scaleInput?.values?.find(v=>v.field==='pieces')?.numericValue;
+  if(pcs&&pcs>0)linePieces=Math.round(pcs);
+  toast.success(`Weight ${scaleWeight} g${pcs?` and ${Math.round(pcs)} pieces`:''} loaded from scale`,{duration:1500});
   setTimeout(()=>{
    if(!imit){const el=formEl?.querySelector<HTMLInputElement>('input[list="line-touches"]');el?.focus();el?.select()}
    else{const el=formEl?.querySelector<HTMLInputElement>('input[list="line-rates"]');el?.focus();el?.select()}
@@ -208,7 +213,8 @@
  let discountPaise=$derived(isRetail?Math.round((discount||0)*100):0);
  // The party's state decides the tax, so it follows the party chosen, even for lines already added.
  let igst=$derived(!!customer&&interState(company,customer));
- let taxed=$derived.by(()=>{if(noTax&&(kind==='invoices'||kind==='retail'))return [];const shares=discountShares(lines,discountPaise);return lines.map((l,i)=>({...l,taxPaise:lineTax({amountPaise:l.amountPaise-shares[i],taxBps:l.taxBps},igst)}))});
+ let taxed=$derived.by(()=>{if(noTax&&(kind==='invoices'||kind==='retail'))return [];const shares=discountShares(lines,discountPaise);
+  return lines.map((l,i)=>{const taxable=l.amountPaise-shares[i],taxBps=lineSlab(gstSet,l,!!products.find(p=>p.id===l.productId)?.taxByPrice,taxable);return {...l,taxBps,taxPaise:lineTax({amountPaise:taxable,taxBps},igst)}})});
  let tax=$derived(taxed.reduce((s,x)=>s+x.taxPaise,0));
  let total=$derived(subtotal-discountPaise+tax);
  let lineFine=$derived(fineByMetal(lines)[recordMetal]??0);
@@ -327,6 +333,15 @@
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
  $effect(()=>{const mg=itemsMg;if(kind!=='works')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});
  let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[]}));
+ // The return weight is never more than the weight, and the net weight never more than the return weight (the weight, when nothing
+ // came back), as the API's weighed and returned check: the inputs stop at that limit as they are typed, and a limit that falls under
+ // them later (the weight made smaller) shows in red under the fields and stops the save.
+ const workHas=(key:WorkKey)=>!!template?.fields.some(f=>f.key===key&&!f.worked);
+ // No limit until the weight is in, so a return typed first is not cut to nothing.
+ let workLimit=$derived<Partial<Record<WorkKey,number>>>({returnMg:workIn.weightMg||undefined,netMg:(workHas('returnMg')&&workIn.returnMg)||workIn.weightMg||undefined});
+ let workTooMuch=$derived(kind!=='works'?'':(workNum.returnMg??0)>(workNum.weightMg??0)?`The return weight cannot be more than the weight (${grams(workNum.weightMg??0)}).`
+  :workHas('netMg')&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0)?`The net weight cannot be more than the ${workNum.returnMg?'return weight':'weight'} (${grams((workNum.returnMg||workNum.weightMg)??0)}).`:'');
+ function capWork(key:WorkKey){const max=workLimit[key],v=workIn[key];if(max===undefined||v===undefined||!(v>max))return;workIn[key]=max;toast.warning(`${key==='returnMg'?'The return weight':'The net weight'} cannot be more than ${key==='returnMg'||!workIn.returnMg?'the weight':'the return weight'}: set to ${max} g.`)}
  // Unfinished while what it is paid on is blank (net weight, pieces, or the return weight on a difference work): saved so, it shows at the top of
  // Works with the days it should take. Finishing a work saved unfinished fills its return date with today, which teaches those days; a work
  // entered finished may be given one (blank: it teaches nothing).
@@ -620,12 +635,10 @@
    if(empType==='affiliate'){if((affInvoice??0)<0||(affInvoice??0)>100||affWork.some(x=>(x.value??0)<0||(x.mode==='pct'&&(x.value??0)>100))){formError='Commissions are 0–100%, or an amount of zero or more.';return}
     r.affInvoiceBps=Math.round((affInvoice||0)*100);r.affWorks=affWork.filter(x=>x.value).map(x=>({templateId:x.templateId,mode:x.mode,value:Math.round((x.value||0)*100)}))}}
   if(kind==='customers'){r.aesOk=aesOk;r.partyType=partyType;if(!editing)r.metals=[recordMetal];if(!r.phones.length){formError='Enter at least one phone number for the customer.';return}}
-  if(kind==='products'){r.images=[...images];if(imit?stockLines.length>1||stockLines.some(x=>x.weightMg<0||(x.pieces??0)<0||(!editing&&x.weightMg+(x.pieces??0)<1)):stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError=imit?'Enter the stock as a weight and pieces of zero or more.':'Each stock line needs its own touch (0.01–100%) and a weight.';return}
+  if(kind==='products'){r.images=[...images];r.taxByPrice=!!gstSet.priceSlab&&prodByPrice;if(imit?stockLines.length>1||stockLines.some(x=>x.weightMg<0||(x.pieces??0)<0||(!editing&&x.weightMg+(x.pieces??0)<1)):stockLines.some(x=>x.touchBps<1||x.touchBps>10000||x.weightMg<(editing?0:1))||new Set(stockLines.map(x=>x.touchBps)).size!==stockLines.length){formError=imit?'Enter the stock as a weight and pieces of zero or more.':'Each stock line needs its own touch (0.01–100%) and a weight.';return}
    if(editing){r.stockMoves=stockMoves;r.stockReason=stockReason.trim()}else r.stocks=stockLines;
-   const variants=sellRows.filter(x=>x.name.trim()||x.rate||x.price||x.weight||x.touch).map(rowVariant);
-   if(variants.some(v=>!v.name)){formError='Links & Shop: name every variant, or give it a touch or weight and the name fills itself in.';return}
-   if((sellPiece??0)<0){formError='Retail price: the RS price a piece is zero or more.';return}
-   r.sell={noLinks:!sellLinks,piecePaise:Math.round((sellPiece||0)*100),blocks:sellBlocks.map(b=>({text:b.text.trim(),image:b.image||undefined})).filter(b=>b.text||b.image),variants,photos:start.sell?.photos};
+   // Catalog: public (on every shopping link's site, which prices it by its own rules) or not. What it held for links before sites stays as stored.
+   r.sell={...(start.sell??{}),noLinks:!sellLinks};
    r.onProfile=onProfile;r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
 }
   if(kind==='racks'){
@@ -648,8 +661,7 @@
   if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
   if(kind==='works'){
    const returnMg=workNum.returnMg??0;
-   if((workOut?.weightMg??0)<returnMg){formError='The return weight cannot be more than the weight.';return}
-   if(template?.fields.some(f=>f.key==='netMg')&&(workOut?.netMg??0)>(returnMg||(workOut?.weightMg??0))){formError='The net weight cannot be more than the return weight (the weight, when nothing came back).';return}
+   if(workTooMuch){formError=workTooMuch;return}
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
    r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=itemOut();r.removeStock=removeStock&&r.workItems.some(p=>p.productId);
    r.weightMg=workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
@@ -717,7 +729,7 @@
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
   <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale weight · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='works'?'Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':kind==='commodities'&&!start.paymentId?'Alt R add or remove · ':''}Alt S saves</span>
-  <Button type="submit" disabled={busy||uploading||sellUploads>0}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
+  <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
     onPrint={()=>triggerSaveWith('print')}
@@ -848,8 +860,13 @@
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label">Product name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="Silver Payal Chain"/></label>
      <div class="field"><span class="label">Category</span><Combobox label="Category" placeholder="Search or type a new category…" options={[{value:'',label:'No category',text:'none no category'},...categories.map(c=>({value:c,label:c,hint:store?.categories.includes(c)?undefined:newCats.includes(c)?'new':'no longer listed',text:c}))]} free={t=>{const name=t.replace(/\s+/g,' ').trim().slice(0,80);if(!name)return;if(!newCats.includes(name))newCats.push(name);productCategory=name}} bind:value={productCategory}/><input type="hidden" name="category" value={productCategory}/></div>
      <label class="field"><span class="label">QR code (blank = product code)</span><Input name="qrCode" maxlength={100} value={start.qrCode}/></label>
-     <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" value={start.hsn} placeholder="7113"/></label>
-     <label class="field"><span class="label">Tax slab (%)</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required value={start.taxBps/100}/></label>
+     <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits" bind:value={prodHsn} placeholder={gstInd.hsn||'7113'}/></label>
+     <label class="field"><span class="label">Tax slab (%){#if prodByPrice&&gstSet.priceSlab}<span class="text-muted-foreground font-normal">&nbsp;· bills take it by price</span>{/if}</span><Input name="taxBps" type="number" min="0" max="100" step="0.01" required bind:value={prodTax}/></label>
+     {#if gstInd.rates.length||gstSet.priceSlab}<div class="field sm:col-span-2 lg:col-span-3">
+      {#if gstInd.rates.length}<span class="label">Common GST for {gstInd.name.toLowerCase()}: pick one to fill the HSN and slab</span>
+       <div class="flex flex-wrap gap-1.5">{#each gstInd.rates as g (g.label)}<button type="button" class={['rounded-full border px-2.5 py-0.5 text-xs hover:bg-muted',prodHsn===g.hsn&&Math.round((prodTax??0)*100)===g.taxBps&&'border-black bg-black text-white hover:bg-black']} title={`HSN/SAC ${g.hsn}`} onclick={()=>{prodHsn=g.hsn;prodTax=g.taxBps/100}}>{g.label} · {g.taxBps/100}%</button>{/each}</div>{/if}
+      {#if gstSet.priceSlab}<label class="mt-1 flex items-start gap-2 text-sm"><input type="checkbox" class="mt-0.5" bind:checked={prodByPrice}/><span><span class="font-medium">Taxed by price</span><span class="label block text-xs">{slabLabel(gstSet.priceSlab)}: each bill line takes the slab by what one {gstInd.piece.replace(/s$/,'')} comes to, not the slab above.</span></span></label>{/if}
+     </div>{/if}
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label flex items-center justify-between"><span>Mobile / Phone (contact / call)</span><span class="text-[11px] text-muted-foreground">AnnexOne sync</span></span><div class="relative"><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210"/><Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/></div></label>
     </div>
    </section>
@@ -884,22 +901,14 @@
     </div>{#if uploading}<span class="label">Uploading…</span>{/if}
    </section>
    <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/>
-    <!-- RS price: the product's own price a piece on retail shopping links (the retail site), apart from the retail bill price above. -->
-    <label class="grid gap-1.5 rounded-lg border border-dashed p-3 sm:max-w-md"><span class="font-medium">RS price, retail site (₹ a piece)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={sellPiece} placeholder="Price on request"/><span class="label">Only for retail shopping links: what a buyer pays online for one piece, taxes included. Retail bills keep the price above. A link variant with its own price shows that instead; wholesale links do not use it.</span></label>
    </section>
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
-   <section class="form-card md:col-span-2">{@render head(Store,'Links','Where buyers see this product on shopping links, with its description and variants. Its photos are the images above.')}
+   <section class="form-card md:col-span-2">{@render head(Store,'Catalog','Where buyers see this product. Many at once: Products → Change catalog.')}
     <div class="grid gap-2 sm:grid-cols-2">
-     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Show on shopping links</span><span class="label block">Links that hold this product list it (Links). Untick to keep it off every link.</span></span></label>
+     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Public product</span><span class="label block">Shopping links' sites list it, with its photos, and price it by the site's own rules. Untick to keep it off every site.</span></span></label>
      <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={onProfile}/><span><span class="font-medium">Show on my AnnexMart profile</span><span class="label block">It shows under Products on your profile with its photos, name and category, to businesses on AnnexOne.</span></span></label>
     </div>
    </section>
-   {#if sellLinks}<div class="grid min-w-0 gap-4 md:col-span-2">
-    <p class="label">Retail links sell it at its RS price, under Retail price above{sellPiece?`: ₹${sellPiece} a piece`:''}.</p>
-    <BlocksEditor bind:blocks={sellBlocks} bind:uploading={sellUploads} src={imageSrc} upload={addImage}/>
-    <VariantsEditor bind:rows={sellRows} min={0} note="One for each touch, weight or design a buyer can pick, each with its own price. None: links show the sale rate and touches as before."/>
-    {#if !sellRows.length}<Button type="button" variant="outline" class="justify-self-start" onclick={seedVariants}><Layers data-icon="inline-start"/>Make variants from the stock touches</Button>{/if}
-   </div>{/if}
   </div>
  {:else if kind==='racks'}
   <section class="form-card">
@@ -983,10 +992,10 @@
      {#if kind==='invoices'}
       <div class="grid gap-3 sm:grid-cols-[1fr_auto]">
        <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>v!=='retail'||(start.type==='retail'&&!imit)) as [value,label]}<label class={['choice',lines.length&&(value==='retail')!==isRetail&&'opacity-40']} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&(value==='retail')!==isRetail} bind:group={invType}/>{label}</label>{/each}</div></div>
-       <div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class={['choice',lines.length&&!isRetail&&value!==noTax&&'opacity-40']} title={lines.length&&!isRetail&&value!==noTax?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&!isRetail&&value!==noTax} bind:group={noTax}/>{label}</label>{/each}</div></div>
+       <div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class={['choice',((lines.length&&!isRetail&&value!==noTax)||(gstFree&&!value))&&'opacity-40']} title={gstFree&&!value?gstNote:lines.length&&!isRetail&&value!==noTax?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={(lines.length>0&&!isRetail&&value!==noTax)||(gstFree&&!value)} bind:group={noTax}/>{label}</label>{/each}</div>{#if gstFree}<span class="label text-xs">{gstNote}</span>{/if}</div>
       </div>
      {/if}
-     {#if kind==='retail'}<div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={noTax}/>{label}</label>{/each}</div><span class="label">New retail bills start {settingsOf(company).retailNoTax?'without':'with'} tax: Settings → Metal and weights → Retail bills.</span></div>{/if}
+     {#if kind==='retail'}<div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class={['choice',gstFree&&!value&&'opacity-40']} title={gstFree&&!value?gstNote:undefined}><input type="radio" class="sr-only" value={value} disabled={gstFree&&!value} bind:group={noTax}/>{label}</label>{/each}</div><span class="label">{gstFree?gstNote:`New retail bills start ${settingsOf(company).retailNoTax?'without':'with'} tax: Settings → Metal and weights → Retail bills.`}</span></div>{/if}
      {#if kind==='orders'}<label class="field"><span class="label">Order title (optional)</span><Input name="name" minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Wedding Set For Priya"/></label>{/if}
      {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
@@ -1211,9 +1220,10 @@
       {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
      {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or touch, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
-     {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]}/></label>{/if}
+     {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}{@const max=f.key==='returnMg'||f.key==='netMg'?workLimit[f.key]:undefined}{@const over=!!workTooMuch&&(f.key==='returnMg'?(workNum.returnMg??0)>(workNum.weightMg??0):f.key==='netMg'&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0))}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}{#if max!==undefined}<span class="text-muted-foreground font-normal">&nbsp;· up to {max} g</span>{/if}</span><Input type="number" min={must?step:0} {max} {step} required={must} aria-invalid={over||undefined} class={over?'border-destructive':''} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} oninput={()=>capWork(f.key)}/></label>{/if}
     {/each}
    </div>
+   {#if workTooMuch}<p class="text-destructive text-sm" role="alert">{workTooMuch}</p>{/if}
    {#if openNow}<p class="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">Unfinished: {waitingOn(workType)} {workType==='both'?'are':'is'} not filled in yet, so it shows at the top of Works with the days it should take, and you get a notice if it is not back by then. Fill {waitingOn(workType)} in when it comes back.</p>
    {:else}<div class="grid gap-2 sm:grid-cols-[12rem_1fr] sm:items-end"><label class="field"><span class="label">Returned on{start.open?'':' (optional)'}</span><Input type="date" aria-label="Returned on" min={start.date||undefined} max={today()} bind:value={doneDate}/></label>
     <p class="label">{start.open?'The day it came back: it teaches how many days this template’s works take.':'The day it came back, when it was given out earlier: it teaches how many days this template’s works take. Blank: entered finished, teaches nothing.'}</p></div>{/if}

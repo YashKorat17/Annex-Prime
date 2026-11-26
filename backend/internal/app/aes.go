@@ -211,21 +211,22 @@ func (a *App) shareNotice(was string, r Record) {
 		return
 	}
 	if was != "" && (was != r.AESTo || r.IsDelete) {
-		a.notice(ctx, was, from.Name+" withdrew "+what+" "+r.Code, "/aes", false)
+		a.notice(ctx, was, Notice{Kind: noticeAES, Text: from.Name+" withdrew "+what+" "+r.Code, Link: "/aes", From: from.Name, Ref: r.Code}, false)
 	}
 	switch {
 	case r.AESTo == "" || r.IsDelete:
 	case was == r.AESTo:
-		a.notice(ctx, r.AESTo, from.Name+" changed "+what+" "+r.Code+"; check it in your books", "/aes/"+r.ID, false)
+		a.notice(ctx, r.AESTo, Notice{Kind: noticeAES, Text: from.Name+" changed "+what+" "+r.Code+"; check it in your books", Link: "/aes/"+r.ID, From: from.Name, Ref: r.Code}, false)
 	default:
-		a.notice(ctx, r.AESTo, from.Name+" sent you "+what+" "+r.Code, "/aes/"+r.ID, true)
+		a.notice(ctx, r.AESTo, Notice{Kind: noticeAES, Text: from.Name+" sent you "+what+" "+r.Code, Link: "/aes/"+r.ID, From: from.Name, Ref: r.Code}, true)
 	}
 }
 
 // notice adds to a company's notifications; email also sends it to the company's addresses.
 // A missed notice costs less than a refused save, so a failure is only logged.
-func (a *App) notice(ctx context.Context, tid, text, link string, email bool) {
-	n := Notice{ID: uuid.NewString(), TenantID: tid, Text: text, Link: link, At: time.Now().UTC().Truncate(time.Millisecond)}
+func (a *App) notice(ctx context.Context, tid string, n Notice, email bool) {
+	n.ID, n.TenantID, n.Read, n.Archived, n.At = uuid.NewString(), tid, false, false, time.Now().UTC().Truncate(time.Millisecond)
+	text := n.Text
 	if _, err := a.db.Collection("notices").InsertOne(ctx, n); err != nil {
 		log.Printf("notice for %s failed: %v", tid, err)
 	}
@@ -313,7 +314,7 @@ func (a *App) askCustomer(party Record) {
 
 // askNotice asks a seller to confirm the company holding a customer's GSTIN.
 func (a *App) askNotice(ctx context.Context, party Record, to Company, email bool) {
-	a.notice(ctx, party.TenantID, to.Name+" on AnnexOne holds the GSTIN of your customer "+party.Name+". Check it is them before invoices go there", "/aes?tab=matches", email)
+	a.notice(ctx, party.TenantID, Notice{Kind: noticeMatch, Text: to.Name+" on AnnexOne holds the GSTIN of your customer "+party.Name+". Check it is them before invoices go there", Link: "/aes?tab=matches", From: to.Name}, email)
 }
 
 // claimInvoices gives a company what Annex users have already billed to it: invoices of customers that
@@ -433,7 +434,7 @@ func (a *App) linkAnnexUserByPhone(ctx context.Context, company Company, usernam
 // sentNotice tells a company that invoices reached it together.
 func (a *App) sentNotice(ctx context.Context, tid string, n int64) {
 	if n > 0 {
-		a.notice(ctx, tid, fmt.Sprintf("Annex users have sent you %d invoice%s", n, map[bool]string{true: "", false: "s"}[n == 1]), "/aes", true)
+		a.notice(ctx, tid, Notice{Kind: noticeAES, Text: fmt.Sprintf("Annex users have sent you %d invoice%s", n, map[bool]string{true: "", false: "s"}[n == 1]), Link: "/aes"}, true)
 	}
 }
 
@@ -745,7 +746,7 @@ func (a *App) processNotice(tid, productID string, steps []string) {
 		if v := stepBilled(maker, s, works[s.ID]); v > 0 {
 			cost = " (" + rupees(v) + ")"
 		}
-		a.notice(ctx, to.ID, maker.Name+" finished "+s.Name+cost+" on "+product.Name+" "+product.Code, "/aes?tab=processes", false)
+		a.notice(ctx, to.ID, Notice{Kind: noticeProcess, Text: maker.Name+" finished "+s.Name+cost+" on "+product.Name+" "+product.Code, Link: "/aes?tab=processes", From: maker.Name, Ref: product.Code}, false)
 	}
 }
 
@@ -835,7 +836,7 @@ func (a *App) remindAES() {
 		if len(rows) > len(names) {
 			text += " and more"
 		}
-		a.notice(ctx, to, text+". Add them, then mark them as added on the AES page", "/aes", true)
+		a.notice(ctx, to, Notice{Kind: noticeAES, Text: text+". Add them, then mark them as added on the AES page", Link: "/aes"}, true)
 		for kind, list := range ids {
 			if _, err := a.col(kind).UpdateMany(ctx, bson.M{"_id": bson.M{"$in": list}}, bson.M{"$set": bson.M{"aes_rem": time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
 				log.Printf("AES reminders: %v", err)
@@ -1007,16 +1008,21 @@ func (a *App) takenNotice(from, to string, n int64) {
 		log.Printf("AES: reading seller %s failed: %v", from, err)
 		return
 	}
-	a.notice(ctx, to, fmt.Sprintf("%s withdrew %d invoice%s", seller.Name, n, map[bool]string{true: "", false: "s"}[n == 1]), "/aes", false)
+	a.notice(ctx, to, Notice{Kind: noticeAES, Text: fmt.Sprintf("%s withdrew %d invoice%s", seller.Name, n, map[bool]string{true: "", false: "s"}[n == 1]), Link: "/aes", From: seller.Name}, false)
 }
 
-// listNotices is the company's latest notifications (limit: 15 unless asked, up to 100).
+// listNotices is the company's latest notifications (limit: 15 unless asked, up to 100): the inbox, or with
+// ?archived=1 the archived ones. The app filters by kind itself: notices from before kinds have none.
 func (a *App) listNotices(c *gin.Context) {
 	limit, good := listLimit(c, 100)
 	if !good {
 		return
 	}
-	cur, err := a.db.Collection("notices").Find(c.Request.Context(), bson.M{"tid": tenant(c)}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(limit))
+	filter := bson.M{"tid": tenant(c), "arch": bson.M{"$ne": true}}
+	if c.Query("archived") == "1" {
+		filter["arch"] = true
+	}
+	cur, err := a.db.Collection("notices").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -1047,4 +1053,40 @@ func (a *App) readNotices(c *gin.Context) {
 		return
 	}
 	ok(c, 200, "Marked as read", nil)
+}
+
+// archiveNotices moves notifications out of the inbox (archived true; archiving reads them too) or back into it.
+// ids picks them (up to 100); read: true with no ids archives every read one in the inbox.
+func (a *App) archiveNotices(c *gin.Context) {
+	var in struct {
+		IDs      []string `json:"ids" binding:"max=100,dive,max=64"`
+		Read     bool     `json:"read"`
+		Archived bool     `json:"archived"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid notifications", err)
+		return
+	}
+	filter := bson.M{"tid": tenant(c)}
+	switch {
+	case len(in.IDs) > 0:
+		filter["_id"] = bson.M{"$in": in.IDs}
+	case in.Read && in.Archived:
+		filter["read"], filter["arch"] = true, bson.M{"$ne": true}
+	default:
+		fail(c, 400, "Pick the notifications to archive")
+		return
+	}
+	set := bson.M{"arch": true, "read": true}
+	update := bson.M{"$set": set}
+	if !in.Archived {
+		update = bson.M{"$unset": bson.M{"arch": ""}}
+	}
+	res, err := a.db.Collection("notices").UpdateMany(c.Request.Context(), filter, update)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	word := map[bool]string{true: "Archived", false: "Moved back to the inbox"}[in.Archived]
+	ok(c, 200, fmt.Sprintf("%s %d notification%s", word, res.ModifiedCount, map[bool]string{true: "", false: "s"}[res.ModifiedCount == 1]), gin.H{"count": res.ModifiedCount})
 }

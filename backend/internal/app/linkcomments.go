@@ -160,7 +160,7 @@ func (a *App) addLinkComment(c *gin.Context) {
 	a.spawn("comment notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		a.notice(noticeCtx, link.TenantID, m.Name+" commented on "+p.Name+" ("+link.Name+"): "+shortText(m.Text, 80), "/links?tab=comments", false)
+		a.notice(noticeCtx, link.TenantID, Notice{Kind: noticeComment, Text: m.Name+" commented on "+p.Name+" ("+link.Name+"): "+shortText(m.Text, 80), Link: "/links?tab=comments", From: m.Name, Ref: link.Name}, false)
 	})
 	m.LinkID, m.LinkName, m.ProductName = "", "", ""
 	ok(c, 201, "Thank you for your comment", m)

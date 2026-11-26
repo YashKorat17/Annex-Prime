@@ -13,6 +13,7 @@
  import { route, go } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
+ import { industryOf } from '$lib/industry';
  import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase } from '$lib/validate';
@@ -89,6 +90,7 @@
  let user=$derived(store.user);
  // An imitation metal (General, Brass) has no fine, so no metal stock: the page and its shortcut go while the app is in one.
  $effect(()=>{gates.metalStock=!isImitation(store.settings,store.metal)});
+ $effect(()=>{gates.industry=store.user?industryOf(store.company).key:''});
  // Metal stock asked for in a metal without it, or the Plans page while root keeps it hidden.
  let gatedPage=$derived(('kind' in view&&view.kind==='commodities'&&!gates.metalStock)?`${store.metal} has no metal stock`:view.page==='site'&&view.site==='plans'&&gates.loaded&&!gates.plans?'Plans are not open yet':'');
  // The feature this page needs that the account's plan leaves out (root console → Plans), '' when it opens; the API refuses it anyway.

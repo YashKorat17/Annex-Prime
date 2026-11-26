@@ -6,10 +6,9 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Badge } from '$lib/components/ui/badge';
- import { Input } from '$lib/components/ui/input';
  import * as Table from '$lib/components/ui/table';
- import { getPrintingDevices, setDefaultPrintingDevice, deletePrintingDevice, submitPrintJob, controlDevicePort, listenDeviceInput, sendDeviceInput } from '$lib/api';
- import { hasFeature, type PrintingDevice, type DeviceInput, type DevicePortConfig } from '$lib/types';
+ import { getPrintingDevices, setDefaultPrintingDevice, deletePrintingDevice, submitPrintJob, controlDevicePort, listenDeviceInput } from '$lib/api';
+ import { hasFeature, type PrintingDevice, type DeviceInput } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  let { store, canEdit }: { store: WorkspaceStore; canEdit: boolean } = $props();
@@ -24,27 +23,6 @@
  let streamConnected = $state(false);
  let stopStream: (() => void) | null = null;
 
- // User Experience Level Trimming Controls
- let selectedPort = $state('COM3');
- let baudRate = $state(9600);
- let trimMode = $state<'auto' | 'slice' | 'regex' | 'prefix_suffix'>('auto');
- let sliceStart = $state(0);
- let sliceEnd = $state(8);
- let regexPattern = $state('([0-9]+\\.?[0-9]*)');
- let rawTestString = $state('ST,GS,+0004.850 g\\r\\n');
- let testPreviewTrimmed = $derived((() => {
-  const s = rawTestString.replace(/\\r|\\n/g, '');
-  if (trimMode === 'slice') return s.slice(sliceStart, sliceEnd).trim();
-  if (trimMode === 'regex') {
-   try {
-    const m = new RegExp(regexPattern).exec(s);
-    return m ? (m[1] || m[0]) : s.trim();
-   } catch { return s.trim(); }
-  }
-  const match = /[-+]?\s*([0-9]+\.?[0-9]*)/.exec(s);
-  return match ? `${match[1]} g` : s.trim();
- })());
-
  onMount(() => {
   if (!hasFeature('printing')) return;
   stopStream = listenDeviceInput((data) => {
@@ -56,18 +34,11 @@
   if (stopStream) stopStream();
  });
 
+ // The scale or scanner is made and set up in AnnexOne Desktop only (its Devices page): here it opens and closes as set there.
  async function triggerPort(d: PrintingDevice, action: 'open' | 'close') {
   busy = `port-${action}-${d.id}`;
   try {
-   const res = await controlDevicePort(d.id, action, {
-    port: selectedPort,
-    baudRate,
-    trimMode,
-    sliceStart,
-    sliceEnd,
-    regex: regexPattern,
-    unit: 'g'
-   });
+   const res = await controlDevicePort(d.id, action);
    toast.success(res.message || `Port ${action === 'open' ? 'opened' : 'closed'}`);
    await load();
   } catch (e) {
@@ -76,24 +47,9 @@
    busy = '';
   }
  }
-
- async function testSendSimulated() {
-  busy = 'sim-test';
-  try {
-   await sendDeviceInput({
-    port: selectedPort,
-    rawValue: rawTestString,
-    trimmedValue: testPreviewTrimmed,
-    numericValue: parseFloat(testPreviewTrimmed) || 0,
-    unit: 'g'
-   });
-   toast.success('Test input pushed to live SSE stream');
-  } catch (e) {
-   toast.error((e as Error).message);
-  } finally {
-   busy = '';
-  }
- }
+ // A reading as text: each line of a scale that sends several (weight, unit weight, pieces), else its one value.
+ const fieldNames: Record<string, string> = { weight: 'Weight', unitWeight: 'Unit weight', pieces: 'Pieces', other: 'Value' };
+ const readingText = (r: DeviceInput) => r.values?.length ? r.values.map(v => `${v.label || fieldNames[v.field]} ${v.trimmedValue}${v.unit ? ` ${v.unit}` : ''}`).join(' · ') : `${r.trimmedValue} ${r.unit || 'g'}`;
 
  async function load() {
   if (!hasFeature('printing')) {
@@ -181,7 +137,7 @@
         {#if d.portConfig?.open}
          <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200">
           <span class="size-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-          Port {d.portConfig.port || selectedPort} Open
+          Port {d.portConfig.port} Open
          </span>
         {:else}
          <span class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -203,52 +159,7 @@
        </div>
       </div>
 
-      <!-- Controls -->
-      <div class="grid gap-2.5 sm:grid-cols-4 text-xs">
-       <label class="grid gap-1">
-        <span class="label">Port</span>
-        <Input class="h-7 text-xs font-mono" bind:value={selectedPort} placeholder="COM3" />
-       </label>
-       <label class="grid gap-1">
-        <span class="label">Baud Rate</span>
-        <select class="h-7 rounded-md border bg-background px-2 text-xs" bind:value={baudRate}>
-         <option value={9600}>9600 bps</option>
-         <option value={4800}>4800 bps</option>
-         <option value={2400}>2400 bps</option>
-         <option value={19200}>19200 bps</option>
-         <option value={115200}>115200 bps</option>
-        </select>
-       </label>
-       <label class="grid gap-1">
-        <span class="label">Value Trimming</span>
-        <select class="h-7 rounded-md border bg-background px-2 text-xs" bind:value={trimMode}>
-         <option value="auto">Smart Weight (Auto)</option>
-         <option value="slice">Slice [Start : End]</option>
-         <option value="regex">Regex Match</option>
-        </select>
-       </label>
-       {#if trimMode === 'slice'}
-        <div class="grid grid-cols-2 gap-1.5">
-         <label class="grid gap-1">
-          <span class="label">Start</span>
-          <Input type="number" class="h-7 text-xs" bind:value={sliceStart} min="0" />
-         </label>
-         <label class="grid gap-1">
-          <span class="label">End</span>
-          <Input type="number" class="h-7 text-xs" bind:value={sliceEnd} min="1" />
-         </label>
-        </div>
-       {:else if trimMode === 'regex'}
-        <label class="grid gap-1">
-         <span class="label">Pattern</span>
-         <Input class="h-7 text-xs font-mono" bind:value={regexPattern} />
-        </label>
-       {:else}
-        <div class="flex items-end">
-         <span class="text-[11px] text-muted-foreground pb-1">Extracts numeric scale weight</span>
-        </div>
-       {/if}
-      </div>
+      <p class="label">{d.portConfig?.name ? `${d.portConfig.name} on ${d.portConfig.port}` : d.portConfig?.port ? `Device on ${d.portConfig.port}` : 'No device set up'}{d.portConfig?.lines?.length ? ` · ${d.portConfig.lines.length} line${d.portConfig.lines.length === 1 ? '' : 's'} a reading` : ''}. Devices are made and set up in AnnexOne Desktop (Settings → Devices).</p>
 
       <!-- Real-time Live SSE Output Stream -->
       <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded bg-muted/60 px-3 py-2 text-xs">
@@ -256,17 +167,14 @@
         <span class="size-2 rounded-full {streamConnected ? 'bg-emerald-500 animate-pulse' : 'bg-muted-foreground'}"></span>
         <span class="font-medium">Live SSE Stream:</span>
         {#if latestInput}
-         <code class="font-mono bg-white px-1.5 py-0.5 rounded border text-black font-semibold">{latestInput.port}: {latestInput.trimmedValue} {latestInput.unit || 'g'}</code>
+         <code class="font-mono bg-white px-1.5 py-0.5 rounded border text-black font-semibold">{latestInput.port}: {readingText(latestInput)}</code>
          <span class="label text-[10px]">(Raw: "{latestInput.rawValue?.trim()}")</span>
         {:else if d.lastInput}
-         <code class="font-mono bg-white px-1.5 py-0.5 rounded border text-black font-semibold">{d.lastInput.port}: {d.lastInput.trimmedValue} {d.lastInput.unit || 'g'}</code>
+         <code class="font-mono bg-white px-1.5 py-0.5 rounded border text-black font-semibold">{d.lastInput.port}: {readingText(d.lastInput)}</code>
         {:else}
          <span class="label italic">Waiting for device input... (Press "Open Port" to connect)</span>
         {/if}
        </div>
-       <Button variant="ghost" size="xs" class="text-[11px] h-6 px-2 text-muted-foreground hover:text-black" onclick={testSendSimulated} disabled={busy === 'sim-test'}>
-        Simulate Scale
-       </Button>
       </div>
      </div>
     </div>

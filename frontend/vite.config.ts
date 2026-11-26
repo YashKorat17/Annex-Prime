@@ -39,5 +39,5 @@ export default defineConfig({
   // Libraries change less often than the app: their own chunk stays cached across app updates.
   // pluginTimings only reports that Svelte compiling takes time, on every build.
   build: { rolldownOptions: { input: { main: fileURLToPath(new URL('./index.html', import.meta.url)), master: fileURLToPath(new URL('./master.html', import.meta.url)) }, checks: { pluginTimings: false }, output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](svelte|bits-ui|@lucide|@floating-ui|svelte-sonner|qrcode|tailwind-merge|tailwind-variants|clsx|mode-watcher|runed|svelte-toolbelt)/ }] } } } },
-  server: { host: '127.0.0.1', strictPort: true, https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined, proxy: { '/api': { target: apiTarget, changeOrigin: false } } },
+  server: { host: '127.0.0.1', strictPort: true, https: cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined, proxy: { '/api': { target: apiTarget, changeOrigin: false }, '/w/': { target: apiTarget, changeOrigin: false } } },
 })

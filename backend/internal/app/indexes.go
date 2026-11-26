@@ -100,7 +100,7 @@ func indexModels() map[string][]mongo.IndexModel {
 			// The root console's Usage reads the whole server's latest days, across companies (usage.go).
 			{Keys: bson.D{{Key: "at", Value: -1}}},
 		},
-		"notices": {{Keys: key("at", -1, "_id", 1)}},
+		"notices": {{Keys: key("at", -1, "_id", 1)}, {Keys: key("arch", 1, "at", -1, "_id", 1)}},
 		// M-Pins open by device and company (_id, pinKey); the sign-in page reads a device's (dev); a person's devices
 		// list (oldest first), password changes and removing one (by ref) read by uid, with no company.
 		"mpins": {{Keys: key("uid", 1, "ref", 1)}, {Keys: one("dev")}, {Keys: bson.D{{Key: "uid", Value: 1}, {Key: "c_at", Value: 1}}}, {Keys: bson.D{{Key: "ref", Value: 1}, {Key: "uid", Value: 1}}}},
@@ -114,8 +114,10 @@ func indexModels() map[string][]mongo.IndexModel {
 		// Buyers' comments (linkcomments.go): a product's, and the team's list.
 		"link_comments": {{Keys: key("pro", 1, "at", -1)}, {Keys: key("at", -1)}},
 		"plan_orders":   {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
+		// Sites built in AnnexOne Desktop (sites.go): a company's, and an account's count of them.
+		"sites": {{Keys: key("name", 1)}, {Keys: bson.D{{Key: "own", Value: 1}}}},
 		"links": {
-			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
+			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)}, {Keys: key("tpl", 1), Options: filled("tpl")},
 			{Keys: key("login", 1), Options: unique().SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})},
 		},
 		// Every shop page reads the stock its products' waiting web orders hold.

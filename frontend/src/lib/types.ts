@@ -36,7 +36,7 @@ export interface Stock { touchBps: number; weightMg: number; pieces?: number; ad
 export interface RackItem extends Omit<Stock,'addedAt'> { productId: string; productName: string }
 // One edit for many products: fields left out stay as they are.
 // group is the product or rack group; blank takes them out of their group. Racks take only this.
-export type BulkEdit = { ids: string[]; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
+export type BulkEdit = { ids: string[]; public?: boolean; onProfile?: boolean; category?: string; group?: string; hsn?: string; taxBps?: number; saleRatePaise?: number; purchaseRatePaise?: number; saleWastageBps?: number; purchaseWastageBps?: number; minStockMg?: number };
 // A range group (Products → Range groups): a named touch range of one metal, such as Chain 50–60, holding the products
 // chosen for it. Many may share a range under other names; each counts only its own products' stock lines with a touch
 // in its range, so stock bought or added at a touch lands in the groups of that product whose range holds it. Low at its
@@ -73,6 +73,8 @@ export interface ERPRecord {
  // Products: shown on the business's AnnexMart profile, Products tab.
  onProfile?: boolean;
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
+ // Products: taxed by price on bills (GST setup's slab by price), not by taxBps.
+ taxByPrice?: boolean;
  customerId: string; customerName: string; invoiceId: string; paymentId: string; convertedId: string; webOrderId?: string; method: string; status: string;
  // noTax: a without-tax invoice; igst: the party was in another state when the bill was saved. A payment's parts are rows of cash, fine and
  // fine cut; amountPaise (cash, its methods in method), fineMg and cutFineMg / cutPaise hold their totals, and ratePaise the fine cut rate when every row shares it.
@@ -349,7 +351,8 @@ export interface User { id: string; name: string; email: string; username?: stri
 export interface AesAcceptance { at: string; byName: string; sign?: string; undoBy?: string; undoByName?: string; undoAt?: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
-export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
+// industry: what kind of business it is (industry.ts); worksIn: gold, silver or general, chosen on registering.
+export interface Company { id: string; name: string; slug: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -361,7 +364,13 @@ export interface Settings { metal: Metal; oneMetal: boolean; weightDecimals: num
  // none yet, its first bill) is more than dueDays old gives a notification (dueMail: and an email), again every dueDays. Mirrors the API's Settings.
  dueAlert?: boolean; dueDays?: number; dueMinPaise?: number; dueMinFineMg?: number; dueMail?: boolean;
  // retailNoTax: a new retail bill starts Without tax. aesAccept: how a received AES invoice is accepted, '' with a click, 'sign' with a signature.
- retailNoTax?: boolean; aesAccept?: ''|'sign' }
+ retailNoTax?: boolean; aesAccept?: ''|'sign';
+ // gst: how the business charges GST (Settings → Business → GST; industry.ts gstOf); none saved: its industry's, registered.
+ gst?: GSTSetup }
+// Mirrors the API's GSTSetup and PriceSlab: scheme '' registered, 'composition' or 'none' (no tax charged); what a new product starts with;
+// the slab by price (products taxed by price take its low or high slab by one piece's value); itc: a restaurant or caterer takes input tax credit.
+export interface PriceSlab { limitPaise: number; lowBps: number; highBps: number }
+export interface GSTSetup { scheme: ''|'composition'|'none'; taxBps: number; hsn: string; priceSlab?: PriceSlab; itc?: boolean }
 export const settingsOf = (c: Company): Settings => { const metals = metalsOf(c.settings), s = { metal:'Gold', oneMetal:false, weightDecimals:3, lowStockMail:true, rackClear:false, rackClearMg:0, rackLowMg:0, aesSendOff:false, aesReceiveOff:false, workDays:0, workMinutes:0, dueAlert:false, dueDays:30, dueMinPaise:0, dueMinFineMg:0, dueMail:false, ...c.settings, mailTo: c.settings?.mailTo ?? [], rackClearAfter: c.settings?.rackClearAfter || 6, rackClearUnit: c.settings?.rackClearUnit || 'months' as const, metals }; return metals.some(m => m.name === s.metal) ? s : { ...s, metal: metals[0].name }; };
 // A metal and how its weights show: decimals (precision) and the unit lists show them in. Entry and PDFs stay in grams. Mirrors the API's MetalSetting.
 // An imitation metal (Brass) has no touch: no fine, no stock per touch or range groups; its stock and racks hold weight and pieces.
@@ -392,12 +401,37 @@ export interface AesMatch { customer: Pick<ERPRecord,'id'|'code'|'name'|'gstin'>
 // ratePaise/pieceRatePaise are per unit ('g', 'piece', 'both'; blank: the whole step); amountPaise is what it costs so far, from the maker's works.
 export interface AesJob { id: string; code: string; name: string; status: ProcessStatus; ratePaise?: number; pieceRatePaise?: number; unit?: ''|'g'|'piece'|'both'; amountPaise?: number; createdAt?: string; completedAt?: string; product: Pick<ERPRecord,'id'|'code'|'name'|'metal'>; from: Company }
 // One entry in the company's notifications; link is the page it opens.
-export interface Notice { id: string; text: string; link: string; read: boolean; at: string }
+// A notification: kind says what it is about (blank on ones from before kinds: noticeKind reads it from the page it opens),
+// from whom it came or whom it is about, ref the code it names. Archived ones leave the inbox.
+export type NoticeKind = 'aes'|'match'|'process'|'order'|'payment'|'comment'|'care'|'problem'|'due'|'work-due'|'message'|'social'|'security'|'plan'|'account'|'payout'|'other';
+export interface Notice { id: string; kind?: NoticeKind; text: string; link: string; from?: string; ref?: string; read: boolean; archived?: boolean; at: string }
+// Mirrors the links each kind's notices open (the notice* kinds in models.go).
+export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
+ if (n.kind) return n.kind;
+ const [path, query = ''] = n.link.split('?'), tab = new URLSearchParams(query).get('tab') ?? '';
+ if (path.startsWith('/aes')) return tab === 'matches' ? 'match' : tab === 'processes' ? 'process' : 'aes';
+ if (path.startsWith('/links')) return tab === 'orders' ? 'order' : tab === 'pay' ? 'payment' : tab === 'comments' ? 'comment' : 'other';
+ if (path.startsWith('/care')) return tab === 'problems' ? 'problem' : 'care';
+ if (path.startsWith('/root')) return 'problem';
+ if (path.startsWith('/customers')) return 'due';
+ if (path.startsWith('/works')) return 'work-due';
+ if (path.startsWith('/chat')) return 'message';
+ if (path.startsWith('/profile')) return 'social';
+ if (path.startsWith('/plans')) return 'plan';
+ if (path.startsWith('/settings')) return tab === 'devices' ? 'security' : tab === 'payments' ? 'payout' : 'account';
+ return path === '/' ? 'account' : 'other';
+}
 // A page shared outside the company: a shopping link (chosen products, taking orders) or a customer link (one customer's account behind a user ID and password).
 // No expiresAt: it never ends. Products: productIds, else group, else all of its metal. show: what visitors see of a product.
 // about: the shop's About us page; showAddress puts the business address on its Contact us page.
 export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; kind?: LinkKind; pay?: LinkPay; noComments?: boolean; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
-export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'about'|'showAddress'|'slug'|'metal'|'group'|'customerId'|'login'> & { productIds: string[]; categories: string[]; show: string[]; password: string; kind: LinkKind; pay: LinkPay; noComments: boolean };
+// A shopping link is a site built in AnnexOne Desktop (siteId, its template) at its own address (slug), with its values of the site's
+// local variables (vars); its products are the company's public products.
+export interface Link { siteId?: string; vars?: Record<string, string> | null }
+export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'customerId'|'login'|'slug'> & { password: string; siteId: string; vars: Record<string, string> };
+// A site built and uploaded in AnnexOne Desktop's site builder (the API's sites.go): its env variables (names only: their values are
+// secret and stay on the server), its local variables' defaults, its pricing rules and its payment gateway.
+export interface Site { id: string; name: string; version: number; files: number; bytes: number; env: string[]; vars: Record<string, string> | null; rules: { name: string; expr: string }[] | null; gateway: '' | 'razorpay' | 'phonepe'; pay: LinkPay; updatedAt: string }
 // A shopping link sells retail (a price a piece, paid online at checkout or later) or wholesale (weight, touch, wastage, variants;
 // the business confirms the price). How a retail order is paid: online only, online or later (the buyer chooses), or later.
 export type LinkKind = 'retail'|'wholesale';
@@ -409,7 +443,7 @@ export const linkKind = (l: Pick<Link,'kind'>): LinkKind => l.kind === 'retail' 
 export const linkFields: [key: string, label: string][] = [['photos','Photos'],['code','Product code'],['group','Range group'],['purity','Purity'],['available','In stock or not'],['weight','Stock weight'],['touches','Touches to choose from'],['rate','Sale rate'],['wastage','Wastage'],['hsn','HSN code'],['tax','GST'],['notes','Notes']];
 export const retailFields = ['photos','code','group','purity','available','hsn','notes'];
 export const linkState = (l: Pick<Link,'active'|'expiresAt'>) => !l.active ? 'paused' : l.expiresAt && new Date(l.expiresAt) <= new Date() ? 'expired' : 'active';
-export const linkPath = (l: Pick<Link,'type'|'token'>) => `/${l.type === 'shop' ? 's' : 'c'}/${l.token}`;
+export const linkPath = (l: Pick<Link,'type'|'token'>) => l.type === 'shop' ? `/w/${l.token}/` : `/c/${l.token}`;
 export interface WebBuyer { name: string; business: string; phone: string; email: string; address: string; city: string; state: string; gstin: string }
 // A web order's line: a weight (wholesale) or pieces at a price each (retail), of a product or one of its variants.
 export interface WebLine { productId: string; name: string; code: string; variantId?: string; variant?: string; touchBps: number; weightMg: number; pieces: number; pricePaise?: number; amountPaise?: number; note: string }
@@ -451,7 +485,7 @@ export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
-export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
+export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; maxSites?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
 export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string ; verified?: boolean }
 export interface RootMember { id: string; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
@@ -479,7 +513,7 @@ export interface LinkOrderInfo { id: string; code: string; track: string; linkNa
 // An order this company placed on another business's shopping link (Orders → Sent).
 export interface SentWebOrder { code: string; track: string; seller: string; linkName: string; kind?: string; metal: string; status: string; totalPaise: number; paidPaise: number; items: number; pieces: number; weightMg: number; createdAt: string; pay?: string }
 export interface LinkAccount { company: Company; customer: ERPRecord; invoices: ERPRecord[]; payments: ERPRecord[]; orders: ERPRecord[] }
-export interface TrackedOrder { code: string; status: string; kind?: string; totalPaise?: number; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller; pay?: { state: string; amountPaise: number; at?: string; mode?: string }; canPay?: boolean; payLinks?: { token: string; code: string; amountPaise: number; status: string }[] }
+export interface TrackedOrder { code: string; status: string; kind?: string; totalPaise?: number; name: string; metal: string; lines: WebLine[]; note: string; reason: string; orderCode: string; createdAt: string; seller: LinkSeller; pay?: { state: string; amountPaise: number; at?: string; mode?: string; gateway?: string }; canPay?: boolean; canCancel?: boolean; payLinks?: { token: string; code: string; amountPaise: number; status: string }[] }
 export interface PublicTicket { code: string; topic: string; status: string; name: string; messages: TicketMessage[]; seller: string; createdAt: string }
 // A date and time in the viewer's own zone, for end times and messages.
 export const whenLabel = (at: string) => new Intl.DateTimeFormat('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }).format(new Date(at));
@@ -621,6 +655,9 @@ export interface DevicePortConfig {
   port: string;
   baudRate: number;
   open: boolean;
+  // The device made in AnnexOne Desktop: its name and what each line of a reading is.
+  name?: string;
+  lines?: { field: string; label?: string }[];
   trimMode?: 'auto' | 'slice' | 'regex' | 'prefix_suffix';
   sliceStart?: number;
   sliceEnd?: number;
@@ -637,6 +674,9 @@ export interface DeviceInput {
   numericValue?: number;
   unit?: string;
   timestamp: string;
+  // A scale that sends several lines a reading: the device made in AnnexOne Desktop and each line (weight, unit weight, pieces).
+  scale?: string;
+  values?: { field: 'weight' | 'unitWeight' | 'pieces' | 'other'; label?: string; trimmedValue: string; numericValue?: number; unit?: string }[];
 }
 
 // Print always opens this browser's print dialog. Instant Print sends the document to AnnexOne Desktop on the company's printing

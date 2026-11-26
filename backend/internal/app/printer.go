@@ -36,6 +36,13 @@ const (
 	printerTokenPrefix = "apt_"
 	printerOnlineTTL   = 45 * time.Second
 	printerPing        = 15 * time.Second
+	// The app proves it is alive with its heartbeat: every `every` seconds (60 before 1.8, which sends none), and
+	// the computer stays online for 2.5 beats after its last one. A stream alone is no proof: a computer that slept
+	// or lost its network leaves its stream open on the server (and on Cloudflare in front of it) for many minutes,
+	// and the server's pings still go out into that stream, so it showed online when it was not.
+	printerBeatDefault = 60
+	printerBeatMin     = 10
+	printerBeatMax     = 120
 	printerPending     = 24 * time.Hour // how long a job waits for its computer to come online
 )
 
@@ -403,21 +410,35 @@ func (a *App) printerLogout(c *gin.Context) {
 
 var printerKinds = []string{"label", "receipt", "document", "virtual"}
 
-// printerHeartbeat: POST /printer/heartbeat {name, version, printers, defaultPrinter} keeps the computer's details
-// and printers current; the app sends it every minute and whenever its printers change.
+// printerBeatTTL is how long a heartbeat sent every `every` seconds keeps the computer online.
+func printerBeatTTL(every int) time.Duration {
+	if every <= 0 {
+		every = printerBeatDefault
+	}
+	every = min(max(every, printerBeatMin), printerBeatMax)
+	return time.Duration(every) * time.Second * 5 / 2
+}
+
+// printerHeartbeat: POST /printer/heartbeat {name, version, printers, defaultPrinter, every} keeps the computer
+// online (see printerBeatDefault) and its details and printers current; the app sends it every `every` seconds and
+// whenever its printers change. Only a change is written and announced, so a beat costs one Redis call.
 func (a *App) printerHeartbeat(c *gin.Context) {
 	var in struct {
 		Name           string         `json:"name"`
 		Version        string         `json:"version"`
 		Printers       *[]PrinterInfo `json:"printers"`
 		DefaultPrinter string         `json:"defaultPrinter"`
+		Every          int            `json:"every"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil && c.Request.ContentLength > 0 {
 		badBody(c, "Invalid heartbeat", err)
 		return
 	}
 	dev, ctx := printerOf(c), c.Request.Context()
-	set := bson.M{"seen": time.Now().UTC(), "ip": c.ClientIP()}
+	// Back after its beats lapsed (and its stream is open): the pages that showed it offline hear of it.
+	_, beatErr := a.redis.SetArgs(ctx, a.printBeatKey(dev.TenantID, dev.ID), "1", redis.SetArgs{TTL: printerBeatTTL(in.Every), Get: true}).Result()
+	back := errors.Is(beatErr, redis.Nil)
+	set := bson.M{}
 	changed := false
 	if in.Printers != nil {
 		list := *in.Printers
@@ -431,22 +452,27 @@ func (a *App) printerHeartbeat(c *gin.Context) {
 			}
 		}
 		list = slices.DeleteFunc(list, func(p PrinterInfo) bool { return p.Name == "" })
-		set["printers"], changed = list, true
+		if !slices.Equal(list, dev.Printers) {
+			set["printers"], changed = list, true
+		}
 	}
-	if p := shortText(in.DefaultPrinter, 200); p != "" {
+	if p := shortText(in.DefaultPrinter, 200); p != "" && p != dev.DefaultPrinter {
 		set["def_printer"], changed = p, true
 	}
 	if name := shortText(in.Name, 60); name != "" && name != dev.Name {
 		set["name"], changed = name, true
 	}
-	if v := shortText(in.Version, 20); v != "" {
-		set["ver"] = v
+	if v := shortText(in.Version, 20); v != "" && v != dev.Version {
+		set["ver"], changed = v, true
 	}
-	if _, err := a.db.Collection("printing_devices").UpdateOne(ctx, bson.M{"_id": dev.ID}, bson.M{"$set": set}); err != nil {
-		dbError(c, err)
-		return
+	if len(set) > 0 {
+		set["seen"], set["ip"] = time.Now().UTC(), c.ClientIP()
+		if _, err := a.db.Collection("printing_devices").UpdateOne(ctx, bson.M{"_id": dev.ID}, bson.M{"$set": set}); err != nil {
+			dbError(c, err)
+			return
+		}
 	}
-	if changed {
+	if changed || back {
 		a.changed(dev.TenantID, "printing", "")
 	}
 	ok(c, 200, "Up to date", nil)
@@ -478,8 +504,10 @@ func (a *App) printerEvents(c *gin.Context) {
 		return
 	}
 	defer leaveAll()
-	conn, key := randomToken()[:16], a.printDeviceKey(tid, dev.ID)
+	conn, key, beat := randomToken()[:16], a.printDeviceKey(tid, dev.ID), a.printBeatKey(tid, dev.ID)
 	_ = a.redis.Set(ctx, key, conn, printerOnlineTTL).Err()
+	// Connecting is a sign of life too; the app's heartbeats keep it from here (it sends one as it connects).
+	_ = a.redis.Set(ctx, beat, "1", printerBeatTTL(0)).Err()
 	a.changed(tid, "printing", "")
 	defer func() {
 		done, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -523,6 +551,12 @@ func (a *App) printerEvents(c *gin.Context) {
 		case payload = <-own:
 		case payload = <-all:
 		case <-ping.C:
+			// No heartbeat for 2.5 beats: the computer is gone though its stream is not. End the stream, so it shows
+			// offline now; a computer that is still there opens a new one in seconds.
+			if n, e := a.redis.Exists(context.Background(), beat).Result(); e == nil && n == 0 {
+				log.Printf("printing: %s (%s) sent no heartbeat; closing its stream", dev.Name, dev.ID)
+				return
+			}
 			_ = a.redis.Set(context.Background(), key, conn, printerOnlineTTL).Err()
 			_, _ = c.Writer.WriteString(": ping\n\n")
 			c.Writer.Flush()

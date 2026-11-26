@@ -2,7 +2,7 @@ import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shr
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
-import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
+import { canRead, canWrite, setAccess, hasFeature, inMetal, metalSetting, normalize, normalizeSettlement, settingsOf, setWeightFormat, setFineSteps, type AesInvoice, type GSTSetup, type Marginer, type EmployeeCost, type WorkTemplate, type RangeGroup, type Process, type ProcessStatus, type ProcessStep, type ProcessType, type AesMatch, type BulkEdit, type Devices, type ERPRecord, type Kind, type Link, type LinkInput, type Metal, type Notice, type SafetyReport, type Settlement, type Ticket, type WebOrder, type Workspace, type User, type Company, type Backup, type PrintSettings, type PrintRoutes, type Settings, type Firm, type Reminder, type ReminderInput, type Planner, type PlannerInput, type AesJob, type Access, type Problem, type PrintingDevice } from './types';
 const quiet = (p: Promise<unknown>) => { p.catch(() => { /* the next change or reload catches up */ }); };
 // What a save sends: the record as the form made it, without the flag this page alone sets on a record it just deleted.
 const body = (r: ERPRecord) => ({ ...r, is_delete: undefined });
@@ -32,6 +32,7 @@ export class WorkspaceStore {
  // Processes other companies on AnnexOne make for this one (it is their customer on AES): pending, in process or done, and their cost.
  aesJobs = $state<AesJob[]>([]);
  notices = $state<Notice[]>([]);
+ archivedNotices = $state<Notice[]>([]);
  links = $state<Link[]>([]);
  webOrders = $state<WebOrder[]>([]);
  tickets = $state<Ticket[]>([]);
@@ -98,7 +99,7 @@ export class WorkspaceStore {
  // Root alone (the API checks): the list in its order.
  async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
  // Registering a company is two steps (firms.go): the details, what it works in and its password email a code; with the code they register it.
- async addFirm(input: Record<string, string>) { const reply = await api<Reply<Company | null>>('/firms', 'POST', input); if (reply.data) await this.loadFirms(); return reply; }
+ async addFirm(input: Record<string, string | GSTSetup>) { const reply = await api<Reply<Company | null>>('/firms', 'POST', input); if (reply.data) await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).
  // Live updates: the API names each list another tab, device or person changed (records, files, links…) and
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
@@ -171,11 +172,20 @@ export class WorkspaceStore {
   } while (this.again);
  }
  async loadPrintingDevices() {
-  if (!hasFeature('printing')) { this.printingDevices = printing.devices = []; return; }
+  if (!hasFeature('printing')) { this.printingDevices = printing.devices = []; this.watchOnline(); return; }
   try { const reply = await getPrintingDevices(); this.printingDevices = printing.devices = reply.data ?? []; }
   catch { this.printingDevices = printing.devices = []; }
+  this.watchOnline();
  }
- signedOut() { this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ // A computer shown online is asked about again every 30 s while this tab is in front: it can go offline with no
+ // announcement (a server restart ends its stream with none), so the Online badge and Instant Print would trust it.
+ private onlineCheck: ReturnType<typeof setInterval> | null = null;
+ private watchOnline() {
+  const any = !!this.user && this.printingDevices.some(d => d.online);
+  if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
+  else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
+ }
+ signedOut() { if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -319,9 +329,13 @@ export class WorkspaceStore {
  async saveSignature(image: string) { const reply = await api<Reply<{ signature: string }>>('/auth/signature', 'PUT', { image }); if (this.user) this.user.signature = image || undefined; return reply; }
  async markAesAdded(r: AesInvoice, added: boolean) { const reply = await api<Reply>(`/aes/added/${r.id}`, 'POST', { added }); await this.loadAes(); return reply; }
  async decideAes(m: AesMatch, send: boolean) { const reply = await this.after(api('/aes/matches', 'POST', { customerId: m.customer.id, companyId: m.company.id, send })); await this.loadAes(); return reply; }
- async loadNotices() { this.notices = (await api<Reply<Notice[]>>('/notices')).data; }
+ // The inbox's latest 50; the archived ones load when their tab opens.
+ async loadNotices() { this.notices = (await api<Reply<Notice[]>>('/notices?limit=50')).data; }
+ async loadArchivedNotices() { this.archivedNotices = (await api<Reply<Notice[]>>('/notices?archived=1&limit=100')).data; }
  // One notification, or all of them.
  async readNotices(id = '') { await api('/notices/read', 'POST', { id }); await this.loadNotices(); }
+ // Archive notifications (or move them back to the inbox); with no ids, archive every read one in the inbox.
+ async archiveNotices(ids: string[], archived = true) { const reply = await api<Reply<{ count: number }>>('/notices/archive', 'POST', ids.length ? { ids, archived } : { read: true, archived: true }); await Promise.all([this.loadNotices(), archived && !this.archivedNotices.length ? Promise.resolve() : this.loadArchivedNotices()]); return reply; }
  // Links shared outside the company, and the orders that came in on them.
  async loadLinks() { this.opened.add('links'); this.links = (await api<Reply<Link[]>>('/links?limit=1000')).data; }
  async loadWebOrders() { this.opened.add('webOrders'); this.webOrders = (await api<Reply<WebOrder[]>>('/web-orders?limit=500')).data; }

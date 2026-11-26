@@ -2,7 +2,8 @@ import { Calculator, Sparkles, LayoutDashboard, Building, ChartColumn, ScanLine,
 import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
-import { gatedOff } from './gates.svelte';
+import { gatedOff, gates } from './gates.svelte';
+import { industryByKey, industryIcons } from './industry';
 // The app's pages: the sidebar lists the everyday ones (menu) and More apps (/apps) the rest as buttons (apps); global search finds both
 // by the same names. An app keeps its section, and about says what it is for on its button.
 export type MenuItem = { href: string; label: string; icon: typeof Users; about?: string };
@@ -12,14 +13,18 @@ export type MenuSection = { title: string; items: MenuItem[] };
 // Staff do not see what the company spends and pays its people, so those pages and their empty sections stay off the menu.
 const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'works', '/wages': 'wages', '/expenses': 'expenses', '/reminders': 'expenses' };
 // A page the account's plan leaves out (root console → Plans) is off the menu too; the API refuses it anyway.
-const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href) && !gatedOff(i.href)) })).filter(s => s.items.length);
+// The sidebar fits the industry: Processes (making steps on products) only for a business that makes or works on goods; the page itself
+// stays open from products and search. A company from before industries (none yet) keeps everything.
+const industryOff = (href: string) => href === '/processes' && !!gates.industry && !industryByKey(gates.industry)?.making;
+const productIcon = () => gates.industry ? industryIcons[gates.industry] : Gem;
+const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href) && !gatedOff(i.href) && !industryOff(i.href)) })).filter(s => s.items.length);
 export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  // AnnexMart (AM): the business's public profile, reels and messages between businesses.
  { title: 'AnnexMart', items: [{ href: '/profile', label: 'Profile', icon: CircleUserRound }, { href: '/reels', label: 'Reels', icon: Clapperboard }, { href: '/chat', label: 'Messages', icon: MessageCircle }] },
  { title: 'Sales', items: [{ href: '/customers', label: 'Customers', icon: Users },{ href: '/invoices', label: 'Invoices', icon: ReceiptText }, { href: '/retail', label: 'Retail invoices', icon: Store }, { href: '/estimates', label: 'Estimates', icon: FileText }, { href: '/payments', label: 'Payments', icon: Wallet }] },
- { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: Gem }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
+ { title: 'Inventory', items: [{ href: '/products', label: 'Products', icon: productIcon() }, { href: '/processes', label: 'Processes', icon: Workflow }, { href: '/metal-stock', label: 'Metal stock', icon: Coins }] },
  { title: 'Finance', items: [{ href: '/expenses', label: 'Expenses & Incomes', icon: ArrowDownLeft }] },
  { title: 'Annex Ecosystem', items: [{ href: '/aes', label: 'AES invoices', icon: Network }] },
  { title: 'Workspace', items: [{ href: '/settings', label: 'Settings', icon: Settings }] },
@@ -47,7 +52,7 @@ export const tabBar = (user: User): MenuItem[] => [
  { href: '/', label: 'Home', icon: LayoutDashboard },
  { href: '/invoices', label: 'Invoices', icon: ReceiptText },
  { href: '/customers', label: 'Customers', icon: Users },
- { href: '/products', label: 'Products', icon: Gem },
+ { href: '/products', label: 'Products', icon: productIcon() },
  // Messages are every business's, whatever its role: always a tap away.
  { href: '/chat', label: 'Chat', icon: MessageCircle },
 ].filter(i => i.href === '/' || i.href === '/chat' || canRead(user.role, i.href.slice(1)));
@@ -56,4 +61,6 @@ export const searchPages: (MenuItem & { section: string })[] = [{ href: '/margin
 // Settings tabs: /settings?tab=<value>. Companies (register another, switch) is the owner's alone; settingsTabsFor leaves it out for the rest.
 export const settingsTabs = [['business', 'Business', Building2], ['payments', 'Payments', BadgeIndianRupee], ['companies', 'Companies', Building], ['working', 'Metal and weights', Gem], ['notifications', 'Notifications', Bell], ['aes', 'Annex Ecosystem', Network], ['racks', 'Racks', Warehouse], ['printing', 'Printing', Printer], ['io', 'Printing & I/O Devices', Cable], ['labels', 'Labels', Tag], ['account', 'Your account', UserRound], ['devices', 'Devices and safety', MonitorSmartphone]] as const;
 // Printing & I/O Devices is AnnexOne Desktop's, which the account's plan may leave out; Payments (PhonePe for payment links) goes with Links.
-export const settingsTabsFor = (user: User | null) => settingsTabs.filter(([v]) => (v !== 'companies' || user?.role === 'owner') && (v !== 'io' || hasFeature('printing')) && (v !== 'payments' || hasFeature('links')));
+// Metal and weights is Goods and units for a business with no gold or silver.
+const tabNamed = (t: (typeof settingsTabs)[number]) => t[0] === 'working' && gates.industry && gates.industry !== 'jewellery' ? [t[0], 'Goods and units', t[2]] as unknown as typeof t : t;
+export const settingsTabsFor = (user: User | null) => settingsTabs.map(tabNamed).filter(([v]) => (v !== 'companies' || user?.role === 'owner') && (v !== 'io' || hasFeature('printing')) && (v !== 'payments' || hasFeature('links')));

@@ -275,7 +275,7 @@ function Stop-KeepAlive($state) {
     $p = Get-Process -Id $state.KeepAlive -ErrorAction SilentlyContinue
     if ($p -and $p.ProcessName -eq 'wsl') { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 }
-# What /api/status says: {"status":"ok"} or {"status":"down"}. The certificate is this PC's own
+# What /api/status says: status "ok" or "down" (with app "AnnexOne"). The certificate is this PC's own
 # self-signed one, so only this call skips checking it.
 function Test-Health([int]$Port) {
     $ProgressPreference = 'SilentlyContinue'

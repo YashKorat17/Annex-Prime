@@ -383,6 +383,6 @@ func (a *App) settle(c *gin.Context) {
 		return
 	}
 	_ = a.auditChange(ctx, c, "settled online payments", "pay_settlements", st.ID, co.Name+" · "+rupees(st.AmountPaise)+" · "+st.Ref, nil, st)
-	a.notice(ctx, in.TenantID, "AnnexOne paid you "+rupees(st.AmountPaise)+" for "+fmt.Sprint(st.Count)+" online payments (reference "+st.Ref+")", "/settings?tab=payments", false)
+	a.notice(ctx, in.TenantID, Notice{Kind: noticePayout, Text: "AnnexOne paid you "+rupees(st.AmountPaise)+" for "+fmt.Sprint(st.Count)+" online payments (reference "+st.Ref+")", Link: "/settings?tab=payments", From: "AnnexOne", Ref: st.Ref}, false)
 	ok(c, 200, rupees(st.AmountPaise)+" paid to "+co.Name, st)
 }

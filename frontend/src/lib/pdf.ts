@@ -7,6 +7,7 @@ import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
 import { loadReorder, type ReorderItem, type ReorderPlan } from './ai.ts';
 import { fitOf, logoBox, logoRegion, type Fit } from './logofit.ts';
+import { gstOf } from './industry.ts';
 
 /** The PDF fonts: each TrueType file as a binary string (what the app loads) or as base64 (what a QA script may pass). */
 export interface PDFFonts { regular: string; semibold: string }
@@ -178,7 +179,9 @@ async function render(company: Company, title: string, reference: string, status
     const details = [show.has('businessType') ? company.businessType : '',
       show.has('companyAddress') ? [company.address, [company.city, company.state].filter(Boolean).join(', ') + (company.pincode ? ` - ${company.pincode}` : '')].filter(x => x?.trim()).join(', ') : '',
       [show.has('companyPhone') && company.phone ? `Phone ${company.phone}` : '', show.has('companyEmail') ? company.email : ''].filter(Boolean).join('  ·  '),
-      [show.has('companyGstin') && company.gstin ? `GSTIN ${company.gstin}` : '', show.has('companyPan') && company.pan ? `PAN ${company.pan}` : ''].filter(Boolean).join('  ·  ')].filter(Boolean).map(safeText);
+      [show.has('companyGstin') && company.gstin ? `GSTIN ${company.gstin}` : '', show.has('companyPan') && company.pan ? `PAN ${company.pan}` : ''].filter(Boolean).join('  ·  '),
+      // A composition dealer's bills must say so (CGST Rules, rule 46A and 49): it collects no tax on what it sells.
+      gstOf(company).scheme === 'composition' ? 'Composition taxable person, not eligible to collect tax on supplies' : ''].filter(Boolean).map(safeText);
 
     let fx = 0, copy = '', pages = new Set<number>();
     const left = () => fx + m, right = () => fx + fw - m;
@@ -280,7 +283,9 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
   company = forPage(company, pageOfRecord(record));
   const settings = printOf(company);
   const show = new Set(settings.show);
-  const invoiceTitles: Record<string, string> = { sales: record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
+  // A composition dealer issues a bill of supply, not a tax invoice, for what it sells.
+  const supply = gstOf(company).scheme === 'composition';
+  const invoiceTitles: Record<string, string> = { sales: supply ? 'BILL OF SUPPLY' : record.noTax ? 'SALES INVOICE' : 'TAX INVOICE', retail: supply ? 'BILL OF SUPPLY' : record.noTax ? 'RETAIL INVOICE' : 'RETAIL TAX INVOICE', purchase: 'PURCHASE INVOICE', sales_return: 'SALES RETURN', purchase_return: 'PURCHASE RETURN' };
   const titles: Record<string, string> = { invoices: invoiceTitles[record.type || 'sales'], retail: invoiceTitles.retail, estimates: 'ESTIMATE', payments: record.direction === 'paid' ? 'PAYMENT VOUCHER' : 'PAYMENT RECEIPT', orders: 'ORDER', expenses: record.direction === 'income' ? 'INCOME RECEIPT' : 'EXPENSE VOUCHER', products: 'PRODUCT SHEET', commodities: record.direction === 'check' ? 'METAL STOCK CHECK' : 'METAL STOCK ENTRY', works: 'WORK ENTRY', wages: 'WORK PAYMENT VOUCHER' };
   const customer = records.find(row => ['customers', 'employees'].includes(row.kind) && row.id === record.customerId);
   const linkedInvoice = records.find(row => row.kind === 'invoices' && row.id === record.invoiceId);

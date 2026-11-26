@@ -18,6 +18,8 @@
  // Waiting for PhonePe, the page asks every 5 seconds; otherwise once a minute.
  onMount(()=>{void load();let n=0;const timer=setInterval(()=>{n++;if(order?.pay?.state==='pending'&&order.status==='unpaid'||n%12===0)void load()},5000);return()=>clearInterval(timer)});
  async function pay(){paying=true;try{const r=await pub<{redirectUrl:string}>(`/orders/${code}/pay`,'POST',{});location.href=r.data.redirectUrl}catch(e){toast.error((e as Error).message);paying=false}}
+ // The buyer calls off an order the business has not answered; one paid online gets its money back first.
+ async function cancel(){if(!confirm('Cancel this order?'))return;busy=true;try{toast.success((await pub(`/orders/${code}/cancel`,'POST',{})).message);await load()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
  const payWords:Record<string,string>={pending:'Waiting for your payment on PhonePe',paid:'Paid online',failed:'The payment did not go through',refunded:'Refunded to you on PhonePe'};
  let stopped=$derived(order?.status==='rejected'||order?.status==='cancelled'||order?.status==='expired');
  let retail=$derived(order?.kind==='retail');
@@ -38,7 +40,7 @@
    {#if order.pay}<div class={['grid gap-2 rounded-md px-3 py-2',order.pay.state==='paid'?'bg-emerald-50 text-emerald-900':order.pay.state==='failed'?'bg-red-50 text-red-900':'bg-muted']}>
     <p class="flex flex-wrap items-center justify-between gap-2"><span class="font-medium">{payWords[order.pay.state]??order.pay.state}</span><span class="tabular-nums">{money(order.pay.amountPaise)}</span></p>
     {#if order.pay.at}<p class="label text-xs">{dateLabel(order.pay.at)}{order.pay.mode?` · ${order.pay.mode.replace(/_/g,' ').toLowerCase()}`:''}</p>{/if}
-    {#if order.canPay&&order.pay.state!=='paid'}<Button disabled={paying} onclick={pay}><Wallet data-icon="inline-start"/>{paying?'Opening PhonePe…':order.pay.state==='failed'?'Try paying again':'Pay now'}</Button>{/if}
+    {#if order.canPay&&order.pay.state!=='paid'&&order.pay.gateway!=='razorpay'}<Button disabled={paying} onclick={pay}><Wallet data-icon="inline-start"/>{paying?'Opening PhonePe…':order.pay.state==='failed'?'Try paying again':'Pay now'}</Button>{/if}
    </div>{/if}
    {#each order.payLinks??[] as l (l.token)}<a href={`/pay/${l.token}`} class="flex items-center justify-between gap-3 rounded-md border px-3 py-2 hover:bg-muted"><span class="flex items-center gap-2"><Wallet class="size-4"/>{l.status==='paid'?'Paid':'Pay'} {money(l.amountPaise)}</span><span class="label text-xs">{l.code}{l.status==='paid'?'':' · open'}</span></a>{/each}
    {#if stopped}<p class="rounded-md bg-muted px-3 py-2">{order.status==='rejected'?'The business could not accept this order.':order.status==='expired'?'This order was not paid in time.':'This order was cancelled.'}{#if order.reason} {order.reason}{/if}</p>
@@ -51,7 +53,7 @@
    {#if order.totalPaise}<div class="sum-row border-t pt-2 font-semibold"><span>{retail?'Total':'Priced lines, about'}</span><span class="tabular-nums">{money(order.totalPaise)}</span></div>{/if}
    {#if order.note}<p class="label whitespace-pre-wrap">{order.note}</p>{/if}
   </section>
-  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><span>Questions? {order.seller.phone||order.seller.email||'Contact the business.'}</span><span class="flex items-center gap-2"><a href="/help" class="font-medium text-black hover:underline">Customer care</a><Button variant="outline" size="sm" disabled={busy} onclick={load}><RefreshCw data-icon="inline-start"/>Refresh</Button></span></div>
+  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><span>Questions? {order.seller.phone||order.seller.email||'Contact the business.'}</span><span class="flex items-center gap-2">{#if order.canCancel}<Button variant="ghost" size="sm" disabled={busy} onclick={cancel}>Cancel order</Button>{/if}<a href="/help" class="font-medium text-black hover:underline">Customer care</a><Button variant="outline" size="sm" disabled={busy} onclick={load}><RefreshCw data-icon="inline-start"/>Refresh</Button></span></div>
  </div>
 </div>
 {/if}

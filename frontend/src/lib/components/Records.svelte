@@ -1,6 +1,6 @@
 <script lang="ts">
  import { Tabs } from 'bits-ui';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Link2 } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Link2, Globe } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
@@ -15,6 +15,7 @@
  import MetalStatement from './MetalStatement.svelte';
  import MetalStockBook from './MetalStockBook.svelte';
  import ProductBulkEdit from './ProductBulkEdit.svelte';
+ import CatalogEdit from './CatalogEdit.svelte';
  import GroupForm from './GroupForm.svelte';
  import GroupList from './GroupList.svelte';
  import RangeGroups from './RangeGroups.svelte';
@@ -95,6 +96,8 @@
  // By id, not bind:group, which keeps only the boxes on screen: rows on another page or in a collapsed group stay ticked.
  const tick=(ids:string[],on:boolean)=>chosen=on?[...new Set([...chosen,...ids])]:chosen.filter(id=>!ids.includes(id));
  let editOpen=$state(false);
+ // Change catalog: the ticked products (or all listed, or the one a row's menu names) public or not, on the AnnexMart profile or not.
+ let catalogRows=$state<ERPRecord[]|null>(null);
  async function saveBulk(edit:BulkEdit){const reply=await bulkEdit(edit,kind);chosen=[];return reply}
  // Racks list one by one (Single) or under their rack groups (Group wise). Products list one by one, in their range groups (groups of
  // products with a touch range or none, nesting; they replaced the products' own groups) or by low stock, group by group, with AI
@@ -117,7 +120,7 @@
  const convertOrder=(r:ERPRecord)=>{converting=r;convertOpen=true};
  // A completed order not yet invoiced converts too.
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId;
- const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:[]);
+ const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:r.kind==='products'&&writable?[{label:'Change catalog',icon:Globe,run:()=>catalogRows=[r]}]:[]);
 </script>
 {#snippet linkTag()}<span class="ml-1.5 inline-flex items-center gap-1 rounded bg-black px-1.5 py-0.5 align-middle text-[11px] font-medium text-white" title="Placed on one of your shopping links"><Link2 class="size-3"/>Link order</span>{/snippet}
 {#snippet card(r:ERPRecord,i:number)}
@@ -173,7 +176,7 @@
   {#if writable&&chosenRows.length}<Button variant="outline" onclick={()=>bulkOpen=true}><Trash2 data-icon="inline-start"/>Delete ({chosenRows.length})</Button>{/if}
  {:else}
   {#if kind==='commodities'}{#if writable}<Button variant="outline" href="/metal-stock/new?check"><ClipboardCheck data-icon="inline-start"/>Stock check</Button>{/if}<Button variant="outline" onclick={()=>statementOpen=true}><BookOpen data-icon="inline-start"/>Statement</Button>{/if}
-  {#if kind==='products'&&writable}<Button variant="outline" disabled={!picked.length} onclick={()=>editOpen=true}><Pencil data-icon="inline-start"/>Bulk edit ({picked.length})</Button>{/if}
+  {#if kind==='products'&&writable}<Button variant="outline" disabled={!picked.length} onclick={()=>editOpen=true}><Pencil data-icon="inline-start"/>Bulk edit ({picked.length})</Button><Button variant="outline" disabled={!picked.length} onclick={()=>catalogRows=picked}><Globe data-icon="inline-start"/>Change catalog ({picked.length})</Button>{/if}
   <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
   <Button variant="outline" onclick={()=>print()}><Printer data-icon="inline-start"/>Print list</Button>
  {/if}
@@ -237,6 +240,7 @@
  <ul class="label max-h-48 overflow-y-auto">{#each chosenRows as r (r.id)}<li>{#if kind==='works'}{r.code} · {r.customerName||'—'} · {dateLabel(r.date)} · {money(r.amountPaise)}{:else}{r.name} · {r.code}{r.rackItems.length?` · holds ${grams(r.weightMg)}`:''}{/if}</li>{/each}</ul>
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>bulkOpen=false}>Keep</Button><Button variant="destructive" disabled={deleteBusy} onclick={confirmBulk}>{deleteBusy?'Deleting…':`Delete ${chosenRows.length}`}</Button></div></Dialog.Content></Dialog.Root>
 {#if editOpen}<ProductBulkEdit bind:open={editOpen} rows={picked} categories={store.categories} save={saveBulk}/>{/if}
+{#if catalogRows}<CatalogEdit bind:open={()=>!!catalogRows,v=>{if(!v)catalogRows=null}} rows={catalogRows} save={saveBulk}/>{/if}
 {#if groupOpen}<GroupForm bind:open={groupOpen} {kind} {...groupStart} rows={all} save={saveBulk}/>{/if}
 {#if kind==='commodities'}<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Metal stock statement</Dialog.Title><Dialog.Description>Fine {metal.toLowerCase()} added and removed, with the running balance.</Dialog.Description></Dialog.Header><MetalStatement {company} {records} {metal}/></Dialog.Content></Dialog.Root>{/if}
 {#if kind==='works'||kind==='employees'}<WorkTemplates {store} bind:open={templatesOpen} {writable}/>{/if}

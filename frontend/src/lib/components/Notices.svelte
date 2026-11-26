@@ -1,29 +1,102 @@
 <script lang="ts">
  import { onMount, untrack } from 'svelte';
- import { Inbox } from '@lucide/svelte';
+ import { Archive, ArchiveRestore, BadgeCheck, Bell, Bug, Check, Clock, CreditCard, FileText, Hammer, Heart, IndianRupee, Inbox, LifeBuoy, MessageSquare, MessagesSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
  import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { hasFeature, type Notice } from '$lib/types';
- // The header's notifications: invoices from other companies on AnnexOne, companies a seller must confirm, orders from links, customer reports and
- // works past their due dates (workdue.go). New ones also show a message.
+ import { hasFeature, noticeKind, type Notice, type NoticeKind } from '$lib/types';
+ // The header's notifications: invoices from other companies on AnnexOne, companies a seller must confirm, orders from links, customer reports,
+ // works past their due dates (workdue.go) and the rest of the notice* kinds in models.go. Each shows its kind, whom it is from and the code
+ // it names; a kind filter narrows the list, and archiving moves one (or every read one) out of the inbox. New ones also show a message.
  let {store}:{store:WorkspaceStore}=$props();
  let open=$state(false);
+ type Box='inbox'|'unread'|'archived';
+ let box=$state<Box>('inbox');let kind=$state<NoticeKind|''>('');let busy=$state(false);let archLoading=$state(false);
  let unread=$derived(store.notices.filter(n=>!n.read).length);
- const when=(at:string)=>new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(at));
+ // Each kind's name, icon and colour, in the order the filter lists them.
+ const noticeKinds:Record<NoticeKind,{label:string;icon:typeof Bell;tone:string}>={
+  aes:{label:'AES',icon:FileText,tone:'bg-blue-50 text-blue-700'},
+  match:{label:'GSTIN match',icon:BadgeCheck,tone:'bg-indigo-50 text-indigo-700'},
+  process:{label:'Process',icon:Workflow,tone:'bg-violet-50 text-violet-700'},
+  order:{label:'Order',icon:ShoppingBag,tone:'bg-emerald-50 text-emerald-700'},
+  payment:{label:'Payment',icon:IndianRupee,tone:'bg-green-50 text-green-700'},
+  comment:{label:'Comment',icon:MessageSquare,tone:'bg-sky-50 text-sky-700'},
+  care:{label:'Customer care',icon:LifeBuoy,tone:'bg-orange-50 text-orange-700'},
+  problem:{label:'Problem report',icon:Bug,tone:'bg-rose-50 text-rose-700'},
+  due:{label:'Customer dues',icon:Clock,tone:'bg-amber-50 text-amber-800'},
+  'work-due':{label:'Works due',icon:Hammer,tone:'bg-yellow-50 text-yellow-800'},
+  message:{label:'Message',icon:MessagesSquare,tone:'bg-cyan-50 text-cyan-700'},
+  social:{label:'AnnexMart',icon:Heart,tone:'bg-pink-50 text-pink-700'},
+  security:{label:'Security',icon:ShieldAlert,tone:'bg-red-50 text-red-700'},
+  plan:{label:'Plan',icon:CreditCard,tone:'bg-purple-50 text-purple-700'},
+  account:{label:'Account',icon:UserCog,tone:'bg-slate-100 text-slate-700'},
+  payout:{label:'Payout',icon:Wallet,tone:'bg-teal-50 text-teal-700'},
+  other:{label:'Other',icon:Bell,tone:'bg-muted text-foreground'},
+ };
+ const kindOf=(n:Notice)=>noticeKinds[noticeKind(n)]??noticeKinds.other;
+ let source=$derived(box==='archived'?store.archivedNotices:box==='unread'?store.notices.filter(n=>!n.read):store.notices);
+ // The kinds in this box, with how many of each, for the filter.
+ let kinds=$derived.by(()=>{const counts=new Map<NoticeKind,number>();for(const n of source){const k=noticeKind(n);counts.set(k,(counts.get(k)??0)+1)}
+  return (Object.keys(noticeKinds) as NoticeKind[]).filter(k=>counts.has(k)).map(k=>({k,n:counts.get(k)!}))});
+ let shown=$derived(kind?source.filter(n=>noticeKind(n)===kind):source);
+ // Today, Yesterday, then the date, newest first as the API sends them.
+ const dayKey=(at:string)=>new Date(at).toLocaleDateString('en-CA');
+ const dayName=(key:string)=>{const d=new Date(),t=d.toLocaleDateString('en-CA');d.setDate(d.getDate()-1);
+  return key===t?'Today':key===d.toLocaleDateString('en-CA')?'Yesterday':new Intl.DateTimeFormat('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'}).format(new Date(key+'T00:00:00'))};
+ let days=$derived.by(()=>{const out:{key:string;list:Notice[]}[]=[];for(const n of shown){const key=dayKey(n.at),last=out.at(-1);if(last?.key===key)last.list.push(n);else out.push({key,list:[n]})}return out});
+ const clock=(at:string)=>{const mins=Math.floor((Date.now()-new Date(at).getTime())/60000);
+  return mins<1?'Just now':mins<60?`${mins} min ago`:new Intl.DateTimeFormat('en-IN',{hour:'2-digit',minute:'2-digit'}).format(new Date(at))};
  // Undefined until the first check, so opening the app does not announce what already waited.
  let seen:string[]|undefined;
  // A live update brings a notification at once (and read marks from other devices); the minute's check covers a stream that was down.
  async function check(){try{await store.loadNotices();const fresh=seen?store.notices.filter(n=>!n.read&&!seen!.includes(n.id)):[];seen=store.notices.map(n=>n.id);
-  if(fresh.length){toast.info(fresh.length===1?fresh[0].text:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});if(hasFeature('aes'))await store.loadAes()}}catch{/* the next check catches up */}}
+  if(fresh.length){const one=fresh[0];toast.info(fresh.length===1?`${kindOf(one).label}: ${one.text}`:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});if(hasFeature('aes'))await store.loadAes()}}catch{/* the next check catches up */}}
  $effect(()=>{void store.changes.notices;void store.changes.all;untrack(()=>void check())});
  onMount(()=>{const timer=setInterval(check,60000);return()=>clearInterval(timer)});
+ // The archived tab loads when it opens, and again on each live change while it is open.
+ $effect(()=>{if(open&&box==='archived'){void store.changes.notices;untrack(()=>{archLoading=true;void store.loadArchivedNotices().catch(e=>toast.error((e as Error).message)).finally(()=>archLoading=false)})}});
+ $effect(()=>{void box;untrack(()=>{if(kind&&!kinds.some(x=>x.k===kind))kind=''})});
  async function follow(n:Notice){open=false;go(n.link);if(!n.read)await store.readNotices(n.id).catch(e=>toast.error((e as Error).message))}
+ async function run(job:()=>Promise<unknown>){if(busy)return;busy=true;try{await job()}catch(e){toast.error((e as Error).message)}finally{busy=false}}
+ const archive=(n:Notice,archived:boolean)=>run(async()=>{const r=await store.archiveNotices([n.id],archived);toast.success(r.message)});
+ // The kind's notifications shown here (the read ones, in the inbox): never an empty list, which would archive every read one.
+ const archiveShown=()=>run(async()=>{const ids=shown.filter(n=>n.read||box!=='inbox').map(n=>n.id).slice(0,100);if(!ids.length){toast.info('None of these are read yet');return}
+  const r=await store.archiveNotices(ids);toast.success(r.message)});
+ const archiveRead=()=>run(async()=>{const r=await store.archiveNotices([]);toast.success(r.message)});
+ const boxes:[Box,string][]=[['inbox','Inbox'],['unread','Unread'],['archived','Archived']];
 </script>
 <Button variant="outline" size="icon" class="relative" aria-label={unread?`${unread} unread notifications`:'Notifications'} title="Notifications" onclick={()=>open=true}><Inbox/>{#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}</Button>
-<Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Notifications</Dialog.Title><Dialog.Description>Invoices from other businesses on AnnexOne, orders from your links, customer reports and works not back by their due dates.</Dialog.Description></Dialog.Header>
- <ul class="grid gap-1">{#each store.notices as n (n.id)}<li><button class={['flex w-full items-start justify-between gap-3 rounded-md px-2 py-2 text-left hover:bg-muted',!n.read&&'font-medium']} onclick={()=>follow(n)}><span class="min-w-0 break-words">{n.text}</span><span class="label shrink-0 font-normal">{when(n.at)}</span></button></li>{:else}<li class="label">Nothing yet.</li>{/each}</ul>
- {#if unread}<div class="flex justify-end"><Button variant="outline" size="sm" onclick={()=>store.readNotices().catch(e=>toast.error((e as Error).message))}>Mark all read</Button></div>{/if}
+<Dialog.Root bind:open><Dialog.Content class="flex max-h-[92vh] flex-col gap-3 sm:max-w-xl">
+ <Dialog.Header><Dialog.Title>Notifications</Dialog.Title><Dialog.Description>What came in for this company: invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
+ <div class="flex flex-wrap items-center justify-between gap-2">
+  <div class="flex rounded-lg border p-0.5" role="tablist" aria-label="Notifications">{#each boxes as [v,text] (v)}<button type="button" role="tab" aria-selected={box===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',box===v?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>box=v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</button>{/each}</div>
+  {#if box==='inbox'||box==='unread'}<div class="flex gap-2">
+   {#if unread}<Button variant="outline" size="sm" disabled={busy} onclick={()=>run(()=>store.readNotices())}><Check/>Mark all read</Button>{/if}
+   {#if store.notices.some(n=>n.read)}<Button variant="outline" size="sm" disabled={busy} title="Archive every read notification" onclick={archiveRead}><Archive/>Archive read</Button>{/if}
+  </div>{/if}
+ </div>
+ {#if kinds.length>1}<div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5" role="radiogroup" aria-label="Kind">
+  <button type="button" role="radio" aria-checked={!kind} class={['shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium',!kind?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>kind=''}>All <span class="tabular-nums">{source.length}</span></button>
+  {#each kinds as {k,n} (k)}{@const K=noticeKinds[k]}<button type="button" role="radio" aria-checked={kind===k} class={['flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium',kind===k?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>kind=kind===k?'':k}><K.icon class="size-3"/>{K.label} <span class="tabular-nums">{n}</span></button>{/each}
+ </div>{/if}
+ <div class="-mx-2 min-h-24 overflow-y-auto px-2">
+  {#each days as d (d.key)}<div class="label sticky top-0 z-10 bg-white py-1.5 text-xs font-medium uppercase tracking-wide">{dayName(d.key)}</div>
+   <ul class="grid gap-1 pb-2">{#each d.list as n (n.id)}{@const K=kindOf(n)}<li class={['group relative flex items-start gap-3 rounded-md border px-3 py-2.5',n.read?'bg-white':'border-black/20 bg-muted/40']}>
+    <span class={['mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full',K.tone]}><K.icon class="size-4"/></span>
+    <button type="button" class="min-w-0 flex-1 text-left" onclick={()=>follow(n)}>
+     <span class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs"><span class="font-semibold">{K.label}</span>{#if n.from}<span class="text-muted-foreground">· {n.from}</span>{/if}{#if n.ref}<span class="bg-muted rounded px-1.5 font-mono text-[11px]">{n.ref}</span>{/if}<span class="text-muted-foreground ml-auto shrink-0">{clock(n.at)}</span></span>
+     <span class={['mt-0.5 block break-words text-sm',!n.read&&'font-medium']}>{n.text}</span>
+    </button>
+    {#if !n.read}<span class="bg-destructive absolute top-2 left-2 size-2 rounded-full" aria-label="Unread"></span>{/if}
+    <div class="flex shrink-0 flex-col gap-1">
+     {#if box==='archived'}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Move back to the inbox" aria-label="Move back to the inbox" onclick={()=>archive(n,false)}><ArchiveRestore class="size-4"/></Button>
+     {:else}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Archive" aria-label="Archive" onclick={()=>archive(n,true)}><Archive class="size-4"/></Button>
+      {#if !n.read}<Button variant="ghost" size="icon" class="size-7" disabled={busy} title="Mark read" aria-label="Mark read" onclick={()=>run(()=>store.readNotices(n.id))}><Check class="size-4"/></Button>{/if}{/if}
+    </div>
+   </li>{/each}</ul>
+  {:else}<p class="label py-6 text-center">{box==='archived'?(archLoading?'Loading…':'Nothing archived.'):box==='unread'?'All read.':'Nothing yet.'}</p>{/each}
+ </div>
+ {#if kind&&shown.length&&box!=='archived'}<div class="flex justify-end border-t pt-2"><Button variant="outline" size="sm" disabled={busy} onclick={archiveShown}><Archive/>Archive {box==='inbox'?'read ':''}{noticeKinds[kind].label.toLowerCase()} notifications</Button></div>{/if}
 </Dialog.Content></Dialog.Root>

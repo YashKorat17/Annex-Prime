@@ -176,7 +176,7 @@ func (a *App) block(ctx context.Context, c *gin.Context, kind, id string, points
 		a.spawn("block notice", func() {
 			noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			a.notice(noticeCtx, b.TenantID, text+". If it was yours, report a problem from Customer care on another device.", "/settings?tab=devices", false)
+			a.notice(noticeCtx, b.TenantID, Notice{Kind: noticeSecurity, Text: text+". If it was yours, report a problem from Customer care on another device.", Link: "/settings?tab=devices", Ref: b.IP}, false)
 		})
 	}
 	if root, e := a.rootUser(ctx); e == nil {

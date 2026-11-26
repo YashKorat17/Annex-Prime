@@ -28,6 +28,10 @@
  import LogoFrame from './LogoFrame.svelte';
  import Categories from './Categories.svelte';
  import PaymentSettings from './PaymentSettings.svelte';
+ import IndustryPicker from './IndustryPicker.svelte';
+ import GstSetupFields from './GstSetupFields.svelte';
+ import { industries, industryByKey, industryOf, startGST, taxFree, type IndustryKey } from '$lib/industry';
+ import type { GSTSetup } from '$lib/types';
  import type { LogoFit } from '$lib/logofit';
  let {store, canEdit, logout}:{store:WorkspaceStore;canEdit:boolean;logout:()=>void}=$props();
  // The open tab is in the address (/settings?tab=printing), so it survives a reload and can be linked. Each tab is a column of cards,
@@ -69,8 +73,11 @@
  // password (the account's). A company opens on a device with the M-Pin that device keeps for it, added under Devices from inside
  // that company; while it has none on this device, the switch takes the account's password.
  let firmBusy=$state(false);let firmError=$state('');
- const worksInChoices=[['general','General','Any goods, by weight or piece'],['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles']] as const;
- let firmWorksIn=$state<''|'general'|'gold'|'silver'>('');let firmCountBy=$state<'g'|'kg'|'pcs'>('g');
+ // Its industry (IndustryPicker) and GST setup, as on registering: the GST setup follows the industry and the GSTIN until changed.
+ let firmIndustry=$state<IndustryKey|''>('');let firmWorksIn=$state('');let firmCountBy=$state('g');let firmGstin=$state('');
+ let firmGst=$state<GSTSetup>(startGST(industryByKey('other')!,'none'));let firmGstTouched=$state(false);
+ let firmInd=$derived(industryByKey(firmIndustry));
+ $effect(()=>{const ind=firmInd,has=!!firmGstin.trim();untrack(()=>{if(ind&&!firmGstTouched)firmGst=startGST(ind,has?'':'none');else if(!has&&firmGst.scheme!=='none')firmGst={...firmGst,scheme:'none'};else if(has&&firmGst.scheme==='none')firmGst={...firmGst,scheme:''}})});
  // Registering asks for the new company's own password, then a code emailed to the account confirms it (firms.go).
  let firmCode=$state({sent:false,code:''});
  async function switchTo(id:string){try{await store.switchFirm(id)}catch(err){toast.error((err as Error).message)}}
@@ -85,15 +92,16 @@
   if(!validPhone(f.phone)){firmError='Enter a valid phone number: 7–15 digits.';return}
   if(!validGSTIN(f.gstin)){firmError='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}
   if(!stateOf(f.state)){firmError='State: choose the state from the list.';return}
-  if(!firmWorksIn){firmError='Choose what the company works in: general, gold or silver.';return}
+  if(!firmInd){firmError='Choose what kind of business it is: jewellery, clothing, catering…';return}
+  if(firmInd.gold&&firmWorksIn!=='gold'&&firmWorksIn!=='silver'){firmError='A jewellery company works in gold or silver: choose one.';return}
   if((f.password??'').length<8){firmError='Give the company a password of 8 to 72 characters.';return}
   if(f.password!==f.again){firmError='The two passwords do not match.';return}
   delete f.again;
-  const body={...f,worksIn:firmWorksIn,...(firmWorksIn==='general'?{countBy:firmCountBy}:{})};
+  const body={...f,industry:firmIndustry,worksIn:firmWorksIn,gst:firmGst,...(firmWorksIn==='general'?{countBy:firmCountBy}:{})};
   firmBusy=true;try{
    if(!firmCode.sent){toast.success((await store.addFirm(body)).message);firmCode={sent:true,code:''};return}
    const reply=await store.addFirm({...body,code:firmCode.code.trim()});const made=reply.data;firmCode={sent:false,code:''};
-   for(const n of ['name','gstin','pan','password','again'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmWorksIn='';firmCountBy='g';
+   for(const n of ['name','pan','password','again'])(form.elements.namedItem(n) as HTMLInputElement).value='';firmIndustry='';firmWorksIn='';firmCountBy='g';firmGstin='';firmGstTouched=false;
    toast.success(reply.message,{action:made?{label:'Switch to it',onClick:()=>void switchTo(made.id)}:undefined})}catch(err){firmError=(err as Error).message}finally{firmBusy=false}}
  async function resendFirmCode(){firmCode={sent:false,code:''};firmError='';toast.info('Check the details, then press Register company for a new code.')}
  // Print settings belong to the company: everyone's printouts and PDFs follow them. Two copies a page are always landscape.
@@ -149,6 +157,13 @@
  let aesAccept=$state<''|'sign'>(saved.aesAccept==='sign'?'sign':'');
  // Retail bills: With tax or Without tax, where a new one starts.
  let retailNoTax=$state(!!saved.retailNoTax);
+ // GST setup (Business → GST): saved once changed here (gstOwn); until then it is the industry's and follows a change of industry.
+ let gstOwn=$state(!!saved.gst);let gst=$state<GSTSetup>(saved.gst??untrack(()=>startGST(industryOf(c))));
+ let industry=$derived(industryOf(c));
+ $effect(()=>{const ind=industry;untrack(()=>{if(!gstOwn)gst=startGST(ind,gst.scheme)})});
+ // Industries this company may move to: jewellery while it has a metal with touch, any other while it works in General.
+ let precious=$derived(saved.metals.some(m=>m.type!=='imitation'));
+ let industryChoices=$derived(industries.filter(i=>!!i.gold===precious));
  // Rack weights are typed in the unit of the metal the app is in (Settings → Metals), g or kg, as this page opened.
  const rackUnit=shownUnit();
  // Low rack alert: the default weight; blank is no alert.
@@ -196,7 +211,7 @@
   // A removed metal the app opened in gives way to the first one left.
   const metal=mode==='both'?(metals.some(m=>m.name===opensIn)?opensIn:metals[0].name):mode;if(!metals.some(m=>m.name===metal)){stop('Choose the metal the app opens in from the list.');return}
   setBusy=true;try{(await store.updateSettings({metal,oneMetal:mode!=='both',weightDecimals:metals[0].decimals,metals,lowStockMail:lowMail,mailTo:emails,rackClear,rackClearMg:fromUnit(rackGrams,rackUnit),rackClearAfter:days?rackDays||30:Number(rackTime),rackClearUnit:days?'days':'months',rackLowMg:fromUnit(rackLow,rackUnit),aesSendOff:!aesSend,aesReceiveOff:!aesReceive,workDays:workDays||0,workMinutes:Math.round((workHours||0)*60),
-   dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail,retailNoTax,aesAccept}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
+   dueAlert:dueOn,dueDays:dueDays||30,dueMinPaise:Math.round((dueRupees||0)*100),dueMinFineMg:Math.round((dueGrams||0)*1000),dueMail,retailNoTax,aesAccept,...(gstOwn?{gst}:{})}));setSaved=true}catch(err){stop((err as Error).message)}finally{setBusy=false}}
  const queueSettings=autosave(saveSettings);
  // Business details, with the bank account and UPI ID that bills, estimates and orders print as Pay to; a bank left blank is none.
  // They save by themselves when a field is left; a field not filled in right is named and nothing saves until it is.
@@ -308,6 +323,7 @@
    <form class="grid gap-4" bind:this={bizForm} onsubmit={e=>{e.preventDefault();queueBusiness()}} onchange={queueBusiness}>
     <fieldset class="grid gap-4 sm:grid-cols-2" disabled={!canEdit}>
      <label class="grid gap-1.5 sm:col-span-2"><span class="label">Business name</span><Input name="name" value={c.name} required minlength={2} maxlength={100} oninput={title}/></label>
+     <label class="grid gap-1.5"><span class="label">Industry</span><select class="select" name="industry" value={industry.key}>{#each industryChoices as i (i.key)}<option value={i.key}>{i.name}</option>{/each}</select><span class="label text-xs">{precious?'Works in gold or silver: jewellery.':'Sets the usual GST, categories offered and what the menus show.'}</span></label>
      <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" name="businessType" value={c.businessType||'Retailer'}>{#each businessTypes as t}<option>{t}</option>{/each}</select></label>
      <label class="grid gap-1.5"><span class="label">Business email</span><Input name="email" type="email" value={c.email} required maxlength={254}/></label>
      <label class="grid gap-1.5"><span class="label">Phone</span><Input name="phone" type="tel" value={c.phone} required pattern={patterns.phone}/></label>
@@ -327,6 +343,14 @@
     </fieldset>
     {@render saveState(busy,error,bizSaved,'business details')}
    </form>
+  </section>
+  <section class={card}>
+   {@render head('GST setup',`${industry.name}: how bills charge GST and what a new product starts with.${gstOwn?'':' The industry’s, until you change it.'}`)}
+   <div class="grid gap-3" role="group" aria-label="GST setup" onchangecapture={()=>{if(!canEdit)return;gstOwn=true;queueSettings()}} onclickcapture={e=>{if(!canEdit||!(e.target as HTMLElement).closest('button'))return;gstOwn=true;queueSettings()}}>
+    <fieldset class="contents" disabled={!canEdit}><GstSetupFields bind:gst {industry} gstin={c.gstin??''}/></fieldset>
+    {#if taxFree(gst)}<p class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">Sales, retail bills and estimates now save without tax{gst.scheme==='composition'?', printed as Bills of supply with the composition note':''}. Purchases keep their seller’s tax.</p>{/if}
+    {@render saveState(setBusy,setError,setSaved,'GST setup')}
+   </div>
   </section>
   <section class={card}>
    {@render head('Logo','Printed at the top left of every invoice, retail bill, estimate, order, payment, work entry and statement, beside the business name, whichever print page it is on; bills sent on AES carry it too. A logo on white or a transparent background looks best.')}
@@ -372,20 +396,17 @@
     <form class="grid gap-4" onsubmit={register}>
      <fieldset class="grid gap-4 sm:grid-cols-2" disabled={firmBusy}>
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Company name</span><Input name="name" required minlength={2} maxlength={100} oninput={title} placeholder="Shreeji Silver"/></label>
-      <div class="grid gap-1.5 sm:col-span-2" role="radiogroup" aria-label="Works in"><span class="label">Company type: what it works in</span>
-       <div class="grid grid-cols-3 gap-2">{#each worksInChoices as [value,label,hint] (value)}<button type="button" role="radio" aria-checked={firmWorksIn===value} class={['grid gap-0.5 rounded-lg border p-2.5 text-left transition hover:bg-muted',firmWorksIn===value&&'border-black ring-1 ring-black']} onclick={()=>{firmWorksIn=value;firmError=''}}><span class="flex items-center gap-1.5 font-medium"><span class={['metal-dot',value]}></span>{label}</span><span class="label text-xs leading-tight">{hint}</span></button>{/each}</div>
-       {#if firmWorksIn==='general'}<p class="label text-xs">General has no touch or fine: bills take a weight or pieces only.</p>{/if}
-      </div>
-      {#if firmWorksIn==='general'}<label class="grid gap-1.5 sm:col-span-2"><span class="label">Count its goods by</span><select class="select" bind:value={firmCountBy}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option><option value="pcs">Pieces (pcs): bills take pieces and a rate per piece</option></select></label>{/if}
+      <div class="grid gap-3 sm:col-span-2"><IndustryPicker bind:industry={firmIndustry} bind:worksIn={firmWorksIn} bind:countBy={firmCountBy} label="Company type: what kind of business"/></div>
       <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" name="businessType">{#each businessTypes as t}<option selected={t===c.businessType}>{t}</option>{/each}</select></label>
       <label class="grid gap-1.5"><span class="label">Business email (yours, or one only this company uses)</span><Input name="email" type="email" required maxlength={254} value={store.user?.email??''}/></label>
       <label class="grid gap-1.5"><span class="label">Phone</span><Input name="phone" type="tel" required pattern={patterns.phone} value={c.phone??''}/></label>
-      <label class="grid gap-1.5"><span class="label">GSTIN (optional, its own)</span><Input name="gstin" pattern={patterns.gstin} maxlength={15} oninput={upper}/></label>
+      <label class="grid gap-1.5"><span class="label">GSTIN (optional, its own)</span><Input name="gstin" pattern={patterns.gstin} maxlength={15} oninput={upper} bind:value={firmGstin}/></label>
       <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input name="pan" pattern={patterns.pan} maxlength={10} oninput={upper}/></label>
       <label class="grid gap-1.5"><span class="label">PIN code</span><Input name="pincode" required pattern={patterns.pincode} inputmode="numeric" maxlength={6} value={c.pincode??''}/></label>
       <label class="grid gap-1.5 sm:col-span-2"><span class="label">Address</span><Input name="address" required minlength={5} maxlength={500} value={c.address??''}/></label>
       <label class="grid gap-1.5"><span class="label">City</span><Input name="city" required minlength={2} maxlength={80} oninput={title} value={c.city??''}/></label>
       <div class="grid gap-1.5"><span class="label">State</span><StatePicker name="state" bind:value={firmState}/></div>
+      {#if firmInd}<div class="grid gap-2 rounded-lg border p-3 sm:col-span-2" role="group" aria-label="GST setup" onchangecapture={()=>firmGstTouched=true} onclickcapture={e=>{if((e.target as HTMLElement).closest('button'))firmGstTouched=true}}><span class="text-sm font-medium">GST setup</span><GstSetupFields bind:gst={firmGst} industry={firmInd} gstin={firmGstin}/></div>{/if}
       <label class="grid gap-1.5"><span class="label">Password of this company</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
       <label class="grid gap-1.5"><span class="label">The same again</span><Input name="again" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label>
       <p class="label sm:col-span-2">It cannot be your account’s password or another company’s: each company needs its own.</p>

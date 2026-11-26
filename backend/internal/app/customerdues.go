@@ -189,7 +189,7 @@ func (a *App) customerDues(ctx context.Context, company Company) error {
 			text += "…"
 		}
 	}
-	a.notice(ctx, tid, text, link, false)
+	a.notice(ctx, tid, Notice{Kind: noticeDue, Text: text, Link: link}, false)
 	if set.DueMail {
 		body := strings.Join(lines, ".\r\n") + ".\r\n\r\nSee them in AnnexOne under Customers. Change this in Settings, Notifications, Customer dues.\r\n"
 		a.spawn("dues email", func() { a.mailCompany(tid, "Customer dues on AnnexOne", body) })

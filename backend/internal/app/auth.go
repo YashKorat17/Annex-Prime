@@ -303,8 +303,10 @@ func (a *App) register(c *gin.Context) {
 		Company      string `json:"company"`
 		Slug         string `json:"slug"`
 		BusinessType string `json:"businessType"`
-		WorksIn      string `json:"worksIn"`
-		CountBy      string `json:"countBy"` // General only: g, kg or pcs
+		Industry     string    `json:"industry"` // industry.go; blank from clients before industries
+		WorksIn      string    `json:"worksIn"`  // jewellery: gold or silver
+		CountBy      string    `json:"countBy"`  // General only: g, kg or pcs; blank: the industry's
+		GST          *GSTSetup `json:"gst"`
 		Phone        string `json:"phone"`
 		Address      string `json:"address"`
 		City         string `json:"city"`
@@ -326,8 +328,9 @@ func (a *App) register(c *gin.Context) {
 	company, msg := cleanCompany(Company{Name: in.Company, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
 	company.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
 	in.Name = titleWords(in.Name)
-	company.WorksIn = strings.ToLower(strings.TrimSpace(in.WorksIn))
-	company.Settings = worksInSettings(company.WorksIn, in.CountBy)
+	if msg == "" {
+		msg = startIndustry(&company, in.Industry, in.WorksIn, in.CountBy, in.GST)
+	}
 	switch {
 	case msg != "":
 		fail(c, 400, msg)
@@ -760,6 +763,18 @@ func (a *App) updateCompany(c *gin.Context) {
 		}
 		after, oldGSTIN = before, before.GSTIN
 		after.Name, after.BusinessType, after.Email, after.Phone, after.Address, after.City, after.State, after.Pincode, after.GSTIN, after.PAN = in.Name, in.BusinessType, in.Email, in.Phone, in.Address, in.City, in.State, in.Pincode, in.GSTIN, in.PAN
+		// The industry may change within what the business works in: jewellery while it has gold or silver, any other
+		// while it works in a metal without touch. Blank (a client from before industries) keeps it.
+		if in.Industry != "" && in.Industry != before.Industry {
+			ind, known := industryByKey(in.Industry)
+			if !known {
+				return businessError("Choose what kind of business it is from the list")
+			}
+			if ind.Gold != worksInPrecious(before) {
+				return businessError(map[bool]string{true: "Jewellery is for a business that works in gold or silver; this one works in " + string(settingsOf(before).Metal), false: "This business works in gold or silver, so it stays jewellery"}[ind.Gold])
+			}
+			after.Industry = ind.Key
+		}
 		after.Bank, after.UPI = in.Bank, in.UPI
 		if _, e := a.db.Collection("companies").ReplaceOne(ctx, bson.M{"_id": tenant(c)}, after); e != nil {
 			return e
@@ -1132,6 +1147,10 @@ func (a *App) updateSettings(c *gin.Context) {
 		return
 	}
 	in.Metals = metals
+	if err = cleanGST(in.GST); err != nil {
+		operationError(c, err)
+		return
+	}
 	if !knownMetal(in, in.Metal) || in.WeightDecimals < 0 || in.WeightDecimals > 3 || len(in.MailTo) > 5 {
 		fail(c, 400, "Choose a metal from the list, 0 to 3 decimals for weights and up to 5 email addresses")
 		return
