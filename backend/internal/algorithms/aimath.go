@@ -633,7 +633,11 @@ func ForecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) En
 		}()))
 		out.Rho = Clamp(lag1(resid), -0.5, 0.9)
 		if real > 0 {
-			acc := Clamp(1-math.Abs(guess-real)/real, 0, 1)
+			absErr := 0.0
+			for _, r := range resid {
+				absErr += math.Abs(r)
+			}
+			acc := Clamp(1-absErr/real, 0, 1)
 			out.Accuracy = &acc
 		}
 	}
@@ -642,7 +646,18 @@ func ForecastEnsemble(y []float64, w0, doy0, H int, factor func(int) float64) En
 		for _, name := range names {
 			weights[name] = 1 / float64(len(names))
 		}
-		out.Sigma = sigmas[0]
+		var sigSum, sigCount float64
+		for _, s := range sigmas {
+			if s > 0 {
+				sigSum += s
+				sigCount++
+			}
+		}
+		if sigCount > 0 {
+			out.Sigma = sigSum / sigCount
+		} else if len(sigmas) > 0 {
+			out.Sigma = sigmas[0]
+		}
 	}
 	sumW := 0.0
 	for _, name := range names {

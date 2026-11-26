@@ -129,6 +129,10 @@ func TestAIStatsActualsAndCalibration(t *testing.T) {
 		Next30: aiRange{Value: 4000, Low: 3200, High: 4800},
 		Next90: aiRange{Value: 12000, Low: 9600, High: 14400},
 		Days:   []aiDay{{Date: dayString(today), Value: 150, Low: 100, High: 200}},
+		Months: []aiMonth{
+			{Month: "2026-11", Actual: ptr(500), Forecast: ptr(1500), Low: ptr(1200), High: ptr(1800)},
+			{Month: "2026-12", Forecast: ptr(2000), Low: ptr(1600), High: ptr(2400)},
+		},
 	}
 	var raw salesForecast
 	applyForecastCalibration(&f, aiCalibration{bias: 1.2, scale: 1.1}, &raw)
@@ -137,6 +141,23 @@ func TestAIStatsActualsAndCalibration(t *testing.T) {
 	}
 	if f.Next7.Value != 1200 {
 		t.Fatalf("expected calibrated Next7 1200, got %v", f.Next7.Value)
+	}
+	// Month 2026-11: Actual 500 stays 500, remaining forecast 1000 * 1.2 = 1200 -> 1700 total; raw stays 1500.
+	if *raw.Months[0].Forecast != 1500 {
+		t.Fatalf("expected raw Month[0] Forecast 1500, got %v", *raw.Months[0].Forecast)
+	}
+	if *f.Months[0].Forecast != 1700 || *f.Months[1].Forecast != 2400 {
+		t.Fatalf("expected calibrated Month Forecasts 1700 and 2400, got %v and %v", *f.Months[0].Forecast, *f.Months[1].Forecast)
+	}
+	calMap := map[string]aiCalibration{
+		"sales_forecast":        {bias: 1.05, scale: 1.0},
+		"sales_forecast:amount": {bias: 0.95, scale: 1.1},
+	}
+	if c := calibrationFor(calMap, "sales_forecast", "amount"); c.bias != 0.95 {
+		t.Fatalf("expected measure-specific bias 0.95, got %v", c.bias)
+	}
+	if c := calibrationFor(calMap, "sales_forecast", "weight"); c.bias != 1.05 {
+		t.Fatalf("expected kind fallback bias 1.05, got %v", c.bias)
 	}
 	if clampFloat(5.0, 0.75, 1.35) != 1.35 || clampFloat(0.1, 0.75, 1.35) != 0.75 {
 		t.Fatalf("clampFloat bounds failed")

@@ -93,6 +93,19 @@ type aiCalibration struct {
 	scale float64
 }
 
+// calibrationFor returns the per-(kind, measure) calibration if available, falling back to the kind-level calibration.
+func calibrationFor(cal map[string]aiCalibration, kind, measure string) aiCalibration {
+	if measure != "" {
+		if c, ok := cal[kind+":"+measure]; ok {
+			return c
+		}
+	}
+	if c, ok := cal[kind]; ok {
+		return c
+	}
+	return aiCalibration{bias: 1, scale: 1}
+}
+
 func (a *App) statsDB() *mongo.Database {
 	name := cmp.Or(a.cfg.StatsDatabase, "statistics")
 	return a.mongo.Database(name)
@@ -222,8 +235,13 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 	report.Empty = false
 	report.TotalPredictions = int64(len(all))
 
-	ratios := map[string][]float64{}
-	rangeMisses := map[string]int{}
+	type ratioObs struct {
+		actual float64
+		raw    float64
+		within bool
+	}
+	kindObs := map[string][]ratioObs{}
+	measureObs := map[string][]ratioObs{}
 	evalDocs := make([]aiPredictionDoc, 0)
 	byKind := map[string]*aiKindStats{}
 
@@ -253,14 +271,6 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		}
 		ks.MeanPctError += d.PctError
 		report.MeanPctError += d.PctError
-		if !d.WithinRange {
-			rangeMisses[d.Kind]++
-		}
-		raw := cmp.Or(d.RawPredicted, d.Predicted)
-		if raw > 1e-6 && d.Actual >= 0 {
-			ratio := clampFloat(d.Actual/raw, 0.5, 1.8)
-			ratios[d.Kind] = append(ratios[d.Kind], ratio)
-		}
 		evalDocs = append(evalDocs, d)
 	}
 
@@ -269,16 +279,28 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		report.MeanPctError = roundTo(report.MeanPctError/float64(report.Evaluated), 1)
 	}
 
-	// Sort evaluated newest first for recent list and streak.
+	// Sort evaluated newest first (by evaluation time, then target/made day) for recent list, streak, and recency-weighted calibration.
 	slices.SortFunc(evalDocs, func(a, b aiPredictionDoc) int {
-		ta, tb := a.MadeDay, b.MadeDay
 		if a.EvaluatedAt != nil && b.EvaluatedAt != nil {
 			if c := b.EvaluatedAt.Compare(*a.EvaluatedAt); c != 0 {
 				return c
 			}
 		}
-		return cmp.Compare(tb, ta)
+		if c := cmp.Compare(b.TargetDay, a.TargetDay); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.MadeDay, a.MadeDay)
 	})
+	for _, d := range evalDocs {
+		raw := cmp.Or(d.RawPredicted, d.Predicted)
+		if raw > 1e-6 && d.Actual >= 0 {
+			obs := ratioObs{actual: d.Actual, raw: raw, within: d.WithinRange}
+			kindObs[d.Kind] = append(kindObs[d.Kind], obs)
+			if d.Measure != "" {
+				measureObs[d.Kind+":"+d.Measure] = append(measureObs[d.Kind+":"+d.Measure], obs)
+			}
+		}
+	}
 	for _, d := range evalDocs {
 		if !d.Achieved {
 			break
@@ -304,36 +326,56 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		})
 	}
 
-	// Learn bounded self-correction multipliers per kind from historical accuracy & bias.
+	computeCal := func(obs []ratioObs) (aiCalibration, bool) {
+		if len(obs) < 2 {
+			return aiCalibration{bias: 1, scale: 1}, false
+		}
+		take := obs
+		if len(take) > 60 {
+			take = take[:60]
+		}
+		var sumActual, sumRaw float64
+		misses := 0
+		for i, o := range take {
+			// Recency decay + volume weighting prevents tiny-volume outlier days from skewing bias.
+			wt := math.Pow(0.94, float64(i))
+			sumActual += wt * o.actual
+			sumRaw += wt * o.raw
+			if !o.within {
+				misses++
+			}
+		}
+		if sumRaw <= 1e-6 {
+			return aiCalibration{bias: 1, scale: 1}, false
+		}
+		aggRatio := clampFloat(sumActual/sumRaw, 0.5, 1.8)
+		w := math.Min(float64(len(take))/10.0, 0.65)
+		bias := roundTo(clampFloat(1.0+w*(aggRatio-1.0), 0.75, 1.35), 3)
+		rScale := 1.0
+		missRate := float64(misses) / float64(len(take))
+		if len(take) >= 4 && missRate > 0.25 {
+			rScale = roundTo(clampFloat(1.0+(missRate-0.25)*0.8, 1.0, 1.45), 3)
+		}
+		return aiCalibration{bias: bias, scale: rScale}, true
+	}
+
+	// Learn bounded self-correction multipliers per kind and per (kind, measure).
 	for k, ks := range byKind {
 		if ks.Evaluated > 0 {
 			ks.AccuracyPct = roundTo(float64(ks.Achievements)/float64(ks.Evaluated)*100, 1)
 			ks.MeanPctError = roundTo(ks.MeanPctError/float64(ks.Evaluated), 1)
 		}
-		rs := ratios[k]
-		if len(rs) >= 2 {
-			// Shrink empirical bias smoothly toward 1.0 as evidence grows.
-			var sum float64
-			take := rs
-			if len(take) > 60 {
-				take = take[:60]
-			}
-			for _, r := range take {
-				sum += r
-			}
-			avgRatio := sum / float64(len(take))
-			w := math.Min(float64(len(take))/10.0, 0.65)
-			bias := clampFloat(1.0+w*(avgRatio-1.0), 0.75, 1.35)
-			missRate := float64(rangeMisses[k]) / float64(ks.Evaluated)
-			rScale := 1.0
-			if ks.Evaluated >= 4 && missRate > 0.25 {
-				rScale = clampFloat(1.0+(missRate-0.25)*0.8, 1.0, 1.45)
-			}
-			ks.BiasFactor = roundTo(bias, 3)
-			ks.RangeScale = roundTo(rScale, 3)
-			cal[k] = aiCalibration{bias: ks.BiasFactor, scale: ks.RangeScale}
+		if c, ok := computeCal(kindObs[k]); ok {
+			ks.BiasFactor = c.bias
+			ks.RangeScale = c.scale
+			cal[k] = c
 		}
 		report.ByKind[k] = *ks
+	}
+	for km, obs := range measureObs {
+		if c, ok := computeCal(obs); ok {
+			cal[km] = c
+		}
 	}
 	_ = yesterdayStr
 	return cal, report
@@ -455,6 +497,24 @@ func clampFloat(v, lo, hi float64) float64 {
 // applyForecastCalibration applies learned historical bias & interval scaling to a forecast without corrupting non-ready series.
 func applyForecastCalibration(f *salesForecast, c aiCalibration, raw *salesForecast) {
 	*raw = *f
+	raw.Days = append([]aiDay{}, f.Days...)
+	raw.Months = make([]aiMonth, len(f.Months))
+	for i, m := range f.Months {
+		cp := m
+		if m.Actual != nil {
+			cp.Actual = ptr(*m.Actual)
+		}
+		if m.Forecast != nil {
+			cp.Forecast = ptr(*m.Forecast)
+		}
+		if m.Low != nil {
+			cp.Low = ptr(*m.Low)
+		}
+		if m.High != nil {
+			cp.High = ptr(*m.High)
+		}
+		raw.Months[i] = cp
+	}
 	if !f.Ready || (c.bias == 1 && c.scale == 1) {
 		return
 	}
@@ -472,8 +532,6 @@ func applyForecastCalibration(f *salesForecast, c aiCalibration, raw *salesForec
 	if f.Last30 > 0 {
 		f.Change = changeOn(f.Next30.Value, f.Last30, len(f.History))
 	}
-	rawDays := append([]aiDay{}, f.Days...)
-	raw.Days = rawDays
 	for i := range f.Days {
 		v := math.Max(0, f.Days[i].Value*c.bias)
 		hl := math.Max(0, (f.Days[i].Value-f.Days[i].Low)*c.scale)
@@ -482,6 +540,26 @@ func applyForecastCalibration(f *salesForecast, c aiCalibration, raw *salesForec
 		if f.Days[i].Low > 0 || f.Days[i].High > 0 {
 			f.Days[i].Low = math.Max(0, v-hl)
 			f.Days[i].High = v + hh
+		}
+	}
+	for i := range f.Months {
+		m := &f.Months[i]
+		if m.Forecast == nil {
+			continue
+		}
+		sold := 0.0
+		if m.Actual != nil {
+			sold = *m.Actual
+		}
+		origForecast := *m.Forecast
+		rem := math.Max(0, origForecast-sold)
+		calForecast := sold + rem*c.bias
+		m.Forecast = ptr(calForecast)
+		if m.Low != nil && m.High != nil {
+			halfLow := math.Max(0, (origForecast-*m.Low)*c.scale)
+			halfHigh := math.Max(0, (*m.High-origForecast)*c.scale)
+			m.Low = ptr(math.Max(sold, calForecast-halfLow))
+			m.High = ptr(calForecast + halfHigh)
 		}
 	}
 }
