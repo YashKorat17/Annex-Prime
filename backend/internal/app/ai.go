@@ -170,7 +170,7 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 		return nil, err
 	}
 	b.company = company
-	for _, ms := range metalsOf(company.Settings) {
+	for _, ms := range metalsOf(settingsOf(company)) {
 		if ms.Name == string(metal) {
 			b.metalDef = ms
 			break
