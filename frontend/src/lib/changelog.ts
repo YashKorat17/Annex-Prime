@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.27', date: '2026-11-26',
+  changes: [
+   'Products have their barcode back beside the QR code: Download barcode and Instant print barcode (in a product’s More menu and on its row’s right-click menu), with the built-in 50 × 25 mm barcode label. The barcode holds the product’s QR code value: its code, or the barcode saved on it.',
+   'The camera scanner reads QR codes again where the browser has no barcode reader of its own (Windows, AnnexOne Desktop, iPhone): the server now lets its decoder start, and a scanner that cannot start says so instead of reading nothing.',
+  ],
+  desktop: { version: '1.9.2', changes: ['The product barcode label is back. A product layout of your own stands in only for AnnexOne’s default product label (the QR label), so Instant print barcode always prints the barcode label.'] },
+ },
+ {
   version: '1.26', date: '2026-11-26',
   changes: [
    'Every user has a username: a new team member is added with one, and an account made without one chooses it before going on.',

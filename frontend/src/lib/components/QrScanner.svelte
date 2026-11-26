@@ -31,12 +31,14 @@
     if(el.videoWidth){
      // A barcode's thin bars need more pixels than a QR code: frames are read up to 1280 wide.
      const scale=Math.min(1,1280/Math.max(el.videoWidth,el.videoHeight));canvas.width=Math.round(el.videoWidth*scale);canvas.height=Math.round(el.videoHeight*scale);ctx.drawImage(el,0,0,canvas.width,canvas.height);
-     const text=(await read.detect(canvas).catch(()=>[]))[0]?.rawValue.trim();
+     // A decoder that cannot run (blocked or failed to load) says so, rather than scanning nothing in silence.
+     const text=(await read.detect(canvas))[0]?.rawValue.trim();
      if(text&&(text!==last||Date.now()-lastAt>2500)){last=text;lastAt=Date.now();navigator.vibrate?.(60);onscan(text);if(!continuous)return}
     }
-    if(!stopped)timer=window.setTimeout(tick,150);
+    if(!stopped)timer=window.setTimeout(loop,150);
    };
-   void tick();
+   const loop=()=>void tick().catch(e=>{if(!stopped)error=`The scanner could not start reading: ${(e as Error).message}`});
+   loop();
   })().catch(e=>error=reason(e));
   return()=>{stopped=true;clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop())};
  });

@@ -545,7 +545,7 @@ export const printPages: { key: PrintPage; label: string; note: string; layout: 
  { key:'payments', label:'Payment', note:'Payment receipts and vouchers', layout:'payment' },
  { key:'works', label:'Works', note:'Work entries', layout:'work' },
  { key:'racks', label:'Racks', note:'Rack labels', layout:'rack', onLabel:true },
- { key:'products', label:'Products', note:'Product QR labels: Instant print QR code and Print label', layout:'product', onLabel:true },
+ { key:'products', label:'Products', note:'Product QR and barcode labels: Instant print QR code, Instant print barcode and Print label', layout:'product', onLabel:true },
  { key:'statement', label:'Customer statement', note:'Customer and settled statements', layout:'statement', statement:true },
  { key:'employee', label:'Employee statement', note:'Employee and settled work statements', layout:'employee', statement:true },
 ];
@@ -687,8 +687,8 @@ export const printDocs: PrintDoc[] = ['invoice', 'payment', 'statement', 'label'
 export const printRoutesOf = (c: Company | null | undefined): PrintRoutes => Object.fromEntries(printDocs.map(d => [d, { deviceId: c?.printRoutes?.[d]?.deviceId ?? '', printer: c?.printRoutes?.[d]?.printer ?? '' }])) as PrintRoutes;
 // The kind a record instant-prints as: payments, statements (customers, employees), labels (products, racks), else a document.
 export const printDocOf = (kind: string): PrintDoc => kind === 'payments' ? 'payment' : kind === 'customers' || kind === 'employees' ? 'statement' : kind === 'products' || kind === 'racks' ? 'label' : 'invoice';
-// The API's built-in product QR label, what Instant print QR code prints unless Settings → Printing → Products names another layout.
-export const productQrLayout = 'preset-product-50x25';
+// The API's built-in product barcode label (Code 128 of the product's QR code value), what Instant print barcode prints.
+export const productBarcodeLayout = 'preset-product-barcode-50x25';
 
 // A computer running AnnexOne Desktop. userName signed it in at signedInAt; connected: it still holds its printer
 // token (signed out: false); online: its live stream is open now.

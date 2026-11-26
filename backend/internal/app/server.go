@@ -224,8 +224,9 @@ func (a *App) static(c *gin.Context) {
 		fail(c, 404, "Not found")
 		return
 	}
-	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images.
-	c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	// The app prints PDFs from blob: frames and draws QR codes and photos as data: images. 'wasm-unsafe-eval' lets the camera
+	// scanner start its barcode and QR decoder (zxing-wasm, served from here) where the browser has none of its own.
+	c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	// Scanning uses the camera.
 	c.Header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()")
 	// A page another site opens in a window cannot reach back into the app through window.opener, and the other way round.

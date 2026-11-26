@@ -18,6 +18,14 @@ export function setLabelSize(use: LabelUse, size: LabelSize) { try { localStorag
 export interface Label { qr: string; title: string; lines: string[] }
 // The QR value is the record's QR code, so the search box or a scanner opens it.
 export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] });
+/** Download barcode: the record's QR code value as a Code 128 barcode, a PNG named after it. */
+export async function downloadBarcode(r: ERPRecord) {
+ const text = r.qrCode || r.code;
+ const { default: JsBarcode } = await import('jsbarcode');
+ const canvas = document.createElement('canvas');
+ JsBarcode(canvas, text, { format: 'CODE128', displayValue: true, height: 120, width: 3, fontSize: 28, margin: 16 });
+ Object.assign(document.createElement('a'), { href: canvas.toDataURL('image/png'), download: `${text}-barcode.png` }).click();
+}
 /** Download QR code: the record's QR code as a PNG named after it. */
 export async function downloadQr(r: ERPRecord) {
  const text = r.qrCode || r.code;
