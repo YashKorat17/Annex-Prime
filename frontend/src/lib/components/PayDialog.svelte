@@ -4,6 +4,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { blankRecord, changeNotes, money, noteValues, notesLabel, today, upiLink, type Company, type ERPRecord, type PayPart } from '$lib/types';
  // Taking payment for a bill: cash, UPI or both. The cash counter adds up the notes taken and works out the change;
  // what the bill needs is paid and the rest goes back. Taking less leaves the rest on the customer's balance.
@@ -36,7 +37,7 @@
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-xl"><Dialog.Header><Dialog.Title>Take payment</Dialog.Title><Dialog.Description>{invoice.code} · {invoice.customerName}</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={take}>
   <div class="sum-row rounded-md bg-muted px-3 py-2.5"><span>Due on this bill</span><strong class="text-xl">{money(due)}</strong></div>
-  <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Pay by">{#each [['cash','Cash'],['upi','UPI'],['both','Cash and UPI']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={mode}/>{label}</label>{/each}</div>
+  <ToggleGroup.Root type="single" variant="outline" size="sm" value={mode} onValueChange={v=>{if(v)mode=v as typeof mode}} aria-label="Pay by">{#each [['cash','Cash'],['upi','UPI'],['both','Cash and UPI']] as [value,label]}<ToggleGroup.Item {value} class="px-3">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
   {#if mode!=='cash'}<label class="field"><span class="label">UPI amount (₹)</span><Input type="number" min="0" max={due/100} step="0.01" placeholder={mode==='upi'?String(due/100):'0.00'} bind:value={upi} onkeydown={nextField}/></label>
    {#if !upiId}<p class="label flex items-center gap-2 rounded-md border border-dashed px-3 py-2 text-sm"><QrCode class="size-4 shrink-0"/>Add your UPI ID under Settings → Business to show a QR code the buyer can scan here.</p>
    {:else if upiPaise>0}<div class="grid justify-items-center gap-1.5 rounded-md border px-3 py-3 text-center">

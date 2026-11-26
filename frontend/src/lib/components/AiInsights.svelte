@@ -3,8 +3,12 @@
  import { Ban, BrainCircuit, CalendarClock, CircleCheck, Coins, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as Collapsible from '$lib/components/ui/collapsible';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as Tabs from '$lib/components/ui/tabs';
  import AiStatisticsPanel from './AiStatisticsPanel.svelte';
  import { route, go } from '$lib/router.svelte';
  import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
@@ -245,18 +249,20 @@
 {#snippet more(key:string,total:number)}{#if total>few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</button>{/if}{/snippet}
 {#snippet tile(label:string,value:string,sub:string)}<div class="rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
-{#snippet meaning(t:Tab)}<details class="rounded-lg border px-4 py-3"><summary class="cursor-pointer font-medium">What the numbers mean</summary><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></details>{/snippet}
+{#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
 {#snippet empty(text:string)}<p class="label px-4 py-3">{text}</p>{/snippet}
-{#snippet toggle(list:[string,string][],current:string,pick:(v:string)=>void,label:string)}<div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label={label}>{#each list as [v,text] (v)}<button type="button" role="radio" aria-checked={current===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',current===v?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>pick(v)}>{text}</button>{/each}</div>{/snippet}
+{#snippet toggle(list:[string,string][],current:string,pick:(v:string)=>void,label:string)}<ToggleGroup.Root type="single" variant="outline" size="sm" value={current} onValueChange={v=>{if(v)pick(v)}} aria-label={label}>{#each list as [v,text] (v)}<ToggleGroup.Item value={v}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{/snippet}
 
 <div class="grid gap-6">
  <div class="flex flex-wrap items-center justify-between gap-3">
   <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>AnnexOne AI works on your {store.metal.toLowerCase()} bills on your own server: forecasting models, demand classes, trend tests and customer models. It is a guide; check before you act.</p>
   <Button variant="outline" size="sm" disabled={loading} onclick={()=>load(true)}><RefreshCw data-icon="inline-start" class={loading?'animate-spin':''}/>{loading?'Working…':'Work it out again'}</Button>
  </div>
- <div class="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1" role="tablist" aria-label="AI insights">
-  {#each tabs as [t,label,Icon] (t)}<button type="button" role="tab" aria-selected={tab===t} class={['inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium',tab===t?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>open(t)}><Icon class="size-4"/>{label}</button>{/each}
- </div>
+ <Tabs.Root value={tab} onValueChange={v=>{if(v)open(v as Tab)}}>
+  <Tabs.List class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="AI insights">
+   {#each tabs as [t,label,Icon] (t)}<Tabs.Trigger value={t} class="shrink-0"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+  </Tabs.List>
+ </Tabs.Root>
 
  {#if failed&&!ai&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The insights could not be worked out</p><p class="label">{failed}</p><Button variant="outline" onclick={()=>load()}>Try again</Button></div>
  {:else if !ai&&tab!=='reorder'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">Working out the models on your bills…</p>
@@ -303,15 +309,15 @@
     </div>
    </section>
   {/if}
-  <details class="rounded-lg border px-4 py-3"><summary class="cursor-pointer font-medium">How the models work</summary>
-   <ul class="label mt-2 grid list-disc gap-1.5 pl-5">
+  <Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">How the models work</Collapsible.Trigger>
+   <Collapsible.Content><ul class="label mt-2 grid list-disc gap-1.5 pl-5">
     <li><b>Sales forecast:</b> six models — damped Holt-Winters with a weekly pattern, the Theta method, a harmonic regression (trend, weekdays and yearly festival waves, ridge least squares), a seasonal naive, SARIMA (its order picked by AIC) and a Kalman filter (local linear trend, damped) — each weighed by how well it foretold the last four weeks held back. Ranges come from those held-back errors, widened when one day's error runs into the next. Festival and wedding months join once 13 months of bills exist.</li>
     <li><b>Demand:</b> each product is classed by how often and how evenly it sells (Syntetos-Boylan: smooth, erratic, now and then, lumpy) and smoothed by the method made for its class: exponential smoothing, Croston with the Syntetos-Boylan correction, or Teunter-Syntetos-Babai for demand that may be dying out. The chance of a sale is a negative binomial of weekly sale days; trends are Mann-Kendall tests with Sen's slope, and only a significant trend moves the forecast. Berlekamp–Massey finds products that sell on a regular weekly rhythm, and Black–Litterman blends the stock you hold with what sells into a target mix by group.</li>
     <li><b>Reordering:</b> lead times from your own purchase orders, safety stock for demand and lead time both varying, the supplier with the best margin, and the purity mix customers buy. Q-learning learns each top product's weekly stock rule in a simulator of its own sales, shown beside the plan to compare.</li>
     <li><b>Customers:</b> the BG/NBD model of who is still buying and how often, and the Gamma-Gamma model of how much, fitted by maximum likelihood to all your buyers; RFM scores in fifths name the segments. In amount or in fine. Gradient-boosted trees, trained on your own past weeks, give each customer's chance to buy in 30 days; Metropolis–Hastings gives how long credit bills take to be paid.</li>
     <li><b>Also from the analytics engine (Models tab):</b> the sales regime (hidden Markov model), the fine rate between readings (Gaussian process) and payments that exactly pay open invoices (subset sum) join the briefing once each has the data it needs.</li>
-   </ul>
-  </details>
+   </ul></Collapsible.Content>
+  </Collapsible.Root>
 
   {@render meaning('overview')}
  {:else if tab==='forecast'&&ai&&forecast}
@@ -359,9 +365,9 @@
       <span class="label inline-flex items-center gap-1.5"><span class="h-0.5 w-5 bg-black"></span>{forecastKind==='profit'?'Profit':'Sales'}</span>
       <span class="label inline-flex items-center gap-1.5"><span class="w-5 border-t-2 border-dashed border-black"></span>Forecast</span>
       <span class="label inline-flex items-center gap-1.5"><span class="h-3 w-5 rounded-sm bg-neutral-200"></span>Likely range</span>
-      <details class="ml-auto"><summary class="label cursor-pointer hover:text-black">Show as a table</summary>
-       <table class="data-table mt-2 w-full"><thead><tr><th>Week of</th><th class="num">{forecastKind==='profit'?'Profit':'Sales'}</th><th class="num">Forecast</th><th class="num">Likely range</th></tr></thead><tbody>{#each weeks as w (w.label)}<tr><td>{dateLabel(w.label)}</td><td class="num">{w.actual!==undefined?show(w.actual):'—'}</td><td class="num">{w.forecast!==undefined?show(w.forecast):'—'}</td><td class="num">{w.forecast!==undefined?`${show(w.low!)} – ${show(w.high!)}`:'—'}</td></tr>{/each}</tbody></table>
-      </details>
+      <Collapsible.Root class="ml-auto"><Collapsible.Trigger class="label cursor-pointer hover:text-black">Show as a table</Collapsible.Trigger>
+       <Collapsible.Content><table class="data-table mt-2 w-full"><thead><tr><th>Week of</th><th class="num">{forecastKind==='profit'?'Profit':'Sales'}</th><th class="num">Forecast</th><th class="num">Likely range</th></tr></thead><tbody>{#each weeks as w (w.label)}<tr><td>{dateLabel(w.label)}</td><td class="num">{w.actual!==undefined?show(w.actual):'—'}</td><td class="num">{w.forecast!==undefined?show(w.forecast):'—'}</td><td class="num">{w.forecast!==undefined?`${show(w.low!)} – ${show(w.high!)}`:'—'}</td></tr>{/each}</tbody></table></Collapsible.Content>
+      </Collapsible.Root>
      </div>
     </div>
    </section>
@@ -424,8 +430,8 @@
   </section>
   <div class="flex flex-wrap items-end gap-3 rounded-lg border p-4">
    <label class="field w-44"><span class="label">Lead time when none is known (days)</span><Input type="number" min="1" max="120" inputmode="numeric" bind:value={lead} onchange={makePlan}/></label>
-   <label class="field w-40"><span class="label">Order enough for</span><select class="select" bind:value={cover} onchange={makePlan}>{#each [15,30,45,60,90] as d (d)}<option value={d}>{d} days</option>{/each}</select></label>
-   <label class="field w-44"><span class="label">Never run out on</span><select class="select" bind:value={service} onchange={makePlan}><option value={90}>9 days in 10</option><option value={95}>19 days in 20</option><option value={99}>99 days in 100</option></select></label>
+   <label class="field w-40"><span class="label">Order enough for</span><NativeSelect class="w-full" bind:value={cover} onchange={makePlan}>{#each [15,30,45,60,90] as d (d)}<option value={d}>{d} days</option>{/each}</NativeSelect></label>
+   <label class="field w-44"><span class="label">Never run out on</span><NativeSelect class="w-full" bind:value={service} onchange={makePlan}><option value={90}>9 days in 10</option><option value={95}>19 days in 20</option><option value={99}>99 days in 100</option></NativeSelect></label>
    <div class="ml-auto flex flex-wrap gap-2"><Button variant="outline" disabled={!toOrder.length} onclick={copyList}><Copy data-icon="inline-start"/>Copy list</Button><Button variant="outline" disabled={!plan?.items.length} onclick={reorderCSV}><FileDown data-icon="inline-start"/>CSV</Button>{#if writable}<Button disabled={!orders.length} onclick={()=>confirming=true}><Send data-icon="inline-start"/>Send {orders.length||''} purchase order{orders.length===1?'':'s'}</Button>{/if}</div>
   </div>
   {#if planError}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-8 text-center"><p class="label">{planError}</p><Button variant="outline" onclick={makePlan}>Try again</Button></div>
@@ -443,11 +449,11 @@
     <div class="border-b px-4 py-3">{@render head(Truck,'What to buy, from whom, and when','Tick the lines to send. Stock less open customer orders plus open purchase orders, against forecast demand while new stock is on its way.')}</div>
     <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr>{#if writable}<th class="pl-4"><span class="sr-only">Send</span></th>{/if}<th class={writable?'':'pl-4'}>Product</th><th>1 · Demand</th><th>2 · Lead time</th><th>3 · Supplier</th><th>4 · Purity</th><th>5 · Stock-out</th><th class="num pr-4">Order</th></tr></thead><tbody>
      {#each cap('plan',plan.items.filter(r=>r.urgency!=='ok'&&r.urgency!=='over')) as r (r.id)}{@const v=vendorOf(r)}<tr>
-      {#if writable}<td class="pl-4"><input type="checkbox" aria-label={`Send ${r.name}`} disabled={!v||!orderQty(r)||(!plan.imitation&&!r.purity.length)} title={!v?'No supplier yet':!plan.imitation&&!r.purity.length?'No purity known yet: make this order by hand':undefined} checked={picked.includes(r.id)} onchange={e=>picked=e.currentTarget.checked?[...picked,r.id]:picked.filter(x=>x!==r.id)}/></td>{/if}
+      {#if writable}<td class="pl-4"><Checkbox aria-label={`Send ${r.name}`} disabled={!v||!orderQty(r)||(!plan.imitation&&!r.purity.length)} title={!v?'No supplier yet':!plan.imitation&&!r.purity.length?'No purity known yet: make this order by hand':undefined} checked={picked.includes(r.id)} onCheckedChange={checked=>picked=checked?[...picked,r.id]:picked.filter(x=>x!==r.id)}/></td>{/if}
       <td class={writable?'':'pl-4'}><a href={`/products/${r.id}`} class="font-medium hover:underline">{r.name}</a><div class="label">{[r.code,r.group].filter(Boolean).join(' · ')}</div><span class={['text-xs font-semibold',r.urgency==='now'&&'text-destructive']}>{urgencyWords[r.urgency]}</span></td>
       <td>{grams(Math.round(r.daily))} a day<div class="label">{demandClasses[r.class]}{r.trend?` · `:''}{@render trend(r.trend,r.trendP)}</div><div class="label">Sold {grams(Math.round(r.sold30))} in 30 days{r.committed?` · ${grams(r.committed)} ordered`:''}{r.waiting?` · ${grams(r.waiting)} web`:''}</div></td>
       <td>{leadWords(r.lead)}<div class="label">{leadSource(r.lead)}</div></td>
-      <td>{#if (r.vendors??[]).length}{#if (r.vendors??[]).length>1}<select class="select h-8 py-0 text-sm" aria-label={`Supplier for ${r.name}`} value={v?.id} onchange={e=>chosenVendor[r.id]=e.currentTarget.value}>{#each r.vendors??[] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</select>{:else}<span class="font-medium">{v?.name}</span>{/if}
+      <td>{#if (r.vendors??[]).length}{#if (r.vendors??[]).length>1}<NativeSelect size="sm" class="w-full text-sm" aria-label={`Supplier for ${r.name}`} value={v?.id} onchange={e=>chosenVendor[r.id]=e.currentTarget.value}>{#each r.vendors??[] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}</NativeSelect>{:else}<span class="font-medium">{v?.name}</span>{/if}
        {#if v}<div class="label">{v.margin!==null?`Margin ${money(Math.round(v.margin))}/g`:`Touch + wastage ${percent(Math.round(v.finePct))}`}{v.source==='group'?' · same group':v.source==='orders'?' · from your orders':''}</div>{#if v.orders}<div class="label">Ordered {v.orders}× · last {dateLabel(v.lastOrder)}, {grams(v.lastQty)}{v.usualQty?` · usually ${grams(v.usualQty)}`:''}</div>{/if}{#if v.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>On AnnexOne: sent on AES</span>{/if}{/if}
        {:else}<span class="label">No purchase yet</span><div><a class="label underline" href="/orders/new?type=purchase">Make a purchase order</a></div>{/if}</td>
       <td>{#each r.purity as p (p.touchBps)}<div class="text-sm tabular-nums">{percent(p.touchBps)} <span class="label">{pct(p.share)}</span></div>{:else}<span class="label">—</span>{/each}</td>
@@ -484,7 +490,7 @@
         <p class={m.status==='failed'?'text-destructive':''}>{m.status==='failed'?`Could not run: ${m.summary}`:m.summary}</p>
         {#if m.facts?.length}<dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">{#each m.facts as f,i (i)}<div class="flex min-w-0 justify-between gap-3 border-b py-1 sm:block sm:border-0"><dt class="label">{f.label}</dt><dd class="font-medium tabular-nums sm:truncate" title={f.value}>{f.value}</dd></div>{/each}</dl>{/if}
         <p class="label"><span class="font-medium text-foreground">Reads</span> {m.reads}. <span class="font-medium text-foreground">Answers</span> {m.answers}</p>
-        {#if m.result!==undefined}<details><summary class="label cursor-pointer hover:text-black">Show the numbers</summary><pre class="mt-2 max-h-72 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(m.result,null,1)}</pre></details>{/if}
+        {#if m.result!==undefined}<Collapsible.Root><Collapsible.Trigger class="label cursor-pointer hover:text-black">Show the numbers</Collapsible.Trigger><Collapsible.Content><pre class="mt-2 max-h-72 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(m.result,null,1)}</pre></Collapsible.Content></Collapsible.Root>{/if}
        </div>
       </article>
      {:else}<p class="label rounded-lg border px-4 py-6 text-center lg:col-span-2">No model has enough of your books yet. The list below shows what each one is waiting for.</p>{/each}

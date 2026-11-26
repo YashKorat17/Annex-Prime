@@ -1,6 +1,7 @@
 <script lang="ts">
  import { Grid3x3, Clapperboard, Play, Layers, ArrowRight } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import * as Tabs from '$lib/components/ui/tabs';
  import PostViewer from './PostViewer.svelte';
  import { getProfile, loadStories, mediaSrc, profileOf, stories, type Post, type Profile } from '$lib/posts.svelte';
  // A customer's posts and reels, on their page, when they are a business of the network on AnnexOne and have posted any: a tab
@@ -23,11 +24,13 @@
    <h3 class="font-semibold">Posts and reels on AnnexOne</h3>
    <Button size="sm" variant="ghost" href={`/profile/${tid}`}>Open their profile<ArrowRight data-icon="inline-end"/></Button>
   </div>
-  <div class="flex gap-2" role="tablist" aria-label="Show">
-   {#each [['image','Posts',profile.posts,Grid3x3],['reel','Reels',profile.reels,Clapperboard]] as const as [value,label,n,Icon] (value)}
-    {#if n}<button type="button" role="tab" aria-selected={tab===value} class={['flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium',tab===value?'border-foreground bg-foreground text-background':'hover:bg-muted']} onclick={()=>pick(value)}><Icon class="size-4"/>{label} <span class="tabular-nums opacity-70">{n}</span></button>{/if}
-   {/each}
-  </div>
+  <Tabs.Root value={tab} onValueChange={(v) => pick(v as 'image' | 'reel')}>
+   <Tabs.List aria-label="Show">
+    {#each [['image','Posts',profile.posts,Grid3x3],['reel','Reels',profile.reels,Clapperboard]] as const as [value,label,n,Icon] (value)}
+     {#if n}<Tabs.Trigger {value}><Icon class="size-4"/>{label} <span class="tabular-nums opacity-70">{n}</span></Tabs.Trigger>{/if}
+    {/each}
+   </Tabs.List>
+  </Tabs.Root>
   <ul class={['grid gap-1','grid-cols-4 sm:grid-cols-6 lg:grid-cols-8']} aria-busy={loading}>
    {#each items as p (p.id)}<li>
     <button type="button" class={['group relative block w-full overflow-hidden rounded-md bg-muted',tab==='reel'?'aspect-[9/16]':'aspect-square']} onclick={()=>open=p} aria-label={`${p.kind==='reel'?'Reel':'Post'} of ${profile.company.name}`}>

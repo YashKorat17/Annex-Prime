@@ -3,7 +3,9 @@
  import { ArrowLeft, ArrowRight, MailCheck, ShieldCheck, Gem, Warehouse, ReceiptText, Building2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import PinPad from './PinPad.svelte';
  import LanguageSwitch from './LanguageSwitch.svelte';
  import { prove } from '$lib/devicekey';
@@ -91,7 +93,7 @@
     {#if pinCompanies.length>1}<div class="flex flex-wrap justify-center gap-1.5" role="radiogroup" aria-label="Company to sign in to">{#each pinCompanies as p (p.id)}<button type="button" role="radio" aria-checked={p.id===chosenPin?.id} disabled={busy} title={p.name} class={['inline-flex max-w-52 items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium',p.id===chosenPin?.id?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>{pinCompany=p.id;pinValue='';error=''}}><Building2 class="size-3.5 shrink-0"/><span class="truncate">{p.name}</span></button>{/each}</div>
     {:else if chosenPin}<div class="flex justify-center"><span class="inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium"><Building2 class="size-3.5 shrink-0"/><span class="truncate">{chosenPin.name}</span></span></div>{/if}
     {#key chosenPin?.id}<PinPad bind:value={pinValue} {busy} label={chosenPin?`M-Pin of ${chosenPin.name}`:'M-Pin'} done={pinLogin}/>{/key}
-    {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><input type="checkbox" bind:checked={keep}/>Keep my account: stop its deletion, then enter the M-Pin again</label>{/if}
+    {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><Checkbox bind:checked={keep}/>Keep my account: stop its deletion, then enter the M-Pin again</label>{/if}
     {#if error}<p class="text-destructive text-center" role="alert">{error}</p>{:else if busy}<p class="label text-center">Signing in…</p>{/if}
     {#if chosenPin?.expiresAt}{@const left=Math.ceil((Date.parse(chosenPin.expiresAt)-Date.now())/86400000)}{#if left<=7}<p class="text-center text-xs font-medium text-amber-700" role="status">This M-Pin expires {left<=0?'today':left===1?'tomorrow':`in ${left} days`}: change it under Settings → Devices. M-Pins are changed every 60 days.</p>{/if}{/if}
     <p class="label text-center text-xs">Forgot it? Sign in with your password, then set a new one under Settings → Devices. Five wrong tries remove it from this device.</p>
@@ -102,7 +104,7 @@
     <form class="grid gap-4" onsubmit={login}>
      <label class="grid gap-1.5"><span class="label">Email or username</span><Input name="login" required maxlength={254} autocapitalize="none" autocomplete="username" autofocus/></label>
      <label class="grid gap-1.5"><span class="flex justify-between"><span class="label">Password</span><a href="/forgot-password" class="label underline underline-offset-2">Forgot password?</a></span><Input name="password" type="password" required maxlength={72} autocomplete="current-password"/></label>
-     {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><input type="checkbox" bind:checked={keep}/>Keep my account: stop its deletion</label>{/if}
+     {#if keepable}<label class="flex items-center gap-2 rounded-md border p-3 text-sm font-medium"><Checkbox bind:checked={keep}/>Keep my account: stop its deletion</label>{/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" size="lg" disabled={busy}>{busy?'Signing in…':'Sign in'}<ArrowRight data-icon="inline-end"/></Button>
     </form>
@@ -118,7 +120,7 @@
       <IndustryPicker bind:industry={biz.industry} bind:worksIn={biz.worksIn} bind:countBy={biz.countBy} label="What kind of business is it?"/>
       <div class="grid gap-4 sm:grid-cols-2">
        <label class="grid gap-1.5"><span class="label">Company ID (for sign-in links)</span><Input bind:value={biz.slug} oninput={()=>slugEdited=true} required pattern={patterns.slug} minlength={3} maxlength={50} autocapitalize="none" placeholder="annex-jewellers"/></label>
-       <label class="grid gap-1.5"><span class="label">Business type</span><select class="select" bind:value={biz.businessType}>{#each businessTypes as t}<option>{t}</option>{/each}</select></label>
+       <label class="grid gap-1.5"><span class="label">Business type</span><NativeSelect class="w-full" bind:value={biz.businessType}>{#each businessTypes as t}<option>{t}</option>{/each}</NativeSelect></label>
        <label class="grid gap-1.5"><span class="label">Business phone</span><Input bind:value={biz.phone} type="tel" required pattern={patterns.phone} autocomplete="tel" placeholder="+91 98765 43210"/></label>
        <label class="grid gap-1.5"><span class="label">GSTIN (optional)</span><Input bind:value={biz.gstin} oninput={upper} pattern={patterns.gstin} maxlength={15} placeholder="24ABCDE1234F1Z5"/></label>
        <label class="grid gap-1.5"><span class="label">PAN (optional)</span><Input bind:value={biz.pan} oninput={upper} pattern={patterns.pan} maxlength={10} placeholder="ABCDE1234F"/></label>

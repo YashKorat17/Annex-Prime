@@ -7,7 +7,10 @@
  import { BadgeCheck, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Status from './Status.svelte';
  import PriorityBadge from './PriorityBadge.svelte';
  import Combobox from './Combobox.svelte';
@@ -341,14 +344,14 @@
     {#if holds.pieces}<label class="field"><span class="label">Pieces</span><Input id="rack-pieces" type="number" min={holds.weight?0:1} step="1" required={!holds.weight} bind:value={scanPieces}/></label>{/if}
     <Button type="submit" disabled={busy}><Plus data-icon="inline-start"/>Add</Button>
    </form>
-   <label class="flex items-center gap-2"><input type="checkbox" bind:checked={placeOnly}/>Already in stock: only place it on this rack</label>
+   <label class="flex items-center gap-2"><Checkbox bind:checked={placeOnly}/>Already in stock: only place it on this rack</label>
    {#if picked}<p class="label">{picked.code} · {picked.metal} · in stock: {picked.stocks.map(stockChip).join(', ')||'none yet'}</p>{/if}
    {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <button type="button" class="underline" onclick={()=>scanQueue=[]}>clear</button></p>{/if}
    <ScanPanel target="rack" label={`rack ${r.name}`} {records} onscan={scanned}/>
   </section>{/if}
   {#if shiftOpen}<form class="no-print grid gap-3 rounded-lg border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
    <h3 class="font-medium sm:col-span-4">Shift stock to another rack <span class="label font-normal">· product stock stays the same</span></h3>
-   <label class="field"><span class="label">Line on this rack</span><select class="select" bind:value={shiftLine} onchange={()=>{shiftWeight=shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined;shiftPieces=shiftItem?.pieces||undefined}}>{#each r.rackItems as i,n}<option value={n}>{i.productName} · {stockChip(i)}</option>{/each}</select></label>
+   <label class="field"><span class="label">Line on this rack</span><NativeSelect class="w-full" bind:value={shiftLine} onchange={()=>{shiftWeight=shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined;shiftPieces=shiftItem?.pieces||undefined}}>{#each r.rackItems as i,n}<option value={n}>{i.productName} · {stockChip(i)}</option>{/each}</NativeSelect></label>
    {#if holds.weight}<label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" min={holds.pieces?0:unitStep(wUnit)} max={shiftItem?toUnit(shiftItem.weightMg,wUnit):undefined} step={unitStep(wUnit)} required={!holds.pieces} bind:value={shiftWeight}/></label>{/if}
    {#if holds.pieces}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" max={shiftItem?.pieces??0} step="1" bind:value={shiftPieces}/></label>{/if}
    <div class="field"><span class="label">To rack: name, code or scan</span><Combobox label="To rack" placeholder="Rack name or code" options={otherRacks} bind:value={shiftTo}/></div>
@@ -491,7 +494,7 @@
  {#if issueAsk&&issueShort.length}<div class="no-print grid gap-2"><StockShortages shortages={issueShort} unit={wUnit} imitation={imit} code={r.code} {store} editLabel="Edit invoice" onedit={()=>go(`/${kindPath(r.kind)}/${r.id}/edit`)}/><Button class="justify-self-start" variant="ghost" size="sm" onclick={()=>issueAsk=false}>Not now</Button></div>{/if}
  {#if archiveOpen}<div class="no-print flex flex-wrap items-center gap-2 rounded-md border p-3"><p class="w-full">Delete this record? It disappears from lists but stays saved, with its history, in the activity log.{r.kind==='commodities'&&r.direction!=='check'?' Its weight comes off (or back into) metal stock.':''}{isPosted(r)?' What it posted is reversed: stock, the party balance and, for a fine payment, metal stock.':''}{r.kind==='works'||r.kind==='wages'?' The employee’s balance moves back.':''}{r.kind==='works'&&r.removeStock?' Its products’ weight goes back into stock.':''}</p><Button variant="destructive" disabled={busy} onclick={()=>run('archive')}>Delete</Button><Button variant="ghost" onclick={()=>archiveOpen=false}>Keep</Button></div>{/if}
  {#if stockOpen}<form class="no-print grid gap-3 rounded-md border p-3 sm:grid-cols-3" onsubmit={adjust}>
-  <div class="flex flex-wrap items-center gap-2 sm:col-span-3" role="radiogroup" aria-label="Add to or remove from stock">{#each [{out:false,text:'Add to stock'},{out:true,text:'Remove from stock'}] as o (o.text)}<label class="choice"><input type="radio" class="sr-only" name="adj-dir" checked={adjOut===o.out} onchange={()=>adjOut=o.out}/>{o.text}</label>{/each}<span class="label">A minus number removes too.</span></div>
+  <div class="flex flex-wrap items-center gap-2 sm:col-span-3"><ToggleGroup.Root type="single" variant="outline" size="sm" value={adjOut?'out':'in'} onValueChange={v=>{if(v)adjOut=v==='out'}} aria-label="Add to or remove from stock">{#each [['in','Add to stock'],['out','Remove from stock']] as [v,text] (v)}<ToggleGroup.Item value={v}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root><span class="label">A minus number removes too.</span></div>
   {#if imit}<label class="grid gap-1.5"><span class="label">Pieces to {adjOut?'remove':'add'}</span><Input type="number" step="1" inputmode="numeric" placeholder={adjOut?'e.g. 3 or -3':'e.g. 12'} bind:value={adjPieces} oninput={minusPicksRemove}/></label>
   {:else}<label class="grid gap-1.5"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" required list="stock-touches" bind:value={adjTouch}/></label><datalist id="stock-touches">{#each r.stocks as s}<option value={s.touchBps/100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}
   <label class="grid gap-1.5"><span class="label">Weight ({wUnit}) to {adjOut?'remove':'add'}</span><Input type="number" step={unitStep(wUnit)} required={!imit} placeholder={wUnit==='kg'?(adjOut?'e.g. 1.25 or -1.25':'e.g. 2.5'):adjOut?'e.g. 12.5 or -12.5':'e.g. 250'} bind:value={adjWeight} oninput={minusPicksRemove}/></label>

@@ -3,9 +3,12 @@
  import { ArrowLeft, ArrowRight, Check, TriangleAlert } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
  import RackPicker from './RackPicker.svelte';
  import LineTable from './LineTable.svelte';
@@ -124,9 +127,9 @@
 
   {#if step===1}
    <div class="grid gap-4">
-    <div class="grid gap-1.5" role="radiogroup" aria-label="Bill type">
+    <div class="grid gap-1.5">
      <span class="label">Bill type. A sale takes stock out and the customer owes it; a purchase brings stock in and you owe the supplier.</span>
-     <div class="flex flex-wrap gap-2">{#each types as t (t)}<button type="button" role="radio" aria-checked={type===t} class={['rounded-md border px-3 py-1.5 text-sm font-medium',type===t?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>{type=t;error=''}}>{invoiceTypes[t]}</button>{/each}</div>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={type} onValueChange={v=>{if(!v)return;type=v;error=''}} aria-label="Bill type">{#each types as t (t)}<ToggleGroup.Item value={t}>{invoiceTypes[t]}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     </div>
     <div class="grid gap-1.5">
      <span class="label">{role==='vendor'?'Supplier':'Customer'}</span>
@@ -158,7 +161,7 @@
          <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.gst}/></label>
         {:else}
          {#if !imit}<label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={row.wastage}/></label>{/if}
-         <label class="field"><span class="label">Rate by</span><select class="select" bind:value={row.rateType}><option value="weight">Weight</option><option value="piece">Piece</option></select></label>
+         <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={row.rateType}><option value="weight">Weight</option><option value="piece">Piece</option></NativeSelect></label>
          <label class="field"><span class="label">{row.rateType==='piece'?'Rate (₹ / piece)':`Labour (₹ / ${wUnit})`}</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
          {#if imit||row.rateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={row.pieces}/></label>{/if}
         {/if}
@@ -176,7 +179,7 @@
      <label class="field"><span class="label">Due date</span><Input type="date" min={date} bind:value={dueDate}/></label>
      <label class="field"><span class="label">Notes</span><Textarea rows={2} bind:value={notes}/></label>
     </div>
-    {#if !anyQty}<label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={noTax}/>Without tax: no GST on any line</label>{/if}
+    {#if !anyQty}<label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={noTax}/>Without tax: no GST on any line</label>{/if}
     <p class="label">{invoiceTypes[type]} invoice to {party?.name} on {date}{taxFree?', without tax':`, ${igst?'IGST (another state)':'CGST and SGST (your state)'}`}.</p>
     <div class="-mx-2 overflow-x-auto"><LineTable {lines} {style} unit={wUnit} taxOf={(_,i)=>taxes[i]??0}/></div>
     <div class="grid gap-4 sm:grid-cols-2 sm:items-start">

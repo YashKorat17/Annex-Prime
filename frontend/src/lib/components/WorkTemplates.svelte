@@ -4,6 +4,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { titleWords } from '$lib/validate';
  import { workTypes, enterpriseWorks, defaultWorkDays, legacyType, type WorkTemplate, type WorkType } from '$lib/types';
@@ -44,7 +45,7 @@
   {#if rows.length}<div class="label hidden grid-cols-[1fr_15rem_5.5rem_auto] gap-2 sm:grid"><span>Name</span><span>Work type</span><span>Days</span><span class="w-9"></span></div>{/if}
   {#each rows as t, i (t.id || i)}{@const note = lesson(t)}<div class="grid grid-cols-[1fr_5.5rem_auto] items-center gap-2 sm:grid-cols-[1fr_15rem_5.5rem_auto]">
    <Input class="col-span-3 sm:col-span-1" aria-label="Template name" maxlength={60} bind:value={t.name} placeholder="e.g. Wax"/>
-   <select class="select" aria-label="Work type" bind:value={t.type}>{#each Object.entries(workTypes) as [value, w] (value)}<option {value}>{w.label}</option>{/each}</select>
+   <NativeSelect class="w-full" aria-label="Work type" bind:value={t.type}>{#each Object.entries(workTypes) as [value, w] (value)}<option {value}>{w.label}</option>{/each}</NativeSelect>
    <Input aria-label={`Days ${t.name || 'its works'} take`} title="Days its works usually take to come back" type="number" min="1" max="365" step="1" inputmode="numeric" placeholder={`${defaultWorkDays} days`} bind:value={t.days}/>
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${t.name || 'template'}`} title={t.id && used(t.id) ? `${used(t.id)} employee(s) are linked to it` : undefined} onclick={() => rows.splice(i, 1)}><Trash2/></Button>
    {#if note}<p class="label col-span-full -mt-1">{note}</p>{/if}

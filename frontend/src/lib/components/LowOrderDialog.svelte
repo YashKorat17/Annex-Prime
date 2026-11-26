@@ -3,6 +3,7 @@
  import { Plus, Send, Trash2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -71,7 +72,7 @@
    <div class="field"><span class="label">Order to (vendor or customer)</span><Combobox options={parties} bind:value={vendorId} label="Order to" placeholder="Search name, phone or city…"/>
     {#if suggested.length}<span class="label">AI suggests {#each suggested.slice(0,3) as [id,s],i (id)}{i?', ':''}<button type="button" class="underline hover:text-black" onclick={()=>vendorId=id}>{s.name}</button> for {s.n} line{s.n===1?'':'s'}{s.orders?` (ordered ${s.orders}×)`:''}{/each}</span>{/if}</div>
    <div class="field"><label class="field"><span class="label">Wanted by (optional)</span><Input type="date" bind:value={dueDate}/></label>
-    {#if canRemind&&dueDate}<label class="flex items-center gap-2 text-sm"><input type="checkbox" class="size-4" bind:checked={remind}/>Remind me on this date</label>{/if}</div>
+    {#if canRemind&&dueDate}<label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={remind}/>Remind me on this date</label>{/if}</div>
   </div>
   <ul class="grid gap-2">{#each lines as l,i (l.key)}<li class="grid gap-2 rounded-md border p-3">
    <div class="flex flex-wrap items-start justify-between gap-2"><span class="min-w-0"><span class="block truncate font-medium">{l.name}{l.code?` · ${l.code}`:''}</span><span class="label">{l.hint}</span></span>

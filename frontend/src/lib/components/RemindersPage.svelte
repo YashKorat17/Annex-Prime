@@ -3,8 +3,12 @@
  import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink, Mail, Send, Wallet, ShoppingBag, Flag, Link2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as Tabs from '$lib/components/ui/tabs';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import Combobox from './Combobox.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { title as titleCase } from '$lib/validate';
@@ -112,9 +116,13 @@
  </div>
 
  <div class="flex flex-wrap items-center gap-2">
-  <div class="no-scrollbar flex max-w-full overflow-x-auto rounded-lg border p-0.5" role="tablist" aria-label="Reminders">{#each tabs as [value, label] (value)}<button type="button" role="tab" aria-selected={tab === value} class={['shrink-0 rounded-md px-2.5 py-1 text-sm font-medium', tab === value ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => tab = value}>{label} ({count(value)})</button>{/each}</div>
+  <Tabs.Root value={tab} onValueChange={v => { if (v) tab = v as Tab }}>
+   <Tabs.List class="no-scrollbar max-w-full justify-start overflow-x-auto" aria-label="Reminders">
+    {#each tabs as [value, label] (value)}<Tabs.Trigger {value} class="shrink-0">{label} ({count(value)})</Tabs.Trigger>{/each}
+   </Tabs.List>
+  </Tabs.Root>
   <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" aria-label="Search reminders" placeholder="Search name, person or note" bind:value={q}/></div>
-  <select class="select w-auto" aria-label="Type" bind:value={type}><option value="all">All types</option>{#each Object.entries(reminderTypes) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
+  <NativeSelect class="w-auto" aria-label="Type" bind:value={type}><option value="all">All types</option>{#each Object.entries(reminderTypes) as [value, label] (value)}<option {value}>{label}</option>{/each}</NativeSelect>
  </div>
 
  <ul class="divide-y rounded-lg border bg-white">
@@ -157,29 +165,29 @@
  <Dialog.Header><Dialog.Title>{editing ? `Edit ${editing.title}` : 'New reminder'}</Dialog.Title><Dialog.Description>What to pay, to whom and when. Its payments stay when you change it.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={e => { e.preventDefault(); void save(); }}>
   {#if editing?.sourceKind}<p class="label rounded-md border p-3">{editing.title} follows its {sourceName(editing)}: change its name, date or person there (<a class="underline" href={reminderSourceHref(editing)}>open it</a>). Here: when it starts reminding, notes and emails.</p>
-  {:else}<div class="field"><span class="label">For</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Reminder type">{#each ownReminderTypes as value (value)}<label class="choice"><input type="radio" class="sr-only" {value} checked={form.type === value} onchange={() => setType(value)}/>{reminderTypes[value]}</label>{/each}</div></div>{/if}
+  {:else}<div class="field"><span class="label">For</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={form.type} onValueChange={v => { if (v) setType(v as ReminderType); }} aria-label="Reminder type">{#each ownReminderTypes as value (value)}<ToggleGroup.Item {value}>{reminderTypes[value]}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>{/if}
   <div class="grid gap-3 sm:grid-cols-2">
    {#if !editing?.sourceKind}
    <label class="field sm:col-span-2"><span class="label">Name (blank: the type and the person)</span><Input maxlength={100} oninput={titleCase} bind:value={form.title} placeholder={form.type === 'rent' ? 'Shop Rent' : form.type === 'loan' ? 'Car Loan EMI' : form.type === 'tax' ? 'GSTR-3B' : form.type === 'utility' ? 'Electricity Bill' : reminderTypes[form.type]}/></label>
    <div class="field sm:col-span-2"><span class="label">Person</span>
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Person">{#each [['', 'No one'], ['employees', 'Employee'], ['customers', 'Customer or supplier']] as [value, label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} checked={form.partyKind === value} onchange={() => setFor(value as Form['partyKind'])}/>{label}</label>{/each}</div>
+    <ToggleGroup.Root type="single" variant="outline" size="sm" value={form.partyKind} onValueChange={v => setFor((v ?? '') as Form['partyKind'])} aria-label="Person">{#each [['', 'No one'], ['employees', 'Employee'], ['customers', 'Customer or supplier']] as [value, label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     {#if form.partyKind}{#key form.partyKind}<Combobox label={form.partyKind === 'employees' ? 'Employee' : 'Customer or supplier'} placeholder={form.partyKind === 'employees' ? 'Search an employee' : 'Search a customer or supplier'} options={partyOptions} bind:value={form.partyId}/>{/key}{/if}
    </div>
-   <div class="field sm:col-span-2"><span class="label">Money</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Pay or receive">{#each [['', 'I pay it'], ['receive', 'I receive it']] as [value, label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={form.flow}/>{label}</label>{/each}</div></div>
+   <div class="field sm:col-span-2"><span class="label">Money</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={form.flow} onValueChange={v => form.flow = (v ?? '') as Form['flow']} aria-label="Pay or receive">{#each [['', 'I pay it'], ['receive', 'I receive it']] as [value, label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={form.amount} placeholder="0"/></label>
    <label class="field"><span class="label">Due on</span><Input type="date" required bind:value={form.dueDate}/></label>
-   <label class="field"><span class="label">Repeat</span><select class="select" bind:value={form.repeat}>{#each Object.entries(reminderRepeats) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+   <label class="field"><span class="label">Repeat</span><NativeSelect class="w-full" bind:value={form.repeat}>{#each Object.entries(reminderRepeats) as [value, label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>
    {/if}
-   <label class="field"><span class="label">Start reminding</span><select class="select" bind:value={form.remindDays}>{#each [[0, 'On the day'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [5, '5 days before'], [7, '7 days before'], [10, '10 days before'], [15, '15 days before'], [30, '30 days before'], [45, '45 days before'], [60, '60 days before']] as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-   {#if !editing?.sourceKind && form.repeat === 'custom'}<div class="field sm:col-span-2"><span class="label">Repeat every</span><div class="grid grid-cols-[6rem_1fr] gap-2"><Input type="number" min="1" max="365" step="1" inputmode="numeric" aria-label="Every how many" bind:value={form.every}/><select class="select" aria-label="Days, weeks, months or years" bind:value={form.unit}>{#each Object.entries(reminderUnits) as [value, [one, many]] (value)}<option {value}>{Number(form.every) === 1 ? one : many}</option>{/each}</select></div></div>{/if}
+   <label class="field"><span class="label">Start reminding</span><NativeSelect class="w-full" bind:value={form.remindDays}>{#each [[0, 'On the day'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [5, '5 days before'], [7, '7 days before'], [10, '10 days before'], [15, '15 days before'], [30, '30 days before'], [45, '45 days before'], [60, '60 days before']] as [value, label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>
+   {#if !editing?.sourceKind && form.repeat === 'custom'}<div class="field sm:col-span-2"><span class="label">Repeat every</span><div class="grid grid-cols-[6rem_1fr] gap-2"><Input type="number" min="1" max="365" step="1" inputmode="numeric" aria-label="Every how many" bind:value={form.every}/><NativeSelect class="w-full" aria-label="Days, weeks, months or years" bind:value={form.unit}>{#each Object.entries(reminderUnits) as [value, [one, many]] (value)}<option {value}>{Number(form.every) === 1 ? one : many}</option>{/each}</NativeSelect></div></div>{/if}
    {#if !editing?.sourceKind && form.repeat !== 'once'}<div class="field sm:col-span-2"><span class="label">Ends</span>
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Ends">{#each [['never', 'Never'], ['date', 'On a date'], ['times', 'After a number of times']] as [value, label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} checked={form.ends === value} onchange={() => form.ends = value as Ends}/>{label}</label>{/each}</div>
+    <ToggleGroup.Root type="single" variant="outline" size="sm" value={form.ends} onValueChange={v => { if (v) form.ends = v as Ends; }} aria-label="Ends">{#each [['never', 'Never'], ['date', 'On a date'], ['times', 'After a number of times']] as [value, label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     {#if form.ends === 'date'}<Input type="date" aria-label="Last date" min={form.dueDate} bind:value={form.until}/><span class="label">Marking it paid past this date closes it.</span>
     {:else if form.ends === 'times'}<div class="flex items-center gap-2"><Input class="w-28" type="number" min="1" max="1000" step="1" inputmode="numeric" aria-label="Times" placeholder="12" bind:value={form.times}/><span class="label">times{editing ? `, ${Math.max(editing.count ?? 0, editing.paid?.length ?? 0)} marked paid so far` : ''}; it closes after the last one (an EMI of 24 months: 24).</span></div>{/if}
    </div>{/if}
    <label class="field sm:col-span-2"><span class="label">Notes (optional)</span><Input maxlength={500} bind:value={form.notes} placeholder="Account number, bill number…"/></label>
    <div class="field sm:col-span-2 rounded-md border p-3">
-    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4" bind:checked={form.mail}/><span><span class="flex items-center gap-1.5 font-medium"><Mail class="size-4"/>Send email reminders</span><span class="label block">On the first reminding day, on the due day and once when it is overdue, from 8 am. Email now works either way.</span></span></label>
+    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={form.mail}/><span><span class="flex items-center gap-1.5 font-medium"><Mail class="size-4"/>Send email reminders</span><span class="label block">On the first reminding day, on the due day and once when it is overdue, from 8 am. Email now works either way.</span></span></label>
     <label class="field mt-2"><span class="label">Email to (optional, up to 5, comma between)</span><Input type="text" inputmode="email" autocomplete="off" maxlength={600} bind:value={form.mailTo} placeholder={companyMail}/><span class="label">Blank: {companyMail} (Settings → Notifications).</span></label>
    </div>
   </div>
@@ -199,8 +207,8 @@
    <label class="field"><span class="label">Amount (₹)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={pay.amount} placeholder="0"/></label>
    <label class="field sm:col-span-2"><span class="label">Note (optional)</span><Input maxlength={200} bind:value={pay.note} placeholder="UPI ref, cheque number…"/></label>
    <div class="field sm:col-span-2 rounded-md border p-3">
-    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4" bind:checked={pay.expense}/><span><span class="flex items-center gap-1.5 font-medium"><Wallet class="size-4"/>Add to Expenses & Incomes</span><span class="label block">As {paying?.flow === 'receive' ? 'an income' : 'an expense'}, {paying ? reminderTypes[paying.type] : ''}, named {paying?.title}, in the {store.metal} book. Taking the payment back takes it off.</span></span></label>
-    {#if pay.expense}<label class="field mt-2"><span class="label">{paying?.flow === 'receive' ? 'Received by' : 'Paid by'}</span><select class="select" bind:value={pay.method}>{#each payMethods as m (m)}<option value={m}>{m}</option>{/each}</select></label>{/if}
+    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={pay.expense}/><span><span class="flex items-center gap-1.5 font-medium"><Wallet class="size-4"/>Add to Expenses & Incomes</span><span class="label block">As {paying?.flow === 'receive' ? 'an income' : 'an expense'}, {paying ? reminderTypes[paying.type] : ''}, named {paying?.title}, in the {store.metal} book. Taking the payment back takes it off.</span></span></label>
+    {#if pay.expense}<label class="field mt-2"><span class="label">{paying?.flow === 'receive' ? 'Received by' : 'Paid by'}</span><NativeSelect class="w-full" bind:value={pay.method}>{#each payMethods as m (m)}<option value={m}>{m}</option>{/each}</NativeSelect></label>{/if}
    </div>
   </div>
   {#if error && paying}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}

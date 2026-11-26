@@ -2,6 +2,7 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import type { BulkEdit, ERPRecord } from '$lib/types';
  // Change catalog: many products at once made public (on every shopping link's site) or not, and on the AnnexMart profile or
  // not. "Leave as it is" keeps each product's own choice.
@@ -17,8 +18,8 @@
 </script>
 <Dialog.Root bind:open><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Change catalog of {rows.length} product{rows.length===1?'':'s'}</Dialog.Title><Dialog.Description>{publicNow} public now · {profileNow} on your AnnexMart profile.</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={apply}>
-  {#snippet pick(label:string,name:string,choices:string[][],value:string,set:(v:string)=>void)}
-   <div class="field"><span class="label">{label}</span><div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label={label}>{#each choices as [v,text] (v)}<label class="choice"><input type="radio" class="sr-only" {name} value={v} checked={value===v} onchange={()=>set(v)}/>{text}</label>{/each}</div></div>
+  {#snippet pick(label:string,_name:string,choices:string[][],value:string,set:(v:string)=>void)}
+   <div class="field"><span class="label">{label}</span><ToggleGroup.Root type="single" variant="outline" size="sm" {value} onValueChange={v=>{if(v!==undefined)set(v)}} aria-label={label}>{#each choices as [v,text] (v)}<ToggleGroup.Item value={v} class="px-3">{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
   {/snippet}
   {@render pick("Public product: shopping links' sites list it",'pub',[['','Leave as it is'],['on','Public'],['off','Not public']],pub,v=>pub=v)}
   {@render pick('Show on my AnnexMart profile','profile',[['','Leave as it is'],['on','Show'],['off','Hide']],profile,v=>profile=v)}

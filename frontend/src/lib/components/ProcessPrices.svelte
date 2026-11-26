@@ -7,6 +7,7 @@
 <script lang="ts">
  import { Save, ListChecks, Workflow, Tags, CopyCheck, History } from '@lucide/svelte';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as RadioGroup from '$lib/components/ui/radio-group';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { money, grams, rateBasis, rateText, flatRate, unitsPaise, profitTone, type Company, type ERPRecord, type Process, type WorkPiece } from '$lib/types';
@@ -76,16 +77,16 @@
    <Dialog.Description>{step.name} on {product.name} ({product.code}). How should {customerName || 'the customer'} pay for this work?</Dialog.Description>
   </Dialog.Header>
   <form class="grid gap-4" onsubmit={submit}>
-   <div class="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Customer price">
+   <RadioGroup.Root class="grid gap-2 sm:grid-cols-2" bind:value={mode} aria-label="Customer price">
     <label class={['flex cursor-pointer items-start gap-3 rounded-lg border p-3', mode === 'rate' && 'border-primary bg-primary/5 ring-1 ring-primary']}>
-     <input type="radio" class="mt-1" name="price-mode" value="rate" bind:group={mode}/>
+     <RadioGroup.Item class="mt-1" value="rate"/>
      <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Workflow class="size-4 text-muted-foreground"/>Process rate</span><span class="label">{rateLine}</span><span class="font-semibold tabular-nums">{money(ratePaise)}</span></span>
     </label>
     <label class={['flex cursor-pointer items-start gap-3 rounded-lg border p-3', mode === 'entry' && 'border-primary bg-primary/5 ring-1 ring-primary']}>
-     <input type="radio" class="mt-1" name="price-mode" value="entry" bind:group={mode}/>
+     <RadioGroup.Item class="mt-1" value="entry"/>
      <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><ListChecks class="size-4 text-muted-foreground"/>Price each entry</span><span class="label">{rows.length ? 'Its own ₹ a piece for each row' : 'Pieces × ₹ a piece'}, plus {diff ? 'weight' : 'net weight'} × ₹ a gram</span><span class="font-semibold tabular-nums">{money(ownPaise)}</span></span>
     </label>
-   </div>
+   </RadioGroup.Root>
    {#if mode === 'entry'}
     <div class="grid gap-3">
      {#if rows.length > 1}

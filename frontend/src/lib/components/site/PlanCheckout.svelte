@@ -9,6 +9,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as RadioGroup from '$lib/components/ui/radio-group';
  import { api, type Reply } from '$lib/api';
  import { planPrice, planTerm, type SitePlan } from '$lib/sitedata';
  import { money } from '$lib/types';
@@ -59,24 +60,22 @@
    <!-- How it is paid. -->
    <div class="grid content-start gap-4 p-6 sm:p-8">
     <p class="font-semibold">Pay with</p>
-    <div class="grid gap-2" role="radiogroup" aria-label="Pay with">
+    <RadioGroup.Root class="grid gap-2" bind:value={method} aria-label="Pay with">
      {#if info.phonepe}
       <label class={['flex cursor-pointer items-start gap-3 rounded-xl border-2 p-4 transition', method === 'phonepe' ? 'border-[#5f259f] bg-[#5f259f]/5' : 'border-border hover:border-muted-foreground/40']}>
-       <input type="radio" name="pay-with" value="phonepe" bind:group={method} class="sr-only"/>
        <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-[#5f259f] text-white"><Wallet class="size-5"/></span>
        <span class="grid gap-0.5"><span class="flex items-center gap-2 font-semibold">PhonePe<span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">Recommended</span></span><span class="label text-sm">UPI, debit and credit cards, net banking. Your plan starts the moment it is paid.</span>{#if info.sandbox}<span class="text-xs text-amber-700">Test mode: PhonePe’s sandbox takes no real money.</span>{/if}</span>
-       <span class={['ml-auto grid size-5 shrink-0 place-items-center rounded-full border-2', method === 'phonepe' ? 'border-[#5f259f] bg-[#5f259f]' : 'border-muted-foreground/40']}>{#if method === 'phonepe'}<span class="size-2 rounded-full bg-white"></span>{/if}</span>
+       <RadioGroup.Item value="phonepe" class="ml-auto mt-0.5 shrink-0"/>
       </label>
      {/if}
      {#if direct}
       <label class={['flex cursor-pointer items-start gap-3 rounded-xl border-2 p-4 transition', method === 'bank' ? 'border-foreground bg-muted/40' : 'border-border hover:border-muted-foreground/40']}>
-       <input type="radio" name="pay-with" value="bank" bind:group={method} class="sr-only"/>
        <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-muted"><Landmark class="size-5"/></span>
        <span class="grid gap-0.5"><span class="font-semibold">Bank transfer or UPI</span><span class="label text-sm">Pay AnnexOne’s account directly, then give the reference. Starts once AnnexOne sees it.</span></span>
-       <span class={['ml-auto grid size-5 shrink-0 place-items-center rounded-full border-2', method === 'bank' ? 'border-foreground bg-foreground' : 'border-muted-foreground/40']}>{#if method === 'bank'}<span class="size-2 rounded-full bg-white"></span>{/if}</span>
+       <RadioGroup.Item value="bank" class="ml-auto mt-0.5 shrink-0"/>
       </label>
      {/if}
-    </div>
+    </RadioGroup.Root>
 
     {#if method === 'bank' && direct}
      <div class="grid gap-3 rounded-xl border p-4 text-sm">

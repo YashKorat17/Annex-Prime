@@ -6,6 +6,7 @@
  import { Badge } from '$lib/components/ui/badge';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Empty from '$lib/components/ui/empty';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { api, type Reply } from '$lib/api';
  import { whenLabel, type LinkComment } from '$lib/types';
  // Links → Comments (backend linkcomments.go): what buyers wrote under products on the shopping links, newest first. Reply (the
@@ -19,7 +20,7 @@
 </script>
 
 <div class="grid gap-3">
- <div class="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Show">{#each [['all',`All (${comments.length})`],['open',`Not answered (${comments.filter(m=>!m.reply&&!m.hidden).length})`],['hidden',`Hidden (${comments.filter(m=>m.hidden).length})`]] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" name="comment-filter" {value} bind:group={filter}/>{label}</label>{/each}</div>
+ <ToggleGroup.Root type="single" variant="outline" size="sm" value={filter} onValueChange={v=>{if(v)filter=v as typeof filter}} aria-label="Show">{#each [['all',`All (${comments.length})`],['open',`Not answered (${comments.filter(m=>!m.reply&&!m.hidden).length})`],['hidden',`Hidden (${comments.filter(m=>m.hidden).length})`]] as [value,label] (value)}<ToggleGroup.Item {value} class="px-3">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  {#if loading}<p class="label py-8 text-center">Loading…</p>
  {:else if !shown.length}<Empty.Root class="border"><Empty.Header><Empty.Title>No comments here</Empty.Title><Empty.Description>Buyers' comments on your shopping links' products show here. Turn comments on or off on each link.</Empty.Description></Empty.Header></Empty.Root>
  {:else}<ul class="grid gap-2">{#each shown as m (m.id)}<li class={['grid gap-2 rounded-lg border p-3',m.hidden&&'bg-muted/50']}>

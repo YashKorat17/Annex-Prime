@@ -1,7 +1,9 @@
 <script lang="ts">
  import { gstSlabs, schemeLabels, slabLabel, startGST, type Industry } from '$lib/industry';
  import type { GSTSetup } from '$lib/types';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  // A business's GST setup (industry.ts): its registration, the slab and HSN or SAC a new product starts with, the industry's own rules and
  // its common rates to pick from. On registering, on a new company and under Settings → Business. gstin: the business's, as typed; with none
  // the business is not registered (the API refuses regular or composition without one).
@@ -24,11 +26,11 @@
  </div>
  {#if gst.scheme===''}
   <div class={['grid gap-3',!compact&&'sm:grid-cols-2']}>
-   <label class="grid gap-1.5"><span class="label">Usual GST slab for new products</span><select class="select" value={String(gst.taxBps)} onchange={e=>gst={...gst,taxBps:Number(e.currentTarget.value)}}>{#each slabs as b (b)}<option value={String(b)}>{pct(b)}</option>{/each}</select></label>
+   <label class="grid gap-1.5"><span class="label">Usual GST slab for new products</span><NativeSelect class="w-full" value={String(gst.taxBps)} onchange={e=>gst={...gst,taxBps:Number(e.currentTarget.value)}}>{#each slabs as b (b)}<option value={String(b)}>{pct(b)}</option>{/each}</NativeSelect></label>
    <label class="grid gap-1.5"><span class="label">Usual HSN or SAC</span><Input value={gst.hsn} inputmode="numeric" maxlength={8} pattern={'\\d{4,8}'} placeholder="e.g. 6109" oninput={e=>gst={...gst,hsn:e.currentTarget.value.replace(/\D/g,'')}}/></label>
   </div>
-  {#if industry.priceSlab}<label class="flex items-start gap-2 text-sm"><input type="checkbox" class="mt-0.5" checked={!!gst.priceSlab} onchange={e=>slab(e.currentTarget.checked)}/><span><span class="font-medium">Tax {industry.key==='footwear'?'footwear':'garments'} by price</span><span class="label block text-xs">{slabLabel(gst.priceSlab??industry.priceSlab)} (GST 2.0). Products marked “taxed by price” take the slab on each bill line by what one {industry.piece.replace(/s$/,'')} comes to.</span></span></label>{/if}
-  {#if industry.food}<label class="flex items-start gap-2 text-sm"><input type="checkbox" class="mt-0.5" checked={!!gst.itc} onchange={e=>itc(e.currentTarget.checked)}/><span><span class="font-medium">We take input tax credit</span><span class="label block text-xs">With input tax credit food service is 18%; without it 5% (most restaurants and outdoor caterers).</span></span></label>{/if}
+  {#if industry.priceSlab}<label class="flex items-start gap-2 text-sm"><Checkbox class="mt-0.5" checked={!!gst.priceSlab} onCheckedChange={v=>slab(v)}/><span><span class="font-medium">Tax {industry.key==='footwear'?'footwear':'garments'} by price</span><span class="label block text-xs">{slabLabel(gst.priceSlab??industry.priceSlab)} (GST 2.0). Products marked “taxed by price” take the slab on each bill line by what one {industry.piece.replace(/s$/,'')} comes to.</span></span></label>{/if}
+  {#if industry.food}<label class="flex items-start gap-2 text-sm"><Checkbox class="mt-0.5" checked={!!gst.itc} onCheckedChange={v=>itc(v)}/><span><span class="font-medium">We take input tax credit</span><span class="label block text-xs">With input tax credit food service is 18%; without it 5% (most restaurants and outdoor caterers).</span></span></label>{/if}
   {#if industry.rates.length}<div class="grid gap-1.5"><span class="label">Common rates for {industry.name.toLowerCase()} · pick one to use it</span>
    <div class="flex flex-wrap gap-1.5">{#each industry.rates as r (r.label)}<button type="button" class={['rounded-full border px-2.5 py-0.5 text-xs hover:bg-muted',gst.hsn===r.hsn&&gst.taxBps===r.taxBps&&'border-black bg-black text-white hover:bg-black']} title={`HSN/SAC ${r.hsn}`} onclick={()=>pickRate(r.hsn,r.taxBps)}>{r.label} · {pct(r.taxBps)}</button>{/each}
     <button type="button" class="label rounded-full px-2 py-0.5 text-xs underline underline-offset-2" onclick={reset}>Industry default</button></div>

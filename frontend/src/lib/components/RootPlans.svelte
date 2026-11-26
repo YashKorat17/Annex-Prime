@@ -4,6 +4,7 @@
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -39,7 +40,7 @@
 <div class="grid gap-4">
  <section class="flex flex-wrap items-center gap-3 rounded-lg border p-4">
   <div class="grid min-w-0 flex-1 gap-1"><span class="font-medium">Plans page</span><span class="label">{plansPage?'Shown: the site and the workspace list the plans left on at /plans, with links to it.':'Hidden: /plans says plans are not open yet, and no menu or footer links to it. Turn it on once PhonePe or a bank account below takes the price.'}</span></div>
-  <label class="flex items-center gap-2"><input type="checkbox" checked={!!plansPage} disabled={plansPage===null||pageBusy} onchange={e=>setPlansPage(e.currentTarget.checked)}/>Show the Plans page</label>
+  <label class="flex items-center gap-2"><Checkbox checked={!!plansPage} disabled={plansPage===null||pageBusy} onCheckedChange={v=>setPlansPage(v)}/>Show the Plans page</label>
  </section>
  <RootPayments {locked}/>
  <div class="flex flex-wrap items-start justify-between gap-3">
@@ -73,12 +74,12 @@
   <fieldset class="grid gap-3"><legend class="label mb-1 font-medium uppercase">Features</legend>
    {#each groups as g (g.name)}<div class="grid gap-1.5 rounded-lg border p-3">
     <div class="flex items-center justify-between gap-2"><span class="font-medium">{g.name}</span><span class="flex gap-1"><Button type="button" size="xs" variant="ghost" onclick={()=>tickAll(g.features.map(f=>f.key),true)}>All</Button><Button type="button" size="xs" variant="ghost" onclick={()=>tickAll(g.features.map(f=>f.key),false)}>None</Button></span></div>
-    <div class="grid gap-1.5 sm:grid-cols-2">{#each g.features as f (f.key)}<label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5 size-4 shrink-0" checked={has(f.key)} onchange={e=>tick(f.key,e.currentTarget.checked)}/><span><span class="block text-sm font-medium">{f.label}</span><span class="label block">{f.about}</span></span></label>{/each}</div>
+    <div class="grid gap-1.5 sm:grid-cols-2">{#each g.features as f (f.key)}<label class="flex items-start gap-2"><Checkbox class="mt-0.5 shrink-0" checked={has(f.key)} onCheckedChange={v=>tick(f.key,!!v)}/><span><span class="block text-sm font-medium">{f.label}</span><span class="label block">{f.about}</span></span></label>{/each}</div>
    </div>{/each}
   </fieldset>
   <div class="grid gap-2">
-   <label class="flex items-center gap-2"><input type="checkbox" class="size-4" bind:checked={form.active} onchange={()=>{if(!form.active)form.default=false}}/><span>On: it can be given (off keeps it on the accounts that have it)</span></label>
-   <label class="flex items-center gap-2"><input type="checkbox" class="size-4" bind:checked={form.default} onchange={()=>{if(form.default)form.active=true}}/><span>Default: accounts without a live subscription are on it</span></label>
+   <label class="flex items-center gap-2"><Checkbox bind:checked={form.active} onCheckedChange={v=>{if(!v)form.default=false}}/><span>On: it can be given (off keeps it on the accounts that have it)</span></label>
+   <label class="flex items-center gap-2"><Checkbox bind:checked={form.default} onCheckedChange={v=>{if(v)form.active=true}}/><span>Default: accounts without a live subscription are on it</span></label>
   </div>
   <div class="flex justify-end gap-2"><Button type="button" variant="outline" onclick={()=>editing=null}>Cancel</Button><Button type="submit" disabled={busy||form.name.trim().length<2}>{busy?'Saving…':'Save plan'}</Button></div>
  </form>

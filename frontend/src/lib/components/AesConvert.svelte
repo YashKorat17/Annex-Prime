@@ -5,6 +5,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
  import { go } from '$lib/router.svelte';
  import { titleWords } from '$lib/validate';
@@ -90,9 +91,9 @@
 
   {#if step===1}
    <div class="grid gap-4">
-    <div class="grid gap-1.5" role="radiogroup" aria-label="Bill type">
+    <div class="grid gap-1.5">
      <span class="label">Bill type in your books. Their {(invoiceTypes[bill.type||'sales']||'sales').toLowerCase()} invoice is your {(invoiceTypes[mirror[bill.type||'sales']]||'').toLowerCase()}.</span>
-     <div class="flex flex-wrap gap-2">{#each types as t (t)}<button type="button" role="radio" aria-checked={type===t} class={['rounded-md border px-3 py-1.5 text-sm font-medium',type===t?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>{type=t;error=''}}>{invoiceTypes[t]}</button>{/each}</div>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={type} onValueChange={v=>{if(!v)return;type=v;error=''}} aria-label="Bill type">{#each types as t (t)}<ToggleGroup.Item value={t}>{invoiceTypes[t]}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     </div>
     <div class="grid gap-1.5">
      <span class="label">Your {role} for {bill.from.name}{bill.from.gstin?` (GSTIN ${bill.from.gstin})`:''}</span>

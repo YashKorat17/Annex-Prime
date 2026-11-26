@@ -3,8 +3,11 @@
  import { Plus, Trash2, Copy, Star, Save, Columns3, GripVertical, ChevronUp, ChevronDown, ChevronRight, FileDown, ChevronsDownUp, ChevronsUpDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
+ import * as Collapsible from '$lib/components/ui/collapsible';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { blankMarginer, copyMarginer, costBook, grams, marginLineCost, marginQtyText, marginRateUnit, marginTotals, marginUnits, money, percent, uid, type ERPRecord, type MarginLine, type MarginUnit, type Marginer } from '$lib/types';
  // The product marginer: cost estimates of one product in versions, as in Annex Enterprise's cost estimator. Each version prices its
@@ -164,8 +167,8 @@
   {#if versions.length}<Button type="button" size="sm" variant="outline" class="ml-auto" disabled={!!exporting} onclick={() => pdf('all')}><FileDown data-icon="inline-start"/>{exporting === 'all' ? 'Making PDF…' : versions.length > 1 ? `PDF of all ${versions.length} versions` : 'PDF of the marginer'}</Button>{/if}
  </div>
  {#if writable && sources.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted p-3"><span class="label w-full">Copy a marginer from another product</span>
-  <select class="select min-w-48 flex-1 sm:flex-none" aria-label="Product" bind:value={sourceId} onchange={() => sourceVersion = source?.marginers?.find(x => x.primary)?.id ?? source?.marginers?.[0]?.id ?? ''}><option value="">Choose a product</option>{#each sources as p (p.id)}<option value={p.id}>{p.name} · {p.code}</option>{/each}</select>
-  {#if source}<select class="select min-w-40 flex-1 sm:flex-none" aria-label="Version" bind:value={sourceVersion}>{#each source.marginers ?? [] as m (m.id)}<option value={m.id}>{m.name}{m.primary ? ' (primary)' : ''} · {money(marginTotals(m).cashPrice)}</option>{/each}</select>{/if}
+  <NativeSelect class="min-w-48 flex-1 sm:flex-none" aria-label="Product" bind:value={sourceId} onchange={() => sourceVersion = source?.marginers?.find(x => x.primary)?.id ?? source?.marginers?.[0]?.id ?? ''}><option value="">Choose a product</option>{#each sources as p (p.id)}<option value={p.id}>{p.name} · {p.code}</option>{/each}</NativeSelect>
+  {#if source}<NativeSelect class="min-w-40 flex-1 sm:flex-none" aria-label="Version" bind:value={sourceVersion}>{#each source.marginers ?? [] as m (m.id)}<option value={m.id}>{m.name}{m.primary ? ' (primary)' : ''} · {money(marginTotals(m).cashPrice)}</option>{/each}</NativeSelect>{/if}
   <Button type="button" size="sm" variant="outline" disabled={!sourceVersion} onclick={copyFrom}><Copy data-icon="inline-start"/>Copy here</Button></div>{/if}
 
  {#if comparing}
@@ -224,7 +227,7 @@
         <td><Input aria-label="Cost name" list="cost-book" maxlength={120} bind:value={l.name} onchange={() => fill(l)} placeholder={l.kind === 'piece' ? 'e.g. Stone setting' : 'e.g. Casting'}/></td>
         <td class="w-24">{#if l.kind === 'piece'}<Input aria-label="Pieces" type="number" min="0" step="1" bind:value={l.pieces}/>{:else}<span class="label">—</span>{/if}</td>
         <td class="w-28"><Input aria-label={l.kind === 'piece' ? 'Weight of one piece' : 'Quantity'} type="number" min="0" step="0.001" bind:value={l.qty} placeholder={l.kind === 'piece' ? 'per piece' : ''}/></td>
-        <td class="w-28"><select class="select" aria-label="Unit" bind:value={l.unit}>{#each Object.entries(marginUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</select></td>
+        <td class="w-28"><NativeSelect class="w-full" aria-label="Unit" bind:value={l.unit}>{#each Object.entries(marginUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></td>
         <td class="w-28"><Input aria-label="Rate" type="number" min="0" step="0.01" bind:value={l.rate}/></td>
         <td class="w-28"><Input aria-label="Credit rate" type="number" min="0" step="0.01" bind:value={l.credit} placeholder="Same"/></td>
         <td class="w-20"><Input aria-label="Days" type="number" min="0" step="1" bind:value={l.days}/></td>
@@ -260,20 +263,22 @@
      {#if current.groups.length}<Button type="button" size="sm" variant="ghost" onclick={() => openAll(!allOpened)}>{#if allOpened}<ChevronsDownUp data-icon="inline-start"/>Close all{:else}<ChevronsUpDown data-icon="inline-start"/>Open all{/if}</Button>{/if}
     </div>
     {#each current.groups as g, gi (g.id)}{@const gt = totals.groups[gi]}
-     <details class="group border-b" bind:open={opened[g.id]}>
-      <summary class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 hover:bg-muted [&::-webkit-details-marker]:hidden">
-       <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"/>
+     <Collapsible.Root class="border-b" bind:open={opened[g.id]}>
+      <Collapsible.Trigger class="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-muted">
+       <ChevronRight class={['size-4 shrink-0 text-muted-foreground transition-transform', opened[g.id] && 'rotate-90']}/>
        <span class="min-w-0 flex-1 truncate font-medium">{g.name || 'Group'}</span>
        <span class="label hidden sm:inline">{lines(g.lines.length)}{gt.mg ? ` · ${grams(gt.mg)}` : ''}{gt.days ? ` · ${gt.days} days` : ''}</span>
        <span class="font-semibold tabular-nums">{money(gt.paise)}</span>
-      </summary>
-      {#if g.lines.length}<table class="w-full text-sm"><tbody>
-       {#each g.lines as l (l.id)}{@const cost = marginLineCost(l)}{@const credit = marginLineCost(l, true)}
-        <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {money(l.ratePaise)} / {marginRateUnit(l)}{l.creditPaise ? ` · credit ${money(l.creditPaise)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
-         <td class="num py-1.5 pr-3 align-top">{money(cost)}{#if credit !== cost}<div class="label">{money(credit)} credit</div>{/if}</td></tr>
-       {/each}
-      </tbody></table>{:else}<p class="label pb-2 pl-9">No costs in this group.</p>{/if}
-     </details>
+      </Collapsible.Trigger>
+      <Collapsible.Content>
+       {#if g.lines.length}<table class="w-full text-sm"><tbody>
+        {#each g.lines as l (l.id)}{@const cost = marginLineCost(l)}{@const credit = marginLineCost(l, true)}
+         <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {money(l.ratePaise)} / {marginRateUnit(l)}{l.creditPaise ? ` · credit ${money(l.creditPaise)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
+          <td class="num py-1.5 pr-3 align-top">{money(cost)}{#if credit !== cost}<div class="label">{money(credit)} credit</div>{/if}</td></tr>
+        {/each}
+       </tbody></table>{:else}<p class="label pb-2 pl-9">No costs in this group.</p>{/if}
+      </Collapsible.Content>
+     </Collapsible.Root>
     {/each}
     <dl class="grid gap-1.5 px-3 py-2.5 text-sm">
      <div class="sum-row"><dt>Cost lines</dt><dd>{money(totals.linesPaise)}</dd></div>
@@ -296,7 +301,7 @@
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
  {#if writable}<div class="flex flex-wrap items-center gap-3">
   <Button type="button" disabled={busy || !dirty} onclick={() => save()}><Save data-icon="inline-start"/>{busy ? 'Saving…' : 'Save marginer'}</Button>
-  <label class="flex items-center gap-2"><input type="checkbox" bind:checked={auto}/>Auto-save</label>
+  <label class="flex items-center gap-2"><Checkbox bind:checked={auto}/>Auto-save</label>
   <span class="label">{busy ? 'Saving…' : dirty ? (auto ? 'Saving in a moment…' : 'Unsaved changes') : savedAt ? `All changes saved · ${savedAt}` : 'All changes saved'}</span>
  </div>{/if}
 </div>

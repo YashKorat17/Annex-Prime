@@ -7,6 +7,7 @@
  import { Badge } from '$lib/components/ui/badge';
  import * as Alert from '$lib/components/ui/alert';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
  import TableMenu from './TableMenu.svelte';
  import { api, type Reply } from '$lib/api';
@@ -114,7 +115,7 @@
 
 <Dialog.Root open={!!marking} onOpenChange={o => { if (!o) marking = null; }}><Dialog.Content class="sm:max-w-md">{#if marking}{@const l = marking}
  <Dialog.Header><Dialog.Title>Mark {l.code} paid?</Dialog.Title><Dialog.Description>Do this once {money(l.amountPaise)} has reached your account.{l.claim ? ` The customer gave the reference ${l.claim.ref}.` : ''}</Dialog.Description></Dialog.Header>
- <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Paid by">{#each [['upi', 'UPI'], ['bank', 'Bank transfer'], ['cash', 'Cash']] as [v, label] (v)}<label class="choice"><input type="radio" class="sr-only" name="paid-by" value={v} bind:group={method}/>{label}</label>{/each}</div>
+ <ToggleGroup.Root type="single" variant="outline" size="sm" value={method} onValueChange={v => { if (v) method = v; }} aria-label="Paid by">{#each [['upi', 'UPI'], ['bank', 'Bank transfer'], ['cash', 'Cash']] as [v, label] (v)}<ToggleGroup.Item value={v} class="px-3">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  <label class="field"><span class="label">Reference (UTR, optional)</span><Input bind:value={ref} maxlength={40}/></label>
  <Button disabled={busy} onclick={markPaid}><CircleCheck data-icon="inline-start"/>Mark paid</Button>
 {/if}</Dialog.Content></Dialog.Root>

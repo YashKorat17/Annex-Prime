@@ -5,6 +5,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Badge } from '$lib/components/ui/badge';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import ProcessEdit from './ProcessEdit.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { money, dateLabel, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, stepFigures, worksByStep, rateText, type ERPRecord, type Process, type ProcessStatus, processDot as dot } from '$lib/types';
@@ -39,7 +40,7 @@
     <td class="num">{money(f.costPaise)}<span class="label block">{f.works.length ? `${f.works.length} work${f.works.length === 1 ? '' : 's'}` : f.costPaise ? 'Planned' : 'No works yet'}</span></td>
     <td class={['num font-medium', f.profitPaise < 0 ? 'text-red-700' : 'text-emerald-700']}>{f.billedPaise || f.costPaise ? money(f.profitPaise) : '—'}</td>
     <td><div class="flex items-center gap-2"><span class={['size-2.5 shrink-0 rounded-full', dot[p.status]]}></span>
-     {#if writable}<select class="select h-8 min-w-32" aria-label={`Status of ${p.name}`} value={p.status} disabled={busy} onchange={e => setStatus(p, e.currentTarget.value as ProcessStatus)}>{#each Object.entries(processStatuses) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
+     {#if writable}<NativeSelect size="sm" class="min-w-32" aria-label={`Status of ${p.name}`} value={p.status} disabled={busy} onchange={e => setStatus(p, e.currentTarget.value as ProcessStatus)}>{#each Object.entries(processStatuses) as [value, label] (value)}<option {value}>{label}</option>{/each}</NativeSelect>
      {:else}{processStatuses[p.status]}{/if}</div>
      {#if p.status === 'done'}<span class="label mt-1 block">{p.completedAt ? `Done ${dateLabel(p.completedAt.slice(0, 10))}` : 'Done'}{#if by} · via work <a class="hover:underline" href={`/works/${by.id}`}>{by.code}</a>{:else if p.workId} · via a work entry{/if}</span>{/if}</td>
     {#if writable}<td class="no-print"><div class="flex items-center justify-end gap-1">

@@ -1,9 +1,10 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { CircleAlert, CircleCheck, LifeBuoy, Send, ShieldCheck } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import { pub } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
@@ -72,7 +73,7 @@
     <Tabs.Content value="report"><form class="grid gap-3 rounded-lg border bg-white p-4 md:p-6" onsubmit={report}>
      {#if seller}<p>This goes to <span class="font-medium">{seller}</span>.</p>
      {:else if !linkToken}<label class="field"><span class="label">Business's company ID (ask them, or open this page from their link)</span><Input bind:value={form.company} required maxlength={50} autocapitalize="none"/></label>{/if}
-     <label class="field"><span class="label">What is this about?</span><select class="select" bind:value={form.topic}>{#each Object.entries(careTopics) as [value,label] (value)}<option {value}>{label}</option>{/each}</select></label>
+     <label class="field"><span class="label">What is this about?</span><NativeSelect class="w-full" bind:value={form.topic}>{#each Object.entries(careTopics) as [value,label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>
      <div class="grid-form">
       <label class="field sm:col-span-2"><span class="label">Your name</span><Input bind:value={form.name} required minlength={2} maxlength={100} oninput={title} autocomplete="name"/></label>
       <label class="field"><span class="label">Phone</span><Input bind:value={form.phone} type="tel" pattern={patterns.phone} autocomplete="tel"/></label>

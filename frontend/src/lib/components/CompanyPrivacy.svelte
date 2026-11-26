@@ -1,6 +1,7 @@
 <script lang="ts">
  import SettingToggle from './SettingToggle.svelte';
  import { Checkbox } from '$lib/components/ui/checkbox';
+ import * as RadioGroup from '$lib/components/ui/radio-group';
  import { EyeOff, KeyRound, Monitor, ShieldCheck } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -92,11 +93,11 @@
   {:else}<form class="grid gap-4" onsubmit={savePrivacy}>
    <fieldset class="grid gap-4" disabled={form.busy}>
     <SettingToggle class="rounded-md border p-3" bind:checked={form.private} disabled={!main && !privacy.password} hint={!main && !privacy.password ? 'Give it a password of its own first, under Company passwords.' : form.private ? 'Off the company switch and M-Pins; one device at a time.' : 'It shows on the company switch and can have M-Pins.'}><span class="font-medium">Private company</span></SettingToggle>
-    {#if form.private}<div class="grid gap-2" role="radiogroup" aria-label="Devices it opens on">
+    {#if form.private}<RadioGroup.Root class="grid gap-2" bind:value={form.mode} aria-label="Devices it opens on">
      <span class="label">Opens on</span>
      {#each [{mode:'any' as Mode,title:'Any device, one at a time',text:'Signing in on another device signs the first one out.'},{mode:'selected' as Mode,title:'Selected devices',text:privacy.devices.length?'Only the devices you tick below. Each of them may stay signed in.':'No device has signed in to it lately to pick from.'},{mode:'this' as Mode,title:'Only this device',text:'The device you are using now. Every other one is refused, even with the right password.'}] as o (o.mode)}
-      <label class={['grid cursor-pointer gap-0.5 rounded-md border px-3 py-2 has-[:checked]:border-black has-[:checked]:ring-1 has-[:checked]:ring-black',o.mode==='selected'&&!privacy.devices.length&&'opacity-60']}>
-       <span class="flex items-center gap-3"><input type="radio" name="device-mode" value={o.mode} bind:group={form.mode} disabled={o.mode==='selected'&&!privacy.devices.length}/><span class="font-medium">{o.title}</span></span>
+      <label class={['grid cursor-pointer gap-0.5 rounded-md border px-3 py-2 has-[[data-state=checked]]:border-black has-[[data-state=checked]]:ring-1 has-[[data-state=checked]]:ring-black',o.mode==='selected'&&!privacy.devices.length&&'opacity-60']}>
+       <span class="flex items-center gap-3"><RadioGroup.Item value={o.mode} disabled={o.mode==='selected'&&!privacy.devices.length}/><span class="font-medium">{o.title}</span></span>
        <span class="label pl-7">{o.text}</span>
       </label>
       {#if o.mode==='selected'&&form.mode==='selected'}<div class="grid gap-1.5 pl-7">
@@ -104,7 +105,7 @@
        <p class="label">A device shows here once it has signed in to {here.name}. Sign in on another device first to add it.</p>
       </div>{/if}
      {/each}
-    </div>{/if}
+    </RadioGroup.Root>{/if}
     {#if changed}<label class="grid max-w-xs gap-1.5"><span class="label">Your account’s password</span><Input type="password" required maxlength={72} autocomplete="current-password" bind:value={form.account}/></label>{/if}
    </fieldset>
    {#if form.error}<p class="text-destructive text-sm" role="alert">{form.error}</p>{/if}

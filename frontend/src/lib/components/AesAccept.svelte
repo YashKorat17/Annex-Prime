@@ -2,6 +2,7 @@
  import { BadgeCheck, PenLine, Undo2, Check, X, MousePointerClick } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import * as Dialog from '$lib/components/ui/dialog';
  import SignaturePad from './SignaturePad.svelte';
  import { dateLabel, imageSrc, settingsOf, type AesAcceptance } from '$lib/types';
@@ -45,6 +46,6 @@
    <div class="flex flex-wrap gap-2"><Button disabled={busy} onclick={()=>run(()=>store.acceptAes(id,saved))}><Check data-icon="inline-start"/>Sign with my signature</Button><Button variant="outline" onclick={()=>drawing=true}><PenLine data-icon="inline-start"/>Draw a new one</Button></div></div>
  {:else}
   <div class="grid gap-2"><SignaturePad save={drawn} cancel={()=>{if(saved)drawing=false;else signing=false}}/>
-   <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={keep}/>Keep it as my signature for next time</label></div>
+   <label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={keep}/>Keep it as my signature for next time</label></div>
  {/if}
 </Dialog.Content></Dialog.Root>

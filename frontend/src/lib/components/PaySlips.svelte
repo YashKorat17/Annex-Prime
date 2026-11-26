@@ -3,7 +3,9 @@
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { getLabelSize, labelPresets, marginFor, setLabelSize } from '$lib/labels';
  import { printSlips, saveSlipChoice, slipChoice, slipPrinters, type Slip, type SlipPrinter, type SlipRoll } from '$lib/slips';
  import { buildEmployeeStatement, lastWage } from '$lib/statement';
@@ -60,22 +62,22 @@
   <div class="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Printer">
    {#each slipPrinters as p (p.id)}<button type="button" role="radio" aria-checked={printer === p.id} class={['grid gap-0.5 rounded-lg border p-3 text-left', printer === p.id ? 'border-black ring-1 ring-black' : 'hover:bg-muted']} onclick={() => printer = p.id}><span class="font-medium">{p.label}</span><span class="label">{p.note}</span></button>{/each}
   </div>
-  {#if printer === 'thermal'}<label class="grid gap-1.5 sm:max-w-xs"><span class="text-sm font-medium">Roll width</span><select class="select" bind:value={roll}><option value={80}>80 mm (3 inch)</option><option value={58}>58 mm (2 inch)</option></select></label>
-  {:else if printer === 'label'}<label class="grid gap-1.5 sm:max-w-sm"><span class="text-sm font-medium">Label size</span><select class="select" value={labelPresets.find(p => p.w === label.w && p.h === label.h)?.name ?? 'custom'} onchange={e => pickLabel(e.currentTarget.value)}>{#each labelPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}<option value="custom" disabled>Custom: {label.w} × {label.h} mm</option></select><span class="label">Kept for this browser; Settings → Labels sets a custom size and the margin.</span></label>
+  {#if printer === 'thermal'}<label class="grid gap-1.5 sm:max-w-xs"><span class="text-sm font-medium">Roll width</span><NativeSelect class="w-full" bind:value={roll}><option value={80}>80 mm (3 inch)</option><option value={58}>58 mm (2 inch)</option></NativeSelect></label>
+  {:else if printer === 'label'}<label class="grid gap-1.5 sm:max-w-sm"><span class="text-sm font-medium">Label size</span><NativeSelect class="w-full" value={labelPresets.find(p => p.w === label.w && p.h === label.h)?.name ?? 'custom'} onchange={e => pickLabel(e.currentTarget.value)}>{#each labelPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}<option value="custom" disabled>Custom: {label.w} × {label.h} mm</option></NativeSelect><span class="label">Kept for this browser; Settings → Labels sets a custom size and the margin.</span></label>
   {:else}<p class="label">Prints on the page size of Settings → Printing ({printOf(store.company).pageSize}).</p>{/if}
   <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
-   <label class="grid gap-1.5"><span class="text-sm font-medium">Period</span><select class="select" bind:value={period}><option value="last">Since each one’s last work payment</option><option value="dates">Between dates</option></select></label>
+   <label class="grid gap-1.5"><span class="text-sm font-medium">Period</span><NativeSelect class="w-full" bind:value={period}><option value="last">Since each one’s last work payment</option><option value="dates">Between dates</option></NativeSelect></label>
    {#if period === 'dates'}<label class="grid gap-1.5"><span class="text-sm font-medium">From</span><Input type="date" bind:value={from} max={to || undefined}/></label><label class="grid gap-1.5"><span class="text-sm font-medium">To</span><Input type="date" bind:value={to} min={from || undefined}/></label>{/if}
   </div>
-  <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="size-4" bind:checked={each}/>List each work <span class="label">(off: each template’s works added up, shorter)</span></label>
+  <label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={each}/>List each work <span class="label">(off: each template’s works added up, shorter)</span></label>
   <div class="relative"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search employees" placeholder="Search employees…" bind:value={query}/></div>
   {#if built.error}<p class="text-destructive" role="alert">{built.error}</p>{/if}
   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr>
-   <th class="w-8"><input type="checkbox" class="size-4" aria-label="Tick every employee listed" disabled={!shown.length} checked={shown.length > 0 && shown.every(r => picked.includes(r.employee.id))} onchange={e => tickAll(e.currentTarget.checked)}/></th>
+   <th class="w-8"><Checkbox aria-label="Tick every employee listed" disabled={!shown.length} checked={shown.length > 0 && shown.every(r => picked.includes(r.employee.id))} onCheckedChange={v => tickAll(v)}/></th>
    <th>Employee</th><th class="num">Works</th><th class="num">Work</th><th class="num">Paid</th><th class="num">To pay</th>
   </tr></thead><tbody>
    {#each shown as r (r.employee.id)}{@const s = r.statement}<tr class={[picked.includes(r.employee.id) && 'bg-muted/50']}>
-    <td><input type="checkbox" class="size-4" aria-label={`Tick ${r.employee.name}`} checked={picked.includes(r.employee.id)} onchange={e => tick(r.employee.id, e.currentTarget.checked)}/></td>
+    <td><Checkbox aria-label={`Tick ${r.employee.name}`} checked={picked.includes(r.employee.id)} onCheckedChange={v => tick(r.employee.id, v)}/></td>
     <td><span class="font-medium">{r.employee.name}</span><div class="label">{r.period}</div></td>
     <td class="num">{s.works}{#if s.open}<div class="label">{s.open} unfinished</div>{/if}</td>
     <td class="num">{money(s.workPaise)}</td><td class="num">{s.paidPaise ? money(s.paidPaise) : '—'}</td>

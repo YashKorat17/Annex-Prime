@@ -1,6 +1,9 @@
 <script lang="ts">
  import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
+ import * as Tabs from '$lib/components/ui/tabs';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import TableMenu from './TableMenu.svelte';
  import type { MenuList } from '$lib/rowmenu';
  import { loadWorkDue, type WorkDue } from '$lib/ai';
@@ -115,7 +118,7 @@
  {#if r.open}{@const s=dueState(r)}<span class={['mr-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', s.tone]} title={dueBasis(r)}>{s.text}</span>{/if}
  {#if step}<span class={['rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap', tone(step.status)]}>{processStatuses[step.status]}{step.workId === r.id ? ' here' : ''}</span>{:else}<span class="label">Not linked</span>{/if}
 {/snippet}
-{#snippet box(r: ERPRecord)}<input type="checkbox" class="relative z-10 size-4" aria-label={`Select ${r.code}`} title={deletable(r) ? 'Select to delete with others' : writable ? deleteLock(r) : 'Your role cannot delete'} disabled={!deletable(r)} checked={chosen.includes(r.id)} onchange={e => tick([r.id], e.currentTarget.checked)}/>{/snippet}
+{#snippet box(r: ERPRecord)}<Checkbox class="relative z-10" aria-label={`Select ${r.code}`} title={deletable(r) ? 'Select to delete with others' : writable ? deleteLock(r) : 'Your role cannot delete'} disabled={!deletable(r)} checked={chosen.includes(r.id)} onCheckedChange={v => tick([r.id], v)}/>{/snippet}
 {#snippet actions(r: ERPRecord)}<div class="flex justify-end gap-0.5">
  <Button variant="ghost" size="icon-sm" href={`/works/${r.id}`} aria-label={`View ${r.code}`} title="View"><Eye/></Button>
  {#if writable && canEdit(r)}<Button variant="ghost" size="icon-sm" href={`/works/${r.id}/edit`} aria-label={`Edit ${r.code}`} title="Edit"><Pencil/></Button>{:else}<Button variant="ghost" size="icon-sm" disabled aria-label={`${r.code} cannot be edited`} title={writable ? editLock(r) : 'Your role cannot edit'}><Pencil/></Button>{/if}
@@ -137,11 +140,15 @@
    </li>{/each}</ul>
  </section>{/if}
  <div class="no-print flex flex-wrap items-center justify-between gap-2">
-  <div class="no-scrollbar flex gap-1 overflow-x-auto border-b" role="tablist" aria-label="Work templates">
-   {#each tabs as t (t.id)}<button type="button" role="tab" aria-selected={tab === t.id} class={['-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-medium', tab === t.id ? 'border-black text-black' : 'border-transparent text-muted-foreground hover:text-black']} onclick={() => pick(t.id)}>{t.label} <span class="label tabular-nums">{t.count}</span></button>{/each}
-  </div>
+  <Tabs.Root value={tab} onValueChange={v => { if (v) pick(v as typeof tab) }}>
+   <Tabs.List variant="line" class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="Work templates">
+    {#each tabs as t (t.id)}<Tabs.Trigger value={t.id} class="shrink-0">{t.label} <span class="label tabular-nums">{t.count}</span></Tabs.Trigger>{/each}
+   </Tabs.List>
+  </Tabs.Root>
   <div class="flex items-center gap-2">
-   <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="View">{#each [['records', 'Records'], ['grouped', 'Grouped']] as [v, label] (v)}<button type="button" role="radio" aria-checked={view === v} class={['rounded-md px-2.5 py-1 text-sm font-medium', view === v ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => { view = v as typeof view; page = 1; }}>{label}</button>{/each}</div>
+   <ToggleGroup.Root type="single" variant="outline" size="sm" value={view} onValueChange={v => { if (v) { view = v as typeof view; page = 1; } }} aria-label="View">
+    {#each [['records', 'Records'], ['grouped', 'Grouped']] as [v, label] (v)}<ToggleGroup.Item value={v}>{label}</ToggleGroup.Item>{/each}
+   </ToggleGroup.Root>
    {#if writable}<Button href={template ? `/works/new?template=${template.id}` : '/works/new'}><Plus data-icon="inline-start"/>New {template?.name ?? 'work'}</Button>{/if}
   </div>
  </div>
@@ -161,7 +168,7 @@
    </article>{/each}</div>{/if}
   <div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
    {#if pageRows.length}<table class="data-table w-full"><thead><tr>
-    {#if writable}<th class="no-print w-8"><input type="checkbox" class="size-4" aria-label="Select every work on this page that can be deleted" disabled={!pageRows.some(deletable)} checked={allTicked(pageRows)} indeterminate={someTicked(pageRows)} onchange={e => tickAll(pageRows, e.currentTarget.checked)}/></th>{/if}
+    {#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work on this page that can be deleted" disabled={!pageRows.some(deletable)} checked={allTicked(pageRows)} indeterminate={someTicked(pageRows)} onCheckedChange={v => tickAll(pageRows, !!v)}/></th>{/if}
     <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
     {#if template}{#each fields as f (f.key)}<th class={align(f.type)}>{f.label}{f.unit ? ` (${f.unit})` : ''}</th>{/each}{:else}<th>Work</th>{/if}
     <th class="num">Amount</th><th class="num" title="What the customer pays for the work, less its amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th>
@@ -181,10 +188,10 @@
  {:else}
   <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
   <div class="overflow-x-auto rounded-lg border px-2">
-   {#if pageGroups.length}<table class="data-table w-full"><thead><tr>{#if writable}<th class="no-print w-8"><input type="checkbox" class="size-4" aria-label="Select every work in the groups on this page that can be deleted" disabled={!pageGroups.some(g => (g?.works ?? []).some(deletable))} checked={allTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} indeterminate={someTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} onchange={e => tickAll((pageGroups ?? []).flatMap(g => g?.works ?? []), e.currentTarget.checked)}/></th>{/if}<th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   {#if pageGroups.length}<table class="data-table w-full"><thead><tr>{#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work in the groups on this page that can be deleted" disabled={!pageGroups.some(g => (g?.works ?? []).some(deletable))} checked={allTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} indeterminate={someTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} onCheckedChange={v => tickAll((pageGroups ?? []).flatMap(g => g?.works ?? []), !!v)}/></th>{/if}<th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each pageGroups as g (g.key)}
      <tr class={[allTicked(g.works) && 'bg-red-50/60']}>
-      {#if writable}<td class="no-print"><input type="checkbox" class="size-4" aria-label={`Select the works of this group (${g.works.length})`} disabled={!g.works.some(deletable)} checked={allTicked(g.works)} indeterminate={someTicked(g.works)} onchange={e => tickAll(g.works, e.currentTarget.checked)}/></td>{/if}
+      {#if writable}<td class="no-print"><Checkbox aria-label={`Select the works of this group (${g.works.length})`} disabled={!g.works.some(deletable)} checked={allTicked(g.works)} indeterminate={someTicked(g.works)} onCheckedChange={v => tickAll(g.works, !!v)}/></td>{/if}
       <td><Button variant="ghost" size="icon-sm" aria-expanded={!!open[g.key]} aria-label={open[g.key] ? 'Close group' : 'Open group'} onclick={() => open[g.key] = !open[g.key]}>{#if open[g.key]}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button></td>
       <td class="min-w-40">{#if g.product}<a class="font-medium hover:underline" href={processHref(g.product.id, g.customerId)} title="Open the process">{g.product.name}</a><div class="label">{g.product.code}{customerName(g.customerId) ? ` · for ${customerName(g.customerId)}` : ''}</div>{:else}<span class="font-medium">No job</span>{/if}<div class="label">{span(g)}</div></td>
       <td class="font-medium">{g.employee || '—'}</td>

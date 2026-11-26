@@ -4,7 +4,10 @@
  import { toast } from 'svelte-sonner';
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
  import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, suspendAccount, setVerified, type GiveInput } from '$lib/root';
@@ -58,8 +61,8 @@
  </div>{/if}
  <div class="flex flex-wrap items-center gap-2">
   <label class="relative min-w-60 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search accounts</span><Input class="pl-8" bind:value={q} oninput={search} placeholder="Name, email, username, company, company ID or GSTIN"/></label>
-  <select class="select w-48" aria-label="Show" bind:value={filter} onchange={()=>{page=0;void load()}}><option value="">Every account</option><option value="subscribed">Live subscription</option><option value="free">Free of charge</option><option value="ended">Subscription ended</option><option value="none">Never subscribed</option><option value="default">On the default plan</option><option value="suspended">Suspended</option></select>
-  <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="View">{#each [['accounts','Accounts'],['people','Everyone']] as [v,l] (v)}<button type="button" role="radio" aria-checked={view===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',view===v?'bg-black text-white':'text-muted-foreground hover:text-black']} onclick={()=>view=v as typeof view}>{l}</button>{/each}</div>
+  <NativeSelect class="w-48" aria-label="Show" bind:value={filter} onchange={()=>{page=0;void load()}}><option value="">Every account</option><option value="subscribed">Live subscription</option><option value="free">Free of charge</option><option value="ended">Subscription ended</option><option value="none">Never subscribed</option><option value="default">On the default plan</option><option value="suspended">Suspended</option></NativeSelect>
+  <ToggleGroup.Root type="single" variant="outline" size="sm" value={view} onValueChange={v=>{if(v)view=v as typeof view}} aria-label="View">{#each [['accounts','Accounts'],['people','Everyone']] as [v,l] (v)}<ToggleGroup.Item value={v}>{l}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  </div>
  <div class="overflow-x-auto rounded-lg border px-2">
   {#if !rows.length}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No account matches.'}</p>
@@ -97,12 +100,12 @@
 <Dialog.Root open={!!giving} onOpenChange={o=>{if(!o)giving=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">{#if giving}
  <Dialog.Header><Dialog.Title>Plan for {giving.name}</Dialog.Title><Dialog.Description>Every company of the account and its whole team get it at once. Now: {accessLabel(giving.access)}.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={saveGive}>
-  <label class="field"><span class="label">Plan</span><select class="select" value={give.full?'full':give.planId} onchange={e=>pick(e.currentTarget.value)} required>
+  <label class="field"><span class="label">Plan</span><NativeSelect class="w-full" value={give.full?'full':give.planId} onchange={e=>pick(e.currentTarget.value)} required>
    {#each plans.filter(p=>p.active) as p (p.id)}<option value={p.id}>{p.name} · {p.pricePaise?money(p.pricePaise):'₹0'}{p.days?` for ${p.days} days`:''}</option>{/each}
    <option value="full">Full access: every feature, no limits</option>
-  </select></label>
+  </NativeSelect></label>
   {#if !plans.some(p=>p.active)}<p class="label">No plan is on yet; make one under Plans, or give full access.</p>{/if}
-  <label class="flex items-center gap-2"><input type="checkbox" class="size-4" bind:checked={give.free}/><span>Free of charge</span></label>
+  <label class="flex items-center gap-2"><Checkbox bind:checked={give.free}/><span>Free of charge</span></label>
   <label class="field"><span class="label">Last day (blank: no end)</span><div class="flex gap-2"><Input type="date" bind:value={give.endsAt} min={today()}/><Button type="button" variant="outline" onclick={()=>give.endsAt=''}>No end</Button></div></label>
   <label class="field"><span class="label">Note (optional, for you)</span><Input bind:value={give.note} maxlength={300} placeholder="Paid by UPI on 16 Nov, trial, partner…"/></label>
   <div class="flex justify-end gap-2"><Button type="button" variant="outline" onclick={()=>giving=null}>Cancel</Button><Button type="submit" disabled={busy||(!give.full&&!give.planId)}>{busy?'Saving…':'Give plan'}</Button></div>

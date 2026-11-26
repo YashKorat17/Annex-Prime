@@ -1,6 +1,7 @@
 <script lang="ts">
  import { Calculator, ExternalLink, Package, UserRound } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import * as Tabs from '$lib/components/ui/tabs';
  import Combobox from './Combobox.svelte';
  import Marginer from './Marginer.svelte';
  import EmployeeCost from './EmployeeCost.svelte';
@@ -37,11 +38,13 @@
  let peopleWritable = $derived(canWrite(store.user?.role ?? '', 'employees'));
 </script>
 <div class="grid gap-4">
- <div class="flex gap-1 border-b" role="tablist" aria-label="Cost marginer">
-  {#each [['products', 'Products', Package, '/marginer'], ['employees', 'Employees', UserRound, '/marginer?for=employees']] as const as [value, label, Icon, href] (value)}
-   <a role="tab" aria-selected={part === value} {href} class={['-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium', part === value ? 'border-black text-black' : 'border-transparent text-muted-foreground hover:text-black']}><Icon class="size-4"/>{label}</a>
-  {/each}
- </div>
+ <Tabs.Root value={part} onValueChange={v => go(v === 'employees' ? '/marginer?for=employees' : '/marginer')}>
+  <Tabs.List variant="line" class="h-auto w-full justify-start border-b bg-transparent p-0" aria-label="Cost marginer">
+   {#each [['products', 'Products', Package], ['employees', 'Employees', UserRound]] as const as [value, label, Icon] (value)}
+    <Tabs.Trigger {value} class="flex-none px-3 py-2 text-sm font-medium"><Icon class="size-4"/>{label}</Tabs.Trigger>
+   {/each}
+  </Tabs.List>
+ </Tabs.Root>
  {#if part === 'products'}
   <section class="grid gap-3 rounded-lg border bg-white p-4">
    <div class="flex flex-wrap items-end gap-3">

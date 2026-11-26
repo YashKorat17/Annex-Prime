@@ -3,6 +3,7 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
  import { appVersion } from '$lib/api';
@@ -18,7 +19,7 @@
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">
  <Dialog.Header><Dialog.Title>Report a problem to AnnexOne</Dialog.Title><Dialog.Description>Tell AnnexOne what went wrong. The answer shows under Customer care → Problems, and comes to {store.user?.email||'your email'}.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={send}>
-  <label class="field"><span class="label">What is it about?</span><select class="select" bind:value={topic} required>{#each Object.entries(problemTopics) as [value,label] (value)}<option {value}>{label}</option>{/each}</select></label>
+  <label class="field"><span class="label">What is it about?</span><NativeSelect class="w-full" bind:value={topic} required>{#each Object.entries(problemTopics) as [value,label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>
   <label class="field"><span class="label">Where did it happen? (optional)</span><Input bind:value={page} maxlength={200} placeholder="Invoices, printing a bill, Settings…"/></label>
   <label class="field"><span class="label">What happened, and what did you expect?</span><Textarea bind:value={text} rows={6} required minlength={10} maxlength={3000} placeholder="Steps to see it again help most"/></label>
   <p class="label">Sent with your name, company, this device ({navigator.userAgent.includes('Mobile')?'phone':'computer'}) and AnnexOne {appVersion}. Never type a password here.</p>

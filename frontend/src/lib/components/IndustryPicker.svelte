@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { industries, industryByKey, industryIcons, type IndustryKey } from '$lib/industry';
  // What kind of business it is (industry.ts), on registering and on a new company: jewellery then works in gold or silver; any other
  // works in General (no touch or fine), counted by weight or pieces as the industry usually counts, which the owner may change.
@@ -18,4 +19,4 @@
  <div class="grid grid-cols-2 gap-2">{#each [['gold','Gold','Gold jewellery and bullion'],['silver','Silver','Silver ornaments and articles']] as [value,name,hint] (value)}<button type="button" role="radio" aria-checked={worksIn===value} class={['grid gap-0.5 rounded-lg border p-2.5 text-left transition hover:bg-muted',worksIn===value&&'border-black ring-1 ring-black']} onclick={()=>worksIn=value}><span class="flex items-center gap-1.5 font-medium"><span class={['metal-dot',value]}></span>{name}</span><span class="label text-xs leading-tight">{hint}</span></button>{/each}</div>
  <span class="label text-xs">The other metal can be added later in Settings → Metal and weights.</span>
 </div>
-{:else if chosen}<label class="grid gap-1.5"><span class="label">Count your goods by</span><select class="select" bind:value={countBy}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option><option value="pcs">{`Pieces: bills take ${chosen.piece} and a rate for each`}</option></select><span class="label text-xs">No touch or fine: stock and bills go by weight or {chosen.piece}.</span></label>{/if}
+{:else if chosen}<label class="grid gap-1.5"><span class="label">Count your goods by</span><NativeSelect class="w-full" bind:value={countBy}><option value="g">Weight in grams (g)</option><option value="kg">Weight in kilograms (kg)</option><option value="pcs">{`Pieces: bills take ${chosen.piece} and a rate for each`}</option></NativeSelect><span class="label text-xs">No touch or fine: stock and bills go by weight or {chosen.piece}.</span></label>{/if}

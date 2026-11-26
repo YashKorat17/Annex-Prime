@@ -4,6 +4,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import Combobox from './Combobox.svelte';
  import EmployeePicks from './EmployeePicks.svelte';
  import RateFields from './RateFields.svelte';
@@ -78,12 +79,12 @@
    </div>
    <label class="field">
     <span class="label">Work template (its type sets what customer rates are per)</span>
-    <select class="select" bind:value={templateId}>
+    <NativeSelect class="w-full" bind:value={templateId}>
      <option value="">None: a price for the whole step</option>
      {#each store.company.workTemplates ?? [] as t (t.id)}
       <option value={t.id}>{t.name} · {workTypes[t.type]?.label ?? t.type}</option>
      {/each}
-    </select>
+    </NativeSelect>
    </label>
    <div class="field">
     <span class="label">Employees (assigned group)</span>

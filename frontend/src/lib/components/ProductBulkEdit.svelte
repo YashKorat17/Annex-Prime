@@ -2,6 +2,7 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import * as Dialog from '$lib/components/ui/dialog';
  import type { BulkEdit, ERPRecord } from '$lib/types';
  import { patterns } from '$lib/validate';
@@ -27,7 +28,7 @@
  <form class="grid gap-4" onsubmit={apply}>
   <div class="grid gap-4 sm:grid-cols-2">
    {#each numbers as [key,label,by]}<label class="field"><span class="label">{label}</span><Input name={key} type="number" min="0" max={key.endsWith('Bps')?100:undefined} step={by===1000?0.001:0.01}/></label>{/each}
-   <label class="field"><span class="label">Category</span><select class="select" name="category"><option value="">Leave as it is</option>{#each categories as c (c)}<option value={c}>{c}</option>{/each}</select></label>
+   <label class="field"><span class="label">Category</span><NativeSelect class="w-full" name="category"><option value="">Leave as it is</option>{#each categories as c (c)}<option value={c}>{c}</option>{/each}</NativeSelect></label>
    <label class="field"><span class="label">HSN code</span><Input name="hsn" maxlength={8} pattern={patterns.hsn} inputmode="numeric" title="4–8 digits"/></label>
   </div>
   {#if error}<p class="text-destructive">{error}</p>{/if}

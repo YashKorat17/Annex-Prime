@@ -5,6 +5,7 @@
  import { tick } from 'svelte';
  import { Plus, Trash2, PackageMinus } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
@@ -86,7 +87,7 @@
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
  <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
   <Button type="button" size="sm" variant="outline" onclick={add}><Plus data-icon="inline-start"/>Add product</Button>
-  <label class="flex items-center gap-2"><input type="checkbox" bind:checked={removeStock} onchange={keep}/><PackageMinus class="size-4"/>Remove the weight from stock</label>
+  <label class="flex items-center gap-2"><Checkbox bind:checked={removeStock} onCheckedChange={keep}/><PackageMinus class="size-4"/>Remove the weight from stock</label>
  </div>
  <p class="label">{removeStock ? 'Saving takes each picked product’s weight off its stock at that touch (racks give up what they hold over the new stock); products typed by name are not in stock and stay as they are. Editing the work moves stock by the change; deleting it puts the weight back.' : 'Stock stays as it is. Tick Remove the weight from stock to take the picked products’ weights off stock when the work is saved. A product not in your list can be typed by name: it is kept on the work and never moves stock.'}</p>
 </div>

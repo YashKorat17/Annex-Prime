@@ -4,6 +4,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Badge } from '$lib/components/ui/badge';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import EmployeePicks from './EmployeePicks.svelte';
  import ProcessEdit from './ProcessEdit.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -40,7 +41,7 @@
    {#if step.status === 'done'}<p class="label">{step.completedAt ? `Done ${dateLabel(step.completedAt.slice(0, 10))}` : 'Done'}{#if works.find(w => w.id === step.workId)} · by work <a class="hover:underline" href={`/works/${step.workId}`}>{works.find(w => w.id === step.workId)?.code}</a>{/if}</p>{/if}
   </div>
   {#if writable}<div class="no-print flex flex-wrap items-center gap-1">
-   <select class="select h-8 w-auto" aria-label={`Status of ${step.name}`} value={step.status} disabled={busy} onchange={e => setStatus(e.currentTarget.value as ProcessStatus)}>{#each Object.entries(processStatuses) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
+   <NativeSelect size="sm" aria-label={`Status of ${step.name}`} value={step.status} disabled={busy} onchange={e => setStatus(e.currentTarget.value as ProcessStatus)}>{#each Object.entries(processStatuses) as [value, label] (value)}<option {value}>{label}</option>{/each}</NativeSelect>
    {#if step.status === 'pending'}<Button variant="ghost" size="sm" class="text-amber-700" disabled={busy} onclick={() => setStatus('in-process')}><PlayCircle data-icon="inline-start"/>Start</Button>{/if}
    {#if step.status !== 'done'}<Button variant="ghost" size="sm" class="text-emerald-700" disabled={busy} onclick={() => setStatus('done')}><CircleCheck data-icon="inline-start"/>Done</Button>
    {:else}<Button variant="ghost" size="sm" disabled={busy} onclick={() => setStatus('in-process')}><RotateCcw data-icon="inline-start"/>Reopen</Button>{/if}

@@ -4,7 +4,9 @@
  import { Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Badge } from '$lib/components/ui/badge';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
@@ -333,8 +335,8 @@
         <div class="field"><span class="label">Net ({wUnit})</span><div class="flex h-9 items-center rounded-md bg-muted px-2.5 font-medium tabular-nums">{w(netMg)}</div></div>
        </div>
        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <label class="flex items-center gap-2"><input type="checkbox" bind:checked={follow}/>Gross follows the scale</label>
-        <label class="flex items-center gap-2"><input type="checkbox" bind:checked={prefs.auto}/>Add by itself when steady for</label>
+        <label class="flex items-center gap-2"><Checkbox bind:checked={follow}/>Gross follows the scale</label>
+        <label class="flex items-center gap-2"><Checkbox bind:checked={prefs.auto}/>Add by itself when steady for</label>
         <Input type="number" min="0.5" max="10" step="0.5" class="h-8 w-16" aria-label="Steady seconds" bind:value={prefs.steadySec}/><span class="label -ml-2">sec</span>
         {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
        </div>
@@ -342,8 +344,8 @@
      {:else}
       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
        <label class="field w-28"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
-       {#if !imit}<label class="flex h-9 items-center gap-2"><input type="checkbox" bind:checked={prefs.showTouch}/>Touch</label>{/if}
-       <label class="flex h-9 items-center gap-2"><input type="checkbox" bind:checked={prefs.showSize}/>Size</label>
+       {#if !imit}<label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showTouch}/>Touch</label>{/if}
+       <label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showSize}/>Size</label>
       </div>
       <p class="label">The code, name and QR code{prefs.showTouch && !imit ? ', with the touch' : ''}; no weight, bags or net weight.</p>
      {/if}
@@ -361,7 +363,7 @@
 
      <!-- Auto-print: on its own, so a label added by hand prints at once too. -->
      <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoPrint && 'border-emerald-300 bg-emerald-50/60']}>
-      <input type="checkbox" class="mt-1" bind:checked={prefs.autoPrint}/>
+      <Checkbox class="mt-1" bind:checked={prefs.autoPrint}/>
       <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Zap class="size-4"/>Auto-print</span><span class="label">{instantReason ? `Instant Print is off (${instantReason}): labels are added to the table and print with Print all.` : 'Each label prints on AnnexOne Desktop’s label printer as soon as it is added to the table; its row then shows Printed.'}</span></span>
      </label>
     </div>
@@ -370,10 +372,10 @@
     <div class="grid content-start gap-2">
      {#if hasFeature('printing') && layouts.length}
       <label class="field"><span class="label flex items-center gap-1.5"><LayoutTemplate class="size-3.5"/>Print with</span>
-       <select class="select" bind:value={prefs.layoutId} aria-label="Label layout">
+       <NativeSelect class="w-full" bind:value={prefs.layoutId} aria-label="Label layout">
         <option value="">AnnexOne label (PDF)</option>
         {#each layouts as l (l.id)}<option value={l.id}>{l.name}{l.preset ? ' · built in' : ` · ${l.type}`}</option>{/each}
-       </select>
+       </NativeSelect>
       </label>
      {/if}
      <span class="label">Label · {presetName}{layout ? ` · ${layout.name}` : ''}</span>
@@ -387,7 +389,7 @@
       </div>
      {/if}
      <code class="label truncate" title="What the QR code holds" translate="no">{code(draft)}</code>
-     {#if !layout}<select class="select" aria-label="Label size" value={presetName} onchange={e => setSize(e.currentTarget.value)}>{#each labelPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}{#if !labelPresets.some(p => p.name === presetName)}<option value={presetName}>{presetName}</option>{/if}</select>{/if}
+     {#if !layout}<NativeSelect class="w-full" aria-label="Label size" value={presetName} onchange={e => setSize(e.currentTarget.value)}>{#each labelPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}{#if !labelPresets.some(p => p.name === presetName)}<option value={presetName}>{presetName}</option>{/if}</NativeSelect>{/if}
      <Button onclick={() => add()} disabled={!!problem} title={problem || 'Enter adds it too'}><Plus data-icon="inline-start"/>Add to table</Button>
      {#if problem}<p class="label">{problem}.</p>{/if}
     </div>

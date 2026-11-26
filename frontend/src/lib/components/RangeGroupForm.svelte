@@ -2,8 +2,11 @@
  import { Search } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { familyIds, grams, shownUnit, toUnit, fromUnit, unitStep, groupAncestors, groupPath, groupRange, groupsInside, inRange, rangeLabel, stockChip, type ERPRecord, type Metal, type RangeGroup } from '$lib/types';
  import { title, titleWords } from '$lib/validate';
@@ -74,10 +77,10 @@
  <form class="grid gap-4" onsubmit={apply}>
   <div class="grid gap-3 sm:grid-cols-2">
    <label class="field"><span class="label">Group name</span><Input required minlength={2} maxlength={60} placeholder={ranged?`e.g. Chain ${plain(from,'50')}–${plain(to,'60')}`:'e.g. Chain'} bind:value={name} oninput={title}/></label>
-   <label class="field"><span class="label">Inside group</span><select class="select" bind:value={inside} onchange={e=>moved(e.currentTarget.value)}><option value="">None: a top group</option>{#each places as p (p.id)}<option value={p.id}>{p.path}</option>{/each}</select></label>
+   <label class="field"><span class="label">Inside group</span><NativeSelect class="w-full" bind:value={inside} onchange={e=>moved(e.currentTarget.value)}><option value="">None: a top group</option>{#each places as p (p.id)}<option value={p.id}>{p.path}</option>{/each}</NativeSelect></label>
   </div>
   {#if !imitation}<div class="grid gap-3 sm:grid-cols-4">
-   <div class="grid gap-1.5 sm:col-span-2"><span class="label">Touch range</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Touch range">{#each [[true,'From – to'],[false,'No range']] as const as [v,label] (label)}<label class="choice"><input type="radio" class="sr-only" value={String(v)} checked={ranged===v} onchange={()=>ranged=v}/>{label}</label>{/each}</div>
+   <div class="grid gap-1.5 sm:col-span-2"><span class="label">Touch range</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(ranged)} onValueChange={v=>{if(v)ranged=v==='true'}} aria-label="Touch range">{#each [[true,'From – to'],[false,'No range']] as const as [v,label] (label)}<ToggleGroup.Item value={String(v)} class="px-3">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     {#if !ranged}<span class="label">{above?`Counts touch ${rangeLabel(above)}, as the group it sits in.`:'Counts every touch, like a plain group such as Chain.'}</span>{/if}</div>
    {#if ranged}<label class="field"><span class="label">Touch from (%)</span><Input type="number" required min="0" max="100" step="0.01" placeholder="e.g. 50" bind:value={from}/></label>
    <label class="field"><span class="label">Touch to (%)</span><Input type="number" required min="0.01" max="100" step="0.01" placeholder="e.g. 60" bind:value={to}/></label>{/if}
@@ -89,7 +92,7 @@
    {#if from_}<p class="label">Only the {from_.ids.length} product{from_.ids.length===1?'':'s'} of {groupPath(groups,from_.group)} and the groups inside it{from_.group.id===inside?'':', the nearest group above with products'}{range?`, at touch ${rangeLabel(range)}`:''}.</p>{/if}
    {#if parentGroup}<p class="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">This group is part of {groupPath(groups,parentGroup)}: a product you tick here moves out of {parentGroup.name}{groupAncestors(groups,parentGroup).length?' and every group above it':''} and counts there through this group.</p>{/if}
    {#if below.size}<p class="label">Products a group inside this one holds are shown locked: they count here through that group. Untick them there to bring them up.</p>{/if}
-   <ul class="max-h-72 overflow-y-auto rounded-md border">{#each listed as x (x.id)}{@const lines=inside_(x)}{@const held_=below.get(x.id)}<li><label class={['flex items-start gap-2 border-b px-3 py-2',held_?'opacity-70':'hover:bg-muted']}><input class="mt-1" type="checkbox" disabled={!!held_} checked={!!held_||ids.includes(x.id)} onchange={e=>ids=e.currentTarget.checked?[...ids,x.id]:ids.filter(id=>id!==x.id)}/>
+   <ul class="max-h-72 overflow-y-auto rounded-md border">{#each listed as x (x.id)}{@const lines=inside_(x)}{@const held_=below.get(x.id)}<li><label class={['flex items-start gap-2 border-b px-3 py-2',held_?'opacity-70':'hover:bg-muted']}><Checkbox class="mt-1" disabled={!!held_} checked={!!held_||ids.includes(x.id)} onCheckedChange={v=>ids=v?[...ids,x.id]:ids.filter(id=>id!==x.id)}/>
     <span class="min-w-0 flex-1"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.code}</span>{#if held_}<span class="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-900">In {groupPath(groups,held_)}</span>{:else if outside(x)}<span class="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">Not in {from_?.group.name}</span>{/if}
      <span class="mt-1 block">{#each lines as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">{ranged&&!valid?'Type the range to see its touches':'No stock it counts yet'}</span>{/each}</span></span>
     <span class="grid shrink-0 justify-items-end gap-1"><span class="num text-xs">{grams(held(x))}</span>{#if ids.includes(x.id)}<Input class="h-7 w-28 text-xs" type="number" min="0" step={unitStep(wUnit)} aria-label={`${x.name}: own minimum (${wUnit})`} title={`Its own minimum in this group (${wUnit}); blank uses the group's`} placeholder={`Min ${plain(minStock,'0')} ${wUnit}`} bind:value={mins[x.id]}/>{/if}</span></label></li>{:else}<li class="label px-3 py-2">No products found.</li>{/each}</ul>

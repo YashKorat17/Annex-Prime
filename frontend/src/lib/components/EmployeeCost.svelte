@@ -3,7 +3,10 @@
  import { Plus, Trash2, Copy, Star, Save, Columns3, Wand2, Hammer } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Textarea } from '$lib/components/ui/textarea';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { blankEmployeeCost, copyEmployeeCost, costPerMonth, costPers, employeeActuals, employeeCostTotals, employeeTemplates, grams, money, percent, outputUnits, settingsOf, uid, type CostPer, type EmployeeCost, type ERPRecord, type OutputUnit, type WorkTemplate } from '$lib/types';
@@ -154,7 +157,7 @@
     {#each v.costs as l, i (l.id)}<tr>
      <td><Input aria-label="Cost name" maxlength={80} bind:value={l.name} placeholder="e.g. Salary" list="employee-costs"/></td>
      <td class="w-36"><Input aria-label="Amount" type="number" min="0" step="0.01" bind:value={l.amount}/></td>
-     <td class="w-40"><select class="select" aria-label="Every" bind:value={l.per}>{#each Object.entries(costPers) as [p, label] (p)}<option value={p}>{label}</option>{/each}</select></td>
+     <td class="w-40"><NativeSelect class="w-full" aria-label="Every" bind:value={l.per}>{#each Object.entries(costPers) as [p, label] (p)}<option value={p}>{label}</option>{/each}</NativeSelect></td>
      <td class="num whitespace-nowrap font-medium">{money(costPerMonth({ amountPaise: n(l.amount, 100), per: l.per }, totals.days))}</td>
      {#if writable}<td><Button type="button" size="icon" variant="ghost" aria-label="Remove cost" onclick={() => v!.costs.splice(i, 1)}><Trash2/></Button></td>{/if}
     </tr>{/each}
@@ -170,8 +173,8 @@
    {#if v.outputs.length}<div class="overflow-x-auto"><table class="data-table w-full min-w-[62rem]"><thead><tr><th>Work</th><th>Template</th><th>Unit</th><th class="num">A day, alone</th><th class="num">Share of time (%)</th><th class="num">Pay / unit (₹)</th><th class="num">Charge / unit (₹)</th><th class="num">A month</th><th class="num">Cost / unit</th><th class="num">Profit a month</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
     {#each v.outputs as o, i (o.id)}{@const t = totals.outputs[i]}{@const real = perDay(o.templateId, o.unit)}<tr>
      <td><Input aria-label="Work name" maxlength={80} bind:value={o.name} placeholder="e.g. Polish"/></td>
-     <td class="w-40"><select class="select" aria-label="Work template" value={o.templateId} onchange={e => pickTemplate(o, e.currentTarget.value)}><option value="">None</option>{#each store.company.workTemplates ?? [] as tp (tp.id)}<option value={tp.id}>{tp.name}</option>{/each}</select></td>
-     <td class="w-28"><select class="select" aria-label="Unit" bind:value={o.unit}>{#each Object.entries(outputUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</select></td>
+     <td class="w-40"><NativeSelect class="w-full" aria-label="Work template" value={o.templateId} onchange={e => pickTemplate(o, e.currentTarget.value)}><option value="">None</option>{#each store.company.workTemplates ?? [] as tp (tp.id)}<option value={tp.id}>{tp.name}</option>{/each}</NativeSelect></td>
+     <td class="w-28"><NativeSelect class="w-full" aria-label="Unit" bind:value={o.unit}>{#each Object.entries(outputUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></td>
      <td class="w-28"><Input aria-label="A day, alone" type="number" min="0" step="0.001" bind:value={o.qty}/></td>
      <td class="w-24"><Input aria-label="Share of time" type="number" min="0" max="100" step="1" bind:value={o.share} placeholder={totals.evenShare ? String(Math.round(t.share * 100)) : '0'}/></td>
      <td class="w-28"><Input aria-label="Pay per unit" type="number" min="0" step="0.01" bind:value={o.pay}/></td>
@@ -204,7 +207,7 @@
    </dl>
    <div class="grid content-start gap-2 rounded-lg border bg-white p-3 text-sm">
     <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="font-semibold">What their work entries did</h4>
-     <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="Period">{#each [30, 90, 365] as d (d)}<button type="button" role="radio" aria-checked={span === d} class={['rounded-md px-2 py-0.5 text-xs font-medium', span === d ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted']} onclick={() => span = d}>{d === 365 ? 'A year' : `${d} days`}</button>{/each}</div></div>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={String(span)} onValueChange={v=>{if(v)span=Number(v)}} aria-label="Period">{#each [30, 90, 365] as d (d)}<ToggleGroup.Item value={String(d)} class="h-7 px-2 text-xs">{d === 365 ? 'A year' : `${d} days`}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
     {#if actual.works}
      <p class="label">{actual.works} work{actual.works === 1 ? '' : 's'} on {actual.days} day{actual.days === 1 ? '' : 's'} from {actual.start} · they earned {money(actual.paise)}, {money(Math.round(actual.paise / Math.max(1, actual.days)))} a day worked.</p>
      <table class="w-full text-sm"><thead><tr class="label text-left"><th class="py-1 font-normal">Work</th><th class="num py-1 font-normal">Done</th><th class="num py-1 font-normal">A day worked</th><th class="num py-1 font-normal">Earned</th></tr></thead><tbody>
@@ -228,7 +231,7 @@
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
  {#if writable}<div class="flex flex-wrap items-center gap-3">
   <Button type="button" disabled={busy || !dirty} onclick={() => save()}><Save data-icon="inline-start"/>{busy ? 'Saving…' : 'Save cost estimate'}</Button>
-  <label class="flex items-center gap-2"><input type="checkbox" bind:checked={auto}/>Auto-save</label>
+  <label class="flex items-center gap-2"><Checkbox bind:checked={auto}/>Auto-save</label>
   <span class="label">{busy ? 'Saving…' : dirty ? (auto ? 'Saving in a moment…' : 'Unsaved changes') : savedAt ? `All changes saved · ${savedAt}` : 'All changes saved'}</span>
  </div>{/if}
 </div>

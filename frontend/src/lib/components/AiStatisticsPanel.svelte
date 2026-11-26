@@ -3,7 +3,9 @@
  import { AlertTriangle, BrainCircuit, CalendarRange, Check, CircleCheck, Clock, Coins, FileDown, Hammer, PackageX, Percent, Save, SlidersHorizontal, Sparkles, TrendingDown, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import PriorityBadge from './PriorityBadge.svelte';
  import type { Insights, PatternItem } from '$lib/ai';
  import { canWrite, dateLabel, docFine, grams, isImitation, isLowRack, lowList, metalSetting, money, rackLimit, retailMetal, selfCustomer, settingsOf, stepFigures, stockTotal, today, workBilled, worksByStep, type BulkEdit, type ERPRecord, type MetalSetting } from '$lib/types';
@@ -559,11 +561,11 @@
 </script>
 
 {#snippet toggle(label: string, options: readonly (readonly [string, string])[], value: string, pick: (v: string) => void)}
- <div class="flex flex-wrap rounded-lg border p-0.5" role="radiogroup" aria-label={label}>
+ <ToggleGroup.Root type="single" variant="outline" size="sm" {value} onValueChange={v => { if (v) pick(v); }} aria-label={label}>
   {#each options as [v, text] (v)}
-   <button type="button" role="radio" aria-checked={value === v} class={['rounded-md px-2.5 py-1 text-sm font-medium', value === v ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => pick(v)}>{text}</button>
+   <ToggleGroup.Item value={v}>{text}</ToggleGroup.Item>
   {/each}
- </div>
+ </ToggleGroup.Root>
 {/snippet}
 {#snippet head(Icon: typeof Users, title: string, note: string)}
  <div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0" /><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>
@@ -687,7 +689,7 @@
       <table class="data-table w-full">
        <thead>
         <tr>
-         {#if canEditProducts}<th class="pl-4"><input type="checkbox" aria-label="Select all missing products" checked={selectedIds.length > 0 && selectedIds.length === profitBook.missingProducts.length} onchange={toggleSelectAllMissing} /></th>{/if}
+         {#if canEditProducts}<th class="pl-4"><Checkbox aria-label="Select all missing products" checked={selectedIds.length > 0 && selectedIds.length === profitBook.missingProducts.length} onCheckedChange={toggleSelectAllMissing} /></th>{/if}
          <th class={canEditProducts ? '' : 'pl-4'}>Product</th>
          <th>Missing</th>
          <th class="num">Sale ₹/g</th>
@@ -701,7 +703,7 @@
          {@const d = draftFor(item.p)}
          <tr>
           {#if canEditProducts}
-           <td class="pl-4"><input type="checkbox" aria-label={`Select ${item.p.name}`} checked={selectedIds.includes(item.p.id)} onchange={e => (selectedIds = e.currentTarget.checked ? [...selectedIds, item.p.id] : selectedIds.filter(id => id !== item.p.id))} /></td>
+           <td class="pl-4"><Checkbox aria-label={`Select ${item.p.name}`} checked={selectedIds.includes(item.p.id)} onCheckedChange={v => (selectedIds = v ? [...selectedIds, item.p.id] : selectedIds.filter(id => id !== item.p.id))} /></td>
           {/if}
           <td class={canEditProducts ? '' : 'pl-4'}>
            <a href={`/products/${item.p.id}/edit`} class="font-medium hover:underline">{item.p.name}</a>

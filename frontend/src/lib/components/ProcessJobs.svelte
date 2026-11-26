@@ -2,6 +2,8 @@
  import { Plus, ChevronDown, ChevronRight, Search, Workflow, Pencil, ExternalLink, Gem, ListTree } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as Tabs from '$lib/components/ui/tabs';
  import ProcessTree from './ProcessTree.svelte';
  import ProcessSteps from './ProcessSteps.svelte';
  import ProcessJob from './ProcessJob.svelte';
@@ -45,9 +47,9 @@
   {/each}
  </div>
  <div class="flex flex-wrap items-center gap-2">
-  <div class="flex rounded-lg border p-0.5" role="tablist" aria-label="Jobs by status">{#each tabs as [value, label] (value)}<button type="button" role="tab" aria-selected={tab === value} class={['rounded-md px-2.5 py-1 text-sm font-medium', tab === value ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => tab = value}>{label} ({count(value)})</button>{/each}</div>
+  <Tabs.Root value={tab} onValueChange={v => tab = v as typeof tab}><Tabs.List aria-label="Jobs by status">{#each tabs as [value, label] (value)}<Tabs.Trigger {value}>{label} ({count(value)})</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
   <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" aria-label="Search processes" placeholder="Search process name, product, customer, employee or step" bind:value={q}/></div>
-  {#if !customer}<select class="select w-auto" aria-label="Customer" bind:value={party}><option value="all">All customers</option><option value="stock">For stock</option><option value={selfCustomer}>{selfLabel}</option>{#each parties as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select>{/if}
+  {#if !customer}<NativeSelect class="w-auto" aria-label="Customer" bind:value={party}><option value="all">All customers</option><option value="stock">For stock</option><option value={selfCustomer}>{selfLabel}</option>{#each parties as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</NativeSelect>{/if}
   {#if writable}<Button onclick={() => add()}><Plus data-icon="inline-start"/>New process</Button>{/if}
  </div>
  <TableMenu rows={shown} {menu} class="overflow-x-auto rounded-md border bg-white px-2"><table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Process</th><th>Product</th>{#if !customer}<th>Customer</th>{/if}<th>Steps</th><th>Employees</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>

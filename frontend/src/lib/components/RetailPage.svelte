@@ -1,9 +1,11 @@
 <script lang="ts">
- import { Tabs } from 'bits-ui';
  import { Search, Banknote, Eye, Phone, Printer, Store, Download, FileDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as Tabs from '$lib/components/ui/tabs';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import TableMenu from './TableMenu.svelte';
  import { recordMenu, confirmRemove } from '$lib/rowmenu';
@@ -133,7 +135,7 @@
  {#if imit}<p class="label rounded-md border px-3 py-2">{store.metal} has no touch, so it has no retail invoices; bill it with a sales invoice.</p>{/if}
 
  <div class="no-print flex flex-wrap items-center gap-2">
-  <div class="no-scrollbar flex max-w-full overflow-x-auto rounded-lg border bg-white p-0.5" role="radiogroup" aria-label="Period">{#each periods as [value, label] (value)}<button type="button" role="radio" aria-checked={period === value} class={['shrink-0 rounded-md px-2.5 py-1 text-sm font-medium', period === value ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => { period = value; limit = 50; if (value === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }}>{label}</button>{/each}</div>
+  <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full justify-start overflow-x-auto bg-white" value={period} onValueChange={v => { if (!v) return; period = v as typeof period; limit = 50; if (v === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }} aria-label="Period">{#each periods as [value, label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
   {#if period === 'dates'}<label class="flex items-center gap-1.5 text-sm"><span class="label">From</span><Input type="date" class="w-40" bind:value={from} max={to || undefined}/></label><label class="flex items-center gap-1.5 text-sm"><span class="label">to</span><Input type="date" class="w-40" bind:value={to} min={from || undefined}/></label>{/if}
   <span class="label">{periodLabel}</span>
  </div>
@@ -174,8 +176,8 @@
   </Tabs.List>
   <div class="flex flex-wrap items-center gap-2">
    <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search retail" placeholder={view === 'bills' ? 'Search bill, buyer, phone or product' : 'Search name, phone or city'} bind:value={q} oninput={() => limit = 50}/></div>
-   {#if view === 'bills'}<div class="no-scrollbar flex max-w-full overflow-x-auto rounded-lg border p-0.5" role="tablist" aria-label="Paid or not">{#each tabs as [value, label] (value)}<button type="button" role="tab" aria-selected={tab === value} class={['shrink-0 rounded-md px-2.5 py-1 text-sm font-medium', tab === value ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => { tab = value; limit = 50; }}>{label} ({count(value)})</button>{/each}</div>
-    <select class="select w-auto" aria-label="Sort bills" bind:value={sort}><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="due">Most owed first</option></select>{/if}
+   {#if view === 'bills'}<Tabs.Root value={tab} onValueChange={v => { tab = v as Paid; limit = 50; }}><Tabs.List aria-label="Paid or not">{#each tabs as [value, label] (value)}<Tabs.Trigger {value}>{label} ({count(value)})</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
+    <NativeSelect class="w-auto" aria-label="Sort bills" bind:value={sort}><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="due">Most owed first</option></NativeSelect>{/if}
   </div>
 
   <Tabs.Content value="bills">

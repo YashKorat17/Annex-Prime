@@ -5,6 +5,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import Combobox from './Combobox.svelte';
  import EmployeePicks from './EmployeePicks.svelte';
  import RateFields from './RateFields.svelte';
@@ -301,12 +302,12 @@
            />
           </td>
           <td>
-           <select class="select h-8 w-full" aria-label={`Template of ${r.name}`} bind:value={r.templateId}>
+           <NativeSelect size="sm" class="w-full" aria-label={`Template of ${r.name}`} bind:value={r.templateId}>
             <option value="">None (fixed price for step)</option>
             {#each templates as t (t.id)}
              <option value={t.id}>{t.name} · {workTypes[t.type]?.label ?? t.type}</option>
             {/each}
-           </select>
+           </NativeSelect>
           </td>
           <td>
            <EmployeePicks {employees} bind:value={r.employeeIds} label={`${r.name || 'step'}'s worker`} compact/>

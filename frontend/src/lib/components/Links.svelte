@@ -9,6 +9,7 @@
  import TableMenu from './TableMenu.svelte';
  import * as Alert from '$lib/components/ui/alert';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Status from './Status.svelte';
  import Combobox from './Combobox.svelte';
  import LinkForm from './LinkForm.svelte';
@@ -164,7 +165,7 @@
   {#if refusing||o.status==='unpaid'}<label class="field"><span class="label">Reason, shown to the buyer (optional)</span><Input bind:value={reason} maxlength={300}/></label><div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>refusing=false}>Back</Button><Button variant="destructive" disabled={busy} onclick={reject}>{o.pay?.state==='paid'?'Reject and refund':'Reject order'}</Button></div>
   {:else}
    <div class="grid gap-2 rounded-md border p-3">
-    <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Customer"><label class="choice"><input type="radio" class="sr-only" name="who" value={false} bind:group={asNew}/>Existing customer</label><label class="choice"><input type="radio" class="sr-only" name="who" value={true} bind:group={asNew}/>New customer from these details</label></div>
+    <ToggleGroup.Root type="single" variant="outline" size="sm" value={asNew ? 'new' : 'existing'} onValueChange={v => { if (v) asNew = v === 'new'; }} aria-label="Customer"><ToggleGroup.Item value="existing" class="px-3">Existing customer</ToggleGroup.Item><ToggleGroup.Item value="new" class="px-3">New customer from these details</ToggleGroup.Item></ToggleGroup.Root>
     {#if !asNew}<Combobox options={customers} bind:value={customerId} label="Customer" placeholder="Search customers…"/>{/if}
     <p class="label">{o.kind==='retail'?"Accepting makes an order at the buyer's prices a piece (GST included). Lines without a weight take one from the stock's weight a piece, or the weight typed above. It moves no stock until invoiced.":"Accepting makes an order with the product's sale wastage and no labour rate, as a line added by hand. Add rates on the order. It moves no stock until invoiced."}</p>
    </div>

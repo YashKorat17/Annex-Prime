@@ -3,6 +3,7 @@
  import { ArrowLeft, Check, CircleDot, ListOrdered, Network, Pencil, Plus, Trash2, Wrench, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Button } from '$lib/components/ui/button';
  import ProcessCanvas from './ProcessCanvas.svelte';
  import ProcessStepCard from './ProcessStepCard.svelte';
@@ -95,9 +96,11 @@
   </nav>
 
   <div class="no-print flex flex-wrap items-center justify-between gap-2">
-   <div class="flex rounded-lg border bg-white p-0.5" role="tablist" aria-label="Views of this process">
-    {#each views as [value, label, Icon] (value)}<button type="button" role="tab" aria-selected={view === value} class={['flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium', view === value ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => view = value}><Icon class="size-4"/>{label}{#if value === 'works'}<span class="tabular-nums opacity-70">{works.length}</span>{/if}</button>{/each}
-   </div>
+   <Tabs.Root value={view} onValueChange={v => view = v as typeof view}>
+    <Tabs.List aria-label="Views of this process">
+     {#each views as [value, label, Icon] (value)}<Tabs.Trigger {value}><Icon class="size-4"/>{label}{#if value === 'works'}<span class="tabular-nums opacity-70">{works.length}</span>{/if}</Tabs.Trigger>{/each}
+    </Tabs.List>
+   </Tabs.Root>
    <p class="label">{view === 'steps' ? 'A step, its group of employees and their works.' : view === 'tree' ? 'The customer, their processes, these steps and who handles each. Drag to move around.' : 'Every work saved on this process, newest first.'}</p>
   </div>
 

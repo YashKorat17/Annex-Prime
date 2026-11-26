@@ -4,6 +4,8 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as Tabs from '$lib/components/ui/tabs';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { hasFeature, noticeKind, type Notice, type NoticeKind } from '$lib/types';
@@ -71,16 +73,16 @@
 <Dialog.Root bind:open><Dialog.Content class="flex max-h-[92vh] flex-col gap-3 sm:max-w-xl">
  <Dialog.Header><Dialog.Title>Notifications</Dialog.Title><Dialog.Description>What came in for this company: invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
  <div class="flex flex-wrap items-center justify-between gap-2">
-  <div class="flex rounded-lg border p-0.5" role="tablist" aria-label="Notifications">{#each boxes as [v,text] (v)}<button type="button" role="tab" aria-selected={box===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',box===v?'bg-black text-white':'text-muted-foreground hover:bg-muted hover:text-black']} onclick={()=>box=v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</button>{/each}</div>
+  <Tabs.Root value={box} onValueChange={v=>box=v as Box}><Tabs.List aria-label="Notifications">{#each boxes as [v,text] (v)}<Tabs.Trigger value={v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
   {#if box==='inbox'||box==='unread'}<div class="flex gap-2">
    {#if unread}<Button variant="outline" size="sm" disabled={busy} onclick={()=>run(()=>store.readNotices())}><Check/>Mark all read</Button>{/if}
    {#if store.notices.some(n=>n.read)}<Button variant="outline" size="sm" disabled={busy} title="Archive every read notification" onclick={archiveRead}><Archive/>Archive read</Button>{/if}
   </div>{/if}
  </div>
- {#if kinds.length>1}<div class="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5" role="radiogroup" aria-label="Kind">
-  <button type="button" role="radio" aria-checked={!kind} class={['shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium',!kind?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>kind=''}>All <span class="tabular-nums">{source.length}</span></button>
-  {#each kinds as {k,n} (k)}{@const K=noticeKinds[k]}<button type="button" role="radio" aria-checked={kind===k} class={['flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium',kind===k?'border-black bg-black text-white':'hover:bg-muted']} onclick={()=>kind=kind===k?'':k}><K.icon class="size-3"/>{K.label} <span class="tabular-nums">{n}</span></button>{/each}
- </div>{/if}
+ {#if kinds.length>1}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar -mx-1 max-w-full justify-start overflow-x-auto px-1 pb-0.5" value={kind} onValueChange={v=>kind=kind===v?'':(v as NoticeKind|'')} aria-label="Kind">
+  <ToggleGroup.Item value="" class="shrink-0 text-xs">All <span class="tabular-nums">{source.length}</span></ToggleGroup.Item>
+  {#each kinds as {k,n} (k)}{@const K=noticeKinds[k]}<ToggleGroup.Item value={k} class="shrink-0 gap-1 text-xs"><K.icon class="size-3"/>{K.label} <span class="tabular-nums">{n}</span></ToggleGroup.Item>{/each}
+ </ToggleGroup.Root>{/if}
  <div class="-mx-2 min-h-24 overflow-y-auto px-2">
   {#each days as d (d.key)}<div class="label sticky top-0 z-10 bg-white py-1.5 text-xs font-medium uppercase tracking-wide">{dayName(d.key)}</div>
    <ul class="grid gap-1 pb-2">{#each d.list as n (n.id)}{@const K=kindOf(n)}<li class={['group relative flex items-start gap-3 rounded-md border px-3 py-2.5',n.read?'bg-white':'border-black/20 bg-muted/40']}>

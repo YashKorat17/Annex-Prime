@@ -1,9 +1,10 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Copy, FolderOpen, MessageSquareWarning, Send, ShieldAlert } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import TableMenu from './TableMenu.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -83,5 +84,5 @@
  <Dialog.Header><Dialog.Title>{t.code}</Dialog.Title><Dialog.Description>{careTopics[t.topic]||t.topic} · {t.name}{t.phone?` · ${t.phone}`:''}{t.email?` · ${t.email}`:''}</Dialog.Description></Dialog.Header>
  <ul class="grid gap-2">{#each t.messages as m (m.id)}<li class={['grid max-w-[85%] gap-0.5 rounded-lg px-3 py-2',m.from==='team'?'justify-self-end bg-black text-white':'justify-self-start bg-muted']}><p class="whitespace-pre-wrap break-words">{m.text}</p><span class={['text-xs',m.from==='team'?'text-white/70':'text-muted-foreground']}>{m.by} · {whenLabel(m.at)}</span></li>{/each}</ul>
  <form class="grid gap-2" onsubmit={send}><label class="field"><span class="label">Your reply{t.email?', also emailed to them':', shown on their report page'}</span><Textarea bind:value={reply} rows={3} required minlength={2} maxlength={2000}/></label>
-  <div class="flex flex-wrap justify-between gap-2"><select class="select w-40" aria-label="Status" value={t.status} disabled={busy} onchange={e=>mark(t,e.currentTarget.value as Ticket['status'])}><option value="open">Open</option><option value="working">In progress</option><option value="resolved">Resolved</option></select><Button type="submit" disabled={busy}><Send data-icon="inline-start"/>{busy?'Sending…':'Send reply'}</Button></div></form>
+  <div class="flex flex-wrap justify-between gap-2"><NativeSelect class="w-40" aria-label="Status" value={t.status} disabled={busy} onchange={e=>mark(t,e.currentTarget.value as Ticket['status'])}><option value="open">Open</option><option value="working">In progress</option><option value="resolved">Resolved</option></NativeSelect><Button type="submit" disabled={busy}><Send data-icon="inline-start"/>{busy?'Sending…':'Send reply'}</Button></div></form>
 {/if}</Dialog.Content></Dialog.Root>

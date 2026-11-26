@@ -209,9 +209,33 @@ type PrintingLayout struct {
 	Description string          `bson:"desc,omitempty" json:"description,omitempty"`
 	UseForType  bool            `bson:"use_type,omitempty" json:"useForType,omitempty"`
 	Variables   []LayoutVar     `bson:"vars,omitempty" json:"variables,omitempty"`
+	LabelProps  *LabelProps     `bson:"lp,omitempty" json:"labelProps,omitempty"`
 	UpdatedBy   string          `bson:"u_by,omitempty" json:"updatedBy,omitempty"`
 	CreatedAt   time.Time       `bson:"c_at,omitempty" json:"createdAt,omitzero"`
 	UpdatedAt   time.Time       `bson:"u_at,omitempty" json:"updatedAt,omitzero"`
+}
+
+// LabelProps holds optional thermal label printer parameters stored on a label layout.
+type LabelProps struct {
+	Mode        string  `bson:"mode,omitempty" json:"mode,omitempty"`               // auto | tsclib | tspl | zpl | driver
+	DPI         int     `bson:"dpi,omitempty" json:"dpi,omitempty"`                 // 203 | 300 | 600
+	MediaType   string  `bson:"media,omitempty" json:"mediaType,omitempty"`         // gap | blinemark | continuous
+	GapMm       float64 `bson:"gap,omitempty" json:"gapMm,omitempty"`               // gap or black-mark height in mm
+	GapOffsetMm float64 `bson:"gap_off,omitempty" json:"gapOffsetMm,omitempty"`     // gap/mark offset in mm
+	Speed       float64 `bson:"speed,omitempty" json:"speed,omitempty"`             // print speed (1-12 ips)
+	Density     int     `bson:"density,omitempty" json:"density,omitempty"`         // darkness (0-15)
+	Direction   string  `bson:"dir,omitempty" json:"direction,omitempty"`           // "0" | "1"
+	Mirror      bool    `bson:"mirror,omitempty" json:"mirror,omitempty"`           // horizontal mirror
+	ReferenceX  int     `bson:"ref_x,omitempty" json:"referenceX,omitempty"`        // origin X offset in dots
+	ReferenceY  int     `bson:"ref_y,omitempty" json:"referenceY,omitempty"`        // origin Y offset in dots
+	OffsetMm    float64 `bson:"off,omitempty" json:"offsetMm,omitempty"`            // media stop offset in mm
+	ShiftX      int     `bson:"sh_x,omitempty" json:"shiftX,omitempty"`             // fine X shift in dots
+	ShiftY      int     `bson:"sh_y,omitempty" json:"shiftY,omitempty"`             // fine Y shift in dots
+	Peel        string  `bson:"peel,omitempty" json:"peel,omitempty"`               // off | on | tear | cutter
+	Columns     int     `bson:"cols,omitempty" json:"columns,omitempty"`            // labels across (1-4)
+	ColumnGapMm float64 `bson:"col_gap,omitempty" json:"columnGapMm,omitempty"`     // gap between columns in mm
+	Rotate      int     `bson:"rot,omitempty" json:"rotate,omitempty"`              // 0 | 90 | 180 | 270
+	Dither      bool    `bson:"dither,omitempty" json:"dither,omitempty"`           // Floyd-Steinberg halftone
 }
 
 // LayoutElement is one thing on a layout, placed in mm from the page's top left corner.

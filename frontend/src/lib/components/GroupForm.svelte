@@ -2,7 +2,9 @@
  import { Search } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import * as Dialog from '$lib/components/ui/dialog';
  import { grams, groupJoin, groupLevels, groupParent, groupPaths, inGroup, stockTotal, type BulkEdit, type ERPRecord, type Kind } from '$lib/types';
  import { groupPath, title, titleWords } from '$lib/validate';
@@ -38,13 +40,13 @@
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>{first.group?`Edit ${first.group}`:isRack?'Rack group':'Product group'}</Dialog.Title><Dialog.Description>{first.group?`Rename it, move it, or tick and untick its ${word}s.`:`Type a new name such as ${isRack?'Front Counter':'Chain'}, or pick a group, then tick its ${word}s.`}</Dialog.Description></Dialog.Header>
  <form class="grid gap-4" onsubmit={apply}>
   <div class={['grid gap-3',isRack&&'sm:grid-cols-2']}>
-   {#if isRack}<label class="field"><span class="label">Inside group</span><select class="select" bind:value={inside}><option value="">None: a main group</option>{#each places as p}<option value={p}>{p}</option>{/each}</select></label>{/if}
+   {#if isRack}<label class="field"><span class="label">Inside group</span><NativeSelect class="w-full" bind:value={inside}><option value="">None: a main group</option>{#each places as p}<option value={p}>{p}</option>{/each}</NativeSelect></label>{/if}
    <label class="field"><span class="label">Group name</span><Input required minlength={2} maxlength={80} list="group-names" placeholder={isRack?'e.g. Front Counter':'e.g. Chain'} bind:value={name} oninput={title}/></label>
   </div>
   <datalist id="group-names">{#each names.filter(n=>groupParent(n)===inside) as n}<option value={groupLevels(n).at(-1)}></option>{/each}</datalist>
   <section class="grid gap-2">
    <div class="relative"><Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label={`Search ${word}s`} placeholder="Search name or code…" bind:value={query} onkeydown={e=>{if(e.key==='Enter')e.preventDefault()}}/></div>
-   <ul class="max-h-64 overflow-y-auto rounded-md border">{#each listed as x (x.id)}<li><label class="flex items-center gap-2 border-b px-3 py-2 hover:bg-muted"><input type="checkbox" checked={ids.includes(x.id)} onchange={e=>ids=e.currentTarget.checked?[...ids,x.id]:ids.filter(id=>id!==x.id)}/><span class="min-w-0 flex-1"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.code}{x.group?` · ${x.group}`:''}</span></span><span class="num text-xs">{grams(isRack?x.weightMg:stockTotal(x))}</span></label></li>{:else}<li class="label px-3 py-2">No {word}s found.</li>{/each}</ul>
+   <ul class="max-h-64 overflow-y-auto rounded-md border">{#each listed as x (x.id)}<li><label class="flex items-center gap-2 border-b px-3 py-2 hover:bg-muted"><Checkbox checked={ids.includes(x.id)} onCheckedChange={v=>ids=v?[...ids,x.id]:ids.filter(id=>id!==x.id)}/><span class="min-w-0 flex-1"><span class="block truncate font-medium">{x.name}</span><span class="label">{x.code}{x.group?` · ${x.group}`:''}</span></span><span class="num text-xs">{grams(isRack?x.weightMg:stockTotal(x))}</span></label></li>{:else}<li class="label px-3 py-2">No {word}s found.</li>{/each}</ul>
    <span class="label">{ids.length} {word}{ids.length===1?'':'s'} ticked{inside?` · showing ${inside} only`:''}</span>
   </section>
   {#if error}<p class="text-destructive">{error}</p>{/if}

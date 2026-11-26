@@ -4,6 +4,7 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { printing } from '$lib/printready.svelte';
  import { scale, type ScaleField } from '$lib/scale.svelte';
  import { hasFeature, toUnit, unitWeight, type WeightUnit } from '$lib/types';
@@ -112,22 +113,11 @@
   <div class="grid gap-4">
    <div class="grid gap-1.5">
     <span class="label">When F9 is pressed, get</span>
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="F9 input value">
-     <label class="choice">
-      <input type="radio" class="sr-only" name="f9-field" value="weight" bind:group={scale.prefs.f9Field} onchange={() => scale.savePrefs()} />
-      Weight
-     </label>
-     {#if allowPieces}
-      <label class="choice">
-       <input type="radio" class="sr-only" name="f9-field" value="pieces" bind:group={scale.prefs.f9Field} onchange={() => scale.savePrefs()} />
-       Pieces (pcs)
-      </label>
-     {/if}
-     <label class="choice">
-      <input type="radio" class="sr-only" name="f9-field" value="unitWeight" bind:group={scale.prefs.f9Field} onchange={() => scale.savePrefs()} />
-      Unit weight
-     </label>
-    </div>
+    <ToggleGroup.Root type="single" variant="outline" size="sm" value={scale.prefs.f9Field} onValueChange={(v) => { if (v) { scale.prefs.f9Field = v as ScaleField; scale.savePrefs(); } }} aria-label="F9 input value">
+     <ToggleGroup.Item value="weight" class="px-3">Weight</ToggleGroup.Item>
+     {#if allowPieces}<ToggleGroup.Item value="pieces" class="px-3">Pieces (pcs)</ToggleGroup.Item>{/if}
+     <ToggleGroup.Item value="unitWeight" class="px-3">Unit weight</ToggleGroup.Item>
+    </ToggleGroup.Root>
     <p class="label">Use Piece / Counting scale modes in AnnexOne Desktop if your scale sends Unit weight or Pieces alongside Weight.</p>
    </div>
 

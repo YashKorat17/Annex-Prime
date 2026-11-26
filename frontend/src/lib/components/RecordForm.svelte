@@ -5,8 +5,11 @@
  import { Tabs } from 'bits-ui';
  import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
@@ -882,7 +885,7 @@
     <p class="text-muted-foreground text-xs -mt-1">Core customer identity and contact information. Each word of a name starts with a capital letter.</p>
     <div class="grid gap-1.5 pt-1" role="radiogroup" aria-label="Type">
      <span class="label">Type: a customer buys from you, a vendor sells to you</span>
-     <div class="flex flex-wrap gap-2">{#each Object.entries(partyTypeLabels) as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={partyType}/>{label}</label>{/each}</div>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={partyType} onValueChange={v=>{if(v)partyType=v as typeof partyType}} aria-label="Party type">{#each Object.entries(partyTypeLabels) as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     </div>
     <div class="grid-form pt-1">
      <label class="field"><span class="label">Customer name *</span><Input name="name" required minlength={2} maxlength={160} value={party.name} oninput={title} autocomplete="off" placeholder="e.g. Ramesh Patel"/></label>
@@ -974,7 +977,7 @@
      {#if gstInd.rates.length||gstSet.priceSlab}<div class="field sm:col-span-2 lg:col-span-3">
       {#if gstInd.rates.length}<span class="label">Common GST for {gstInd.name.toLowerCase()}: pick one to fill the HSN and slab</span>
        <div class="flex flex-wrap gap-1.5">{#each gstInd.rates as g (g.label)}<button type="button" class={['rounded-full border px-2.5 py-0.5 text-xs hover:bg-muted',prodHsn===g.hsn&&Math.round((prodTax??0)*100)===g.taxBps&&'border-black bg-black text-white hover:bg-black']} title={`HSN/SAC ${g.hsn}`} onclick={()=>{prodHsn=g.hsn;prodTax=g.taxBps/100}}>{g.label} · {g.taxBps/100}%</button>{/each}</div>{/if}
-      {#if gstSet.priceSlab}<label class="mt-1 flex items-start gap-2 text-sm"><input type="checkbox" class="mt-0.5" bind:checked={prodByPrice}/><span><span class="font-medium">Taxed by price</span><span class="label block text-xs">{slabLabel(gstSet.priceSlab)}: each bill line takes the slab by what one {gstInd.piece.replace(/s$/,'')} comes to, not the slab above.</span></span></label>{/if}
+      {#if gstSet.priceSlab}<label class="mt-1 flex items-start gap-2 text-sm"><Checkbox class="mt-0.5" bind:checked={prodByPrice}/><span><span class="font-medium">Taxed by price</span><span class="label block text-xs">{slabLabel(gstSet.priceSlab)}: each bill line takes the slab by what one {gstInd.piece.replace(/s$/,'')} comes to, not the slab above.</span></span></label>{/if}
      </div>{/if}
      <label class="field sm:col-span-2 lg:col-span-1"><span class="label flex items-center justify-between"><span>Mobile / Phone (contact / call)</span><span class="text-[11px] text-muted-foreground">AnnexOne sync</span></span><div class="relative"><Input name="phones" type="tel" inputmode="tel" autocomplete="tel" maxlength={300} value={start.phones.join(', ')} placeholder="+91 98765 43210"/><Phone class="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 opacity-40"/></div></label>
     </div>
@@ -1014,14 +1017,14 @@
    <section class="form-card">{@render head(StickyNote,'Product details')}<Textarea name="notes" aria-label="Product details" maxlength={2000} rows={3} value={start.notes}/></section>
    <section class="form-card md:col-span-2">{@render head(Store,'Catalog','Where buyers see this product. Many at once: Products → Change catalog.')}
     <div class="grid gap-2 sm:grid-cols-2">
-     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Public product</span><span class="label block">Shopping links' sites list it, with its photos, and price it by the site's own rules. Untick to keep it off every site.</span></span></label>
-     <label class="flex items-start gap-2.5 rounded-lg border p-3"><input type="checkbox" class="mt-1" bind:checked={onProfile}/><span><span class="font-medium">Show on my AnnexMart profile</span><span class="label block">It shows under Products on your profile with its photos, name and category, to businesses on AnnexOne.</span></span></label>
+     <label class="flex items-start gap-2.5 rounded-lg border p-3"><Checkbox class="mt-1" bind:checked={sellLinks}/><span><span class="font-medium">Public product</span><span class="label block">Shopping links' sites list it, with its photos, and price it by the site's own rules. Untick to keep it off every site.</span></span></label>
+     <label class="flex items-start gap-2.5 rounded-lg border p-3"><Checkbox class="mt-1" bind:checked={onProfile}/><span><span class="font-medium">Show on my AnnexMart profile</span><span class="label block">It shows under Products on your profile with its photos, name and category, to businesses on AnnexOne.</span></span></label>
     </div>
    </section>
   </div>
  {:else if kind==='racks'}
   <section class="form-card">
-   {#if !editing}<div class="flex flex-wrap gap-2" role="radiogroup" aria-label="How many racks">{#each [[false,'One rack'],[true,'Several racks']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={rackMany}/>{label}</label>{/each}</div>{/if}
+   {#if !editing}<ToggleGroup.Root type="single" variant="outline" size="sm" value={rackMany?'many':'one'} onValueChange={v=>{if(v)rackMany=v==='many'}} aria-label="How many racks">{#each [['one','One rack'],['many','Several racks']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
    {#if rackMany&&!editing}
     <div class="grid gap-4 sm:grid-cols-3">
      <label class="field"><span class="label">Name prefix</span><Input maxlength={40} bind:value={rackPrefix} oninput={title} placeholder="A-"/></label>
@@ -1038,10 +1041,10 @@
      <label class="field"><span class="label">Low at ({wUnit}), blank uses the default in Settings</span><Input name="minStockMg" type="number" min="0" step={unitStep(wUnit)} value={start.minStockMg?toUnit(start.minStockMg,wUnit):undefined} placeholder={settingsOf(company).rackLowMg?String(toUnit(settingsOf(company).rackLowMg,wUnit)):'No alert'}/></label>
     </div>
     <div class="grid gap-1.5"><span class="label">This rack counts</span>
-     <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="This rack counts">{#each Object.entries(rackQtyLabels) as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={rackQty}/>{label}</label>{/each}</div>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={rackQty} onValueChange={v=>{if(v)rackQty=v as typeof rackQty}} aria-label="This rack counts">{#each Object.entries(rackQtyLabels) as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
      <span class="label">{imit?'Weight and pieces are both stock.':counts.pieces?`Pieces are counted on the rack only: ${recordMetal.toLowerCase()} stock is weight at a touch${counts.weight?'':', so a rack of pieces alone moves no stock'}.`:'Weight at a touch, as product stock is.'}{editing?' A rack that holds weight or pieces cannot stop counting them: take them off first.':''}</span>
     </div>
-    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5" bind:checked={isBox}/><span>This is a box<span class="label block">Scan or pick the box on a sales bill and every line in it comes onto the bill with its rate. Once a bill sells everything in it, the box is removed; editing or deleting that bill brings it back.</span></span></label>
+    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={isBox}/><span>This is a box<span class="label block">Scan or pick the box on a sales bill and every line in it comes onto the bill with its rate. Once a bill sells everything in it, the box is removed; editing or deleting that bill brings it back.</span></span></label>
     <fieldset class="grid gap-2"><legend class="label mb-1.5">Products kept on this rack: search by name, code or scan a barcode</legend>
      <!-- An imitation metal has no range groups, so its rack lines list one by one: product, weight and pieces. -->
      <Tabs.Root bind:value={rackView} class="grid gap-3">
@@ -1068,13 +1071,13 @@
      </Tabs.Root>
      <div class="flex flex-wrap items-center justify-between gap-2"><Button type="button" variant="outline" size="sm" onclick={()=>{rackView='single';rackRows.push({productId:''})}}><Plus data-icon="inline-start"/>Add product</Button><span class="tabular-nums">Rack {counts.pieces?'holds':'weight'} <strong>{qtyLabel(rackTotal,rackPieces)}</strong></span></div>
     </fieldset>
-    <label class="flex items-start gap-2"><input type="checkbox" class="mt-0.5" bind:checked={keepStock}/><span>Only record what sits on this rack<span class="label block">{keepStock?'Product stock stays as it is, for stock already counted there.':imit?'Weight and pieces added here go into the product’s stock; those removed, or a changed product, come off it.':counts.weight?'Weight added here goes into the product’s stock; weight removed, or a changed product or touch, comes off it.':'Pieces are counted on this rack only; product stock stays as it is.'}</span></span></label>
+    <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={keepStock}/><span>Only record what sits on this rack<span class="label block">{keepStock?'Product stock stays as it is, for stock already counted there.':imit?'Weight and pieces added here go into the product’s stock; those removed, or a changed product, come off it.':counts.weight?'Weight added here goes into the product’s stock; weight removed, or a changed product or touch, comes off it.':'Pieces are counted on this rack only; product stock stays as it is.'}</span></span></label>
     <label class="field"><span class="label">Notes</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes}/></label>
    {/if}
   </section>
  {:else if kind==='commodities'}
   <section class="form-card">
-   {#if !start.paymentId&&!(editing&&isCheck)}<div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Add, remove or check metal">{#each [['in',`Add ${recordMetal.toLowerCase()} to stock`],['out',`Remove ${recordMetal.toLowerCase()} from stock`],...(editing?[]:[['check','Stock check']])] as [value,label]}<label class="choice"><input type="radio" class="sr-only" name="direction" {value} bind:group={metalDir}/>{label}</label>{/each}</div>{/if}
+   {#if !start.paymentId&&!(editing&&isCheck)}<input type="hidden" name="direction" value={metalDir}/><ToggleGroup.Root type="single" variant="outline" size="sm" value={metalDir} onValueChange={v=>{if(v)metalDir=v as typeof metalDir}} aria-label="Add, remove or check metal">{#each [['in',`Add ${recordMetal.toLowerCase()} to stock`],['out',`Remove ${recordMetal.toLowerCase()} from stock`],...(editing?[]:[['check','Stock check']])] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
    <div class="grid-form">
     {#if !isCheck}<label class="field"><span class="label">Name</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Fine Bar From Refinery"/></label>{/if}
     <label class="field"><span class="label">{isCheck?`Physical fine ${recordMetal.toLowerCase()} weighed (${wUnit})`:start.paymentId?`Fine ${recordMetal.toLowerCase()} (${wUnit})`:`${recordMetal} weight (${wUnit})`}</span><Input name="weightMg" type="number" min={isCheck?0:unitStep(wUnit)} max={wUnit==='kg'?100000:100000000} step={unitStep(wUnit)} required disabled={!!start.paymentId} bind:value={metalWeight}/></label>
@@ -1096,15 +1099,15 @@
     <section class="form-card">{@render head(ReceiptText,kind==='invoices'||kind==='retail'?'Bill':kind==='orders'?'Order':'Estimate')}
      {#if kind==='orders'}
       <!-- A purchase order goes to a supplier; one on AnnexOne gets it on its AES page. Invoicing it makes a purchase invoice. -->
-      <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Order type">{#each [['sales','Customer order'],['purchase','Purchase order']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={invType}/>{label}</label>{/each}</div></div>
+      <div class="field"><span class="label">Type</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={invType} onValueChange={v=>{if(v)invType=v as typeof invType}} aria-label="Order type">{#each [['sales','Customer order'],['purchase','Purchase order']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
      {/if}
      {#if kind==='invoices'}
       <div class="grid gap-3 sm:grid-cols-[1fr_auto]">
-       <div class="field"><span class="label">Type</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>v!=='retail'||(start.type==='retail'&&!imit)) as [value,label]}<label class={['choice',lines.length&&(value==='retail')!==isRetail&&'opacity-40']} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={lines.length>0&&(value==='retail')!==isRetail} bind:group={invType}/>{label}</label>{/each}</div></div>
-       <div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class={['choice',((lines.length&&!isRetail&&value!==noTax)||(gstFree&&!value))&&'opacity-40']} title={gstFree&&!value?gstNote:lines.length&&!isRetail&&value!==noTax?'Remove the lines to change this':undefined}><input type="radio" class="sr-only" value={value} disabled={(lines.length>0&&!isRetail&&value!==noTax)||(gstFree&&!value)} bind:group={noTax}/>{label}</label>{/each}</div>{#if gstFree}<span class="label text-xs">{gstNote}</span>{/if}</div>
+       <div class="field"><span class="label">Type</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={invType} onValueChange={v=>{if(v)invType=v as typeof invType}} aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>v!=='retail'||(start.type==='retail'&&!imit)) as [value,label] (value)}<ToggleGroup.Item {value} disabled={lines.length>0&&(value==='retail')!==isRetail} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
+       <div class="field"><span class="label">Tax</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(noTax)} onValueChange={v=>{if(v)noTax=v==='true'}} aria-label="Tax">{#each [['false','With tax'],['true','Without tax']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={(lines.length>0&&!isRetail&&(value==='true')!==noTax)||(gstFree&&value==='false')} title={gstFree&&value==='false'?gstNote:lines.length&&!isRetail&&(value==='true')!==noTax?'Remove the lines to change this':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{#if gstFree}<span class="label text-xs">{gstNote}</span>{/if}</div>
       </div>
      {/if}
-     {#if kind==='retail'}<div class="field"><span class="label">Tax</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Tax">{#each [[false,'With tax'],[true,'Without tax']] as [value,label]}<label class={['choice',gstFree&&!value&&'opacity-40']} title={gstFree&&!value?gstNote:undefined}><input type="radio" class="sr-only" value={value} disabled={gstFree&&!value} bind:group={noTax}/>{label}</label>{/each}</div><span class="label">{gstFree?gstNote:`New retail bills start ${settingsOf(company).retailNoTax?'without':'with'} tax: Settings → Metal and weights → Retail bills.`}</span></div>{/if}
+     {#if kind==='retail'}<div class="field"><span class="label">Tax</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(noTax)} onValueChange={v=>{if(v)noTax=v==='true'}} aria-label="Tax">{#each [['false','With tax'],['true','Without tax']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={gstFree&&value==='false'} title={gstFree&&value==='false'?gstNote:undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root><span class="label">{gstFree?gstNote:`New retail bills start ${settingsOf(company).retailNoTax?'without':'with'} tax: Settings → Metal and weights → Retail bills.`}</span></div>{/if}
      {#if kind==='orders'}<label class="field"><span class="label">Order title (optional)</span><Input name="name" minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Wedding Set For Priya"/></label>{/if}
      {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
@@ -1117,7 +1120,7 @@
       {#if customer}<button type="button" class="label justify-self-start underline" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</button>{/if}
      {:else if customer}{@render partyFacts(customer)}{/if}
      <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}
-      {#if kind==='orders'&&hasFeature('reminders')}<label class="flex items-start gap-2 self-end pb-2 text-sm"><input type="checkbox" name="remind" class="mt-0.5 size-4" checked={!!start.remind}/><span><span class="font-medium">Remind me on the delivery date</span><span class="label block">Annex Reminder keeps it in step with this order and closes it once the order is completed, invoiced or cancelled.</span></span></label>{/if}</div>
+      {#if kind==='orders'&&hasFeature('reminders')}<label class="flex items-start gap-2 self-end pb-2 text-sm"><Checkbox name="remind" class="mt-0.5" checked={!!start.remind}/><span><span class="font-medium">Remind me on the delivery date</span><span class="label block">Annex Reminder keeps it in step with this order and closes it once the order is completed, invoiced or cancelled.</span></span></label>{/if}</div>
     </section>
     <!-- Enter inside line entry must not submit the whole document. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1149,8 +1152,8 @@
        <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wstg (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>
        {@render worked('Rate fine (₹ / g)',draft?money(retailRate(draft)):'—')}
-       {#if product?.retail?.variants?.length}<label class="field"><span class="label">Variant</span><select class="select" value={lineVariant} onchange={e=>pickVariant(e.currentTarget.value)}><option value="">Its own price</option>{#each product.retail.variants as v (v.id)}<option value={v.id}>{v.name}</option>{/each}</select></label>{/if}
-       <label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</select></label>
+       {#if product?.retail?.variants?.length}<label class="field"><span class="label">Variant</span><NativeSelect class="w-full" value={lineVariant} onchange={e=>pickVariant(e.currentTarget.value)}><option value="">Its own price</option>{#each product.retail.variants as v (v.id)}<option value={v.id}>{v.name}</option>{/each}</NativeSelect></label>{/if}
+       <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</NativeSelect></label>
        {#if lineRetailUnit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
        <label class="field"><span class="label">{lineRetailUnit==='fixed'?'Price (₹ a piece)':lineRetailUnit==='pc'?'Labour (₹ a piece)':'Labour (₹ / g)'}</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label flex items-center justify-between"><span>Fine rate (₹ / g)</span><button type="button" class="ml-1 rounded bg-muted px-1.5 text-[11px] font-medium hover:bg-black hover:text-white" onclick={fineFromPrice} title="The price typed is for touch + wstg: turn it into the 100% fine rate (Alt+C)">To fine (Alt C)</button></span><Input type="number" min="0" step="0.01" title="The current fine rate; it stays for the next line. Typed a price at touch + wstg? Press Alt+C to turn it into the fine rate." bind:value={lineFineRate}/></label>
@@ -1163,7 +1166,7 @@
        {@render productField()}
        <!-- A metal without touch (General) bills by weight or by pieces: the rate type picks which one is entered (always pieces when
             Settings counts it by piece, byPiece). -->
-       {#if imit&&!byPiece}<label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></select></label>{/if}
+       {#if imit&&!byPiece}<label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
        {#if !byPiece&&(!imit||lineRateType==='weight')}<label class="field"><span class="label flex items-center justify-between"><span>Weight ({wUnit})</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
        {#if imit}{#if byPiece||lineRateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
        {:else}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
@@ -1171,7 +1174,7 @@
       </div>
       {@render touchChips()}
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
-       {#if !imit}{@render stockPurity()}<label class="field"><span class="label">Rate by</span><select class="select" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></select></label>{/if}
+       {#if !imit}{@render stockPurity()}<label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
        {#if lineRateType==='piece'&&!imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
        <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':wUnit})</span><Input type="number" min="0" step={lineRateType==='weight'&&wUnit==='g'?0.0001:0.01} list="line-rates" bind:value={lineRate}/></label>
        {@render rackField()}
@@ -1219,7 +1222,7 @@
      <div class="sum-row border-t pt-2 text-base font-semibold"><dt>Total</dt><dd>{money(total)}</dd></div>
     </dl>
     {#if earnsOnBill&&partners.length}<div class="grid gap-2 border-t pt-3">
-     <label class="field"><span class="label">Affiliate partner who sold it (optional)</span><select class="select" aria-label="Affiliate partner" bind:value={affiliateId} onchange={e=>pickPartner(e.currentTarget.value)}><option value="">None</option>{#each partners as p (p.id)}<option value={p.id}>{p.name}{p.affInvoiceBps?` · ${percent(p.affInvoiceBps)}`:''}</option>{/each}</select></label>
+     <label class="field"><span class="label">Affiliate partner who sold it (optional)</span><NativeSelect class="w-full" aria-label="Affiliate partner" bind:value={affiliateId} onchange={e=>pickPartner(e.currentTarget.value)}><option value="">None</option>{#each partners as p (p.id)}<option value={p.id}>{p.name}{p.affInvoiceBps?` · ${percent(p.affInvoiceBps)}`:''}</option>{/each}</NativeSelect></label>
      {#if partner}<label class="sum-row items-center"><span>Commission (%)</span><Input class="h-8 w-24 text-right" type="number" min="0.01" max="100" step="0.01" inputmode="decimal" placeholder="0.00" bind:value={affiliatePct}/></label>
       <div class="sum-row"><dt>{invType==='sales_return'?`Commission taken back from ${partner.name}`:`Commission to ${partner.name}`}</dt><dd>{money(billCommission)}</dd></div>
       <p class="label">Of the bill before tax. It goes on {partner.name}'s balance as their own entry, and follows this bill when it changes.</p>{/if}
@@ -1232,7 +1235,7 @@
   <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
    <div class="grid min-w-0 gap-4">
     <section class="form-card">{@render head(Wallet,direction==='paid'?'Paid to vendor':'Received from customer')}
-     <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Payment direction">{#each [['received','Received from customer'],['paid','Paid to vendor']] as [value,label]}<label class="choice"><input type="radio" class="sr-only" value={value} bind:group={direction} onchange={()=>{invoiceId='';linkChosen=false}}/>{label}</label>{/each}</div>
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={direction} onValueChange={v=>{if(!v)return;direction=v as typeof direction;invoiceId='';linkChosen=false}} aria-label="Payment direction">{#each [['received','Received from customer'],['paid','Paid to vendor']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
      <div class="grid gap-3 sm:grid-cols-[1fr_11rem]">
       <div class="field"><span class="label">{isVendor?'Vendor':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Vendor':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>{invoiceId='';linkChosen=false}}/></div>
       <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
@@ -1243,10 +1246,10 @@
      <div class="grid gap-2">
       {#each payRows as row,i (row)}{@const p=parts[i]}
        <div class={['grid grid-cols-2 items-end gap-2 rounded-md border p-3',minus(p)&&'border-amber-300 bg-amber-50/40',row.mode==='cash'?'sm:grid-cols-[8.5rem_1fr_1fr_4.5rem]':'sm:grid-cols-[8.5rem_1fr_1fr_1fr_4.5rem]']} data-pay-row={i}>
-        <label class="field col-span-2 sm:col-span-1"><span class="label">Row {i+1}</span><select class="select" aria-label={`Row ${i+1}: cash, fine or fine cut`} bind:value={row.mode}>{#each Object.entries(payModes).filter(([v])=>!imit||v==='cash') as [value,label]}<option {value}>{label}</option>{/each}</select></label>
+        <label class="field col-span-2 sm:col-span-1"><span class="label">Row {i+1}</span><NativeSelect class="w-full" aria-label={`Row ${i+1}: cash, fine or fine cut`} bind:value={row.mode}>{#each Object.entries(payModes).filter(([v])=>!imit||v==='cash') as [value,label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>
         {#if row.mode==='cash'}
          <label class="field"><span class="label">Amount (₹)</span><Input type="number" step="0.01" placeholder="0.00" bind:value={row.amount}/></label>
-         <label class="field"><span class="label">Method</span><select class="select" bind:value={row.method}>{#each payMethods as m}<option>{m}</option>{/each}</select></label>
+         <label class="field"><span class="label">Method</span><NativeSelect class="w-full" bind:value={row.method}>{#each payMethods as m (m)}<option>{m}</option>{/each}</NativeSelect></label>
         {:else}
          <label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" step={unitStep(wUnit)} placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'pay', index: i })}/></label>
          <label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" inputmode="decimal" placeholder="100" aria-label={`Row ${i+1}: purity in percent, 100 when blank`} bind:value={row.touch}/></label>
@@ -1264,7 +1267,7 @@
       {#if !imit}<Button type="button" variant="outline" size="sm" onclick={()=>addRow('fine')} title="Alt+2"><Coins data-icon="inline-start"/>Fine</Button>
       <Button type="button" variant="outline" size="sm" onclick={()=>addRow('cut')} title="Alt+3"><Scissors data-icon="inline-start"/>Fine cut</Button>{/if}
      </div>
-     {#if payable.length&&cashPaise>0}<label class="field"><span class="label">Cash against {direction==='paid'?'purchase':'sales'} invoice (optional)</span><select class="select" bind:value={invoiceId} onchange={()=>linkChosen=true}><option value="">Not linked</option>{#each payable as inv}<option value={inv.id}>{inv.code} · due {money(due(inv))}</option>{/each}</select></label>{/if}
+     {#if payable.length&&cashPaise>0}<label class="field"><span class="label">Cash against {direction==='paid'?'purchase':'sales'} invoice (optional)</span><NativeSelect class="w-full" bind:value={invoiceId} onchange={()=>linkChosen=true}><option value="">Not linked</option>{#each payable as inv}<option value={inv.id}>{inv.code} · due {money(due(inv))}</option>{/each}</NativeSelect></label>{/if}
     </section>
     <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={2} value={start.notes}/></section>
    </div>
@@ -1293,16 +1296,16 @@
    </section>
    <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={3} value={start.notes}/></section>
    <section class="form-card md:col-span-2">{@render head(Percent,'Employee or affiliate partner','An affiliate partner shows under Employees with an Affiliate tag, and is paid and settled like any employee. They earn commission on the sales bills and works that name them: each commission is their own work entry, which follows its bill or work.')}
-    <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Employee or affiliate partner">{#each [['','Employee'],['affiliate','Affiliate partner']] as [value,label] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={empType}/>{label}</label>{/each}</div>
+    <ToggleGroup.Root type="single" variant="outline" size="sm" value={empType} onValueChange={v=>empType=(v??'') as typeof empType} aria-label="Employee or affiliate partner">{#each [['','Employee'],['affiliate','Affiliate partner']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     {#if empType==='affiliate'}
      <label class="field max-w-xs"><span class="label">Commission on invoices (%), unless a bill sets its own</span><Input type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="0.00" bind:value={affInvoice}/></label>
      {#if affWork.length}<div class="field"><span class="label">Commission on works, by template: a percent of the work's amount, or an amount for each work. Blank: none.</span>
-      <div class="grid gap-2 sm:grid-cols-2">{#each affWork as w (w.templateId)}<div class="grid grid-cols-[minmax(0,1fr)_7.5rem_6.5rem] items-center gap-2 rounded-md border px-3 py-2"><span class="truncate font-medium">{w.name}</span><select class="select h-8" aria-label={`How commission on ${w.name} works`} bind:value={w.mode}><option value="pct">% of amount</option><option value="amt">₹ a work</option></select><Input class="h-8 text-right" type="number" min="0" max={w.mode==='pct'?100:undefined} step="0.01" inputmode="decimal" aria-label={`Commission on ${w.name}`} placeholder="0" bind:value={w.value}/></div>{/each}</div></div>
+      <div class="grid gap-2 sm:grid-cols-2">{#each affWork as w (w.templateId)}<div class="grid grid-cols-[minmax(0,1fr)_7.5rem_6.5rem] items-center gap-2 rounded-md border px-3 py-2"><span class="truncate font-medium">{w.name}</span><NativeSelect size="sm" class="w-full" aria-label={`How commission on ${w.name} works`} bind:value={w.mode}><option value="pct">% of amount</option><option value="amt">₹ a work</option></NativeSelect><Input class="h-8 text-right" type="number" min="0" max={w.mode==='pct'?100:undefined} step="0.01" inputmode="decimal" aria-label={`Commission on ${w.name}`} placeholder="0" bind:value={w.value}/></div>{/each}</div></div>
      {:else}<p class="label">No work templates yet: make them on the Works page to set a commission on works.</p>{/if}
     {/if}
    </section>
    <section class="form-card md:col-span-2">{@render head(Hammer,'Work templates','The templates this employee works on are the ones offered on their work. Picking the employee on a new work picks one for you (the one of their latest work, else the first ticked) and fills in the rates of their last work on it. None ticked: all of them. Templates are made on the Works page.')}
-    {#if company.workTemplates?.length}<div class="flex flex-wrap gap-2" role="group" aria-label="Work templates">{#each company.workTemplates as t (t.id)}<label class="choice"><input type="checkbox" class="sr-only" checked={employeeTpl.includes(t.id)} onchange={e=>employeeTpl=e.currentTarget.checked?[...employeeTpl,t.id]:employeeTpl.filter(x=>x!==t.id)}/>{t.name} · {workTypes[t.type]?.label}</label>{/each}</div>
+    {#if company.workTemplates?.length}<ToggleGroup.Root type="multiple" variant="outline" size="sm" value={employeeTpl} onValueChange={v=>employeeTpl=v} aria-label="Work templates">{#each company.workTemplates as t (t.id)}<ToggleGroup.Item value={t.id}>{t.name} · {workTypes[t.type]?.label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
     {:else}<p class="label">No work templates yet. Make them on the Works page with Templates.</p>{/if}
    </section>
   </div>
@@ -1311,12 +1314,12 @@
    {@render employeeField()}
    {#if customer&&!start.id&&(customer.templateIds?.length??0)>0}<p class="label">Picking {customer.name} picks their template and fills in their last rates; change anything below.</p>{/if}
    <div class="field"><span class="label">Template</span>
-    {#if templates.length}<div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Work template">{#each templates as t (t.id)}<label class="choice"><input type="radio" class="sr-only" name="template" value={t.id} checked={templateId===t.id} onchange={()=>pickTemplate(t)}/>{t.name} · {workTypes[t.type]?.label}</label>{/each}</div>{/if}
-    {#if !templates.length||!templateId}<div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Work type">{#each Object.entries(workTypes) as [value,t] (value)}<label class="choice"><input type="radio" class="sr-only" {value} bind:group={workType} onchange={()=>templateId=''}/>{t.label}</label>{/each}</div>
+    {#if templates.length}<ToggleGroup.Root type="single" variant="outline" size="sm" value={templateId} onValueChange={v=>{const t=templates.find(x=>x.id===v);if(t)pickTemplate(t)}} aria-label="Work template">{#each templates as t (t.id)}<ToggleGroup.Item value={t.id}>{t.name} · {workTypes[t.type]?.label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
+    {#if !templates.length||!templateId}<ToggleGroup.Root type="single" variant="outline" size="sm" value={workType} onValueChange={v=>{if(v){workType=v as WorkType;templateId=''}}} aria-label="Work type">{#each Object.entries(workTypes) as [value,t] (value)}<ToggleGroup.Item {value}>{t.label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
      <span class="label">{templates.length?'Or choose a type without a template.':'No templates yet: choose a type, or make templates on the Works page.'}</span>{/if}
    </div>
    {#if partners.some(p=>p.id!==customerId)}<div class="grid gap-2 sm:grid-cols-[minmax(0,20rem)_1fr] sm:items-end">
-    <label class="field"><span class="label">Affiliate partner who brought it (optional)</span><select class="select" aria-label="Affiliate partner" bind:value={affiliateId}><option value="">None</option>{#each partners.filter(p=>p.id!==customerId) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select></label>
+    <label class="field"><span class="label">Affiliate partner who brought it (optional)</span><NativeSelect class="w-full" aria-label="Affiliate partner" bind:value={affiliateId}><option value="">None</option>{#each partners.filter(p=>p.id!==customerId) as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</NativeSelect></label>
     {#if partner}<p class={workRule?'label':'text-destructive text-sm'}>{workRule?`${partner.name} earns ${affRuleLabel(workRule)} on this template: ${money(workCommission)}, as their own entry.`:`${partner.name} has no commission on this template; set it on their page.`}</p>{/if}
    </div>{/if}
    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1346,7 +1349,7 @@
    {@render employeeField()}
    <div class="grid gap-3 sm:grid-cols-3">
     <label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0.01" max={10000000000} step="0.01" required bind:value={wageAmount}/></label>
-    <label class="field"><span class="label">Method</span><select class="select" name="method" value={start.method}>{#each payMethods as m}<option>{m}</option>{/each}</select></label>
+    <label class="field"><span class="label">Method</span><NativeSelect class="w-full" name="method" value={start.method}>{#each payMethods as m (m)}<option>{m}</option>{/each}</NativeSelect></label>
     <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
    </div>
    <label class="field"><span class="label">Notes</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes}/></label>
@@ -1354,10 +1357,10 @@
  {:else}
   <!-- Expenses & Incomes: money spent or money that came in, each with its own categories. -->
   <section class="form-card">
-   <div class="field"><span class="label">This is</span><div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Expense or income">{#each [['','Expense (money paid)'],['income','Income (money received)']] as [value,label] (value)}<label class={['choice',value==='income'&&flow==='income'&&'border-emerald-600']}><input type="radio" class="sr-only" {value} bind:group={flow}/>{label}</label>{/each}</div></div>
+   <div class="field"><span class="label">This is</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={flow} onValueChange={v=>{if(v!==undefined)flow=v as typeof flow}} aria-label="Expense or income">{#each [['','Expense (money paid)'],['income','Income (money received)']] as [value,label] (value)}<ToggleGroup.Item {value} class={value==='income'&&flow==='income'?'border-emerald-600':''}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
    <label class="field"><span class="label">{flow==='income'?'Income description':'Expense description'}</span><Input name="name" required minlength={2} maxlength={160} value={start.name} oninput={title}/></label>
-   <div class="grid-form"><label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0.01" max={10000000000} step="0.01" required value={start.amountPaise?start.amountPaise/100:undefined}/></label><label class="field"><span class="label">{flow==='income'?'Received by':'Payment method'}</span><select class="select" name="method" value={start.method||'Bank transfer'}>{#each ['Bank transfer','UPI','Cash','Card','Cheque'] as m (m)}<option>{m}</option>{/each}</select></label></div>
-   <div class="grid-form"><label class="field"><span class="label">Category</span><select class="select" name="category" value={start.category&&flowCats.includes(start.category)?start.category:flowCats[0]}>{#each flowCats as c (c)}<option>{c}</option>{/each}</select></label><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label></div>
+   <div class="grid-form"><label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0.01" max={10000000000} step="0.01" required value={start.amountPaise?start.amountPaise/100:undefined}/></label><label class="field"><span class="label">{flow==='income'?'Received by':'Payment method'}</span><NativeSelect class="w-full" name="method" value={start.method||'Bank transfer'}>{#each ['Bank transfer','UPI','Cash','Card','Cheque'] as m (m)}<option>{m}</option>{/each}</NativeSelect></label></div>
+   <div class="grid-form"><label class="field"><span class="label">Category</span><NativeSelect class="w-full" name="category" value={start.category&&flowCats.includes(start.category)?start.category:flowCats[0]}>{#each flowCats as c (c)}<option>{c}</option>{/each}</NativeSelect></label><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label></div>
    <label class="field"><span class="label">Notes</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes}/></label>
   </section>
  {/if}

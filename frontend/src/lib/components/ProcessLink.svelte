@@ -1,4 +1,6 @@
 <script lang="ts">
+ import { Checkbox } from '$lib/components/ui/checkbox';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { money, processProgress, processStatuses, processTemplate, selfCustomer, selfLabel, stepEmployees, rateBasis, rateText, flatRate, unitsPaise, type Company, type ERPRecord, type Metal } from '$lib/types';
  // A work's optional link to a product's process, as in Annex Enterprise. Picking the process starts it: saving the work puts it in
  // process. Ticking "Finished" finishes it; left unticked (a process split among workers, two employees each doing part of a wax job's
@@ -32,14 +34,14 @@
 </script>
 <div class="grid gap-3">
  <div class="grid gap-3 sm:grid-cols-2">
-  <label class="field"><span class="label">Product (optional)</span><select class="select" value={productId} onchange={e => pickProduct(e.currentTarget.value)}>
+  <label class="field"><span class="label">Product (optional)</span><NativeSelect class="w-full" value={productId} onchange={e => pickProduct(e.currentTarget.value)}>
    <option value="">None</option>
    {#each products as p (p.id)}{@const g=processProgress(p)}<option value={p.id}>{p.name} · {p.code} ({g.done}/{g.total} done)</option>{/each}
-  </select></label>
-  {#if product}<label class="field"><span class="label">Process</span><select class="select" bind:value={processId}>
+  </NativeSelect></label>
+  {#if product}<label class="field"><span class="label">Process</span><NativeSelect class="w-full" bind:value={processId}>
    <option value="">None</option>
    {#each steps as p (p.id)}<option value={p.id}>{p.code ? `${p.code} · ` : ''}{p.name}{templateName(p.templateId) ? ` · ${templateName(p.templateId)}` : ''}{customerName(p.customerId) ? ` · for ${customerName(p.customerId)}` : ''} · {processStatuses[p.status]}</option>{/each}
-  </select>{#if !steps.length}<span class="label">No open processes on this product.</span>{/if}</label>{/if}
+  </NativeSelect>{#if !steps.length}<span class="label">No open processes on this product.</span>{/if}</label>{/if}
  </div>
  {#if !products.length}<p class="label">No {metal.toLowerCase()} product has an open process. Add processes on the Processes page or a product’s page.</p>{/if}
  {#if product && step}
@@ -56,7 +58,7 @@
    {#if step.customerId !== selfCustomer && (billed || amountPaise)}<p class="text-xs tabular-nums"><span class="font-medium">This work:</span> the customer pays {money(billed)}{own !== undefined ? ' at this work’s own prices' : flatRate(basis) ? ' for the whole step (shared among its works)' : ''} · the work comes to {money(amountPaise)} · <span class={['font-semibold', billed - amountPaise < 0 ? 'text-red-700' : 'text-emerald-700']}>profit {money(billed - amountPaise)}</span></p>{/if}
    {#if paid}<p class="label">Saving asks how the customer pays for this work: at the process's rate, or each entry at its own price.</p>{/if}
    {#if mismatch}<p class="text-xs font-medium text-amber-700">⚠ This process is on the “{templateName(step.templateId)}” template, not this work's. Check it is the right one.</p>{/if}
-   <label class="flex cursor-pointer items-start gap-2 text-xs"><input type="checkbox" class="mt-0.5" bind:checked={markDone}/>
+   <label class="flex cursor-pointer items-start gap-2 text-xs"><Checkbox class="mt-0.5" bind:checked={markDone}/>
     <span><span class="font-medium">Finished</span><span class="label block">{markDone ? 'Saving marks the process done.' : 'Saving starts the process: it stays in process, so the next work (another worker’s too) can link here and finish it.'}</span></span></label>
   </div>
  {/if}

@@ -3,8 +3,11 @@
  import { CalendarRange, Plus, Pencil, Trash2, Search, Bell, BellOff, Flag, ChevronDown, ChevronRight, ArrowUp, ArrowDown, X, ExternalLink } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Button } from '$lib/components/ui/button';
+ import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { route } from '$lib/router.svelte';
@@ -82,7 +85,7 @@
  </div>
 
  <div class="flex flex-wrap items-center gap-2">
-  <div class="no-scrollbar flex max-w-full overflow-x-auto rounded-lg border p-0.5" role="tablist" aria-label="Planners">{#each tabs as [value, label] (value)}<button type="button" role="tab" aria-selected={tab === value} class={['shrink-0 rounded-md px-2.5 py-1 text-sm font-medium', tab === value ? 'bg-black text-white' : 'text-muted-foreground hover:bg-muted hover:text-black']} onclick={() => tab = value}>{label} ({count(value)})</button>{/each}</div>
+  <Tabs.Root value={tab} onValueChange={v => tab = v as Tab}><Tabs.List aria-label="Planners">{#each tabs as [value, label] (value)}<Tabs.Trigger {value}>{label} ({count(value)})</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
   <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" aria-label="Search planners" placeholder="Search planner, milestone or note" bind:value={q}/></div>
  </div>
 
@@ -105,7 +108,7 @@
       {#each p.milestones as m (m.id)}
        {@const w=when(m)}
        <li class="flex flex-wrap items-start gap-3 px-3 py-2.5 sm:px-4">
-        <input type="checkbox" class="mt-1 size-4" checked={m.done} disabled={!writable || busy} aria-label={`${m.title} done`} onchange={e => tickIt(p, m, e.currentTarget.checked)}/>
+        <Checkbox class="mt-1" checked={m.done} disabled={!writable || busy} aria-label={`${m.title} done`} onCheckedChange={v => tickIt(p, m, v)}/>
         <div class="min-w-0 flex-1">
          <div class="flex flex-wrap items-center gap-x-2 gap-y-1"><span class={['font-medium', m.done && 'text-muted-foreground line-through']}>{m.title}</span><span class={['rounded px-1.5 py-0.5 text-xs font-medium', pill[w]]}>{whenText(m)}</span></div>
          <div class="label">{m.dueDate ? dateLabel(m.dueDate) : 'No due date'}{#if m.remind && m.dueDate} · <a class="inline-flex items-center gap-1 hover:underline" href="/reminders" title="Shown in Annex Reminder"><Bell class="size-3"/>Reminds {m.remindDays ? `${m.remindDays} day${m.remindDays === 1 ? '' : 's'} before` : 'on the day'}</a>{/if}</div>
@@ -134,7 +137,7 @@
    {#each form.rows as r, i (r.key)}
     <div class="grid gap-2 rounded-md border p-3">
      <div class="flex items-center gap-2">
-      <input type="checkbox" class="size-4" aria-label={`Milestone ${i + 1} done`} bind:checked={r.done}/>
+      <Checkbox aria-label={`Milestone ${i + 1} done`} bind:checked={r.done}/>
       <Input class="flex-1" maxlength={120} aria-label={`Milestone ${i + 1} name`} placeholder={`Milestone ${i + 1}, e.g. Designs approved`} bind:value={r.title}/>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={`Move milestone ${i + 1} up`} disabled={i === 0} onclick={() => move(i, -1)}><ArrowUp/></Button>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={`Move milestone ${i + 1} down`} disabled={i === form.rows.length - 1} onclick={() => move(i, 1)}><ArrowDown/></Button>
@@ -143,8 +146,8 @@
      <div class="grid gap-2 sm:grid-cols-3">
       <label class="field"><span class="label">Due on</span><Input type="date" bind:value={r.dueDate}/></label>
       {#if reminding}
-       <label class="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" class="size-4" bind:checked={r.remind} disabled={!r.dueDate}/>{#if r.remind && r.dueDate}<Bell class="size-4"/>{:else}<BellOff class="text-muted-foreground size-4"/>{/if}Remind me</label>
-       {#if r.remind && r.dueDate}<label class="field"><span class="label">Start reminding</span><select class="select" bind:value={r.remindDays}>{#each remindOptions as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>{/if}
+       <label class="flex items-center gap-2 self-end pb-2 text-sm"><Checkbox bind:checked={r.remind} disabled={!r.dueDate}/>{#if r.remind && r.dueDate}<Bell class="size-4"/>{:else}<BellOff class="text-muted-foreground size-4"/>{/if}Remind me</label>
+       {#if r.remind && r.dueDate}<label class="field"><span class="label">Start reminding</span><NativeSelect class="w-full" bind:value={r.remindDays}>{#each remindOptions as [value, label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>{/if}
       {/if}
      </div>
      <Input maxlength={500} aria-label={`Milestone ${i + 1} notes`} placeholder="Notes (optional)" bind:value={r.notes}/>

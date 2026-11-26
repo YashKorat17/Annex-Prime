@@ -4,6 +4,7 @@
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
  import Status from './Status.svelte';
@@ -29,7 +30,7 @@
 <div class="grid gap-3">
  <div class="flex flex-wrap items-center gap-2">
   <label class="relative min-w-60 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search reports</span><Input class="pl-8" bind:value={q} oninput={search} placeholder="Code, company, person or words in the report"/></label>
-  <select class="select w-44" aria-label="Show" bind:value={status} onchange={()=>void load()}><option value="waiting">Waiting</option><option value="open">Open</option><option value="working">In progress</option><option value="resolved">Resolved</option><option value="">Every report</option></select>
+  <NativeSelect class="w-44" aria-label="Show" bind:value={status} onchange={()=>void load()}><option value="waiting">Waiting</option><option value="open">Open</option><option value="working">In progress</option><option value="resolved">Resolved</option><option value="">Every report</option></NativeSelect>
  </div>
  <div class="overflow-x-auto rounded-lg border px-2">{#if rows.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>Company</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
   {#each rows as p (p.id)}<tr><td><button type="button" class="font-medium hover:underline" onclick={()=>{openId=p.id;answer=''}}>{p.code}</button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td><div>{p.company}</div><div class="label">{p.slug}</div></td><td><div>{p.by}</div><div class="label">{p.email}</div></td><td>{problemTopics[p.topic]||p.topic}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
@@ -40,5 +41,5 @@
  <Dialog.Header><Dialog.Title>{p.code} · {p.company}</Dialog.Title><Dialog.Description>{problemTopics[p.topic]||p.topic} · {p.by}, {p.email} · {p.device}{p.version?`, AnnexOne ${p.version}`:''}{p.page?` · ${p.page}`:''}</Dialog.Description></Dialog.Header>
  <ul class="grid gap-2">{#each p.messages??[] as m (m.id)}<li class={['grid max-w-[85%] gap-0.5 rounded-lg px-3 py-2',m.from==='root'?'justify-self-end bg-black text-white':'justify-self-start bg-muted']}><p class="whitespace-pre-wrap break-words">{m.text}</p><span class={['text-xs',m.from==='root'?'text-white/70':'text-muted-foreground']}>{m.by} · {whenLabel(m.at)}</span></li>{/each}</ul>
  <form class="grid gap-2" onsubmit={send}><label class="field"><span class="label">Your answer, emailed to {p.email} and shown on their Customer care</span><Textarea bind:value={answer} rows={4} required minlength={2} maxlength={3000}/></label>
-  <div class="flex flex-wrap justify-between gap-2"><select class="select w-40" aria-label="Status" value={p.status} disabled={busy} onchange={e=>mark(p,e.currentTarget.value as Problem['status'])}><option value="open">Open</option><option value="working">In progress</option><option value="resolved">Resolved</option></select><Button type="submit" disabled={busy||answer.trim().length<2}><Send data-icon="inline-start"/>{busy?'Sending…':'Send answer'}</Button></div></form>
+  <div class="flex flex-wrap justify-between gap-2"><NativeSelect class="w-40" aria-label="Status" value={p.status} disabled={busy} onchange={e=>mark(p,e.currentTarget.value as Problem['status'])}><option value="open">Open</option><option value="working">In progress</option><option value="resolved">Resolved</option></NativeSelect><Button type="submit" disabled={busy||answer.trim().length<2}><Send data-icon="inline-start"/>{busy?'Sending…':'Send answer'}</Button></div></form>
 {/if}</Dialog.Content></Dialog.Root>

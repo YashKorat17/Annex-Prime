@@ -3,6 +3,7 @@
  import { ImagePlus, KeyRound, Lock, Search, Trash2 } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
  import { Textarea } from '$lib/components/ui/textarea';
  import Combobox from './Combobox.svelte';
  import SettingToggle from './SettingToggle.svelte';
@@ -63,7 +64,7 @@
  {:else}
   <div class="grid gap-3 rounded-md border p-3">
    <label class="field"><span class="label">Template: a site built in AnnexOne Desktop (Settings → Site builder) and uploaded</span>
-    <select class="select" bind:value={siteId} required disabled={loadingSites}><option value="">{loadingSites?'Loading…':sites.length?'Choose…':'No sites uploaded yet'}</option>{#each sites as s (s.id)}<option value={s.id}>{s.name} · version {s.version}</option>{/each}</select>
+    <NativeSelect class="w-full" bind:value={siteId} required disabled={loadingSites}><option value="">{loadingSites?'Loading…':sites.length?'Choose…':'No sites uploaded yet'}</option>{#each sites as s (s.id)}<option value={s.id}>{s.name} · version {s.version}</option>{/each}</NativeSelect>
    </label>
    {#if !loadingSites&&!sites.length}<p class="label">Build a site in AnnexOne Desktop's site builder and upload it; it shows here to pick.</p>{/if}
    {#if domain}<label class="field"><span class="label">Web address (blank: the link's own address)</span>
@@ -82,7 +83,7 @@
  {/if}
 
  <div class="grid-form">
-  <label class="field"><span class="label">Link stays open for</span><select class="select" bind:value={ending}>{#each ends as [value,label] (value)}<option {value}>{label}</option>{/each}</select></label>
+  <label class="field"><span class="label">Link stays open for</span><NativeSelect class="w-full" bind:value={ending}>{#each ends as [value,label] (value)}<option {value}>{label}</option>{/each}</NativeSelect></label>
   {#if ending==='custom'}<label class="field"><span class="label">Ends on</span><Input bind:value={endsAt} type="datetime-local" required/></label>{/if}
  </div>
 

@@ -5,6 +5,8 @@
  import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
+ import { NativeSelect } from '$lib/components/ui/native-select';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { rootActivity, rootLogs, rootUsage, type LogFile, type Usage, type UsageUser } from '$lib/root';
  import type { Audit } from '$lib/types';
  import { bytes, dateLabel, whenLabel } from '$lib/types';
@@ -45,8 +47,8 @@
  </div>{/if}
  <div class="flex flex-wrap items-center gap-2">
   <label class="relative min-w-60 flex-1"><Search class="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><span class="sr-only">Search usage</span><Input class="pl-8" bind:value={q} placeholder="Name, email, username, company or address"/></label>
-  <select class="select w-44" aria-label="Period" bind:value={days} onchange={()=>void load()}><option value={1}>Last day</option><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={366}>Last year</option></select>
-  <div class="flex rounded-lg border p-0.5" role="radiogroup" aria-label="View">{#each [['people','People'],['companies','Companies'],['activity','Activity'],['logs','Kept logs']] as [v,l] (v)}<button type="button" role="radio" aria-checked={view===v} class={['rounded-md px-2.5 py-1 text-sm font-medium',view===v?'bg-black text-white':'text-muted-foreground hover:text-black']} onclick={()=>view=v as typeof view}>{l}</button>{/each}</div>
+  <NativeSelect class="w-44" aria-label="Period" bind:value={days} onchange={()=>void load()}><option value={1}>Last day</option><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={366}>Last year</option></NativeSelect>
+  <ToggleGroup.Root type="single" variant="outline" size="sm" value={view} onValueChange={v=>{if(v)view=v as typeof view}} aria-label="View">{#each [['people','People'],['companies','Companies'],['activity','Activity'],['logs','Kept logs']] as [v,l] (v)}<ToggleGroup.Item value={v}>{l}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
  </div>
  <div class="overflow-x-auto rounded-lg border px-2">
   {#if !usage}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Usage could not be read.'}</p>
