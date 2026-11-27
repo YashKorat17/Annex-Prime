@@ -79,7 +79,7 @@
    {#if store.notices.some(n=>n.read)}<Button variant="outline" size="sm" disabled={busy} title="Archive every read notification" onclick={archiveRead}><Archive/>Archive read</Button>{/if}
   </div>{/if}
  </div>
- {#if kinds.length>1}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar -mx-1 max-w-full justify-start overflow-x-auto px-1 pb-0.5" value={kind} onValueChange={v=>kind=kind===v?'':(v as NoticeKind|'')} aria-label="Kind">
+ {#if kinds.length>1}<ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar -mx-1 max-w-full flex-nowrap justify-start overflow-x-auto px-1 pb-0.5" value={kind} onValueChange={v=>kind=kind===v?'':(v as NoticeKind|'')} aria-label="Kind">
   <ToggleGroup.Item value="" class="shrink-0 text-xs">All <span class="tabular-nums">{source.length}</span></ToggleGroup.Item>
   {#each kinds as {k,n} (k)}{@const K=noticeKinds[k]}<ToggleGroup.Item value={k} class="shrink-0 gap-1 text-xs"><K.icon class="size-3"/>{K.label} <span class="tabular-nums">{n}</span></ToggleGroup.Item>{/each}
  </ToggleGroup.Root>{/if}

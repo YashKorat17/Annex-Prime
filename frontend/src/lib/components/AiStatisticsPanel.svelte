@@ -656,11 +656,11 @@
  </div>
 
  <!-- Sales summary tiles -->
- <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+ <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
   {#each tiles as t (t.label)}
-   <div class="rounded-lg border p-4">
+   <div class="min-w-0 rounded-lg border p-4">
     <div class="label">{t.label}</div>
-    <div class="mt-1 text-2xl font-semibold tabular-nums">{t.value}</div>
+    <div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{t.value}</div>
     <div class="label mt-1">{t.sub}</div>
    </div>
   {/each}
@@ -681,14 +681,14 @@
     </div>
     <span class="label">Used when a product has no rate or wastage of its own</span>
    </div>
-   <div class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
+   <div class="grid items-end gap-3 grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))]">
     <label class="grid gap-1"><span class="label">General sale rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" bind:value={genSaleRate} disabled={!canEditSettings || genBusy} /></label>
     <label class="grid gap-1"><span class="label">General purchase rate (₹ / g)</span><Input type="number" min="0" step="0.01" placeholder="0" bind:value={genBuyRate} disabled={!canEditSettings || genBusy} /></label>
     {#if !imit}
      <label class="grid gap-1"><span class="label">General sale wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={genSaleWstg} disabled={!canEditSettings || genBusy} /></label>
      <label class="grid gap-1"><span class="label">General purchase wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={genBuyWstg} disabled={!canEditSettings || genBusy} /></label>
     {/if}
-    <div>
+    <div class="col-span-full">
      {#if canEditSettings}
       <Button size="sm" disabled={genBusy} onclick={saveGeneralDefaults}><Save data-icon="inline-start" />{genBusy ? 'Saving…' : 'Save general defaults'}</Button>
      {:else}
@@ -785,9 +785,9 @@
   <!-- Profit KPI tiles -->
   <div class="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-5">
    {#each profitTiles as t (t.label)}
-    <div class="rounded-lg border p-4">
+    <div class="min-w-0 rounded-lg border p-4">
      <div class="label">{t.label}</div>
-     <div class={['mt-1 text-2xl font-semibold tabular-nums', t.value.startsWith('-') || t.value.startsWith('−') ? 'text-destructive' : '']}>{t.value}</div>
+     <div class={['mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]', t.value.startsWith('-') || t.value.startsWith('−') ? 'text-destructive' : '']}>{t.value}</div>
      <div class="label mt-1">{t.sub}</div>
     </div>
    {/each}
@@ -921,11 +921,11 @@
   {@const kinds = Object.entries(st.byKind ?? {})}
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(BrainCircuit, `AI prediction database & learning loop (${st.database})`, st.note || 'Every forecast (sales, profit, demand, reorder, customers) is saved permanently, compared against actuals once target windows close, and used to calibrate future predictions.')}</div>
-   <div class="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
-    <div class="rounded-lg border p-4"><div class="label">Stored predictions</div><div class="mt-1 text-2xl font-semibold tabular-nums">{st.totalPredictions}</div><div class="label mt-1">{st.evaluated} checked · {st.pending} upcoming</div></div>
-    <div class="rounded-lg border p-4"><div class="label">Achievements</div><div class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{st.achievements}</div><div class="label mt-1">{st.evaluated ? `${st.accuracyPct.toFixed(1)}% hit rate` : 'Pending first evaluation'}</div></div>
-    <div class="rounded-lg border p-4"><div class="label">Errors</div><div class="mt-1 text-2xl font-semibold tabular-nums">{st.errors}</div><div class="label mt-1">{st.evaluated ? `Mean error ${st.meanPctError.toFixed(1)}%` : '—'}</div></div>
-    <div class="rounded-lg border p-4"><div class="label">Win streak</div><div class="mt-1 text-2xl font-semibold tabular-nums">{st.streak}</div><div class="label mt-1">Consecutive achieved windows</div></div>
+   <div class="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Stored predictions</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.totalPredictions}</div><div class="label mt-1">{st.evaluated} checked · {st.pending} upcoming</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Achievements</div><div class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{st.achievements}</div><div class="label mt-1">{st.evaluated ? `${st.accuracyPct.toFixed(1)}% hit rate` : 'Pending first evaluation'}</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Errors</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.errors}</div><div class="label mt-1">{st.evaluated ? `Mean error ${st.meanPctError.toFixed(1)}%` : '—'}</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Win streak</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.streak}</div><div class="label mt-1">Consecutive achieved windows</div></div>
    </div>
 
    {#if errPoints.length > 0}
@@ -1036,7 +1036,7 @@
       </div>
      {/each}
     </div>
-    <div class="rounded-lg border p-4">
+    <div class="min-w-0 rounded-lg border p-4">
      <h3 class="font-medium">Within-month sales &amp; profit cycle</h3>
      <p class="label mb-3">Average daily volume across the past year.</p>
      <ol class="grid gap-3">

@@ -7,7 +7,7 @@
  import { grams, type ERPRecord } from '$lib/types';
  // A bill line's rack: search racks by name, code, group or QR code (a barcode scanner typing the rack's code picks it at once),
  // or scan the rack's QR label with this device's camera. held: how much of the line's product each rack holds, listed first.
- let {choices,value=$bindable(''),label,onchange}:{choices:{r:ERPRecord;held:number}[];value?:string;label:string;onchange?:(id:string)=>void}=$props();
+ let {choices,value=$bindable(''),label,onchange,class:cls=''}:{choices:{r:ERPRecord;held:number}[];value?:string;label:string;onchange?:(id:string)=>void;class?:string}=$props();
  let camera=$state(false);let error=$state('');
  let options=$derived(choices.map(({r,held})=>({value:r.id,label:r.name,hint:[held?`${grams(held)} here`:'',r.group,r.code].filter(Boolean).join(' · '),text:[r.name,r.code,r.group,r.qrCode].join(' '),exact:[r.qrCode,r.code,r.name].filter(Boolean)})));
  function pick(id:string){value=id;error='';onchange?.(id)}
@@ -18,7 +18,7 @@
   beep(true);camera=false;pick(hit.r.id);
  }
 </script>
-<div class="grid min-w-0 gap-1.5">
+<div class={['grid min-w-0 gap-1.5',cls]}>
  <span class="label">{label}</span>
  <div class="flex min-w-0 gap-1.5">
   <div class="min-w-0 flex-1"><Combobox {options} bind:value label={label} placeholder="No rack · search or scan" onchange={pick}/></div>

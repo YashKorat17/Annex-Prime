@@ -266,7 +266,7 @@
 
 {#snippet head(Icon:typeof Users,title:string,note:string)}<div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0"/><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
-{#snippet tile(label:string,value:string,sub:string)}<div class="rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
+{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
 {#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each t==='statistics'&&!full?meanings[t].slice(0,2):meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
 {#snippet empty(text:string)}<p class="label px-4 py-3">{text}</p>{/snippet}
@@ -320,7 +320,7 @@
      {@render head(CircleCheck,`Statistics database (${st.database})`,st.note||(st.evaluated?`${st.achievements} achieved · ${st.errors} errors across ${st.evaluated} evaluated predictions (${st.pending} awaiting maturity)`:`${st.totalPredictions} predictions saved; evaluating as target dates complete`))}
      <Button variant="outline" size="sm" onclick={()=>open('statistics')}>View statistics &amp; charts</Button>
     </div>
-    <div class="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
      {@render tile('Stored predictions',String(st.totalPredictions),`${st.pending} upcoming · ${st.evaluated} checked`)}
      {@render tile('Achievements',String(st.achievements),st.evaluated?`${st.accuracyPct.toFixed(1)}% hit rate`:'Pending first evaluation')}
      {@render tile('Errors',String(st.errors),st.evaluated?`Avg error ${st.meanPctError.toFixed(1)}%`:'—')}
@@ -350,7 +350,7 @@
   {#if !forecast.ready}<p class="rounded-lg border px-4 py-6 text-center">{forecastKind==='profit'?'Profit forecast starts once bills have products with rates/wastage (or General defaults in Statistics & Profit).':`The forecast starts after your first full day of ${store.metal.toLowerCase()} sales.`}</p>
   {:else}
    {#if forecast.early}<p class="rounded-lg border bg-muted px-4 py-3 text-sm">Early estimate from your first days of sales: your average day so far, held for the days ahead. The forecasting models, with weekdays and trend, take over after 14 days of sales.</p>{/if}
-   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+   <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
     {@render tile('Next 7 days',show(forecast.next7.value),showRange(forecast.next7))}
     {@render tile('Next 30 days',show(forecast.next30.value),forecast.change!==null?`${forecast.change>=0?'+':''}${Math.round(forecast.change*100)}% on the last 30 days`:showRange(forecast.next30))}
     {@render tile('Next 90 days',show(forecast.next90.value),showRange(forecast.next90))}
@@ -419,7 +419,7 @@
   <AiPatterns {ai}/>
   {@render meaning('patterns')}
  {:else if tab==='demand'&&ai}
-  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+  <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
    {@render tile('Likely to sell this week',String(selling.filter(d=>d.prob7>=0.5).length),'Products, 1 in 2 chance or better')}
    {@render tile('Expected next 30 days',grams(Math.round(selling.reduce((s,d)=>s+d.next30,0))),'Net weight, all products, trend included')}
    {@render tile('Rising',String(selling.filter(d=>d.trend==='rising'||d.trend==='new').length),'Significant upward trend, or new')}
@@ -459,7 +459,7 @@
   {#if planError}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-8 text-center"><p class="label">{planError}</p><Button variant="outline" onclick={makePlan}>Try again</Button></div>
   {:else if !plan}<p class="label rounded-lg border px-4 py-10 text-center">Working out the reorder plan…</p>
   {:else}
-   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+   <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
     {@render tile('Order now',String(plan.items.filter(r=>r.urgency==='now').length),'Would run out before new stock arrives')}
     {@render tile('Order soon',String(plan.items.filter(r=>r.urgency==='soon').length),'At or below the reorder point')}
     {@render tile('Planned',String(planned.length),'Order within the next 30 days')}
@@ -541,7 +541,7 @@
    <p class="label">{people.model}. {activeSide==='fine'?'Spend in the fine they bought.':'Spend in rupees, with tax.'}</p>
    {#if !ai.imitation}{@render toggle([['amount','Amount'],['fine','Fine']],activeSide,v=>{side=v as 'amount'|'fine';segment=''},'Customers in')}{/if}
   </div>
-  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+  <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
    {@render tile('Buyers',people.total.toLocaleString('en-IN'),'Customers and retail buyers by phone')}
    {@render tile('Come back',pct(people.repeatRate),'Bought on two days or more')}
    {@render tile('Usual gap',people.medianGap!==null?`${Math.round(people.medianGap)} days`:'—','Between visits, for those who return')}

@@ -3,6 +3,7 @@
  import AesAccept from './AesAccept.svelte';
  import SendDocument from './SendDocument.svelte';
  import { customerDues, payState, settledOf } from '$lib/algorithms';
+ import { viewImages } from '$lib/imageview.svelte';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
  import { Barcode, BadgeCheck, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode } from '@lucide/svelte';
@@ -303,7 +304,7 @@
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
  {:else if r.kind==='products'}
-  {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<a href={imageSrc(image)} target="_blank" rel="noopener" class="shrink-0"><img src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></a>{/each}</div>{/if}
+  {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}><img src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></button>{/each}</div>{/if}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts">
     <div><dt>Category</dt><dd>{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>

@@ -136,7 +136,7 @@
  {#if imit}<p class="label rounded-md border px-3 py-2">{store.metal} has no touch, so it has no retail invoices; bill it with a sales invoice.</p>{/if}
 
  <div class="no-print flex flex-wrap items-center gap-2">
-  <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full justify-start overflow-x-auto bg-white" value={period} onValueChange={v => { if (!v) return; period = v as typeof period; limit = 50; if (v === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }} aria-label="Period">{#each periods as [value, label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
+  <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto bg-white" value={period} onValueChange={v => { if (!v) return; period = v as typeof period; limit = 50; if (v === 'dates' && !from) { from = `${today().slice(0, 7)}-01`; to = today(); } }} aria-label="Period">{#each periods as [value, label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
   {#if period === 'dates'}<label class="flex items-center gap-1.5 text-sm"><span class="label">From</span><Input type="date" class="w-40" bind:value={from} max={to || undefined}/></label><label class="flex items-center gap-1.5 text-sm"><span class="label">to</span><Input type="date" class="w-40" bind:value={to} min={from || undefined}/></label>{/if}
   <span class="label">{periodLabel}</span>
  </div>

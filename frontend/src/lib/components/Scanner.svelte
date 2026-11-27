@@ -8,6 +8,7 @@
  import { findLabel, readPair, sendScan, type Scan } from '$lib/scan';
  import { beep } from '$lib/tone';
  import { imageSrc, piecesOf, qtyLabel, stockChip, stockTotal, uid, type ERPRecord } from '$lib/types';
+ import { viewImages } from '$lib/imageview.svelte';
  // The phone side of scanning: scan the pairing code an invoice or rack page shows, then each product scanned here can be sent
  // to that page. Every scan beeps (high: found, low: not found) and what was found opens in a window: a product with its photo
  // and stock and a Send button, a rack with its lines to pick (for a bill), a box to send whole. Sending shows a short tick, so
@@ -78,7 +79,7 @@
    <Dialog.Header><Dialog.Title>{found.kind === 'racks' ? `${found.box ? 'Box' : 'Rack'} ${found.name}` : found.name}</Dialog.Title><Dialog.Description>{[found.code, found.category, found.metal].filter(Boolean).join(' · ')}</Dialog.Description></Dialog.Header>
    {#if found.kind === 'products'}
     <div class="grid gap-3">
-     {#if photo}<img src={imageSrc(photo)} alt={found.name} class="max-h-56 w-full rounded-md border object-contain"/>{:else}<div class="grid h-28 place-items-center rounded-md border bg-muted text-muted-foreground"><Package class="size-8"/></div>{/if}
+     {#if photo}<button type="button" class="block w-full cursor-zoom-in rounded-md" aria-label={`See the photos of ${found.name} full size`} onclick={()=>viewImages(found?.images??[],Math.max(0,found?.images.indexOf(photo)??0),found?.name)}><img src={imageSrc(photo)} alt={found.name} class="max-h-56 w-full rounded-md border object-contain"/></button>{:else}<div class="grid h-28 place-items-center rounded-md border bg-muted text-muted-foreground"><Package class="size-8"/></div>{/if}
      <div class="flex items-center justify-between gap-2"><span class="label">In stock</span><span class="font-semibold tabular-nums">{qtyLabel(stockTotal(found), piecesOf(found.stocks))}</span></div>
      {#if found.stocks.length}<div class="flex flex-wrap gap-1.5">{#each found.stocks as s}<span class="rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{/each}</div>{/if}
      <Button size="lg" disabled={sending} onclick={()=>void send({ productId: found!.id, ...extra }, found!.name)}><Send data-icon="inline-start"/>{sending ? 'Sending…' : `Send to ${pair?.label ?? 'the page'}`}</Button>

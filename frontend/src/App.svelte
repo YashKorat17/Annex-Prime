@@ -37,6 +37,7 @@
  import GlobalSearch from '$lib/components/GlobalSearch.svelte';
  import RackAlerts from '$lib/components/RackAlerts.svelte';
  import PrintOptionsDialog from '$lib/components/PrintOptionsDialog.svelte';
+ import ImageViewer from '$lib/components/ImageViewer.svelte';
  import Notices from '$lib/components/Notices.svelte';
  import Aes from '$lib/components/Aes.svelte';
  import Links from '$lib/components/Links.svelte';
@@ -194,6 +195,8 @@
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 <PrintOptionsDialog/>
+<!-- A product's photos full screen, from any thumbnail (viewImages). -->
+<ImageViewer/>
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
 {:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}

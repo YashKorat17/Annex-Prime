@@ -46,8 +46,10 @@
 <!-- Stories of the company and its customers and suppliers on AnnexOne (posts.svelte.ts). -->
 <StoryBar canPost={canWrite('posts')}/>
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
-<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
- {#each stats as s}<a href={s.href} class="rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}
+<!-- Four tiles a row only from 1280px: beside the sidebar at 1024 a lakh or crore amount did not fit a quarter of the page. A
+     figure wider than its tile still breaks onto a second line rather than running over the next tile. -->
+<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+ {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}
 </div>
 <div class="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
  <div class="grid content-start gap-6">

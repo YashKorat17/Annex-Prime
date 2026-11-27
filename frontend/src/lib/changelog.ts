@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.31', date: '2026-11-27',
+  changes: [
+   'Invoices: Type (Sales, Purchase, Sales return, Purchase return) no longer runs over With tax / Without tax. A row of choices that does not fit now wraps onto a second line, on every page, in place of spilling over the field beside it.',
+   'Invoices, estimates, orders, retail bills and payments: the summary sits beside the bill from 1280px wide; on narrower screens it goes below, so the bill’s fields and lines get the whole width. The fields of a bill and of payment rows now size by the room the bill really has, not by the screen: at 1024px they were squeezed to a few letters wide.',
+   'Bill lines: the rack field is never too narrow to search, labels with a scale or To fine button beside them wrap instead of running over, and the Bags column shows only when a line has bags.',
+   'Overview and Statistics: amounts in lakhs and crores stay inside their tiles; four tiles a row from 1280px, two below that. The general rate and wastage row on Statistics fits any width.',
+   'Annex Ecosystem: its tabs scroll sideways on a phone instead of running off the screen. A payment row’s note no longer runs two sentences together.',
+   'Products: click or tap a product’s photo (in the list, on its page, in its form or in the scanner) to see it full screen. Arrows, a swipe or the strip below go through its other photos; click the photo to see it at full size, and Escape closes it.',
+  ],
+ },
+ {
   version: '1.30', date: '2026-11-27',
   changes: [
    'Faster everywhere, most of all far from the server (India to Europe): after a save, a change on another device or a lost connection, the app now loads only what changed since, not every record again. Opening the app loads each list in one request, with the team and the activity log alongside.',

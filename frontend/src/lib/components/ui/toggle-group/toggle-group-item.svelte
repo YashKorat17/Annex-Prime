@@ -28,6 +28,8 @@
 			variant: ctx.variant || variant,
 			size: ctx.size || size,
 		}),
+		// On its own line in a wrapped row, a label wider than the room breaks onto two lines instead of running out.
+		"group-data-wrapped/toggle-group:h-auto group-data-wrapped/toggle-group:max-w-full group-data-wrapped/toggle-group:min-h-8 group-data-wrapped/toggle-group:py-1 group-data-wrapped/toggle-group:whitespace-normal group-data-wrapped/toggle-group:data-[size=default]:min-h-9 group-data-wrapped/toggle-group:data-[size=lg]:min-h-10",
 		className
 	)}
 	{value}
