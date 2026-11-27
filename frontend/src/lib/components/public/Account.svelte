@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
  import { FileDown, LockKeyhole, LogOut } from '@lucide/svelte';
@@ -62,15 +63,15 @@
     <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Account">
      {#each [['invoices',`Invoices (${account.invoices.length})`],['payments',`Payments (${account.payments.length})`],['orders',`Orders (${account.orders.length})`]] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
     </Tabs.List>
-    <Tabs.Content value="invoices"><div class="overflow-x-auto rounded-lg border px-2">{#if account.invoices.length}<table class="data-table w-full"><thead><tr><th>Invoice</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th></tr></thead><tbody>
-     {#each account.invoices as r (r.id)}<tr><td><button type="button" class="font-medium hover:underline" onclick={()=>bill=r}>{r.code}</button><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{invoiceTypes[r.type]||'Sales'} · {taxLabel(r)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td></tr>{/each}
-    </tbody></table>{:else}<p class="label px-2 py-8 text-center">No invoices yet.</p>{/if}</div></Tabs.Content>
-    <Tabs.Content value="payments"><div class="overflow-x-auto rounded-lg border px-2">{#if account.payments.length}<table class="data-table w-full"><thead><tr><th>Payment</th><th>Date</th><th>Paid as</th><th class="num">Balance after</th></tr></thead><tbody>
+    <Tabs.Content value="invoices"><div class="overflow-x-auto rounded-lg border px-2">{#if account.invoices.length}<Table.Root class="data-table w-full"><thead><tr><th>Invoice</th><th>Date</th><th class="num">Fine</th><th class="num">Amount</th><th class="num">Balance due</th><th>Status</th></tr></thead><tbody>
+     {#each account.invoices as r (r.id)}<tr><td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={()=>bill=r}>{r.code}</Button><div class="label flex items-center gap-1.5"><span class={['metal-dot',r.metal.toLowerCase()]}></span>{invoiceTypes[r.type]||'Sales'} · {taxLabel(r)}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td class="num">{grams(docFine(r))}</td><td class="num">{money(r.amountPaise)}</td><td class="num">{money(r.amountPaise-r.paidPaise)}</td><td><Status value={r.status}/></td></tr>{/each}
+    </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No invoices yet.</p>{/if}</div></Tabs.Content>
+    <Tabs.Content value="payments"><div class="overflow-x-auto rounded-lg border px-2">{#if account.payments.length}<Table.Root class="data-table w-full"><thead><tr><th>Payment</th><th>Date</th><th>Paid as</th><th class="num">Balance after</th></tr></thead><tbody>
      {#each account.payments as r (r.id)}<tr><td><div class="font-medium">{r.code}</div><div class="label capitalize">{r.direction}</div></td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td>{#each paymentParts(r) as p}<div>{p.label}: <span class="tabular-nums">{p.value}</span></div>{/each}</td><td class="num">{r.balance?yours(r.balance.afterPaise,money):'—'}</td></tr>{/each}
-    </tbody></table>{:else}<p class="label px-2 py-8 text-center">No payments yet.</p>{/if}</div></Tabs.Content>
-    <Tabs.Content value="orders"><div class="overflow-x-auto rounded-lg border px-2">{#if account.orders.length}<table class="data-table w-full"><thead><tr><th>Order</th><th>Date</th><th>Items</th><th>Status</th></tr></thead><tbody>
+    </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No payments yet.</p>{/if}</div></Tabs.Content>
+    <Tabs.Content value="orders"><div class="overflow-x-auto rounded-lg border px-2">{#if account.orders.length}<Table.Root class="data-table w-full"><thead><tr><th>Order</th><th>Date</th><th>Items</th><th>Status</th></tr></thead><tbody>
      {#each account.orders as r (r.id)}<tr><td class="font-medium">{r.code}</td><td class="whitespace-nowrap">{dateLabel(r.date)}</td><td>{r.lines.map(l=>l.description).join(', ')}</td><td>{statusLabels[r.status]||r.status}</td></tr>{/each}
-    </tbody></table>{:else}<p class="label px-2 py-8 text-center">No orders yet.</p>{/if}</div></Tabs.Content>
+    </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No orders yet.</p>{/if}</div></Tabs.Content>
    </Tabs.Root>
   </div>
  {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { ArrowLeft, Check, CircleDot, ListOrdered, Network, Pencil, Plus, Trash2, Wrench, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -125,17 +126,17 @@
   {:else if view === 'tree'}
    <ProcessCanvas {store} {customerId} {jobs} current={job.key} addWork={worksWritable ? workHref : undefined}/>
   {:else}
-   <div class="overflow-x-auto rounded-xl border bg-white px-2"><table class="data-table w-full"><thead><tr><th>Work</th><th>Step</th><th>Employee</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Works amount</th><th class="num">{own ? 'Worth' : 'Customer pays'}</th><th class="num">Profit</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-xl border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th>Work</th><th>Step</th><th>Employee</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Works amount</th><th class="num">{own ? 'Worth' : 'Customer pays'}</th><th class="num">Profit</th></tr></thead><tbody>
     {#each works as x (x.w.id)}
      <tr class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/works/${x.w.id}`}>{x.w.code}</a><span class="label block">{dateLabel(x.w.date)}</span></td>
-      <td><button type="button" class="hover:underline" onclick={() => { picked = x.step.id; view = 'steps'; }}>{place(x.step)}. {x.step.name}</button></td>
+      <td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={() => { picked = x.step.id; view = 'steps'; }}>{place(x.step)}. {x.step.name}</Button></td>
       <td><a class="hover:underline" href={`/employees/${x.w.customerId}`}>{x.w.customerName || employeeName(x.w.customerId) || 'A removed employee'}</a></td>
       <td class="num">{x.units.mg ? grams(x.units.mg) : '—'}</td><td class="num">{x.units.pcs ? x.units.pcs.toLocaleString('en-IN') : '—'}</td>
       <td class="num font-medium">{money(x.w.amountPaise)}</td><td class="num">{own ? '—' : money(x.billed)}</td><td class={['num font-medium', signed(x.profit)]}>{own ? '—' : money(x.profit)}</td>
      </tr>
     {:else}<tr><td colspan="8" class="py-10 text-center"><div class="grid justify-items-center gap-2"><Wrench class="text-muted-foreground size-6"/><p class="label">No works on this process yet. A work saved on one of its steps shows here.</p></div></td></tr>{/each}
-   </tbody>{#if works.length}<tfoot><tr class="font-semibold"><td colspan="3">{works.length} work{works.length === 1 ? '' : 's'}</td><td class="num">{worksTotal.mg ? grams(worksTotal.mg) : '—'}</td><td class="num">{worksTotal.pcs ? worksTotal.pcs.toLocaleString('en-IN') : '—'}</td><td class="num">{money(worksTotal.amount)}</td><td class="num">{own ? '—' : money(worksTotal.billed)}</td><td class={['num', signed(worksTotal.profit)]}>{own ? '—' : money(worksTotal.profit)}</td></tr></tfoot>{/if}</table></div>
+   </tbody>{#if works.length}<tfoot><tr class="font-semibold"><td colspan="3">{works.length} work{works.length === 1 ? '' : 's'}</td><td class="num">{worksTotal.mg ? grams(worksTotal.mg) : '—'}</td><td class="num">{worksTotal.pcs ? worksTotal.pcs.toLocaleString('en-IN') : '—'}</td><td class="num">{money(worksTotal.amount)}</td><td class="num">{own ? '—' : money(worksTotal.billed)}</td><td class={['num', signed(worksTotal.profit)]}>{own ? '—' : money(worksTotal.profit)}</td></tr></tfoot>{/if}</Table.Root></div>
    {#if works.length}<p class="label">A step on no template is priced once, shared among its works by their amounts.</p>{/if}
   {/if}
  {/if}

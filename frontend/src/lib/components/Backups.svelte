@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { DatabaseBackup, Download, Upload, RotateCcw, Trash2, RefreshCw } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -42,7 +43,7 @@
   </div>
  </section>
  <TableMenu rows={store.backups} {menu} class="overflow-x-auto rounded-lg border px-2">
-  {#if store.backups.length}<table class="data-table w-full"><thead><tr><th>Backup</th><th>Contains</th><th class="num">Size</th><th>Status</th><th class="text-right">Actions</th></tr></thead><tbody>
+  {#if store.backups.length}<Table.Root class="data-table w-full"><thead><tr><th>Backup</th><th>Contains</th><th class="num">Size</th><th>Status</th><th class="text-right">Actions</th></tr></thead><tbody>
    {#each store.backups as b,i (b.id)}<tr data-menu={i}>
     <td class="whitespace-nowrap"><div class="font-medium">{when(b.createdAt)}</div><div class="label">{what(b)} · {b.auto?'automatic daily backup':b.createdByName}</div></td>
     <td class="text-xs">{contents(b)}{#if b.counts?.missingFiles}<div class="text-destructive">{b.counts.missingFiles} files were missing from storage</div>{/if}{#if b.error}<div class="text-destructive">{b.error}</div>{/if}</td>
@@ -54,7 +55,7 @@
      {#if b.status!=='running'}<Button variant="ghost" size="icon-sm" title="Delete" aria-label="Delete backup" onclick={()=>deleting=b}><Trash2/></Button>{/if}
     </div></td>
    </tr>{/each}
-  </tbody></table>
+  </tbody></Table.Root>
   {:else}<p class="label px-4 py-10 text-center">{loading?'Loading backups…':'No backups yet. The first automatic backup runs within the hour, or back up the whole database now.'}</p>{/if}
  </TableMenu>
 </div>

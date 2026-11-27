@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Plus, ChevronDown, ChevronRight, Search, Workflow, Pencil, ExternalLink, Gem, ListTree } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -52,7 +53,7 @@
   {#if !customer}<NativeSelect class="w-auto" aria-label="Customer" bind:value={party}><option value="all">All customers</option><option value="stock">For stock</option><option value={selfCustomer}>{selfLabel}</option>{#each parties as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</NativeSelect>{/if}
   {#if writable}<Button onclick={() => add()}><Plus data-icon="inline-start"/>New process</Button>{/if}
  </div>
- <TableMenu rows={shown} {menu} class="overflow-x-auto rounded-md border bg-white px-2"><table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Process</th><th>Product</th>{#if !customer}<th>Customer</th>{/if}<th>Steps</th><th>Employees</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
+ <TableMenu rows={shown} {menu} class="overflow-x-auto rounded-md border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th class="w-8"></th><th>Process</th><th>Product</th>{#if !customer}<th>Customer</th>{/if}<th>Steps</th><th>Employees</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
   {#each shown as j, i (j.key)}
    {@const open=opened.includes(j.key)}{@const pct=Math.round(j.done/j.steps.length*100)}{@const names=team(j)}
    <tr data-menu={i} class="hover:bg-muted/30">
@@ -78,6 +79,6 @@
     <ProcessSteps {store} product={j.product} steps={j.steps} {writable} customer={!customer} empty="No steps."/>
    </div></td></tr>{/if}
   {:else}<tr><td colspan={cols} class="py-10 text-center"><div class="grid justify-items-center gap-2"><Workflow class="text-muted-foreground size-6"/><p class="label">{jobs.length ? 'No jobs match.' : customer ? 'No processes for this customer yet.' : 'No processes yet. A process defines making steps (Wax, Diamond, Melting, Filing, Gold) for a product.'}</p>{#if writable && !jobs.length}<Button size="sm" variant="outline" onclick={() => add()}><Plus data-icon="inline-start"/>New process</Button>{/if}</div></td></tr>{/each}
- </tbody></table></TableMenu>
+ </tbody></Table.Root></TableMenu>
 </div>
 <ProcessJob {store} bind:open={adding} customer={addFor.customer} product={addFor.product} job={addFor.job} {writable}/>

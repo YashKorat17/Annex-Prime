@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Tabs } from 'bits-ui';
  import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Link2, Globe } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -201,7 +202,7 @@
 {#if rows.length}<TableMenu {rows} menu={rowMenu} class="mt-3 grid gap-2 md:hidden print:hidden">{#each rows as r,i (r.id)}{@render card(r,i)}{/each}</TableMenu>{/if}
 <div class={['mt-4 overflow-x-auto rounded-lg border px-2',rows.length&&'hidden md:block print:block']}>
  {#if rows.length}
- <TableMenu {rows} menu={rowMenu}><table class="data-table w-full"><thead><tr>
+ <TableMenu {rows} menu={rowMenu}><Table.Root class="data-table w-full"><thead><tr>
   {#if ticks}<th class="no-print"><Checkbox aria-label={`Select all ${label} on this page`} checked={rows.length>0&&rows.every(x=>chosen.includes(x.id))} onCheckedChange={v=>tick(rows.map(x=>x.id),!!v)}/></th>{/if}
   {#if kind==='customers'}<th>Customer</th><th>Phone</th><th>Address</th><th class="num">Balance</th>{#if !imit}<th class="num">Fine {metal.toLowerCase()}</th>{/if}<th title="Average days to pay a bill: green 30 or less, black up to 60, red more">Pays in</th>
   {:else if kind==='employees'}<th>Employee</th><th>Phone</th><th>Address</th><th class="num">Balance</th>
@@ -229,7 +230,7 @@
    {:else}<Button variant="ghost" size="icon-sm" href={`${view(r)}?print=1`} aria-label={`Print ${r.code}`} title="Print"><Printer/></Button>{/if}
   </div></td>
  </tr>{/each}
- </tbody></table></TableMenu>
+ </tbody></Table.Root></TableMenu>
  {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
 </div>
 {#if kind==='orders'&&orderSide==='sent'}<SentWebOrders/>{/if}

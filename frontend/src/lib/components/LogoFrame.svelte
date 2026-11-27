@@ -2,6 +2,7 @@
  import { untrack } from 'svelte';
  import { Eye, RotateCcw, Save, LoaderCircle } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
+ import { Slider } from '$lib/components/ui/slider';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { fitOf, logoBox, logoRegion, logoShapes, logoShown, logoSizes, savedFit, type Fit, type LogoFit } from '$lib/logofit';
  // The logo's size and the part of it that prints (Settings → Business → Logo). The page beside it is the top of an A4 bill
@@ -98,11 +99,11 @@
   </figure>
 
   {#if canEdit}<div class="grid gap-4">
-   <label class="grid gap-1.5"><span class="flex justify-between text-sm"><span>Height on the page</span><span class="label tabular-nums">{fit.size} mm{fit.size===logoSizes.base?' (usual)':''}</span></span><input type="range" min={logoSizes.min} max={logoSizes.max} step="1" bind:value={fit.size} class="accent-black"/></label>
+   <label class="grid gap-1.5"><span class="flex justify-between text-sm"><span>Height on the page</span><span class="label tabular-nums">{fit.size} mm{fit.size===logoSizes.base?' (usual)':''}</span></span><Slider type="single" min={logoSizes.min} max={logoSizes.max} step={1} bind:value={fit.size}/></label>
    <fieldset class="grid gap-1.5"><legend class="mb-1.5 text-sm">Shape of the box</legend><ToggleGroup.Root type="single" variant="outline" size="sm" value={fit.shape} onValueChange={v=>{if(v)fit.shape=v as typeof fit.shape}} aria-label="Shape of the box">{#each logoShapes as [value, label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></fieldset>
-   <label class="grid gap-1.5"><span class="flex justify-between text-sm"><span>Zoom</span><span class="label tabular-nums">{fit.zoom.toFixed(2)}×</span></span><input type="range" min="1" max="4" step="0.05" bind:value={fit.zoom} class="accent-black"/></label>
-   {#if roomX}<label class="grid gap-1.5"><span class="text-sm">Left to right</span><input type="range" min="0" max="1" step="0.01" bind:value={fit.x} class="accent-black"/></label>{/if}
-   {#if roomY}<label class="grid gap-1.5"><span class="text-sm">Top to bottom</span><input type="range" min="0" max="1" step="0.01" bind:value={fit.y} class="accent-black"/></label>{/if}
+   <label class="grid gap-1.5"><span class="flex justify-between text-sm"><span>Zoom</span><span class="label tabular-nums">{fit.zoom.toFixed(2)}×</span></span><Slider type="single" min={1} max={4} step={0.05} bind:value={fit.zoom}/></label>
+   {#if roomX}<label class="grid gap-1.5"><span class="text-sm">Left to right</span><Slider type="single" min={0} max={1} step={0.01} bind:value={fit.x}/></label>{/if}
+   {#if roomY}<label class="grid gap-1.5"><span class="text-sm">Top to bottom</span><Slider type="single" min={0} max={1} step={0.01} bind:value={fit.y}/></label>{/if}
    <p class="label">Drag the logo in its box on the page above to choose the part that prints. The box keeps its place beside the business name, centred on it.</p>
    <div class="flex flex-wrap gap-2">
     <Button disabled={!changed||busy} onclick={()=>save(savedFit(fit))}>{#if busy}<LoaderCircle class="animate-spin" data-icon="inline-start"/>{:else}<Save data-icon="inline-start"/>{/if}Save size and position</Button>

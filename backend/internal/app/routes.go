@@ -119,6 +119,8 @@ func (a *App) printerRoutes(r *gin.Engine) {
 	p.POST("/sites", a.printerSaveSite)
 	p.PUT("/sites/:id", a.printerSaveSite)
 	p.DELETE("/sites/:id", a.printerDeleteSite)
+	// What visitors sent through a site's forms, on every link that shows it (sitedata.go).
+	p.GET("/sites/:id/entries", a.printerSiteEntries)
 }
 
 // publicRoutes: pages people outside the company open: links, customer care and the public site. Nothing here reads a
@@ -140,6 +142,9 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.POST("/links/:token/my-orders", a.rateLimit("link-my-orders", 30, time.Minute), a.publicLink, a.myWebOrders)
 	// Buyers' comments on a link's products (linkcomments.go).
 	open.GET("/links/:token/comments/:product", a.publicLink, a.productComments)
+	// A shop site's own tables (sitedata.go): rows the builder opened to visitors, and its forms' answers.
+	open.GET("/links/:token/data/:table", a.publicLink, a.siteTableRows)
+	open.POST("/links/:token/data/:table", a.rateLimit("site-form", 8, 10*time.Minute), a.publicLink, a.addSiteEntry)
 	open.POST("/links/:token/comments/:product", a.rateLimit("link-comment", 5, 10*time.Minute), a.publicLink, a.addLinkComment)
 	open.GET("/orders/:track", a.trackWebOrder)
 	// Paying a web order online again, after a try failed or was left (links.go).

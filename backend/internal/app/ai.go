@@ -2,6 +2,7 @@ package app
 
 import (
 	"annexprime/backend/internal/algorithms"
+	"annexprime/backend/internal/patterns"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -103,9 +104,10 @@ type aiBook struct {
 	purchases []Record // purchase invoices
 	products  []Record
 	works     []Record
-	byProduct map[string]Record
-	customers map[string]Record
-	orders    []Record
+	byProduct     map[string]Record
+	customers     map[string]Record
+	phoneCustomer map[string]string // normalized 10-digit phone -> customer ID
+	orders        []Record
 	invoiceOn map[string]int // invoice ID → its day, for purchase orders' lead times
 	webOrders []WebOrder
 	aesBills  []Record          // invoices other companies on AnnexOne sent this one (TenantID: the seller)
@@ -114,7 +116,7 @@ type aiBook struct {
 }
 
 func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation bool) (*aiBook, error) {
-	b := &aiBook{tid: tid, metal: metal, imitation: imitation, today: todayNumber(), byProduct: map[string]Record{}, customers: map[string]Record{}, invoiceOn: map[string]int{}}
+	b := &aiBook{tid: tid, metal: metal, imitation: imitation, today: todayNumber(), byProduct: map[string]Record{}, customers: map[string]Record{}, phoneCustomer: map[string]string{}, invoiceOn: map[string]int{}}
 	live := func(extra bson.M) bson.M {
 		f := bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}
 		for k, v := range extra {
@@ -201,6 +203,11 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 	}
 	for _, c := range customers {
 		b.customers[c.ID] = c
+		for _, p := range c.Phones {
+			if pk := phoneKey(p); pk != "" && b.phoneCustomer[pk] == "" {
+				b.phoneCustomer[pk] = c.ID
+			}
+		}
 	}
 	orderProj := options.Find().SetProjection(bson.M{
 		"type": 1, "status": 1, "date": 1, "cus_id": 1, "conv_id": 1, "aes_to": 1, "lines": 1,
@@ -277,7 +284,11 @@ type salesForecast struct {
 	Models   []algorithms.ModelScore `json:"models"`
 	Trend    algorithms.TrendTest    `json:"trend"`      // weekly sales, the last 26 weeks; slope a week
 	Share    float64                 `json:"trendShare"` // the slope as a share of an average week
-	factors  []float64
+	// The repeating patterns found in the series and how each did on its check (internal/patterns); the active ones
+	// make up mult, the factor of a day the forecast and the product demand use.
+	Patterns []patterns.Pattern `json:"-"`
+	factors  []float64          // the months of the year, when that pattern is active
+	mult     func(day int) float64
 }
 
 func ptr(v float64) *float64 { return &v }
@@ -430,7 +441,7 @@ func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar flo
 		return time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
 	}
 	thisMonth := monthKey(0)
-	out := salesForecast{Days: []aiDay{}, History: []aiDay{}, Weekday: make([]float64, 7), Months: []aiMonth{}, Models: []algorithms.ModelScore{}, Trend: algorithms.TrendTest{P: 1}}
+	out := salesForecast{Days: []aiDay{}, History: []aiDay{}, Weekday: make([]float64, 7), Months: []aiMonth{}, Models: []algorithms.ModelScore{}, Trend: algorithms.TrendTest{P: 1}, Patterns: []patterns.Pattern{}}
 	actualBy := map[string]float64{thisMonth: todaySoFar}
 	var y []float64
 	from := end
@@ -476,20 +487,25 @@ func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar flo
 		past()
 		return out
 	}
+	// The repeating patterns (internal/patterns), each checked on days it did not learn from; the active ones
+	// (months of the year, weeks of the month, festivals) are taken out of the history before the models read it
+	// and put back on the days ahead, so a festival just past does not lift the level the models carry forward.
+	out.Patterns = patterns.Find(y, from)
+	out.mult = patterns.Multiplier(out.Patterns)
+	for _, p := range out.Patterns {
+		if p.Kind == "yearly" && p.Used() {
+			out.factors = p.Factors
+		}
+	}
 	if n < 14 {
-		b.earlyForecast(&out, y, monthKey, actualBy)
+		b.earlyForecast(&out, y, monthKey, actualBy, todaySoFar)
 		return out
 	}
-	months := make([]int, n)
-	for i := range months {
-		months[i] = monthOfDay(from + i)
-	}
-	out.factors = algorithms.MonthFactors(months, y)
 	factor := func(i int) float64 {
-		if out.factors == nil {
+		if out.mult == nil {
 			return 1
 		}
-		return out.factors[monthOfDay(from+i)]
+		return out.mult(from + i)
 	}
 	// To the end of the third month ahead.
 	lastDay, _ := dayNumber(time.Date(t0.Year(), t0.Month()+4, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"))
@@ -497,14 +513,20 @@ func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar flo
 	ens := algorithms.ForecastEnsemble(y, weekdayOfDay(from), dayTime(from).YearDay()-1, H, factor)
 	forecastBy := map[string]float64{}
 	countBy := map[string]int{}
+	factorBy := map[string]float64{}
 	for h := 1; h <= H; h++ {
 		f := factor(n + h - 1)
 		v := math.Max(0, ens.Path[h-1]*f)
 		spread := z80 * ens.Sigma * f
 		date := dayString(b.today + h - 1)
 		out.Days = append(out.Days, aiDay{Date: date, Value: v, Low: math.Max(0, v-spread), High: v + spread})
+		// Today's sales so far are in the month's actual already: only the rest of today is still to come.
+		if h == 1 {
+			v = math.Max(0, v-todaySoFar)
+		}
 		forecastBy[date[:7]] += v
 		countBy[date[:7]]++
+		factorBy[date[:7]] += f
 	}
 	total := func(k int) aiRange {
 		k = min(k, len(out.Days))
@@ -518,7 +540,7 @@ func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar flo
 		spread := z80 * algorithms.SumSpread(ens.Sigma, ens.Rho, k) * fs / math.Max(1, float64(k))
 		return aiRange{Value: v, Low: math.Max(0, v-spread), High: v + spread}
 	}
-	out.Ready, out.Festival, out.Accuracy, out.Models = true, out.factors != nil, ens.Accuracy, ens.Models
+	out.Ready, out.Festival, out.Accuracy, out.Models = true, out.mult != nil, ens.Accuracy, ens.Models
 	out.Next7, out.Next30, out.Next90 = total(7), total(30), total(90)
 	out.Change = changeOn(out.Next30.Value, out.Last30, n)
 	for k := -12; k <= 3; k++ {
@@ -528,10 +550,7 @@ func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar flo
 			row.Actual = ptr(actualBy[key])
 		}
 		if f, ok := forecastBy[key]; ok {
-			mf := 1.0
-			if out.factors != nil {
-				mf = out.factors[int(time.Date(t0.Year(), t0.Month()+time.Month(k), 1, 0, 0, 0, 0, time.UTC).Month())-1]
-			}
+			mf := factorBy[key] / math.Max(1, float64(countBy[key]))
 			spread := z80 * algorithms.SumSpread(ens.Sigma, ens.Rho, countBy[key]) * mf
 			sold := 0.0
 			if row.Actual != nil {
@@ -547,8 +566,14 @@ func (b *aiBook) forecastSeries(byDay map[int]float64, first int, todaySoFar flo
 		parts = append(parts, fmt.Sprintf("%s %d%%", m.Name, int(math.Round(m.Weight*100))))
 	}
 	out.Method = "Ensemble of " + strings.Join(parts, ", ")
-	if out.factors != nil {
-		out.Method += ", with festival and wedding months"
+	used := []string{}
+	for _, p := range out.Patterns {
+		if p.Used() {
+			used = append(used, strings.ToLower(p.Title))
+		}
+	}
+	if len(used) > 0 {
+		out.Method += ", with the checked patterns: " + strings.Join(used, ", ")
 	}
 	return out
 }
@@ -567,7 +592,7 @@ func changeOn(next30, last30 float64, n int) *float64 {
 // naive need two weeks, the weekday pattern four): the average day so far held for the days ahead, its range from how
 // much the days varied, growing with the square root of the days added up. It shows from the first full day of sales,
 // marked early, and the models take over at two weeks.
-func (b *aiBook) earlyForecast(out *salesForecast, y []float64, monthKey func(int) string, actualBy map[string]float64) {
+func (b *aiBook) earlyForecast(out *salesForecast, y []float64, monthKey func(int) string, actualBy map[string]float64, todaySoFar float64) {
 	n := len(y)
 	level := math.Max(0, algorithms.Mean(y))
 	sigma := level
@@ -580,7 +605,11 @@ func (b *aiBook) earlyForecast(out *salesForecast, y []float64, monthKey func(in
 	for h := 1; h <= lastDay-b.today; h++ {
 		date := dayString(b.today + h - 1)
 		out.Days = append(out.Days, aiDay{Date: date, Value: level, Low: math.Max(0, level-z80*sigma), High: level + z80*sigma})
-		forecastBy[date[:7]] += level
+		if h == 1 {
+			forecastBy[date[:7]] += math.Max(0, level-todaySoFar) // today's sales so far are in the actual already
+		} else {
+			forecastBy[date[:7]] += level
+		}
 		countBy[date[:7]]++
 	}
 	total := func(k int) aiRange {
@@ -610,16 +639,11 @@ func (b *aiBook) earlyForecast(out *salesForecast, y []float64, monthKey func(in
 	out.Method = fmt.Sprintf("Early estimate: your average day over the %d day%s since your first bill. The forecasting models take over after 14 days of sales.", n, map[bool]string{true: "", false: "s"}[n == 1])
 }
 
-// seasonAhead is how much busier the next 30 days usually are than the average day (1 without 13 months of bills).
-func (b *aiBook) seasonAhead(factors []float64) float64 {
-	if factors == nil {
-		return 1
-	}
-	s := 0.0
-	for i := 0; i < 30; i++ {
-		s += factors[monthOfDay(b.today+i)]
-	}
-	return s / 30
+// seasonAhead is how much busier the next 30 days are than the last eight weeks, by the forecast's checked patterns
+// (months of the year, weeks of the month, festivals): a product's rate is measured on its recent days, which
+// already carry their season, so it is scaled by the change ahead, not by the season again. 1 with none active.
+func (b *aiBook) seasonAhead(f salesForecast) float64 {
+	return patterns.Ahead(f.mult, b.today, 30, 56)
 }
 
 // ---------- Product demand ----------
@@ -680,6 +704,18 @@ func (d productDemand) lasting(stock float64) *float64 {
 		left -= use
 	}
 	return nil
+}
+
+// scale multiplies the demand (rate, trend and the next 30 days) by f, and works out again how long the stock lasts:
+// cover read from the rate before a correction said something the page's other figures did not.
+func (d *productDemand) scale(f float64) {
+	f = math.Max(0, f)
+	d.PerDay *= f
+	d.Next30 *= f
+	d.Slope *= f
+	if d.Cover != nil || d.PerDay > 0 {
+		d.Cover = d.lasting(float64(d.Stock - d.Committed))
+	}
 }
 
 // openOrder is an order still to be filled.
@@ -971,21 +1007,23 @@ type productPair struct {
 }
 
 type customerReport struct {
-	List       []customerInsight         `json:"list"`
-	Total      int                       `json:"total"`
-	RepeatRate float64                   `json:"repeatRate"`
-	MedianGap  *float64                  `json:"medianGap"`
-	Count      map[string]map[string]int `json:"count"` // measure → segment → customers
-	Pairs      []productPair             `json:"pairs"`
-	Baskets    int                       `json:"baskets"`
-	Model      string                    `json:"model"`
-	BuyAUC     *float64                  `json:"buyAuc,omitempty"` // how well Buy30 ranked customers on held-out weeks
-	Pay        *payInsight               `json:"pay,omitempty"`    // how long credit bills take to be paid
+	List          []customerInsight         `json:"list"`
+	Total         int                       `json:"total"`
+	RepeatRate    float64                   `json:"repeatRate"`
+	MedianGap     *float64                  `json:"medianGap"`
+	TotalValue12  map[string]float64        `json:"totalValue12,omitempty"` // measure -> sum of Value12 across all buyers
+	Count         map[string]map[string]int `json:"count"`                  // measure → segment → customers
+	Pairs         []productPair             `json:"pairs"`
+	Baskets       int                       `json:"baskets"`
+	Model         string                    `json:"model"`
+	BuyAUC        *float64                  `json:"buyAuc,omitempty"` // how well Buy30 ranked customers on held-out weeks
+	Pay           *payInsight               `json:"pay,omitempty"`    // how long credit bills take to be paid
+	rawValue12    float64                   // TotalValue12's amount before the learnt correction
 }
 
 var weekdayNames = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
 
-// fifths scores 1–5 by fifths of the list (5 the best); low says lower is better.
+// fifths scores 1–5 by fifths of the list (5 the best), using midpoint rank for ties; low says lower is better.
 func fifths(values []float64, low bool) func(float64) int {
 	sorted := slices.Clone(values)
 	slices.Sort(sorted)
@@ -993,8 +1031,13 @@ func fifths(values []float64, low bool) func(float64) int {
 		if len(sorted) < 5 {
 			return 3
 		}
-		below, _ := slices.BinarySearch(sorted, v)
-		s := min(5, 1+below*5/len(sorted))
+		lo, _ := slices.BinarySearch(sorted, v)
+		hi := lo
+		for hi < len(sorted) && sorted[hi] == sorted[lo] {
+			hi++
+		}
+		mid := (lo + hi - 1) / 2
+		s := min(5, 1+mid*5/len(sorted))
 		if low {
 			return 6 - s
 		}
@@ -1038,7 +1081,15 @@ func digitsOf(s string) string {
 	}, s)
 }
 
-// partyKey: a customer of an invoice is their account; a retail buyer is known by phone, else name.
+func phoneKey(s string) string {
+	d := digitsOf(s)
+	if len(d) > 10 {
+		d = d[len(d)-10:]
+	}
+	return d
+}
+
+// partyKey: a customer of an invoice is their account; a retail buyer is matched by phone to an account or grouped by normalized phone, else name.
 func (b *aiBook) partyKey(r Record) (key, name, phone string) {
 	if r.CustomerID != "" {
 		c := b.customers[r.CustomerID]
@@ -1046,10 +1097,16 @@ func (b *aiBook) partyKey(r Record) (key, name, phone string) {
 		if len(c.Phones) > 0 {
 			phone = c.Phones[0]
 		}
-		return "c:" + r.CustomerID, cmp.Or(c.Name, r.CustomerName, "Customer"), phone
+		return "c:" + r.CustomerID, cmp.Or(c.Name, r.CustomerName, r.Name, "Customer"), phone
 	}
-	if len(r.Phones) > 0 && digitsOf(r.Phones[0]) != "" {
-		return "p:" + digitsOf(r.Phones[0]), cmp.Or(r.Name, "Walk-in buyer"), r.Phones[0]
+	if len(r.Phones) > 0 {
+		if pk := phoneKey(r.Phones[0]); pk != "" {
+			if cid := b.phoneCustomer[pk]; cid != "" {
+				c := b.customers[cid]
+				return "c:" + cid, cmp.Or(c.Name, r.Name, "Customer"), r.Phones[0]
+			}
+			return "p:" + pk, cmp.Or(r.Name, "Walk-in buyer"), r.Phones[0]
+		}
 	}
 	if n := strings.TrimSpace(r.Name); n != "" {
 		return "n:" + strings.ToLower(n), n, ""
@@ -1122,7 +1179,13 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 			rows = append(rows, a)
 		}
 	}
-	report := customerReport{List: []customerInsight{}, Pairs: []productPair{}, Count: map[string]map[string]int{"amount": {}, "fine": {}}, Total: len(rows)}
+	report := customerReport{
+		List:         []customerInsight{},
+		TotalValue12: map[string]float64{"amount": 0, "fine": 0},
+		Pairs:        []productPair{},
+		Count:        map[string]map[string]int{"amount": {}, "fine": {}},
+		Total:        len(rows),
+	}
 	if len(rows) == 0 {
 		return report
 	}
@@ -1135,13 +1198,13 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 		return ds
 	}
 	dates := make([][]int, len(rows))
-	recency, freq, money, fineYear := make([]float64, len(rows)), make([]float64, len(rows)), make([]float64, len(rows)), make([]float64, len(rows))
+	recency, freq, money, fineTotal := make([]float64, len(rows)), make([]float64, len(rows)), make([]float64, len(rows)), make([]float64, len(rows))
 	for i, a := range rows {
 		dates[i] = sorted(a)
 		recency[i] = float64(b.today - dates[i][len(dates[i])-1])
-		freq[i], money[i], fineYear[i] = float64(len(a.visitsYear)), a.spendYear, a.fineYear
+		freq[i], money[i], fineTotal[i] = float64(len(dates[i])), math.Max(0, a.spend), math.Max(0, a.fine)
 	}
-	rScore, fScore, mScore, mFine := fifths(recency, true), fifths(freq, false), fifths(money, false), fifths(fineYear, false)
+	rScore, fScore, mScore, mFine := fifths(recency, true), fifths(freq, false), fifths(money, false), fifths(fineTotal, false)
 
 	// BG/NBD over repeat visits (weeks), customers sharing the same three numbers counted together.
 	type triple struct{ x, tx, T float64 }
@@ -1209,10 +1272,14 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 		avg, avgFine := a.billed/float64(visits), a.billedFine/float64(visits)
 		spendA, spendF := avg, avgFine
 		if okAmount && visits >= 2 && a.billed > 0 {
-			spendA = ggAmount.Spend(float64(visits), avg)
+			if v := ggAmount.Spend(float64(visits), avg); !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				spendA = v
+			}
 		}
 		if okFine && visits >= 2 && a.billedFine > 0 {
-			spendF = ggFine.Spend(float64(visits), avgFine)
+			if v := ggFine.Spend(float64(visits), avgFine); !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				spendF = v
+			}
 		}
 		if modelled {
 			x, tx, T := float64(visits-1), float64(lastDay-ds[0])/7, float64(b.today-ds[0])/7
@@ -1228,10 +1295,21 @@ func (b *aiBook) customerReport(maxRows int) customerReport {
 				c.Expected12 = 0.3 * c.Alive
 			}
 		}
+		if math.IsNaN(c.Alive) || math.IsInf(c.Alive, 0) {
+			c.Alive = 0
+		}
+		c.Alive = algorithms.Clamp(c.Alive, 0, 1)
+		if math.IsNaN(c.Expected12) || math.IsInf(c.Expected12, 0) || c.Expected12 < 0 {
+			c.Expected12 = 0
+		}
 		c.Churn = 1 - c.Alive
 		c.R, c.F = rScore(recency[i]), fScore(freq[i])
-		c.Amount = customerMeasure{Spend: a.spend, AvgBill: avg, Value12: c.Expected12 * spendA, M: mScore(money[i])}
-		c.Fine = customerMeasure{Spend: a.fine, AvgBill: avgFine, Value12: c.Expected12 * spendF, M: mFine(fineYear[i])}
+		valA := math.Max(0, c.Expected12*spendA)
+		valF := math.Max(0, c.Expected12*spendF)
+		report.TotalValue12["amount"] += valA
+		report.TotalValue12["fine"] += valF
+		c.Amount = customerMeasure{Spend: a.spend, AvgBill: avg, Value12: valA, M: mScore(money[i])}
+		c.Fine = customerMeasure{Spend: a.fine, AvgBill: avgFine, Value12: valF, M: mFine(fineTotal[i])}
 		c.Amount.Segment = segmentOf(c.R, c.F, c.Amount.M, visits)
 		c.Fine.Segment = segmentOf(c.R, c.F, c.Fine.M, visits)
 		report.Count["amount"][c.Amount.Segment]++
@@ -1371,12 +1449,11 @@ func (a *App) insightsOf(ctx context.Context, tid string, d *intelData, metal Me
 		rawProfitForecast[k] = rf
 		profitForecast[k] = f
 	}
-	demand := b.demand(b.seasonAhead(forecast["weight"].factors))
+	demand := b.demand(b.seasonAhead(forecast["weight"]))
 	rawDemand := append([]productDemand{}, demand...)
 	if dCal := cal["demand"]; dCal.bias != 1 {
 		for i := range demand {
-			demand[i].Next30 = math.Max(0, demand[i].Next30*dCal.bias)
-			demand[i].PerDay = math.Max(0, demand[i].PerDay*dCal.bias)
+			demand[i].scale(dCal.bias)
 		}
 	}
 	rhythms := d.rhythms()
@@ -1388,10 +1465,14 @@ func (a *App) insightsOf(ctx context.Context, tid string, d *intelData, metal Me
 	groups := groupsOf(demand)
 	groupMix(groups, demand, d)
 	customers := b.customerReport(1000)
+	customers.rawValue12 = customers.TotalValue12["amount"]
 	if cCal := cal["customers"]; cCal.bias != 1 {
 		for i := range customers.List {
 			customers.List[i].Amount.Value12 = math.Max(0, customers.List[i].Amount.Value12*cCal.bias)
 			customers.List[i].Fine.Value12 = math.Max(0, customers.List[i].Fine.Value12*cCal.bias)
+		}
+		for k, v := range customers.TotalValue12 {
+			customers.TotalValue12[k] = math.Max(0, v*cCal.bias)
 		}
 	}
 	if chance, auc, ok := d.buyChances(); ok {
@@ -1403,12 +1484,17 @@ func (a *App) insightsOf(ctx context.Context, tid string, d *intelData, metal Me
 		}
 	}
 	customers.Pay = d.payInsight()
-	patterns := b.discoverPatterns(forecast["amount"], profitForecast["amount"], pAmtDay, demand, customers, statsReport)
+	found := b.discoverPatterns(forecast["amount"], profitForecast["amount"], pAmtDay, demand, customers, statsReport)
 	todayStr := dayString(b.today)
+	// The checked patterns of every series, kept with their history in the statistics database (aipatterns.go).
+	series := map[string][]patterns.Pattern{"sales:amount": forecast["amount"].Patterns, "sales:weight": forecast["weight"].Patterns, "profit:amount": profitForecast["amount"].Patterns}
+	if !imitation {
+		series["sales:fine"], series["profit:fine"] = forecast["fine"].Patterns, profitForecast["fine"].Patterns
+	}
 	out := gin.H{
 		"metal": metal, "imitation": imitation, "today": todayStr,
 		"forecast": forecast, "profitForecast": profitForecast, "demand": demand, "groups": groups, "customers": customers,
-		"engine": d.brief(), "statistics": statsReport, "patterns": patterns,
+		"engine": d.brief(), "statistics": statsReport, "patterns": found, "patternBook": a.patternBook(ctx, tid, metal, todayStr, series),
 	}
 	a.persistAIInsights(ctx, tid, metal, todayStr, forecast, rawForecast, profitForecast, rawProfitForecast, demand, rawDemand, customers, out)
 	return out
@@ -1813,13 +1899,12 @@ func (a *App) aiReorder(c *gin.Context) {
 	}
 	weight := b.forecast("weight")
 	cal, statsReport := a.evaluatePastPredictions(ctx, tenant(c), metal, b)
-	demand := b.demand(b.seasonAhead(weight.factors))
+	demand := b.demand(b.seasonAhead(weight))
 	// Adjust demand expectations by learned historical accuracy ratios between demand & reorder models.
 	reorderBias := clampFloat(0.5*(cal["demand"].bias+cal["reorder"].bias), 0.75, 1.35)
 	if reorderBias != 1 {
 		for i := range demand {
-			demand[i].Next30 = math.Max(0, demand[i].Next30*reorderBias)
-			demand[i].PerDay = math.Max(0, demand[i].PerDay*reorderBias)
+			demand[i].scale(reorderBias)
 		}
 	}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { CircleCheck, CircleX, Copy, Landmark, Pencil, RefreshCw, ShieldCheck, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -46,7 +47,7 @@
     <div class="rounded-md bg-muted/60 p-3"><dt class="label text-xs">UPI ID</dt><dd class="font-medium">{data.gateway.upi || '—'}</dd></div>
     <div class="rounded-md bg-muted/60 p-3"><dt class="label text-xs">AnnexOne's fee on businesses' payments</dt><dd class="font-medium">{percent(data.gateway.feeBps ?? 0)}</dd></div>
    </dl>
-   <div class="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onclick={() => editing = true}><Pencil data-icon="inline-start"/>Change</Button>{#if data.gateway.set}<span class="label flex min-w-0 items-center gap-1 text-xs">Webhook: <code class="truncate">{data.webhook}</code><button type="button" class="rounded p-1 hover:bg-muted" aria-label="Copy webhook" onclick={() => copy(data!.webhook)}><Copy class="size-3.5"/></button></span>{/if}</div>
+   <div class="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onclick={() => editing = true}><Pencil data-icon="inline-start"/>Change</Button>{#if data.gateway.set}<span class="label flex min-w-0 items-center gap-1 text-xs">Webhook: <code class="truncate">{data.webhook}</code><Button variant="ghost" size="icon-xs" aria-label="Copy webhook" onclick={() => copy(data!.webhook)}><Copy class="size-3.5"/></Button></span>{/if}</div>
   {:else}
    <form class="grid gap-3" onsubmit={save}>
     <ToggleGroup.Root type="single" variant="outline" value={form.live ? 'live' : 'sandbox'} onValueChange={v => { if (v) form.live = v === 'live'; }} class="justify-start" aria-label="PhonePe environment"><ToggleGroup.Item value="sandbox" class="px-4">Sandbox (test)</ToggleGroup.Item><ToggleGroup.Item value="live" class="px-4">Live</ToggleGroup.Item></ToggleGroup.Root>
@@ -67,7 +68,7 @@
   {/if}
 
   <div class="flex flex-wrap items-center gap-2 border-t pt-3"><span class="font-medium">Payments</span><span class="label text-sm">{money(received)} received</span>{#if waiting}<Badge class="bg-amber-500 text-white">{waiting} to check</Badge>{/if}<Button size="sm" variant="ghost" class="ml-auto" onclick={load}><RefreshCw data-icon="inline-start"/>Reload</Button></div>
-  {#if data.orders.length}<div class="overflow-x-auto rounded-md border"><table class="w-full min-w-[44rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Account</th><th class="px-3 py-2 font-medium">Plan</th><th class="px-3 py-2 text-right font-medium">Amount</th><th class="px-3 py-2 font-medium">Paid with</th><th class="px-3 py-2 font-medium">Status</th><th class="px-3 py-2 font-medium">Date</th><th class="px-3 py-2"></th></tr></thead><tbody>
+  {#if data.orders.length}<div class="overflow-x-auto rounded-md border"><Table.Root class="w-full min-w-[44rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Account</th><th class="px-3 py-2 font-medium">Plan</th><th class="px-3 py-2 text-right font-medium">Amount</th><th class="px-3 py-2 font-medium">Paid with</th><th class="px-3 py-2 font-medium">Status</th><th class="px-3 py-2 font-medium">Date</th><th class="px-3 py-2"></th></tr></thead><tbody>
    {#each data.orders as o (o.id)}<tr class="border-t">
     <td class="px-3 py-2"><div class="font-medium">{o.company || '—'}</div><div class="label text-xs">{o.ownerName}</div></td>
     <td class="px-3 py-2">{o.planName}</td>
@@ -80,7 +81,7 @@
      {:else if o.state === 'pending'}<Button size="sm" variant="outline" disabled={busy} onclick={() => decide(o, { check: true })}><RefreshCw data-icon="inline-start"/>Check</Button>{/if}
     </div></td>
    </tr>{/each}
-  </tbody></table></div>{:else}<p class="label py-4 text-center">No plan payments yet.</p>{/if}
+  </tbody></Table.Root></div>{:else}<p class="label py-4 text-center">No plan payments yet.</p>{/if}
  {:else}<p class="label">Loading…</p>{/if}
 </section>
 <RootSettlements {locked}/>

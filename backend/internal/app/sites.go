@@ -78,6 +78,9 @@ type Site struct {
 	Rules     []SiteRule        `bson:"rules,omitempty" json:"rules"`
 	Gateway   string            `bson:"gw,omitempty" json:"gateway"` // razorpay, phonepe, or blank: no online payment
 	Pay       string            `bson:"pay,omitempty" json:"pay"`    // a priced site's orders: online, both or later
+	// Tables: the site's own database (sitedata.go), their rows in DataFile under UPLOAD_DIR/sitedata.
+	Tables    []SiteTable       `bson:"tbl,omitempty" json:"tables"`
+	DataFile  string            `bson:"dbf,omitempty" json:"-"`
 	By        string            `bson:"by,omitempty" json:"-"`
 	CreatedAt time.Time         `bson:"c_at" json:"createdAt"`
 	UpdatedAt time.Time         `bson:"u_at" json:"updatedAt"`
@@ -300,6 +303,7 @@ type siteUpload struct {
 	Rules    []SiteRule        `json:"rules"`
 	Gateway  string            `json:"gateway"`
 	Pay      string            `json:"pay"`
+	Tables   []SiteTable       `json:"tables"` // the site's database, rows included (sitedata.go)
 }
 
 // printerSaveSite: POST /api/printer/sites makes a site, PUT /api/printer/sites/:id uploads a new build of one.
@@ -345,11 +349,26 @@ func (a *App) printerSaveSite(c *gin.Context) {
 		fail(c, 400, msg)
 		return
 	}
+	tables, msg := cleanSiteTables(in.Tables)
+	if msg != "" {
+		fail(c, 400, msg)
+		return
+	}
 	if err := a.writeSite(s.ID, files); err != nil {
 		log.Printf("sites: writing %s: %v", s.ID, err)
 		fail(c, 500, "The site could not be saved on the server; try again")
 		return
 	}
+	dataFile, err := a.writeSiteData(ctx, s.ID, s.Version+1, tables)
+	if err != nil {
+		log.Printf("sites: writing the database of %s: %v", s.ID, err)
+		fail(c, 400, "The site's database could not be written: "+err.Error())
+		return
+	}
+	for i := range tables {
+		tables[i].Rows = nil
+	}
+	s.Tables, s.DataFile = tables, dataFile
 	s.Version, s.Files, s.Bytes, s.By, s.UpdatedAt = s.Version+1, len(files), total, u.Name, now
 	if _, err := a.db.Collection("sites").ReplaceOne(ctx, bson.M{"_id": s.ID}, s, options.Replace().SetUpsert(true)); err != nil {
 		dbError(c, err)
@@ -543,6 +562,7 @@ func (a *App) printerDeleteSite(c *gin.Context) {
 	if err = os.RemoveAll(a.siteDir(s.ID)); err != nil {
 		log.Printf("sites: removing the files of %s: %v", s.ID, err)
 	}
+	_, _ = a.writeSiteData(ctx, s.ID, 0, nil) // with no tables: removes the site's database files
 	_ = a.auditChange(ctx, c, "deleted site", "links", s.ID, s.Name, s.shown(), nil)
 	a.changed(s.TenantID, "links", "")
 	ok(c, 200, s.Name+" deleted", nil)
@@ -637,7 +657,7 @@ func (a *App) serveSite(c *gin.Context, key, file string) {
 	if nonce != "" {
 		scripts += " 'nonce-" + nonce + "'"
 	}
-	c.Header("Content-Security-Policy", "default-src 'self'; script-src "+scripts+" https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+	c.Header("Content-Security-Policy", "default-src 'self'; script-src "+scripts+" https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com https://www.youtube-nocookie.com https://www.google.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
 	c.Header("Content-Type", kind)

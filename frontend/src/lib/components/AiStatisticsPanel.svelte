@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { AlertTriangle, BrainCircuit, CalendarRange, Check, CircleCheck, Clock, Coins, FileDown, Hammer, PackageX, Percent, Save, SlidersHorizontal, Sparkles, TrendingDown, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -13,13 +14,13 @@
 
  let { store, ai, onRefresh }: { store: WorkspaceStore; ai: Insights | null; onRefresh: (fresh?: boolean) => void | Promise<void> } = $props();
 
- type Measure = 'amount' | 'weight';
+ type Measure = 'amount' | 'weight' | 'fine';
+ type ProfitKind = 'amount' | 'fine';
  type PeriodKey = '1m' | '2m' | '6m' | '12m' | 'all' | 'custom';
- type Row = { id: string; name: string; sub: string; href: string; weight: number; amount: number; docs: Set<string> };
+ type Row = { id: string; name: string; sub: string; href: string; weight: number; fine: number; amount: number; docs: Set<string> };
  type Who = Pick<Row, 'id' | 'name' | 'sub' | 'href'>;
 
  const periods: readonly [PeriodKey, string][] = [['1m', '1 month'], ['2m', '2 months'], ['6m', '6 months'], ['12m', '12 months'], ['all', 'All time'], ['custom', 'Custom']];
- const measures: readonly [Measure, string][] = [['amount', 'Amount'], ['weight', 'Weight']];
 
  const shiftDays = (date: string, days: number) => {
   const d = new Date(date + 'T00:00:00Z');
@@ -45,6 +46,7 @@
  let customFrom = $state(shiftMonths(day, 1));
  let customTo = $state(day);
  let measure = $state<Measure>('amount');
+ let profitKind = $state<ProfitKind>('amount');
  let hoverSales = $state(-1);
  let hoverProfit = $state(-1);
  let hoverErr = $state(-1);
@@ -59,6 +61,9 @@
  let settings = $derived(settingsOf(company));
  let metalDef = $derived(metalSetting(settings, metal));
  let imit = $derived(isImitation(settings, metal));
+ let measureOpts = $derived<readonly [Measure, string][]>(imit ? [['amount', 'Amount'], ['weight', 'Weight']] : [['amount', 'Amount'], ['weight', 'Weight'], ['fine', 'Fine']]);
+ let activeMeasure = $derived<Measure>(imit && measure === 'fine' ? 'amount' : measure);
+ let activeProfitKind = $derived<ProfitKind>(imit ? 'amount' : profitKind);
  let canEditProducts = $derived(canWrite(store.user?.role ?? '', 'products'));
  let canEditSettings = $derived(['owner', 'admin'].includes(store.user?.role ?? ''));
 
@@ -76,7 +81,8 @@
  const lineSaleW = (p: ERPRecord, l: ERPRecord['lines'][number], retail: boolean) => p.profitSaleWastageBps || (retail ? l.wastageBps || p.saleWastageBps : p.saleWastageBps || l.wastageBps) || 0;
 
  const weightOf = (x: ERPRecord) => x.lines.reduce((t, l) => t + l.netWeightMg, 0);
- const valueOf = (x: ERPRecord, m: Measure) => s(x) * (m === 'amount' ? x.amountPaise : weightOf(x));
+ const lineFine = (l: ERPRecord['lines'][number]) => (l.fineMg > 0 ? l.fineMg : Math.round(((l.netWeightMg || l.weightMg) * ((l.touchBps || 0) + (l.wastageBps || 0))) / 10000));
+ const valueOf = (x: ERPRecord, m: Measure) => s(x) * (m === 'amount' ? x.amountPaise : m === 'fine' ? docFine(x) : weightOf(x));
 
  let from = $derived(period === 'all' ? '' : period === 'custom' ? customFrom : shiftMonths(day, Number(period.slice(0, -1))));
  let to = $derived(period === 'custom' ? (customTo || day) : day);
@@ -84,13 +90,22 @@
  let inPeriod = $derived(bills.filter(x => (!from || x.date >= from) && (!to || x.date <= to)));
  let sold = $derived(inPeriod.filter(x => s(x) > 0));
 
+ // A buyer as the server's AI knows one (ai.go partyKey): their account, else a retail buyer's phone, else name; a walk-in
+ // with neither is no one in particular (counting every such bill as one "customer" was wrong).
+ const buyerKey = (x: ERPRecord) => {
+  if (x.customerId) return `c:${x.customerId}`;
+  const phone = (x.phones?.[0] ?? '').replace(/\D/g, '').slice(-10);
+  if (phone) return `p:${phone}`;
+  const name = (x.name ?? '').trim().toLowerCase();
+  return name ? `n:${name}` : '';
+ };
  let tiles = $derived([
   { label: `${metal} sales`, value: money(inPeriod.reduce((t, x) => t + valueOf(x, 'amount'), 0)), sub: `${sold.length} bill${sold.length === 1 ? '' : 's'}, less returns` },
   { label: 'Weight sold', value: grams(inPeriod.reduce((t, x) => t + valueOf(x, 'weight'), 0)), sub: 'Net weight, after bags' },
   imit
    ? { label: 'Pieces sold', value: inPeriod.reduce((t, x) => t + s(x) * x.lines.reduce((p, l) => p + l.pieces, 0), 0).toLocaleString('en-IN'), sub: 'Less returns' }
    : { label: `Fine ${metal.toLowerCase()} sold`, value: grams(inPeriod.reduce((t, x) => t + s(x) * docFine(x), 0)), sub: 'With touch and wastage' },
-  { label: 'Average bill', value: money(sold.length ? Math.round(sold.reduce((t, x) => t + x.amountPaise, 0) / sold.length) : 0), sub: `${new Set(sold.map(x => x.customerId)).size} customers bought` },
+  { label: 'Average bill', value: money(sold.length ? Math.round(sold.reduce((t, x) => t + x.amountPaise, 0) / sold.length) : 0), sub: `${new Set(sold.map(buyerKey).filter(Boolean)).size} buyers bought` },
  ]);
 
  // ---------- General (metal-wide) default rates & wastages ----------
@@ -387,16 +402,20 @@
   const sums = new Map<string, number>();
   for (const x of bills) {
    const k = x.date.slice(0, 7);
-   sums.set(k, (sums.get(k) ?? 0) + valueOf(x, measure));
+   sums.set(k, (sums.get(k) ?? 0) + valueOf(x, activeMeasure));
   }
+  const aiSalesMonths = new Map((ai?.forecast?.[activeMeasure]?.months ?? []).map(m => [m.month, m]));
   const full = months.slice(0, 12).map(m => sums.get(m) ?? 0);
   const start = full.findIndex(v => v !== 0);
   const fit = start >= 0 && 12 - start >= 3 ? trend(full.slice(start)) : null;
-  return months.map((month, i) => ({
-   month,
-   actual: month <= thisMonth ? sums.get(month) ?? 0 : undefined,
-   forecast: fit && i >= 12 ? Math.max(0, Math.round(fit(i - start))) : undefined,
-  }));
+  return months.map((month, i) => {
+   const am = aiSalesMonths.get(month);
+   return {
+    month,
+    actual: month <= thisMonth ? sums.get(month) ?? 0 : undefined,
+    forecast: am?.forecast !== undefined ? Math.round(am.forecast) : fit && i >= 12 ? Math.max(0, Math.round(fit(i - start))) : undefined,
+   };
+  });
  });
 
  const nice = (v: number) => {
@@ -405,17 +424,23 @@
  };
  let next = $derived(monthly[13]);
  let topSalesChart = $derived(nice(Math.max(1, ...monthly.map(m => Math.max(m.actual ?? 0, m.forecast ?? 0)))));
- const show = (v: number) => (measure === 'amount' ? money(v) : grams(v));
+ const show = (v: number) => (activeMeasure === 'amount' ? money(v) : grams(v));
  const axis = (v: number) =>
-  measure === 'amount'
+  activeMeasure === 'amount'
+   ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 }).format(v / 100)
+   : `${Math.round(v / 1000).toLocaleString('en-IN')} g`;
+ const showProfit = (v: number) => (activeProfitKind === 'amount' ? money(v) : grams(v));
+ const axisProfit = (v: number) =>
+  activeProfitKind === 'amount'
    ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 }).format(v / 100)
    : `${Math.round(v / 1000).toLocaleString('en-IN')} g`;
  const monthName = (ym: string, year = false) =>
   new Intl.DateTimeFormat('en-IN', { month: 'short', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' }).format(new Date(ym + '-01T00:00:00Z'));
 
- // Monthly profit (actual from books + AI predicted profit from profitForecast)
+ // Monthly profit (actual from books + AI predicted profit from profitForecast, in amount or fine)
  let monthlyProfit = $derived.by(() => {
   const pAmt = new Map<string, number>();
+  const pFine = new Map<string, number>();
   for (const x of bills) {
    const k = x.date.slice(0, 7);
    const retail = x.kind === 'retail' || x.type === 'retail';
@@ -433,6 +458,7 @@
     const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
     const rate = retail ? effBuyRate > 0 : effSaleRate > 0 && effBuyRate > 0;
     let delta = 0;
+    let deltaFine = 0;
     if (retail) {
      const metalSold = retailMetal(l);
      if (wastage) delta += signX * Math.round((l.netWeightMg * (l.fineRatePaise ?? 0) * (effSaleW - effBuyW)) / 10000 / 1000);
@@ -441,10 +467,12 @@
       const cost = l.rateType === 'piece' || l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? l.pieces * effBuyRate : Math.round((l.netWeightMg * effBuyRate) / 1000);
       delta += signX * (making - cost);
      }
-    } else if (rate) {
-     delta += Math.round((signX * l.netWeightMg * (effSaleRate - effBuyRate)) / 1000);
+    } else {
+     if (wastage) deltaFine += Math.round((signX * l.netWeightMg * (effSaleW - effBuyW)) / 10000);
+     if (rate) delta += Math.round((signX * l.netWeightMg * (effSaleRate - effBuyRate)) / 1000);
     }
     pAmt.set(k, (pAmt.get(k) ?? 0) + delta);
+    if (deltaFine) pFine.set(k, (pFine.get(k) ?? 0) + deltaFine);
    }
   }
   const by = worksByStep(records);
@@ -464,12 +492,14 @@
     }
    }
   }
-  const aiMonths = new Map((ai?.profitForecast?.amount?.months ?? []).map(m => [m.month, m]));
+  const actualMap = activeProfitKind === 'fine' ? pFine : pAmt;
+  const aiSeries = activeProfitKind === 'fine' ? ai?.profitForecast?.fine : ai?.profitForecast?.amount;
+  const aiMonths = new Map((aiSeries?.months ?? []).map(m => [m.month, m]));
   return months.map(m => {
    const am = aiMonths.get(m);
    return {
     month: m,
-    actual: m <= thisMonth ? pAmt.get(m) ?? 0 : undefined,
+    actual: m <= thisMonth ? actualMap.get(m) ?? 0 : undefined,
     forecast: am?.forecast !== undefined ? Math.round(am.forecast) : undefined,
    };
   });
@@ -478,31 +508,33 @@
  let nextProfitMonth = $derived(monthlyProfit[13]);
 
  // ---------- Rankings & Stock health ----------
- function ranked(parts: (x: ERPRecord) => { who: Who; weight: number; amount: number }[]) {
+ function ranked(parts: (x: ERPRecord) => { who: Who; weight: number; fine: number; amount: number }[]) {
   const rows = new Map<string, Row>();
   for (const x of inPeriod) {
-   for (const { who, weight, amount } of parts(x)) {
-    const r = rows.get(who.id) ?? { ...who, weight: 0, amount: 0, docs: new Set<string>() };
+   for (const { who, weight, fine, amount } of parts(x)) {
+    const r = rows.get(who.id) ?? { ...who, weight: 0, fine: 0, amount: 0, docs: new Set<string>() };
     r.weight += s(x) * weight;
+    r.fine += s(x) * fine;
     r.amount += s(x) * amount;
     r.docs.add(x.id);
     rows.set(who.id, r);
    }
   }
-  return [...rows.values()].sort((a, b) => b[measure] - a[measure]);
+  return [...rows.values()].sort((a, b) => b[activeMeasure] - a[activeMeasure]);
  }
  const customerOf = (x: ERPRecord): Who => {
   const c = byId.get(x.customerId);
   return { id: x.customerId, name: c?.name || x.customerName, sub: [c?.code, c?.phones[0]].filter(Boolean).join(' · '), href: `/customers/${x.customerId}` };
  };
- let topProducts = $derived(ranked(x => x.lines.filter(l => l.productId).map(l => ({ who: productOf(l.productId, l.description), weight: l.netWeightMg, amount: l.amountPaise }))));
- let topCustomers = $derived(ranked(x => (x.customerId ? [{ who: customerOf(x), weight: weightOf(x), amount: x.amountPaise }] : [])));
+ let topProducts = $derived(ranked(x => x.lines.filter(l => l.productId).map(l => ({ who: productOf(l.productId, l.description), weight: l.netWeightMg, fine: lineFine(l), amount: l.amountPaise }))));
+ let topCustomers = $derived(ranked(x => (x.customerId ? [{ who: customerOf(x), weight: weightOf(x), fine: docFine(x), amount: x.amountPaise }] : [])));
  let byGroup = $derived.by(() => {
   const sums = new Map<string, number>();
   for (const x of inPeriod) {
    for (const l of x.lines) {
     const g = byId.get(l.productId)?.group || 'No group';
-    sums.set(g, (sums.get(g) ?? 0) + s(x) * (measure === 'amount' ? l.amountPaise : l.netWeightMg));
+    const val = activeMeasure === 'amount' ? l.amountPaise : activeMeasure === 'fine' ? lineFine(l) : l.netWeightMg;
+    sums.set(g, (sums.get(g) ?? 0) + s(x) * val);
    }
   }
   return [...sums].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
@@ -577,11 +609,11 @@
  <div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0" /><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>
 {/snippet}
 {#snippet more(key: string, total: number)}
- {#if total > few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={() => (all[key] = !all[key])}>{all[key] ? 'Show fewer' : `Show all ${total}`}</button>{/if}
+ {#if total > few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={() => (all[key] = !all[key])}>{all[key] ? 'Show fewer' : `Show all ${total}`}</Button>{/if}
 {/snippet}
 {#snippet ranking(key: string, list: Row[], empty: string)}
  {@const rows = cap(key, list)}
- {@const max = Math.max(1, ...rows.map(r => r[measure]))}
+ {@const max = Math.max(1, ...rows.map(r => r[activeMeasure]))}
  <ol>
   {#each rows as r, i (r.id)}
    <li class="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b px-4 py-2.5 last:border-0">
@@ -589,11 +621,11 @@
     <span class="min-w-0">
      {#if r.href}<a href={r.href} class="block truncate font-medium hover:underline">{r.name}</a>{:else}<span class="block truncate font-medium">{r.name}</span>{/if}
      {#if r.sub}<span class="label block truncate">{r.sub}</span>{/if}
-     <span class="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${(Math.max(0, r[measure]) / max) * 100}%`}></span></span>
+     <span class="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-muted"><span class="block h-full rounded-full bg-black" style:width={`${(Math.max(0, r[activeMeasure]) / max) * 100}%`}></span></span>
     </span>
     <span class="text-right">
-     <span class="block font-medium tabular-nums">{show(r[measure])}</span>
-     <span class="label block tabular-nums">{measure === 'amount' ? grams(r.weight) : money(r.amount)} · {r.docs.size} bill{r.docs.size === 1 ? '' : 's'}</span>
+     <span class="block font-medium tabular-nums">{show(r[activeMeasure])}</span>
+     <span class="label block tabular-nums">{activeMeasure === 'amount' ? grams(r.weight) : money(r.amount)} · {r.docs.size} bill{r.docs.size === 1 ? '' : 's'}</span>
     </span>
    </li>
   {:else}
@@ -612,7 +644,7 @@
   </div>
   <div class="flex flex-wrap items-center gap-2">
    {@render toggle('Date range', periods, period, v => (period = v as PeriodKey))}
-   {@render toggle('Measure', measures, measure, v => (measure = v as Measure))}
+   {@render toggle('Measure', measureOpts, activeMeasure, v => { const m = v as Measure; measure = m; if (m === 'fine') profitKind = 'fine'; else if (m === 'amount') profitKind = 'amount'; })}
   </div>
   {#if period === 'custom'}
    <div class="flex w-full flex-wrap items-end gap-3 border-t pt-3">
@@ -693,7 +725,7 @@
       </div>
      {/if}
      <div class="overflow-x-auto bg-white">
-      <table class="data-table w-full">
+      <Table.Root class="data-table w-full">
        <thead>
         <tr>
          {#if canEditProducts}<th class="pl-4"><Checkbox aria-label="Select all missing products" checked={selectedIds.length > 0 && selectedIds.length === profitBook.missingProducts.length} onCheckedChange={toggleSelectAllMissing} /></th>{/if}
@@ -740,7 +772,7 @@
          </tr>
         {/each}
        </tbody>
-      </table>
+      </Table.Root>
      </div>
      {@render more('missing', profitBook.missingProducts.length)}
     {:else}
@@ -764,7 +796,7 @@
    <div class="min-w-0">
     <h3 class="mb-2 font-medium">By product</h3>
     <div class="overflow-x-auto rounded-md border px-2">
-     <table class="data-table w-full">
+     <Table.Root class="data-table w-full">
       <thead><tr><th>Product</th><th class="num">Net sold</th>{#if !imit}<th class="num">Fine profit</th>{/if}<th class="num">Amount profit</th><th class="num">Retail profit</th></tr></thead>
       <tbody>
        {#each cap('profit', profits) as r (r.id)}
@@ -779,14 +811,14 @@
         <tr><td colspan="5" class="label">No sales of products with {imit ? 'rates' : 'wastages or rates'} in {periodLabel}. Set product-wise or General defaults above.</td></tr>
        {/each}
       </tbody>
-     </table>
+     </Table.Root>
     </div>
     {@render more('profit', profits.length)}
    </div>
    <div class="min-w-0">
     <h3 class="mb-2 flex items-center gap-1.5 font-medium"><Hammer class="size-4" />Works, by process</h3>
     <div class="overflow-x-auto rounded-md border px-2">
-     <table class="data-table w-full">
+     <Table.Root class="data-table w-full">
       <thead><tr><th>Process</th><th class="num">Steps</th><th class="num">Works</th><th class="num">Customers pay</th><th class="num">Works cost</th><th class="num">Profit</th></tr></thead>
       <tbody>
        {#each cap('works', workProfits) as r (r.name)}
@@ -795,7 +827,7 @@
         <tr><td colspan="6" class="label">No work on a customer's process in {periodLabel}.</td></tr>
        {/each}
       </tbody>
-     </table>
+     </Table.Root>
     </div>
     {@render more('works', workProfits.length)}
    </div>
@@ -806,14 +838,17 @@
  <div class="grid gap-6 lg:grid-cols-2">
   <section class="min-w-0 rounded-lg border">
    <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-    {@render head(Coins, 'Monthly profit and AI forecast', 'Actual rupee profit for the last 12 months plus AI-calibrated 3-month profit forecast.')}
-    {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div class="text-xl font-semibold tabular-nums text-emerald-700">{money(nextProfitMonth.forecast)}</div></div>{/if}
+    {@render head(Coins, 'Monthly profit and AI forecast', `Actual ${activeProfitKind === 'fine' ? `fine ${metal.toLowerCase()}` : 'rupee'} profit for the last 12 months plus AI-calibrated 3-month profit forecast.`)}
+    <div class="flex items-center gap-3">
+     {#if !imit}{@render toggle('Profit measure', [['amount', 'Amount'], ['fine', 'Fine']], activeProfitKind, v => (profitKind = v as ProfitKind))}{/if}
+     {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div class="text-xl font-semibold tabular-nums text-emerald-700">{showProfit(nextProfitMonth.forecast)}</div></div>{/if}
+    </div>
    </div>
    <div class="p-4">
     <div class="relative h-56 pl-14">
      {#each [1, 0.5, 0] as f (f)}
       <div class={['absolute right-0 left-14 border-t', f ? 'border-dashed' : 'border-foreground/40']} style:bottom={`${f * 100}%`}>
-       <span class="label absolute top-0 -left-14 w-12 -translate-y-1/2 text-right tabular-nums">{new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 }).format((topProfitChart * f) / 100)}</span>
+       <span class="label absolute top-0 -left-14 w-12 -translate-y-1/2 text-right tabular-nums">{axisProfit(topProfitChart * f)}</span>
       </div>
      {/each}
      <div class="absolute inset-y-0 right-0 left-14 flex items-end gap-0.5" role="presentation" onmouseleave={() => (hoverProfit = -1)}>
@@ -830,8 +865,8 @@
       {@const m = monthlyProfit[hoverProfit]}
       <div class="pointer-events-none absolute top-0 z-10 grid min-w-44 gap-0.5 rounded-md border bg-white px-3 py-2 text-xs shadow-md" style:left={`calc(3.5rem + (100% - 3.5rem) * ${(hoverProfit + 0.5) / monthlyProfit.length})`} style:transform={`translateX(${hoverProfit < 3 ? '0' : hoverProfit > monthlyProfit.length - 4 ? '-100%' : '-50%'})`}>
        <div class="font-medium">{monthName(m.month, true)}{m.month === thisMonth ? ' · so far' : ''}</div>
-       {#if m.actual !== undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">Profit</span><span class="tabular-nums">{money(m.actual)}</span></div>{/if}
-       {#if m.forecast !== undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">AI Forecast</span><span class="tabular-nums text-emerald-700">{money(m.forecast)}</span></div>{/if}
+       {#if m.actual !== undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">Profit</span><span class="tabular-nums">{showProfit(m.actual)}</span></div>{/if}
+       {#if m.forecast !== undefined}<div class="flex justify-between gap-4"><span class="text-muted-foreground">AI Forecast</span><span class="tabular-nums text-emerald-700">{showProfit(m.forecast)}</span></div>{/if}
       </div>
      {/if}
     </div>
@@ -845,7 +880,7 @@
 
   <section class="min-w-0 rounded-lg border">
    <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-    {@render head(TrendingUp, 'Monthly sales and forecast', 'The last 12 months, this month so far, and the next 3 months on the trend.')}
+    {@render head(TrendingUp, 'Monthly sales and forecast', `The last 12 months, this month so far, and the next 3 months (${activeMeasure === 'fine' ? 'fine' : activeMeasure === 'weight' ? 'net weight' : 'amount'}).`)}
     {#if next.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(next.month, true)}</div><div class="text-xl font-semibold tabular-nums">{show(next.forecast)}</div></div>{/if}
    </div>
    <div class="p-4">
@@ -939,7 +974,7 @@
     <div class="min-w-0">
      <h3 class="mb-2 font-medium">Self-correction calibration by category</h3>
      <div class="overflow-x-auto rounded-md border px-2">
-      <table class="data-table w-full">
+      <Table.Root class="data-table w-full">
        <thead><tr><th>Area</th><th class="num">Stored</th><th class="num">Checked</th><th class="num">Hit rate</th><th class="num">Bias</th></tr></thead>
        <tbody>
         {#each kinds as [k, v] (k)}
@@ -954,14 +989,14 @@
          <tr><td colspan="5" class="label">Baseline predictions stored; category breakdowns update automatically.</td></tr>
         {/each}
        </tbody>
-      </table>
+      </Table.Root>
      </div>
     </div>
 
     <div class="min-w-0">
      <h3 class="mb-2 font-medium">Evaluated predictions vs actual outcomes</h3>
      <div class="overflow-x-auto rounded-md border px-2">
-      <table class="data-table w-full">
+      <Table.Root class="data-table w-full">
        <thead><tr><th>Target</th><th>Window</th><th class="num">Predicted</th><th class="num">Actual</th><th class="num">Result</th></tr></thead>
        <tbody>
         {#each cap('recent', recentFiltered) as r (r.id)}
@@ -976,7 +1011,7 @@
          <tr><td colspan="5" class="label">No completed prediction window yet. Future runs compare predictions against actual ledger results.</td></tr>
         {/each}
        </tbody>
-      </table>
+      </Table.Root>
      </div>
      {@render more('recent', recentFiltered.length)}
     </div>
@@ -1020,8 +1055,8 @@
 
  <!-- Top selling products & Top customers -->
  <div class="grid gap-6 lg:grid-cols-2">
-  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Trophy, 'Top selling products', `Best in ${periodLabel} by ${measure}${measure === 'amount' ? ', before tax' : ''}.`)}</div>{@render ranking('products', topProducts, 'No sales in this period.')}</section>
-  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Users, 'Top customers', `Biggest buyers in ${periodLabel} by ${measure}.`)}</div>{@render ranking('customers', topCustomers, 'No sales in this period.')}</section>
+  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Trophy, 'Top selling products', `Best in ${periodLabel} by ${activeMeasure}${activeMeasure === 'amount' ? ', before tax' : ''}.`)}</div>{@render ranking('products', topProducts, 'No sales in this period.')}</section>
+  <section class="min-w-0 rounded-lg border"><div class="border-b px-4 py-3">{@render head(Users, 'Top customers', `Biggest buyers in ${periodLabel} by ${activeMeasure}.`)}</div>{@render ranking('customers', topCustomers, 'No sales in this period.')}</section>
  </div>
 
  <!-- Stock running out & Not selling -->
@@ -1029,7 +1064,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Clock, 'Stock running out', 'At the pace of the last 90 days of sales. To order covers the next 30 days.')}</div>
    <div class="overflow-x-auto">
-    <table class="data-table w-full">
+    <Table.Root class="data-table w-full">
      <thead><tr><th class="pl-4">Product</th><th class="num">Sells a day</th><th class="num">Stock</th><th class="num">Lasts</th><th class="num pr-4">To order</th></tr></thead>
      <tbody>
       {#each cap('running', runningOut) as x (x.p.id)}
@@ -1044,7 +1079,7 @@
        <tr><td colspan="5" class="label pl-4">No product sold in the last 90 days.</td></tr>
       {/each}
      </tbody>
-    </table>
+    </Table.Root>
    </div>
    {@render more('running', runningOut.length)}
   </section>
@@ -1086,7 +1121,7 @@
    {@render more('racks', lowRacks.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
-   <div class="border-b px-4 py-3">{@render head(TrendingUp, 'Sales by product group', `In ${periodLabel} by ${measure}${measure === 'amount' ? ', before tax' : ''}.`)}</div>
+   <div class="border-b px-4 py-3">{@render head(TrendingUp, 'Sales by product group', `In ${periodLabel} by ${activeMeasure}${activeMeasure === 'amount' ? ', before tax' : ''}.`)}</div>
    {#if byGroup.length}
     {@const max = byGroup[0][1]}
     <ul class="grid gap-3 p-4">

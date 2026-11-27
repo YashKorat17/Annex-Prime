@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount, untrack } from 'svelte';
  import { Ban, BrainCircuit, CalendarClock, CircleCheck, Coins, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -11,6 +12,7 @@
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import AiStatisticsPanel from './AiStatisticsPanel.svelte';
+ import AiPatterns from './AiPatterns.svelte';
  import { route, go } from '$lib/router.svelte';
  import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
  import { canWrite, dateLabel, grams, money, percent, today } from '$lib/types';
@@ -18,7 +20,7 @@
  // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
  let {store}:{store:WorkspaceStore}=$props();
- const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
+ const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['patterns','Patterns',Repeat],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
  type Tab=(typeof tabs)[number][0];
  let tab=$derived<Tab>((tabs.find(t=>t[0]===route.query.get('tab'))?.[0])??'overview');
  const open=(t:Tab)=>go(`/ai${t==='overview'?'':`?tab=${t}`}`,true);
@@ -44,15 +46,16 @@
  let people=$derived(ai?.customers);
  // Customers in amount or in fine (the fine they bought), as the business keeps its books.
  let side=$state<'amount'|'fine'>('amount');
+ let activeSide=$derived<'amount'|'fine'>(ai?.imitation?'amount':side);
  let segment=$state<''|Segment>('');let who=$state('');
- let customers=$derived((people?.list??[]).filter(c=>(!segment||c[side].segment===segment)&&(!who.trim()||`${c.name} ${c.phone}`.toLowerCase().includes(who.trim().toLowerCase()))));
+ let customers=$derived((people?.list??[]).filter(c=>(!segment||c[activeSide].segment===segment)&&(!who.trim()||`${c.name} ${c.phone}`.toLowerCase().includes(who.trim().toLowerCase()))));
  let due=$derived((people?.list??[]).filter(c=>c.due).sort((a,b)=>a.nextDate.localeCompare(b.nextDate)));
- let atRisk=$derived((people?.list??[]).filter(c=>c[side].segment==='atRisk'||c[side].segment==='cantLose'));
+ let atRisk=$derived((people?.list??[]).filter(c=>c[activeSide].segment==='atRisk'||c[activeSide].segment==='cantLose'));
 
  const pct=(x:number)=>`${Math.round(x*100)}%`;
  const show=(v:number,m:Measure=activeMeasure)=>m==='amount'?money(Math.round(v)):grams(Math.round(v));
  const showRange=(r:{low:number;high:number})=>`${show(r.low)} – ${show(r.high)}`;
- const value=(v:number)=>side==='amount'?money(Math.round(v)):`${grams(Math.round(v))} fine`;
+ const value=(v:number)=>activeSide==='amount'?money(Math.round(v)):`${grams(Math.round(v))} fine`;
  const lasts=(days:number|null)=>days===null?'—':days<1?'Under a day':`${Math.floor(days)} day${Math.floor(days)===1?'':'s'}`;
  const trendWords:Record<Trend,string>={rising:'Rising',falling:'Falling',steady:'Steady',new:'New demand','':''};
  const nextSale=(d:{nextIn:number|null})=>d.nextIn===null?'Unlikely soon':d.nextIn===0?'Due now':`In about ${d.nextIn} day${d.nextIn===1?'':'s'}`;
@@ -170,7 +173,7 @@
    ['% on the last 30 days','The next 30 days against the pace of the last 30: +10% means 10% more.'],
    ['Accuracy','How close the forecast came on the last 4 weeks held back from it (100% less the average error). Needs 12 weeks of sales.'],
    ['Weekly sales and forecast','Past weeks show what sold; coming weeks show the forecast and its likely range (8 in 10 outcomes).'],
-   ['By month','This month is what sold so far plus the forecast for the rest; later months are forecast. Festival and wedding months raise it once 13 months of bills exist.'],
+   ['By month','This month is what sold so far plus the forecast for the rest; later months are forecast. Checked patterns (months of the year, weeks of the month, festivals: see Patterns) shape it once they pass their checks.'],
    ['By day of the week','Average sales a day on each weekday over the last six months.'],
    ['The models','Each model\'s share of the forecast, larger for the one that erred least on the held-back weeks. "Off by" is its average error a day. SARIMA and Kalman filter come from the analytics engine and join after 8 and 3 weeks of sales.'],
    ['Trend and p','In the briefing: weekly sales rising or falling, tested by Mann-Kendall. p is the chance such a trend is luck; below 0.1 it counts.'],
@@ -188,6 +191,16 @@
    ['Stock lasts','Days the stock lasts at the forecast pace. "Out of stock" when none is left.'],
    ['By product group','The same per group: products selling, expected weight in 30 days, stock, and how many of its products are rising.'],
    ['Target stock','The share of stock this group should hold by Black–Litterman, blending what you hold now with the last 90 days\' sales, trusting the sales as far as the group\'s weeks allow. Below: the share now, and the weight to add or cut for the same total. Needs 8 weeks and 3 groups.'],
+  ],
+  patterns:[
+   ['Used · No clear effect · Error · Learning','Each pattern is learnt from older days and tried on newer days it never saw, against the same prediction without it. Used: it made those predictions better, so the forecast and the product demand take it in. No clear effect or Error (it made them worse): not used. Learning: too little history to check yet.'],
+   ['Days of the week','Each weekday against an average day. The forecast models follow this rhythm themselves, so it is shown and steadies the other checks.'],
+   ['Weeks of the month','Salary days (1st–5th), the middle and the month’s end, against an average day.'],
+   ['Months of the year','Each month against a straight line through your sales, so growth is not read as season. Learnt from 13 months and checked on the 2 after.'],
+   ['Festivals','Dhanteras and Diwali, Akshaya Tritiya, Navratri, Karva Chauth, Raksha Bandhan and Gudi Padwa by the calendar: each day around them against the four weeks before, learnt from earlier years and checked on the latest. A festival seen once waits for the next.'],
+   ['Error it removed','How much smaller the average error a day was with the pattern on the check days. Below 0: it made them worse.'],
+   ['Unusual days held to a cap','A day over 8 times your usual sale day (festivals excepted) is held to that while measuring, so one large order does not make its weekday or month look busy.'],
+   ['Checks, last 90 days','Every day’s check is kept in the statistics database: how often the pattern passed, failed, or showed no clear effect.'],
   ],
   reorder:[
    ['Order enough for','Days an order should last once it arrives (cover).'],
@@ -247,7 +260,7 @@
 </script>
 
 {#snippet head(Icon:typeof Users,title:string,note:string)}<div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0"/><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
-{#snippet more(key:string,total:number)}{#if total>few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</button>{/if}{/snippet}
+{#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
 {#snippet tile(label:string,value:string,sub:string)}<div class="rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
 {#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
@@ -367,7 +380,7 @@
       <span class="label inline-flex items-center gap-1.5"><span class="w-5 border-t-2 border-dashed border-black"></span>Forecast</span>
       <span class="label inline-flex items-center gap-1.5"><span class="h-3 w-5 rounded-sm bg-neutral-200"></span>Likely range</span>
       <Collapsible.Root class="ml-auto"><Collapsible.Trigger class="label cursor-pointer hover:text-black">Show as a table</Collapsible.Trigger>
-       <Collapsible.Content><table class="data-table mt-2 w-full"><thead><tr><th>Week of</th><th class="num">{forecastKind==='profit'?'Profit':'Sales'}</th><th class="num">Forecast</th><th class="num">Likely range</th></tr></thead><tbody>{#each weeks as w (w.label)}<tr><td>{dateLabel(w.label)}</td><td class="num">{w.actual!==undefined?show(w.actual):'—'}</td><td class="num">{w.forecast!==undefined?show(w.forecast):'—'}</td><td class="num">{w.forecast!==undefined?`${show(w.low!)} – ${show(w.high!)}`:'—'}</td></tr>{/each}</tbody></table></Collapsible.Content>
+       <Collapsible.Content><Table.Root class="data-table mt-2 w-full"><thead><tr><th>Week of</th><th class="num">{forecastKind==='profit'?'Profit':'Sales'}</th><th class="num">Forecast</th><th class="num">Likely range</th></tr></thead><tbody>{#each weeks as w (w.label)}<tr><td>{dateLabel(w.label)}</td><td class="num">{w.actual!==undefined?show(w.actual):'—'}</td><td class="num">{w.forecast!==undefined?show(w.forecast):'—'}</td><td class="num">{w.forecast!==undefined?`${show(w.low!)} – ${show(w.high!)}`:'—'}</td></tr>{/each}</tbody></Table.Root></Collapsible.Content>
       </Collapsible.Root>
      </div>
     </div>
@@ -397,6 +410,9 @@
   {/if}
 
   {@render meaning('forecast')}
+ {:else if tab==='patterns'&&ai}
+  <AiPatterns {ai}/>
+  {@render meaning('patterns')}
  {:else if tab==='demand'&&ai}
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
    {@render tile('Likely to sell this week',String(selling.filter(d=>d.prob7>=0.5).length),'Products, 1 in 2 chance or better')}
@@ -406,20 +422,20 @@
   </div>
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(TrendingUp,'What will sell, and when','Each product\'s chance of a sale and expected weight, from its own pattern over the last year.')}</div>
-   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Product</th><th class="num">This week</th><th class="num">This month</th><th>Next sale</th><th class="num">Next 30 days</th><th>Trend</th><th>Pattern</th><th class="num">Sold 30 / 90 days</th><th class="num pr-4">Stock lasts</th></tr></thead><tbody>
+   <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th class="pl-4">Product</th><th class="num">This week</th><th class="num">This month</th><th>Next sale</th><th class="num">Next 30 days</th><th>Trend</th><th>Pattern</th><th class="num">Sold 30 / 90 days</th><th class="num pr-4">Stock lasts</th></tr></thead><tbody>
     {#each cap('selling',selling) as d (d.id)}<tr><td class="pl-4"><a href={`/products/${d.id}`} class="font-medium hover:underline">{d.name}</a><div class="label">{[d.code,d.group].filter(Boolean).join(' · ')}</div></td>
      <td class="num"><span class="inline-flex items-center gap-2"><span class="hidden h-1.5 w-12 overflow-hidden rounded-full bg-muted sm:block"><span class="block h-full bg-black" style:width={pct(d.prob7)}></span></span>{pct(d.prob7)}</span></td><td class="num">{pct(d.prob30)}</td><td>{nextSale(d)}<div class="label">{d.lastSold?`Last ${dateLabel(d.lastSold)}`:''}</div></td><td class="num">{grams(Math.round(d.next30))}</td><td>{@render trend(d.trend,d.trendP)}</td>
      <td><span class="text-sm">{demandClasses[d.class]}</span><div class="label" title={`ADI ${d.adi.toFixed(2)} · CV² ${d.cv2.toFixed(2)}`}>{d.method}</div>{#if d.rhythm?.regular}<div class="label" title={`Weeks sold (1) and not (0): ${d.rhythm.pattern}. Linear complexity ${d.rhythm.complexity} over ${d.rhythm.weeks} weeks; right ${d.rhythm.hits} of the last ${d.rhythm.tested} weekly calls.`}>Regular rhythm · {d.rhythm.next?'sale':'no sale'} next week</div>{/if}</td><td class="num">{grams(Math.round(d.sold30))}<div class="label">{grams(Math.round(d.sold90))}</div></td><td class={['num pr-4',d.cover!==null&&d.cover<15&&'font-semibold']}>{d.stock<=0?'Out of stock':lasts(d.cover)}</td></tr>
     {:else}<tr><td colspan="9">{@render empty('No product sold in the last year.')}</td></tr>{/each}
-   </tbody></table></div>
+   </tbody></Table.Root></div>
    {@render more('selling',selling.length)}
   </section>
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(PackageSearch,'By product group','Expected sales in the next 30 days against stock.')}</div>
-   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Group</th><th class="num">Products selling</th><th class="num">Next 30 days</th><th class="num">Stock</th><th class="num">Rising</th><th class="num pr-4">Target stock</th></tr></thead><tbody>
+   <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th class="pl-4">Group</th><th class="num">Products selling</th><th class="num">Next 30 days</th><th class="num">Stock</th><th class="num">Rising</th><th class="num pr-4">Target stock</th></tr></thead><tbody>
     {#each cap('groups',groups) as g (g.group)}<tr><td class="pl-4 font-medium">{g.group}</td><td class="num">{g.products}</td><td class="num">{grams(Math.round(g.next30))}</td><td class={['num',g.stock<g.next30&&'font-semibold text-destructive']}>{grams(g.stock)}</td><td class="num">{g.rising||'—'}</td><td class="num pr-4">{#if g.target!==undefined&&g.hold!==undefined}{pct(g.target)}<div class="label">now {pct(g.hold)}{g.move!==undefined&&Math.abs(g.move)>=1000?` · ${g.move>0?'add':'cut'} ${grams(Math.round(Math.abs(g.move)))}`:''}</div>{:else}—{/if}</td></tr>
     {:else}<tr><td colspan="6">{@render empty('No sales to group yet.')}</td></tr>{/each}
-   </tbody></table></div>
+   </tbody></Table.Root></div>
    {@render more('groups',groups.length)}
   </section>
 
@@ -448,7 +464,7 @@
    {#if sent.length}<section class="rounded-lg border px-4 py-3"><p class="font-medium">Purchase orders made</p><ul class="mt-1 grid gap-1">{#each sent as s (s.id)}<li class="flex flex-wrap items-center gap-2 text-sm"><a href={`/orders/${s.id}`} class="font-medium hover:underline">{s.code}</a><span class="label">{s.vendor} · {s.lines} line{s.lines===1?'':'s'}</span>{#if s.onAes}<span class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium"><Network class="size-3"/>Sent on AES to {s.aesName}</span>{/if}</li>{/each}</ul></section>{/if}
    <section class="min-w-0 rounded-lg border">
     <div class="border-b px-4 py-3">{@render head(Truck,'What to buy, from whom, and when','Tick the lines to send. Stock less open customer orders plus open purchase orders, against forecast demand while new stock is on its way.')}</div>
-    <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr>{#if writable}<th class="pl-4"><span class="sr-only">Send</span></th>{/if}<th class={writable?'':'pl-4'}>Product</th><th>1 · Demand</th><th>2 · Lead time</th><th>3 · Supplier</th><th>4 · Purity</th><th>5 · Stock-out</th><th class="num pr-4">Order</th></tr></thead><tbody>
+    <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr>{#if writable}<th class="pl-4"><span class="sr-only">Send</span></th>{/if}<th class={writable?'':'pl-4'}>Product</th><th>1 · Demand</th><th>2 · Lead time</th><th>3 · Supplier</th><th>4 · Purity</th><th>5 · Stock-out</th><th class="num pr-4">Order</th></tr></thead><tbody>
      {#each cap('plan',plan.items.filter(r=>r.urgency!=='ok'&&r.urgency!=='over')) as r (r.id)}{@const v=vendorOf(r)}<tr>
       {#if writable}<td class="pl-4"><Checkbox aria-label={`Send ${r.name}`} disabled={!v||!orderQty(r)||(!plan.imitation&&!r.purity.length)} title={!v?'No supplier yet':!plan.imitation&&!r.purity.length?'No purity known yet: make this order by hand':undefined} checked={picked.includes(r.id)} onCheckedChange={checked=>picked=checked?[...picked,r.id]:picked.filter(x=>x!==r.id)}/></td>{/if}
       <td class={writable?'':'pl-4'}><a href={`/products/${r.id}`} class="font-medium hover:underline">{r.name}</a><div class="label">{[r.code,r.group].filter(Boolean).join(' · ')}</div><span class={['text-xs font-semibold',r.urgency==='now'&&'text-destructive']}>{urgencyWords[r.urgency]}</span></td>
@@ -461,7 +477,7 @@
       <td>{r.stockoutIn===null?'Not soon':`In ${lasts(r.stockoutIn).toLowerCase()}`}<div class="label">{r.orderIn===null?'':r.orderIn===0?'Order today':`Order by ${dateLabel(r.orderBy)}`}</div><div class="label">Position {grams(r.position)}{r.onOrder?` (${grams(r.onOrder)} on order)`:''}</div></td>
       <td class="num pr-4 font-semibold">{orderQty(r)?grams(orderQty(r)):'—'}{#if !r.qty&&r.planQty}<div class="label font-normal">when due</div>{/if}{#if r.qtyBasis==='usual'}<div class="label font-normal">your usual order</div>{/if}<div class="label font-normal">Reorder at {grams(Math.round(r.point))}</div>{#if r.learned}<div class="label font-normal" title={`Learned by Q-learning on this product's weekly sales; the base-stock rule's level is ${grams(r.learned.baseUpTo)}`}>Learned: up to {grams(r.learned.upTo)} at {grams(r.learned.at)}</div>{/if}</td></tr>
      {:else}<tr><td colspan={writable?8:7}>{@render empty('Nothing to buy: stock covers the coming weeks at the forecast pace.')}</td></tr>{/each}
-    </tbody></table></div>
+    </tbody></Table.Root></div>
     {@render more('plan',plan.items.filter(r=>r.urgency!=='ok'&&r.urgency!=='over').length)}
    </section>
    {#if over.length}<section class="min-w-0 rounded-lg border">
@@ -517,14 +533,14 @@
   {@render meaning('models')}
  {:else if tab==='customers'&&ai&&people}
   <div class="flex flex-wrap items-center justify-between gap-3">
-   <p class="label">{people.model}. {side==='fine'?'Spend in the fine they bought.':'Spend in rupees, with tax.'}</p>
-   {#if !ai.imitation}{@render toggle([['amount','Amount'],['fine','Fine']],side,v=>{side=v as 'amount'|'fine';segment=''},'Customers in')}{/if}
+   <p class="label">{people.model}. {activeSide==='fine'?'Spend in the fine they bought.':'Spend in rupees, with tax.'}</p>
+   {#if !ai.imitation}{@render toggle([['amount','Amount'],['fine','Fine']],activeSide,v=>{side=v as 'amount'|'fine';segment=''},'Customers in')}{/if}
   </div>
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
    {@render tile('Buyers',people.total.toLocaleString('en-IN'),'Customers and retail buyers by phone')}
    {@render tile('Come back',pct(people.repeatRate),'Bought on two days or more')}
    {@render tile('Usual gap',people.medianGap!==null?`${Math.round(people.medianGap)} days`:'—','Between visits, for those who return')}
-   {@render tile('Next 12 months',value(people.list.reduce((s,c)=>s+c[side].value12,0)),'Expected from these buyers')}
+   {@render tile('Next 12 months',value(people.totalValue12?.[activeSide]??people.list.reduce((s,c)=>s+c[activeSide].value12,0)),'Expected from these buyers')}
    {#if people.pay}{@render tile('Paid in',`${Math.round(people.pay.median)} days`,`Credit bills, the middle one · ${pct(people.pay.within30)} within 30 days`)}{/if}
    {#if people.pay&&people.pay.openDue>0}{@render tile('Coming in, 30 days',money(people.pay.collect30),`Of ${money(people.pay.openDue)} owed on ${people.pay.open} open bill${people.pay.open===1?'':'s'}`)}{/if}
    {#if people.buyAuc!==undefined}{@render tile('Buy prediction',`AUC ${people.buyAuc.toFixed(2)}`,'Ranking quality on weeks it did not learn from')}{/if}
@@ -539,18 +555,18 @@
    {@render more('due',due.length)}
   </section>{/if}
   <section class="min-w-0 rounded-lg border">
-   <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">{@render head(Users,'Customer segments',`By how lately, how often and how much (${side==='fine'?'fine':'amount'}) each bought in the last 12 months, scored in fifths.`)}<Input class="w-full sm:w-56" placeholder="Search name or phone" aria-label="Search customers" bind:value={who}/></div>
+   <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">{@render head(Users,'Customer segments',`By how lately, how often and how much (${activeSide==='fine'?'fine':'amount'}) each bought in the last 12 months, scored in fifths.`)}<Input class="w-full sm:w-56" placeholder="Search name or phone" aria-label="Search customers" bind:value={who}/></div>
    <div class="no-scrollbar flex gap-1.5 overflow-x-auto border-b px-4 py-2.5">
-    <button type="button" class={['shrink-0 rounded-full border px-3 py-1 text-sm',!segment?'bg-black text-white':'hover:bg-muted']} onclick={()=>segment=''}>All {people.total}</button>
-    {#each Object.entries(segments) as [s,info] (s)}{#if people.count[side][s as Segment]}<button type="button" class={['shrink-0 rounded-full border px-3 py-1 text-sm',segment===s?'bg-black text-white':'hover:bg-muted']} title={info.about} onclick={()=>segment=s as Segment}>{info.label} {people.count[side][s as Segment]}</button>{/if}{/each}
+    <Button size="sm" variant={!segment?'default':'outline'} class="shrink-0 rounded-full" aria-pressed={!segment} onclick={()=>segment=''}>All {people.total}</Button>
+    {#each Object.entries(segments) as [s,info] (s)}{#if people.count[activeSide][s as Segment]}<Button size="sm" variant={segment===s?'default':'outline'} class="shrink-0 rounded-full" aria-pressed={segment===s} title={info.about} onclick={()=>segment=s as Segment}>{info.label} {people.count[activeSide][s as Segment]}</Button>{/if}{/each}
    </div>
    {#if segment}<p class="label border-b px-4 py-2">{segments[segment].about}. <b class="text-foreground">Next step:</b> {segments[segment].act}.</p>{/if}
-   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="pl-4">Customer</th><th>Segment</th><th>Last bought</th><th class="num">Visits</th><th class="num">{side==='fine'?'Fine bought':'Spent'}</th><th class="num">Average visit</th><th class="num">Still buying</th><th class="num">Buys in 30 days</th><th class="num">Next 12 months</th><th class="pr-4">Likes</th></tr></thead><tbody>
+   <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th class="pl-4">Customer</th><th>Segment</th><th>Last bought</th><th class="num">Visits</th><th class="num">{activeSide==='fine'?'Fine bought':'Spent'}</th><th class="num">Average visit</th><th class="num">Still buying</th><th class="num">Buys in 30 days</th><th class="num">Next 12 months</th><th class="pr-4">Likes</th></tr></thead><tbody>
     {#each cap('customers',customers) as c (c.key)}<tr><td class="pl-4">{#if c.id}<a href={`/customers/${c.id}`} class="font-medium hover:underline">{c.name}</a>{:else}<span class="font-medium">{c.name}</span>{/if}<div class="label">{c.phone}{c.id?'':c.phone?' · retail':'Retail'}</div></td>
-     <td><span class="text-sm font-medium">{segments[c[side].segment].label}</span><div class="label">R{c.r} F{c.f} M{c[side].m}</div></td><td>{ago(c.recency)}<div class="label">{c.weekday?`Often on ${c.weekday}s`:''}</div></td><td class="num">{c.visits}</td><td class="num">{value(c[side].spend)}</td><td class="num">{value(c[side].avgBill)}</td>
-     <td class={['num',c.alive<0.4&&'font-semibold']}>{pct(c.alive)}</td><td class="num">{c.buy30!==undefined?pct(c.buy30):'—'}</td><td class="num">{value(c[side].value12)}<div class="label">{c.expected12.toFixed(1)} visits</div></td><td class="pr-4">{c.groups.join(', ')||'—'}</td></tr>
+     <td><span class="text-sm font-medium">{segments[c[activeSide].segment].label}</span><div class="label">R{c.r} F{c.f} M{c[activeSide].m}</div></td><td>{ago(c.recency)}<div class="label">{c.weekday?`Often on ${c.weekday}s`:''}</div></td><td class="num">{c.visits}</td><td class="num">{value(c[activeSide].spend)}</td><td class="num">{value(c[activeSide].avgBill)}</td>
+     <td class={['num',c.alive<0.4&&'font-semibold']}>{pct(c.alive)}</td><td class="num">{c.buy30!==undefined?pct(c.buy30):'—'}</td><td class="num">{value(c[activeSide].value12)}<div class="label">{c.expected12.toFixed(1)} visits</div></td><td class="pr-4">{c.groups.join(', ')||'—'}</td></tr>
     {:else}<tr><td colspan="10">{@render empty('No customer matches.')}</td></tr>{/each}
-   </tbody></table></div>
+   </tbody></Table.Root></div>
    {@render more('customers',customers.length)}
    {#if people.total>people.list.length}<p class="label border-t px-4 py-2">The {people.list.length.toLocaleString('en-IN')} buyers worth most in the next 12 months are listed; the counts cover all {people.total.toLocaleString('en-IN')}.</p>{/if}
   </section>

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import QRCode from 'qrcode';
  import { Ban, CircleCheck, Copy, ExternalLink, IndianRupee, Landmark, MessageCircle, Plus, QrCode, RefreshCw, Settings2, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -70,7 +71,7 @@
  </div>
  <div class="flex justify-end"><Button onclick={start} disabled={!direct}><Plus data-icon="inline-start"/>New payment link</Button></div>
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
- <TableMenu rows={links} {menu} class="overflow-x-auto rounded-lg border px-2">{#if links.length}<table class="data-table w-full"><thead><tr><th>Link</th><th>For</th><th class="num">Amount</th><th>Status</th><th>Made</th><th class="text-right">Actions</th></tr></thead><tbody>
+ <TableMenu rows={links} {menu} class="overflow-x-auto rounded-lg border px-2">{#if links.length}<Table.Root class="data-table w-full"><thead><tr><th>Link</th><th>For</th><th class="num">Amount</th><th>Status</th><th>Made</th><th class="text-right">Actions</th></tr></thead><tbody>
   {#each links as l, i (l.id)}<tr data-menu={i}>
    <td><div class="font-medium">{l.code}</div><div class="label">{l.purpose || 'Payment'}{l.gateway ? ' · PhonePe' : ''}</div></td>
    <td><div>{l.name || '—'}</div>{#if l.phone}<div class="label">{l.phone}</div>{/if}</td>
@@ -86,7 +87,7 @@
     {/if}
    </div></td>
   </tr>{/each}
- </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading ? 'Loading…' : 'No payment links yet. Make one to ask a customer for a payment by UPI, bank transfer or PhonePe.'}</p>{/if}</TableMenu>
+ </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading ? 'Loading…' : 'No payment links yet. Make one to ask a customer for a payment by UPI, bank transfer or PhonePe.'}</p>{/if}</TableMenu>
 </div>
 
 <Dialog.Root bind:open={making}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg">

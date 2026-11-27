@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { PlayCircle, CircleCheck, RotateCcw, Trash2, Pencil, Plus, ChevronDown, ChevronRight } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -57,7 +58,7 @@
  <div class="grid gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="text-sm font-semibold">Group <span class="label font-normal">· {group.length} employee{group.length === 1 ? '' : 's'} given this step</span></h4>
    <EmployeePicks {employees} value={group} label={`${step.name}'s group`} compact disabled={!writable || busy} onchange={setGroup}/></div>
-  {#if hands.length}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th class="w-8"></th><th>Employee</th><th class="num">Works</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Works amount</th><th class="num">{own ? 'Worth' : 'Customer pays'}</th><th class="num">Profit</th>{#if worksWritable}<th class="no-print"></th>{/if}</tr></thead><tbody>
+  {#if hands.length}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th class="w-8"></th><th>Employee</th><th class="num">Works</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Works amount</th><th class="num">{own ? 'Worth' : 'Customer pays'}</th><th class="num">Profit</th>{#if worksWritable}<th class="no-print"></th>{/if}</tr></thead><tbody>
    {#each hands as h (h.id)}
     <tr>
      <td>{#if h.works.length}<Button variant="ghost" size="icon-sm" aria-expanded={!!open[h.id]} aria-label={`${open[h.id] ? 'Hide' : 'Show'} the works of ${h.name}`} onclick={() => open[h.id] = !open[h.id]}>{#if open[h.id]}<ChevronDown/>{:else}<ChevronRight/>{/if}</Button>{/if}</td>
@@ -73,7 +74,7 @@
      <td class="num">{money(w.amountPaise)}</td><td class="num">{own ? '—' : money(billed)}</td><td class={['num', signed(billed - w.amountPaise)]}>{money(billed - w.amountPaise)}</td>{#if worksWritable}<td></td>{/if}
     </tr>{/each}{/if}
    {/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
   {:else}<p class="label rounded-md border border-dashed px-3 py-4 text-center">Not given to anyone yet. {writable ? 'Add employees to its group above; ' : ''}a work linked to this step adds its employee too.</p>{/if}
  </div>
 </article>

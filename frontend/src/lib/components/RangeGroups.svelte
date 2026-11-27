@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { ChevronRight, ChevronsDownUp, ChevronsUpDown, FolderPlus, Pencil, Plus } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import PriorityBadge from './PriorityBadge.svelte';
@@ -44,10 +45,10 @@
   </div>
  </div>
  {#if open}
-  {#if v.members.length}<div class="overflow-x-auto border-t px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th>Low stock</th></tr></thead><tbody>
+  {#if v.members.length}<div class="overflow-x-auto border-t px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th>Low stock</th></tr></thead><tbody>
    {#each v.members as m (m.product.id)}<tr data-menu={at.get(m.product.id)}><td><a class="font-medium hover:underline" href={`/products/${m.product.id}`}>{m.product.name}</a><div class="label">{m.product.code}</div></td>
     <td class="min-w-48">{#each m.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{:else}<span class="label">No stock it counts</span>{/each}</td><td class="num">{grams(m.held)}</td><td class="num">{m.min?grams(m.min):'No alert'}</td><td>{#if isShort(m)}<span class="flex flex-wrap items-center gap-1.5"><PriorityBadge held={m.held} min={m.min}/><span class="label tabular-nums">short {grams(m.min-m.held)}</span></span>{:else}<span class="label">{m.min?'In stock':'—'}</span>{/if}</td></tr>{/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
   {:else if !v.kids.length}<p class="label border-t px-4 py-3">{(v.group.productIds ?? []).length?'Its products were deleted. Edit the group to choose others.':'No products or groups in it yet. Edit it to tick products, or make a group inside it.'}</p>{/if}
   {#if v.kids.length}<div class="grid gap-3 border-t p-3 pl-5">{#each v.kids as k (k.group.id)}{@render group(k)}{/each}</div>{/if}
  {/if}

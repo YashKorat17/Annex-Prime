@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { Download, Search } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -52,7 +53,7 @@
  </div>
  <div class="overflow-x-auto rounded-lg border px-2">
   {#if !usage}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Usage could not be read.'}</p>
-  {:else if view==='people'}{#if people.length}<table class="data-table w-full"><thead><tr><th>Person</th><th>Company</th><th class="num">Sign-ins</th><th class="num">Activity</th><th class="num">Days used</th><th class="num">Devices now</th><th>Last used</th><th>Last action</th></tr></thead><tbody>
+  {:else if view==='people'}{#if people.length}<Table.Root class="data-table w-full"><thead><tr><th>Person</th><th>Company</th><th class="num">Sign-ins</th><th class="num">Activity</th><th class="num">Days used</th><th class="num">Devices now</th><th>Last used</th><th>Last action</th></tr></thead><tbody>
    {#each people as u (u.id)}<tr>
     <td><div class="font-medium">{u.name}{#if u.root}<Badge class="ml-1.5">Root</Badge>{/if}{#if !u.active}<Badge variant="outline" class="ml-1.5">Off</Badge>{/if}</div><div class="label">{u.email}{u.username?` · @${u.username}`:''}</div></td>
     <td><div>{u.company||'—'}</div><div class="label capitalize">{u.role} · joined {dateLabel(u.createdAt)}</div></td>
@@ -61,31 +62,31 @@
     <td class="whitespace-nowrap">{u.lastSeen?whenLabel(u.lastSeen):u.lastAt?whenLabel(u.lastAt):'—'}</td>
     <td>{#if u.lastAction}<div>{u.lastAction}</div><div class="label tabular-nums">{u.lastAt?whenLabel(u.lastAt):''}{u.lastIp?` · ${u.lastIp}`:''}</div>{:else}<span class="label">Nothing in {usage.days} days</span>{/if}</td>
    </tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">No one matches.</p>{/if}
-  {:else if view==='companies'}{#if companies.length}<table class="data-table w-full"><thead><tr><th>Company</th><th class="num">Team</th><th class="num">Records</th><th class="num">Uploads</th><th class="num">Activity</th><th>Last activity</th></tr></thead><tbody>
+  </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No one matches.</p>{/if}
+  {:else if view==='companies'}{#if companies.length}<Table.Root class="data-table w-full"><thead><tr><th>Company</th><th class="num">Team</th><th class="num">Records</th><th class="num">Uploads</th><th class="num">Activity</th><th>Last activity</th></tr></thead><tbody>
    {#each companies as c (c.id)}<tr>
     <td><div class="font-medium">{c.name}</div><div class="label">{c.owner||'No owner'}</div></td>
     <td class="num">{n(c.users)}</td><td class="num">{n(c.records)}</td><td class="num">{bytes(c.storage)}</td><td class="num">{n(c.actions)}</td>
     <td class="whitespace-nowrap">{c.lastAt?whenLabel(c.lastAt):'—'}</td>
    </tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">No company matches.</p>{/if}
-  {:else if view==='activity'}{#if activity.length}<table class="data-table w-full"><thead><tr><th>Time</th><th>Person</th><th>Company</th><th>Action</th><th>Details</th></tr></thead><tbody>
+  </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No company matches.</p>{/if}
+  {:else if view==='activity'}{#if activity.length}<Table.Root class="data-table w-full"><thead><tr><th>Time</th><th>Person</th><th>Company</th><th>Action</th><th>Details</th></tr></thead><tbody>
    {#each activity as a (a.id)}<tr>
     <td class="whitespace-nowrap">{whenLabel(a.at)}</td>
     <td><div class="font-medium">{a.actor||'—'}</div><div class="label">{a.actorEmail||a.actorRole||''}{a.ip?` · ${a.ip}`:''}</div></td>
     <td>{a.company||'—'}{#if a.master}<Badge variant="outline" class="ml-1.5">Master</Badge>{/if}</td>
     <td class="font-medium">{a.action}</td><td class="max-w-md"><div class="break-words">{a.detail}</div>{#if a.entity}<div class="label">{a.entity}</div>{/if}</td>
    </tr>{/each}
-  </tbody></table>
+  </tbody></Table.Root>
    <div class="flex items-center justify-between gap-2 px-2 py-2"><span class="label">{n(activityTotal)} entries · page {activityPage}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={activityBusy||activityPage===1} onclick={()=>loadActivity(activityPage-1)}>Previous</Button><Button variant="outline" size="sm" disabled={activityBusy||activityPage*activitySize>=activityTotal} onclick={()=>loadActivity(activityPage+1)}>Next</Button></div></div>
   {:else}<p class="label px-2 py-8 text-center">{activityBusy?'Loading…':'No activity matches.'}</p>{/if}
   {:else}<p class="label max-w-3xl px-2 pt-3">Every company's activity log is also kept on the server's disk, a file a day (one JSON line per entry: who, which company, what, when, from which address and what changed). Deleting a company or an account, or restoring a backup, never removes them. Download a day to keep it elsewhere.</p>
-   {#if logs?.files.length}<table class="data-table w-full"><thead><tr><th>Day</th><th class="num">Size</th><th>Last entry</th><th class="text-right">Download</th></tr></thead><tbody>
+   {#if logs?.files.length}<Table.Root class="data-table w-full"><thead><tr><th>Day</th><th class="num">Size</th><th>Last entry</th><th class="text-right">Download</th></tr></thead><tbody>
     {#each logs.files as f (f.day)}<tr>
      <td class="font-medium">{dateLabel(f.day)}</td><td class="num">{bytes(f.size)}</td><td class="whitespace-nowrap">{whenLabel(f.updated)}</td>
      <td class="text-right"><Button variant="ghost" size="icon-sm" title="Download" aria-label={`Download the activity log of ${f.day}`} href={`/api/root/logs/${f.day}`} download><Download/></Button></td>
     </tr>{/each}
-   </tbody></table>{:else}<p class="label px-2 py-8 text-center">No activity is kept on disk yet.</p>{/if}
+   </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No activity is kept on disk yet.</p>{/if}
   {/if}
  </div>
 </div>

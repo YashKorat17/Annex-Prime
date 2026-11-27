@@ -88,7 +88,7 @@
   <Card.Description>A private company is left off the company switch of your other companies and has no M-Pin. It opens only by signing in with its own password{main ? ' (for this one, your account’s)' : ''}. Choose where: any device one at a time, only the devices you select, or only this device.</Card.Description>
  </Card.Header>
  <Card.Content>
-  {#if loadError}<p class="text-destructive text-sm" role="alert">{loadError} <button type="button" class="underline" onclick={load}>Try again</button></p>
+  {#if loadError}<p class="text-destructive text-sm" role="alert">{loadError} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={load}>Try again</Button></p>
   {:else if !privacy}<p class="label">Loading…</p>
   {:else}<form class="grid gap-4" onsubmit={savePrivacy}>
    <fieldset class="grid gap-4" disabled={form.busy}>

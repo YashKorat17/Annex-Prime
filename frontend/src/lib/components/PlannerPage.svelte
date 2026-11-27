@@ -116,7 +116,7 @@
         </div>
        </li>
       {:else}
-       <li class="label px-4 py-4">No milestones yet.{#if writable} <button type="button" class="underline" onclick={() => openForm(p)}>Add some</button>.{/if}</li>
+       <li class="label px-4 py-4">No milestones yet.{#if writable} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={() => openForm(p)}>Add some</Button>.{/if}</li>
       {/each}
      </ul>
     {/if}

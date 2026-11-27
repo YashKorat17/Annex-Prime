@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Printer, Search } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -72,7 +73,7 @@
   <label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={each}/>List each work <span class="label">(off: each template’s works added up, shorter)</span></label>
   <div class="relative"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search employees" placeholder="Search employees…" bind:value={query}/></div>
   {#if built.error}<p class="text-destructive" role="alert">{built.error}</p>{/if}
-  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr>
+  <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr>
    <th class="w-8"><Checkbox aria-label="Tick every employee listed" disabled={!shown.length} checked={shown.length > 0 && shown.every(r => picked.includes(r.employee.id))} onCheckedChange={v => tickAll(v)}/></th>
    <th>Employee</th><th class="num">Works</th><th class="num">Work</th><th class="num">Paid</th><th class="num">To pay</th>
   </tr></thead><tbody>
@@ -83,7 +84,7 @@
     <td class="num">{money(s.workPaise)}</td><td class="num">{s.paidPaise ? money(s.paidPaise) : '—'}</td>
     <td class="num font-semibold whitespace-nowrap">{s.closingPaise < 0 ? money(-s.closingPaise) : s.closingPaise > 0 ? `${money(s.closingPaise)} advance` : '—'}</td>
    </tr>{:else}<tr><td colspan="6" class="label py-6 text-center">{employees.length ? 'No employee matches.' : 'No employees yet.'}</td></tr>{/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
   <div class="flex flex-wrap items-center justify-between gap-2">
    <span class="label">{plural(chosen.length, 'slip')} · {money(toPay)} to pay</span>
    <div class="flex gap-2"><Button variant="ghost" onclick={() => open = false}>Close</Button><Button disabled={!chosen.length} onclick={run}><Printer data-icon="inline-start"/>Print {plural(chosen.length, 'slip')}</Button></div>

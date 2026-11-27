@@ -5,6 +5,27 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.28', date: '2026-11-27',
+  changes: [
+   'AI → Patterns: the repeating patterns in your sales and profit (days of the week, weeks of the month, months of the year, and festivals: Dhanteras and Diwali, Akshaya Tritiya, Navratri, Karva Chauth, Raksha Bandhan, Gudi Padwa) are each learnt from older days and checked on newer days they never saw. Only a pattern that made those predictions better is used; the rest show why not (no clear effect, made predictions worse, or too little history yet). Every day’s check is kept in the statistics database, with how often each pattern passed and failed.',
+   'The sales and profit forecasts and the product demand use the checked patterns: a festival just past no longer lifts the forecast for the weeks after it, a festival coming lifts the days it falls on, and demand is scaled by how the next 30 days differ from the last eight weeks, not by the season a second time.',
+   'Statistics loopholes closed: this month’s forecast no longer counts today’s sales twice; months of the year are measured against your growth, so a business that grew is not read as seasonal; stock cover days follow the corrected demand; the customer forecast is checked against what known buyers bought (walk-in bills without a name or phone made it look too low) and learns from its own uncorrected figure; returns no longer count as negative demand; a prediction that can never be checked no longer blocks the rest; customer lists count every buyer, matched by phone to their account.',
+   'Statistics: the average bill counts buyers by account, phone or name, not every walk-in bill as one customer.',
+   'Every table in the app is a shadcn table that scrolls sideways inside its box on a phone; plain buttons (show all, links in text and tables, small icon buttons, filter chips) are shadcn buttons; the logo’s sliders are shadcn sliders.',
+   'Links → shopping link: Open the site builder (in AnnexOne Desktop), or get AnnexOne Desktop to build a site.',
+   'Shop sites can have pages of their own (about.html, contact.html…), their own database tables (lists that show on the site, and forms whose answers come to you), countdowns, videos (your own or YouTube) and maps.',
+  ],
+  desktop: {
+   version: '1.10.0',
+   changes: [
+    'A new site builder in its own full-window editor: the page is drawn as visitors see it, at a computer’s, tablet’s or phone’s width; click a section to change its words, pictures, colours, space, width, alignment and motion beside it; add sections from the library by a click or by dragging them onto the page, and reorder them by dragging the layers. Undo and redo (Ctrl+Z, Ctrl+Y), duplicate (Ctrl+D), delete, and every change saves by itself.',
+    'Sites have pages (each with its own address, title and description, in the menu or not), six looks to start from, text and heading fonts, button styles, your own CSS and head lines, and new sections: text, picture and text, call to action, countdown, numbers, questions and answers, picture, logos, video, map, space, a collection from a table and a form into a table.',
+    'Starters for a new site: Jewellery shop (Home, About and Contact with offers, questions and an enquiry form), Catalogue, Bridal and festive (with a booking form), and Blank.',
+    'Database: each site has its own SQLite database. Design tables with typed columns (text, number, yes/no, date, picture, email, phone, web address), fill their rows in a grid, open a SQLite file made elsewhere into it, save it as a .sqlite file, and run read-only SQL on it. A table can show on the site and take visitors’ answers through a form; Answers shows what visitors sent on every link that shows the site, and copies it into the table.',
+   ],
+  },
+ },
+ {
   version: '1.27', date: '2026-11-26',
   changes: [
    'Products have their barcode back beside the QR code: Download barcode and Instant print barcode (in a product’s More menu and on its row’s right-click menu), with the built-in 50 × 25 mm barcode label. The barcode holds the product’s QR code value: its code, or the barcode saved on it.',

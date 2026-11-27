@@ -21,8 +21,8 @@ func TestShopSQLiteSchemaAndRecords(t *testing.T) {
 	defer a.closeShop(linkID)
 
 	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
-		t.Fatalf("expected user_version 2, got %d (err=%v)", version, err)
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("expected user_version 3, got %d (err=%v)", version, err)
 	}
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -168,6 +168,54 @@ func TestAIStatsActualsAndCalibration(t *testing.T) {
 	cal, report := a.evaluatePastPredictions(context.Background(), "t1", "Gold", b)
 	if !report.Empty || cal["sales_forecast"].bias != 1 {
 		t.Fatalf("expected empty fallback stats with unit bias, got %+v %+v", report, cal)
+	}
+}
+
+func TestAICustomerReportDedupAndSegmentation(t *testing.T) {
+	today := todayNumber()
+	b := &aiBook{
+		today:     today,
+		byProduct: map[string]Record{},
+		customers: map[string]Record{
+			"cust-1": {ID: "cust-1", Name: "Ramesh Jewellers", Phones: []string{"+91 98765 43210"}},
+		},
+		phoneCustomer: map[string]string{
+			"9876543210": "cust-1",
+		},
+		bills: []Record{
+			// Account invoice
+			{ID: "i1", Kind: "invoices", Type: "sales", Date: dayString(today - 400), AmountPaise: 500000, CustomerID: "cust-1", Lines: []Line{{NetWeightMg: 10000, FineMg: 9000}}},
+			// Retail walk-in with same phone (different formatting) and no CustomerID -> should merge into cust-1
+			{ID: "r1", Kind: "retail", Type: "retail", Date: dayString(today - 20), AmountPaise: 250000, Phones: []string{"9876543210"}, Lines: []Line{{NetWeightMg: 5000, FineMg: 4500}}},
+			// Separate walk-in buyer with +91 vs 10-digit
+			{ID: "r2", Kind: "retail", Type: "retail", Date: dayString(today - 10), Name: "Sita", Phones: []string{"+919988776655"}, AmountPaise: 100000},
+			{ID: "r3", Kind: "retail", Type: "retail", Date: dayString(today - 5), Name: "Sita", Phones: []string{"9988776655"}, AmountPaise: 120000},
+			// Extra single-visit buyers so fifths() runs (>=5)
+			{ID: "r4", Kind: "retail", Type: "retail", Date: dayString(today - 30), Name: "B1", Phones: []string{"9000000001"}, AmountPaise: 50000},
+			{ID: "r5", Kind: "retail", Type: "retail", Date: dayString(today - 60), Name: "B2", Phones: []string{"9000000002"}, AmountPaise: 40000},
+			{ID: "r6", Kind: "retail", Type: "retail", Date: dayString(today - 90), Name: "B3", Phones: []string{"9000000003"}, AmountPaise: 30000},
+		},
+	}
+
+	rep := b.customerReport(100)
+	if rep.Total != 5 {
+		t.Fatalf("expected 5 deduplicated buyers, got %d", rep.Total)
+	}
+	var ramesh *customerInsight
+	for i := range rep.List {
+		if rep.List[i].Key == "c:cust-1" {
+			ramesh = &rep.List[i]
+			break
+		}
+	}
+	if ramesh == nil {
+		t.Fatalf("expected merged customer c:cust-1")
+	}
+	if ramesh.Visits != 2 || ramesh.Amount.Spend != 750000 {
+		t.Fatalf("expected 2 merged visits and 750000 spend, got visits=%d spend=%v", ramesh.Visits, ramesh.Amount.Spend)
+	}
+	if rep.TotalValue12["amount"] <= 0 {
+		t.Fatalf("expected positive totalValue12 amount, got %v", rep.TotalValue12["amount"])
 	}
 }
 

@@ -56,7 +56,9 @@ export interface CustomerInsight {
 }
 export interface Pair { a: string; b: string; bills: number; lift: number; confidence: number }
 export interface CustomerReport {
- list: CustomerInsight[]; total: number; repeatRate: number; medianGap: number | null; count: Record<'amount' | 'fine', Partial<Record<Segment, number>>>;
+ list: CustomerInsight[]; total: number; repeatRate: number; medianGap: number | null;
+ totalValue12?: { amount: number; fine: number };
+ count: Record<'amount' | 'fine', Partial<Record<Segment, number>>>;
  pairs: Pair[]; baskets: number; model: string;
  buyAuc?: number; // how well buy30 ranked customers on held-out weeks (0.5 a coin toss, 1 perfect)
  pay?: PayInsight;
@@ -97,12 +99,22 @@ export interface PatternsReport {
  items: PatternItem[]; monthPart: number[]; monthProfit: number[];
  bestWeekday?: string; slowWeekday?: string; peakMonth?: string; errorTrend?: string;
 }
+// The checked patterns (the server's internal/patterns, kept in the statistics database with each day's check).
+export type PatternStatus = 'active' | 'weak' | 'error' | 'learning';
+export interface PatternCheck { from: string; to: string; days: number; baseError: number; withError: number; gain: number }
+export interface FoundPattern {
+ id: string; kind: 'weekday' | 'monthday' | 'yearly' | 'festival'; title: string; detail: string; labels: string[]; factors: number[];
+ support: number; strength: number; status: PatternStatus; problem?: string; check?: PatternCheck; uses: string[]; capped?: number; next?: string;
+ history: { checks: number; used: number; errors: number; weak: number; since?: string; recent: { day: string; status: PatternStatus; gain: number }[] };
+}
 export interface Insights {
  metal: Metal; imitation: boolean; today: string;
  forecast: { amount: SalesForecast; weight: SalesForecast; fine?: SalesForecast };
  profitForecast?: { amount: SalesForecast; fine?: SalesForecast };
  demand: Demand[]; groups: GroupDemand[]; customers: CustomerReport; engine?: EngineBrief;
  statistics?: AIStatistics; patterns?: PatternsReport;
+ /** Series (sales:amount, sales:weight, sales:fine, profit:amount, profit:fine) → its checked patterns. */
+ patternBook?: Record<string, FoundPattern[]>;
 }
 
 // Reordering, step by step: demand and trend, lead time, the supplier with the best margin, the purity mix, when stock runs out.

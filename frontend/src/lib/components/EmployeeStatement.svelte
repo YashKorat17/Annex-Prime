@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Download, Printer, ReceiptText, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -53,12 +54,12 @@
    {/each}
   </div>
   {#if s.templates.length}<section class="grid gap-2"><h4 class="font-medium">Work by template</h4>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Template</th><th class="num">Works</th><th class="num">Weight</th><th class="num">Net</th><th class="num">Pieces</th><th class="num">Amount</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Template</th><th class="num">Works</th><th class="num">Weight</th><th class="num">Net</th><th class="num">Pieces</th><th class="num">Amount</th></tr></thead><tbody>
     {#each s.templates as t (t.key)}<tr><td class="font-medium">{t.name}</td><td class="num">{count(t.works)}{#if t.open}<div class="label">{t.open} unfinished</div>{/if}</td><td class="num">{grams(t.weightMg)}</td><td class="num">{t.netMg ? grams(t.netMg) : '—'}</td><td class="num">{t.pieces ? count(t.pieces) : '—'}</td><td class="num">{money(t.amountPaise)}</td></tr>{/each}
-   </tbody><tfoot><tr class="font-semibold"><td>Total</td><td class="num">{count(s.works)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{s.netMg ? grams(s.netMg) : '—'}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td></tr></tfoot></table></div>
+   </tbody><tfoot><tr class="font-semibold"><td>Total</td><td class="num">{count(s.works)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{s.netMg ? grams(s.netMg) : '—'}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td></tr></tfoot></Table.Root></div>
   </section>{/if}
   <section class="grid gap-2"><h4 class="font-medium">Account</h4>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Date</th><th>Reference / particulars</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Work</th><th class="num">Paid</th><th class="num">Balance</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Date</th><th>Reference / particulars</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Work</th><th class="num">Paid</th><th class="num">Balance</th></tr></thead><tbody>
     <tr class="font-medium"><td></td><td>Opening balance</td><td></td><td></td><td></td><td></td><td class="num whitespace-nowrap">{owed(s.openingPaise, money)}</td></tr>
     {#each s.entries as e (e.id)}<tr>
      <td class="whitespace-nowrap">{dateLabel(e.date)}</td>
@@ -67,7 +68,7 @@
      <td class="num">{e.kind === 'work' && billed(e) ? grams(billed(e)) : '—'}</td><td class="num">{e.pieces ? count(e.pieces) : '—'}</td>
      <td class="num">{e.kind === 'wage' ? '—' : e.open && !e.workPaise ? 'Unfinished' : money(e.workPaise)}</td><td class="num">{e.kind === 'wage' ? money(e.paidPaise) : '—'}</td><td class="num whitespace-nowrap">{owed(e.balancePaise, money)}</td>
     </tr>{:else}<tr><td colspan="7"><div class="grid justify-items-center gap-2 py-6 text-muted-foreground"><ReceiptText class="size-5"/><p>No works or work payments in this period.</p></div></td></tr>{/each}
-   </tbody><tfoot><tr class="font-semibold"><td></td><td>Total</td><td class="num">{grams(s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0))}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td><td class="num">{money(s.paidPaise)}</td><td class="num whitespace-nowrap">{owed(s.closingPaise, money)}</td></tr></tfoot></table></div>
+   </tbody><tfoot><tr class="font-semibold"><td></td><td>Total</td><td class="num">{grams(s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0))}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td><td class="num">{money(s.paidPaise)}</td><td class="num whitespace-nowrap">{owed(s.closingPaise, money)}</td></tr></tfoot></Table.Root></div>
   </section>
   <p class="label">Payable: owed to the employee; receivable: an advance they owe. Weight is the net weight a work is paid on, else the weight given. Unfinished works have no amount until their net weight or pieces are filled in. A work’s products are on its own page.</p>
  {/if}

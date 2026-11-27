@@ -5,6 +5,7 @@
  export interface PriceChoice { own: boolean; rowRatesPaise: number[]; gramRatePaise: number; pieces: number; pieceRatePaise: number }
 </script>
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Save, ListChecks, Workflow, Tags, CopyCheck, History } from '@lucide/svelte';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as RadioGroup from '$lib/components/ui/radio-group';
@@ -96,7 +97,7 @@
       </div>
      {/if}
      <div class="max-h-[45dvh] overflow-auto rounded-lg border">
-      <table class="w-full text-sm">
+      <Table.Root class="w-full text-sm">
        <thead class="sticky top-0 bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Entry</th><th class="px-3 py-2 text-right font-medium">Pieces</th><th class="px-3 py-2 text-right font-medium max-sm:hidden">Employee</th><th class="px-3 py-2 text-right font-medium">Customer ₹/pc</th><th class="px-3 py-2 text-right font-medium">Amount</th></tr></thead>
        <tbody>
         {#each rows as r, i}{@const was=lastOf(r.name)}
@@ -126,7 +127,7 @@
          <td class="px-3 py-1.5 text-right font-medium tabular-nums">{money(weightPaise)}</td>
         </tr>
        </tbody>
-      </table>
+      </Table.Root>
      </div>
      <p class="label">Leave a rate blank for none. These prices stay with this work: a later change to the process's rate leaves them as they are.</p>
     </div>

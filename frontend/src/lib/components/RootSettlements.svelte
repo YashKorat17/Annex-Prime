@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Banknote, Copy, RefreshCw } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -39,16 +40,16 @@
  </div>
  {#if !data}<p class="label">Loading…</p>
  {:else}
-  {#if data.due.length}<div class="overflow-x-auto rounded-md border"><table class="w-full min-w-[46rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Business</th><th class="px-3 py-2 font-medium">Pay to</th><th class="px-3 py-2 text-right font-medium">Payments</th><th class="px-3 py-2 text-right font-medium">Fee kept</th><th class="px-3 py-2 text-right font-medium">Share due</th><th class="px-3 py-2"></th></tr></thead><tbody>
+  {#if data.due.length}<div class="overflow-x-auto rounded-md border"><Table.Root class="w-full min-w-[46rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Business</th><th class="px-3 py-2 font-medium">Pay to</th><th class="px-3 py-2 text-right font-medium">Payments</th><th class="px-3 py-2 text-right font-medium">Fee kept</th><th class="px-3 py-2 text-right font-medium">Share due</th><th class="px-3 py-2"></th></tr></thead><tbody>
    {#each data.due as d (d.tid)}<tr class="border-t">
     <td class="px-3 py-2"><div class="font-medium">{d.company || '—'}</div><div class="label text-xs">{d.count} since {whenLabel(d.since)}{d.phone ? ` · ${d.phone}` : ''}</div></td>
-    <td class="px-3 py-2">{#if d.to}<span class="flex items-center gap-1"><span class="break-all">{d.to}</span><button type="button" class="rounded p-1 hover:bg-muted" aria-label="Copy account" onclick={() => copy(d.method === 'upi' ? d.upi ?? d.to : d.bank?.account ?? d.to)}><Copy class="size-3.5"/></button></span>{:else}<span class="text-destructive">No account given</span>{/if}</td>
+    <td class="px-3 py-2">{#if d.to}<span class="flex items-center gap-1"><span class="break-all">{d.to}</span><Button variant="ghost" size="icon-xs" aria-label="Copy account" onclick={() => copy(d.method === 'upi' ? d.upi ?? d.to : d.bank?.account ?? d.to)}><Copy class="size-3.5"/></Button></span>{:else}<span class="text-destructive">No account given</span>{/if}</td>
     <td class="px-3 py-2 text-right tabular-nums">{money(d.amountPaise)}</td>
     <td class="px-3 py-2 text-right tabular-nums">{money(d.feePaise)}</td>
     <td class="px-3 py-2 text-right font-semibold tabular-nums">{money(d.netPaise)}</td>
     <td class="px-3 py-2 text-right">{#if d.netPaise > 0}<Button size="sm" onclick={() => { paying = d; ref = ''; }}>Mark paid</Button>{:else}<span class="label text-xs">Refunds owed</span>{/if}</td>
    </tr>{/each}
-  </tbody></table></div>{:else}<p class="label py-2 text-center">Nothing to pay out.</p>{/if}
+  </tbody></Table.Root></div>{:else}<p class="label py-2 text-center">Nothing to pay out.</p>{/if}
   <p class="label text-xs">Fee {percent(data.feeBps)} on new payments · {money(fees)} in fees on the latest {data.splits.length} payments.</p>
   {#if data.settlements.length}<div class="grid gap-2"><span class="font-medium">Paid out</span><ul class="grid gap-1.5">{#each data.settlements as p (p.id)}<li class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><span class="font-medium">{p.company}</span> <span class="tabular-nums">{money(p.amountPaise)}</span> <span class="label">· {p.count} payments · {p.method === 'upi' ? 'UPI' : 'bank'} · {p.ref}{p.by ? ` · ${p.by}` : ''}</span></span><span class="label text-xs">{whenLabel(p.at)}</span></li>{/each}</ul></div>{/if}
  {/if}

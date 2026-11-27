@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Copy, Download, Trash2, Upload, Plus } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -120,7 +121,7 @@
 
  <div class="overflow-x-auto rounded-lg border px-2">
   {#if list && list.length > 0}
-   <table class="data-table w-full">
+   <Table.Root class="data-table w-full">
     <thead>
      <tr>
       <th>Version</th>
@@ -164,7 +165,7 @@
       </tr>
      {/each}
     </tbody>
-   </table>
+   </Table.Root>
   {:else}
    <div class="py-10 text-center">
     <p class="label">{loading ? 'Loading installers…' : 'No AnnexOne Desktop installer has been uploaded yet.'}</p>

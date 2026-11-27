@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import SettingsCard from './SettingsCard.svelte';
  import { CircleCheck, Landmark, Pencil, RefreshCw, Smartphone, Wallet } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -46,7 +47,7 @@
    <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">AnnexOne's fee</span><span class="text-xl font-semibold tabular-nums">{percent(setup.feeBps)}</span><span class="label text-xs">of each payment</span></div>
   </div>
   <div class="flex items-center justify-between gap-2"><span class="font-medium">Payments</span><Button size="sm" variant="ghost" disabled={busy} onclick={load}><RefreshCw data-icon="inline-start"/>Reload</Button></div>
-  {#if setup.splits.length}<div class="overflow-x-auto rounded-md border"><table class="w-full min-w-[40rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Payment</th><th class="px-3 py-2 font-medium">Date</th><th class="px-3 py-2 text-right font-medium">Amount</th><th class="px-3 py-2 text-right font-medium">Fee</th><th class="px-3 py-2 text-right font-medium">Your share</th><th class="px-3 py-2 font-medium">Status</th></tr></thead><tbody>
+  {#if setup.splits.length}<div class="overflow-x-auto rounded-md border"><Table.Root class="w-full min-w-[40rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Payment</th><th class="px-3 py-2 font-medium">Date</th><th class="px-3 py-2 text-right font-medium">Amount</th><th class="px-3 py-2 text-right font-medium">Fee</th><th class="px-3 py-2 text-right font-medium">Your share</th><th class="px-3 py-2 font-medium">Status</th></tr></thead><tbody>
    {#each setup.splits as x (x.id)}<tr class="border-t">
     <td class="px-3 py-2"><div class="font-medium">{x.code}</div><div class="label text-xs">{sources[x.source] ?? x.source}{x.name ? ` · ${x.name}` : ''}{x.mode ? ` · ${x.mode.replace(/_/g, ' ').toLowerCase()}` : ''}</div></td>
     <td class="px-3 py-2 whitespace-nowrap">{whenLabel(x.paidAt)}</td>
@@ -55,7 +56,7 @@
     <td class="px-3 py-2 text-right font-medium tabular-nums">{money(x.netPaise)}</td>
     <td class="px-3 py-2"><span class={['rounded-full px-2 py-0.5 text-xs font-medium', x.state === 'settled' ? 'bg-emerald-100 text-emerald-800' : x.state === 'due' ? 'bg-sky-100 text-sky-800' : 'bg-muted']}>{states[x.state] ?? x.state}</span>{#if x.settledAt}<div class="label text-xs">{whenLabel(x.settledAt)}</div>{/if}</td>
    </tr>{/each}
-  </tbody></table></div>{:else}<p class="label py-2">No online payments yet. They show here as buyers pay on your retail links and payment links.</p>{/if}
+  </tbody></Table.Root></div>{:else}<p class="label py-2">No online payments yet. They show here as buyers pay on your retail links and payment links.</p>{/if}
   {#if setup.settlements.length}<div class="grid gap-2"><span class="font-medium">Payouts from AnnexOne</span><ul class="grid gap-1.5">{#each setup.settlements as p (p.id)}<li class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><span class="font-medium tabular-nums">{money(p.amountPaise)}</span> <span class="label">for {p.count} payment{p.count === 1 ? '' : 's'} · {p.method === 'upi' ? 'UPI' : 'bank transfer'} · {p.ref}</span></span><span class="label text-xs">{whenLabel(p.at)}</span></li>{/each}</ul></div>{/if}
  </SettingsCard>
 {/if}

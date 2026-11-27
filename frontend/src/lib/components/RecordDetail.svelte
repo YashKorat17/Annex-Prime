@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import AesAccept from './AesAccept.svelte';
  import SendDocument from './SendDocument.svelte';
  import { customerDues, payState, settledOf } from '$lib/algorithms';
@@ -253,9 +254,9 @@
   {#if r.notes}<section class="grid gap-1 rounded-xl border p-4 sm:p-5"><h3 class="flex items-center gap-2 font-semibold"><StickyNote class="size-4"/>Business details</h3><p class="whitespace-pre-wrap">{r.notes}</p></section>{/if}
   <Tabs.Root bind:value={partyView} class="grid gap-3">
    {@render partyTabs([['open',`Latest ${metal.toLowerCase()} bills, payments and process works`],['processes',`Processes (${customerSteps.length})`],['settled','Settled data']])}
-   <Tabs.Content value="open"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
+   <Tabs.Content value="open"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
     {#each activity as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/${kindPath(x.kind)}/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.kind==='works'?`Process work · ${x.name||workLabel(x,company)}`:x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`}</td><td class="num">{x.kind==='works'?money(x.processCustomerAmountPaise??0):x.kind==='invoices'?money(x.amountPaise):paymentParts(x).map(p=>p.short).join(' + ')}</td><td>{#if x.kind==='works'}<span class="label">On their account</span>{:else}<Status value={x.status}/>{/if}</td></tr>{:else}<tr><td colspan="5" class="label">No issued {metal.toLowerCase()} bills, payments or process works yet.</td></tr>{/each}
-   </tbody></table></div></Tabs.Content>
+   </tbody></Table.Root></div></Tabs.Content>
    <Tabs.Content value="processes"><ProcessJobs {store} rows={customerSteps} writable={canWrite(store.user?.role??'','products')} customer={r.id}/></Tabs.Content>
    {@render settledTab()}
   </Tabs.Root>
@@ -274,9 +275,9 @@
    {@render partyTabs([['open',`Works${isAffiliate(r)?' and commissions':''} (${works.length})`],['paid',`Work payments (${wages.length})`],['processes',`Processes (${employeeSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><WorkTable rows={works}/></Tabs.Content>
    <Tabs.Content value="processes"><ProcessJobs {store} rows={employeeSteps} writable={canWrite(store.user?.role??'','products')}/></Tabs.Content>
-   <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead><tbody>
+   <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead><tbody>
     {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}</td><td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan="4" class="label">No payments since the last settlement.</td></tr>{/each}
-   </tbody></table></div></Tabs.Content>
+   </tbody></Table.Root></div></Tabs.Content>
    {@render settledTab()}
   </Tabs.Root>
  {:else if r.kind==='works'}
@@ -316,20 +317,20 @@
    </dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
-  {#if imit}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
+  {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
    {#each r.stocks as s}<tr><td>In stock</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
-  </tbody></table></div>
-  {:else}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th></tr></thead><tbody>
+  </tbody></Table.Root></div>
+  {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th></tr></thead><tbody>
    {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
-  </tbody></table></div>{/if}
+  </tbody></Table.Root></div>{/if}
   <section class="grid gap-2"><h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
     {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
-   </tbody></table></div></section>
+   </tbody></Table.Root></div></section>
   <section class="grid gap-2"><h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a touch counts in each group whose range holds it; a group without one counts every touch'}</span></h3>
-   <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
     {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
-   </tbody></table></div></section>
+   </tbody></Table.Root></div></section>
   {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
@@ -348,7 +349,7 @@
    </form>
    <label class="flex items-center gap-2"><Checkbox bind:checked={placeOnly}/>Already in stock: only place it on this rack</label>
    {#if picked}<p class="label">{picked.code} · {picked.metal} · in stock: {picked.stocks.map(stockChip).join(', ')||'none yet'}</p>{/if}
-   {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <button type="button" class="underline" onclick={()=>scanQueue=[]}>clear</button></p>{/if}
+   {#if scanQueue.length}<p class="label">Waiting: {scanQueue.map(id=>products.find(p=>p.id===id)?.name).join(', ')} <Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>scanQueue=[]}>clear</Button></p>{/if}
    <ScanPanel target="rack" label={`rack ${r.name}`} {records} onscan={scanned}/>
   </section>{/if}
   {#if shiftOpen}<form class="no-print grid gap-3 rounded-lg border p-4 sm:grid-cols-[1fr_8rem_1fr_auto] sm:items-end" onsubmit={shift}>
@@ -364,12 +365,12 @@
     {#each [['single','Single'],['group','Group wise']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{/if}
    <!-- Product, its touch on a precious metal, and what the rack counts: weight, pieces or both. -->
-   <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
+   <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
     {#each r.rackItems as i}{@const p=records.find(x=>x.id===i.productId)}<tr><td><a class="hover:underline" href={`/products/${i.productId}`}>{i.productName}</a><div class="label">{[p?.code,p?.metal].filter(Boolean).join(' · ')}</div></td>{#if !imit}<td class="tabular-nums">{percent(i.touchBps)}</td>{/if}{#if holds.weight}<td class="num">{grams(i.weightMg)}</td>{/if}{#if holds.pieces}<td class="num">{(i.pieces??0).toLocaleString('en-IN')}</td>{/if}</tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
-   </tbody></table></div></Tabs.Content>
-   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
+   </tbody></Table.Root></div></Tabs.Content>
+   <Tabs.Content value="group" class="grid gap-2"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th>Group</th><th>Touch</th><th class="num">Weight</th></tr></thead><tbody>
     {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{x.lines[0].productName}</a></td><td>{x.group?groupPath(company.rangeGroups??[],x.group):'No group'}</td><td class="tabular-nums">{x.group?groupRangeLabel(company.rangeGroups??[],x.group):x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
-   </tbody></table></div>
+   </tbody></Table.Root></div>
    {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups are range groups: tick these products in one under Products → Range groups.</p>{/if}</Tabs.Content>
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
@@ -417,9 +418,9 @@
    {#if !imit}{@render stat(`Fine ${r.metal.toLowerCase()}`,r.fineMg?grams(r.fineMg):'—',r.fineMg?`${r.direction==='paid'?'Removed from':'Added to'} metal stock`:undefined,r.metal)}
    {@render stat('Fine cut',r.cutFineMg?money(r.cutPaise):'—',r.cutFineMg?`${grams(r.cutFineMg)} of fine`:undefined)}{/if}
   </div>
-  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
+  <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Row</th><th>Type</th><th>Detail</th><th class="num">Fine</th><th class="num">Amount</th></tr></thead><tbody>
    {#each partsOf(r) as p,i}<tr><td class="tabular-nums">{i+1}</td><td>{payModes[p.mode]}</td><td>{p.mode==='cash'?p.method:p.mode==='cut'?`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} = `:''}${grams(p.fineMg)} × ${unitRate(cutKgPaise(p),shownUnit())}`:`${p.weightMg&&p.touchBps?`${grams(p.weightMg)} × ${percent(p.touchBps)} touch · `:''}${r.direction==='paid'?'Removed from':'Added to'} metal stock`}</td><td class="num">{p.fineMg?grams(p.fineMg):'—'}</td><td class="num">{p.amountPaise?money(p.amountPaise):'—'}</td></tr>{/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
   {#if r.cash?.length}<p class="rounded-md bg-muted px-3 py-2">Cash counter: {notesLabel(r.cash)}{r.returnPaise?` · ${money(r.returnPaise)} returned`:''}</p>{/if}
   <dl class="facts"><div><dt>{r.direction==='paid'?'Paid to':'Received from'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Parts</dt><dd>{paymentParts(r).map(p=>p.label).join(' + ')||'—'}</dd></div>
    {#if r.invoiceId}<div><dt>Cash against invoice</dt><dd><a class="hover:underline" href={`/invoices/${r.invoiceId}`}>{records.find(x=>x.id===r.invoiceId)?.code||'—'}</a></dd></div>{/if}</dl>

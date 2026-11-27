@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { Building2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Database, LoaderCircle, Search } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -84,7 +85,7 @@
     <span class="label text-sm tabular-nums">{loading?'Loading…':`${total.toLocaleString('en-IN')} found`}</span>
    </div>
    <div class="overflow-x-auto rounded-xl border">
-    <table class="w-full text-sm">
+    <Table.Root class="w-full text-sm">
      <thead class="bg-muted/60 text-left"><tr>{#each columns as [h,,num] (h)}<th class={['px-3 py-2 font-medium whitespace-nowrap',num&&'text-right']}>{h}</th>{/each}<th class="w-8"></th></tr></thead>
      <tbody>
       {#each rows as r (r.id)}{@const shown=open.includes(r.id)}
@@ -93,7 +94,7 @@
       {/each}
       {#if !rows.length&&!loading}<tr><td colspan={columns.length+1} class="label px-3 py-10 text-center">Nothing here{find.trim()?` for “${find.trim()}”`:''}.</td></tr>{/if}
      </tbody>
-    </table>
+    </Table.Root>
    </div>
    {#if pages>1}<div class="flex items-center justify-end gap-2"><span class="label text-sm">Page {page} of {pages}</span>
     <Button variant="outline" size="icon" aria-label="Page before" disabled={page<=1||loading} onclick={()=>{page--;void load()}}><ChevronLeft/></Button>

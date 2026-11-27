@@ -878,12 +878,12 @@ func FitBGNBD(x, tx, T, w []float64) (BGNBD, bool) {
 	from := []float64{0, math.Log(math.Max(1, Mean(T)/2)), 0, 0}
 	neg := func(v []float64) float64 {
 		for _, k := range v {
-			if k < -12 || k > 12 {
+			if k < -8 || k > 8 {
 				return math.Inf(1)
 			}
 		}
 		ll := bgnbdLL(BGNBD{math.Exp(v[0]), math.Exp(v[1]), math.Exp(v[2]), math.Exp(v[3])}, x, tx, T, w)
-		if math.IsNaN(ll) {
+		if math.IsNaN(ll) || math.IsInf(ll, 0) {
 			return math.Inf(1)
 		}
 		return -ll
@@ -901,14 +901,25 @@ func (p BGNBD) Alive(x, tx, T float64) float64 {
 	if x == 0 {
 		return 1
 	}
-	return 1 / (1 + p.a/(p.b+x-1)*math.Pow((p.alpha+T)/(p.alpha+tx), p.r+x))
+	v := 1 / (1 + p.a/(p.b+x-1)*math.Pow((p.alpha+T)/(p.alpha+tx), p.r+x))
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return Clamp(v, 0, 1)
 }
 
 // expected is how many purchases the customer is expected to make in the next t weeks. The closed form needs
 // a > 1; otherwise their rate's posterior mean times the chance they still buy stands in.
 func (p BGNBD) Expected(x, tx, T, t float64) float64 {
-	if p.a <= 1 {
-		return p.Alive(x, tx, T) * t * (p.r + x) / (p.alpha + T)
+	fallback := func() float64 {
+		v := p.Alive(x, tx, T) * t * (p.r + x) / math.Max(1e-6, p.alpha+T)
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return 0
+		}
+		return v
+	}
+	if p.a <= 1.001 {
+		return fallback()
 	}
 	z := t / (p.alpha + T + t)
 	head := (p.a + p.b + x - 1) / (p.a - 1)
@@ -918,8 +929,8 @@ func (p BGNBD) Expected(x, tx, T, t float64) float64 {
 		den += p.a / (p.b + x - 1) * math.Pow((p.alpha+T)/(p.alpha+tx), p.r+x)
 	}
 	v := head * body / den
-	if math.IsNaN(v) || v < 0 {
-		return p.Alive(x, tx, T) * t * (p.r + x) / (p.alpha + T)
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return fallback()
 	}
 	return v
 }

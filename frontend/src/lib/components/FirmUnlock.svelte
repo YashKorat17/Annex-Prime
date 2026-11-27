@@ -44,8 +44,8 @@
     <PinPad bind:value={pin} {busy} label={`M-Pin of ${firm.name}`} done={p => void unlock({ mpin: p })}/>
     {#if error}<p class="text-destructive text-center text-sm" role="alert">{error}</p>{:else if busy}<p class="label text-center">Opening…</p>{/if}
     <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-     {#if firm.main}<button type="button" class="font-medium underline underline-offset-2" disabled={busy} onclick={() => { usePassword = true; error = ''; }}>Use password instead</button>{:else}<span class="label">Forgot it? Switch in with your password after removing it under Settings → Devices.</span>{/if}
-     <button type="button" class="label underline underline-offset-2" disabled={busy} onclick={() => store.unlocking = null}>Cancel</button>
+     {#if firm.main}<Button variant="link" size="sm" class="h-auto p-0 text-current underline font-medium" disabled={busy} onclick={() => { usePassword = true; error = ''; }}>Use password instead</Button>{:else}<span class="label">Forgot it? Switch in with your password after removing it under Settings → Devices.</span>{/if}
+     <Button variant="link" size="sm" class="h-auto p-0 text-current underline label" disabled={busy} onclick={() => store.unlocking = null}>Cancel</Button>
     </div>
    {:else if mode === 'password'}
     <form class="grid gap-3" onsubmit={submit}>

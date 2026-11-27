@@ -1,6 +1,8 @@
 <script lang="ts">
  import { onMount, untrack } from 'svelte';
- import { ImagePlus, KeyRound, Lock, Search, Trash2 } from '@lucide/svelte';
+ import { ImagePlus, KeyRound, LayoutTemplate, Lock, Search, Trash2 } from '@lucide/svelte';
+ import { desktop } from '$lib/desktop';
+ import { go } from '$lib/router.svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
@@ -66,7 +68,11 @@
    <label class="field"><span class="label">Template: a site built in AnnexOne Desktop (Settings → Site builder) and uploaded</span>
     <NativeSelect class="w-full" bind:value={siteId} required disabled={loadingSites}><option value="">{loadingSites?'Loading…':sites.length?'Choose…':'No sites uploaded yet'}</option>{#each sites as s (s.id)}<option value={s.id}>{s.name} · version {s.version}</option>{/each}</NativeSelect>
    </label>
-   {#if !loadingSites&&!sites.length}<p class="label">Build a site in AnnexOne Desktop's site builder and upload it; it shows here to pick.</p>{/if}
+   <div class="flex flex-wrap items-center gap-2">
+    {#if !loadingSites&&!sites.length}<p class="label flex-1">Build a site in AnnexOne Desktop's site builder and upload it; it shows here to pick.</p>{/if}
+    {#if desktop}<Button type="button" variant="outline" size="sm" onclick={()=>desktop?.settings('sites')}><LayoutTemplate data-icon="inline-start"/>Open the site builder</Button>
+    {:else}<Button type="button" variant="outline" size="sm" onclick={()=>go('/downloads')}><LayoutTemplate data-icon="inline-start"/>Get AnnexOne Desktop to build a site</Button>{/if}
+   </div>
    {#if domain}<label class="field"><span class="label">Web address (blank: the link's own address)</span>
     <span class="flex items-center gap-2"><span class="label shrink-0">https://</span><Input bind:value={slug} minlength={3} maxlength={40} pattern={patterns.slug} oninput={lower} autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="shreeram" title="3–40 lowercase letters, numbers or single hyphens"/><span class="label shrink-0">.{domain}</span></span>
    </label>{/if}

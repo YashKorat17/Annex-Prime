@@ -180,6 +180,9 @@ func (d *intelData) buyChances() (chance map[string]float64, auc float64, ok boo
 		return nil, 0, false
 	}
 	x, y, cuts := d.snapshots()
+	if len(cuts) == 0 || len(x) == 0 {
+		return nil, 0, false
+	}
 	split := cuts[len(cuts)*3/4]
 	var xtr, xte [][]float64
 	var ytr, yte []float64

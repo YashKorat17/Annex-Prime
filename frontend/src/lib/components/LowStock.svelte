@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { BrainCircuit, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, FileDown, Network, Printer, RefreshCw, ShoppingCart, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -67,8 +68,8 @@
   {#each r.ordered as o,i (o.orderId+i)}<div class="label mt-1"><a class="underline hover:text-black" href={`/orders/${o.orderId}`}>{o.code}</a> · {grams(o.weightMg)}{o.touchBps&&!imitation?` at ${touchAsked(o)}`:''} · {o.party}{o.dueDate?` · due ${dateLabel(o.dueDate)}`:''}</div>{/each}
   {:else}<span class="label">Not ordered</span>{/if}</td>
 </tr>{/snippet}
-{#snippet table(list:LowRow[])}<div class="overflow-x-auto border-t px-2"><table class="data-table w-full"><thead><tr>{#if writable}<th class="no-print"><Checkbox aria-label="Tick all these" checked={list.length>0&&list.every(r=>chosen.includes(r.key))} onCheckedChange={v=>tick(list.map(r=>r.key),v)}/></th>{/if}<th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th class="num">Short</th><th>Priority</th><th>Ordered</th></tr></thead>
- <tbody>{#each list as r (r.key)}{@render row(r)}{/each}</tbody></table></div>{/snippet}
+{#snippet table(list:LowRow[])}<div class="overflow-x-auto border-t px-2"><Table.Root class="data-table w-full"><thead><tr>{#if writable}<th class="no-print"><Checkbox aria-label="Tick all these" checked={list.length>0&&list.every(r=>chosen.includes(r.key))} onCheckedChange={v=>tick(list.map(r=>r.key),v)}/></th>{/if}<th>Product</th><th>{imitation?'Stock':'Touches it counts'}</th><th class="num">In stock</th><th class="num">Minimum</th><th class="num">Short</th><th>Priority</th><th>Ordered</th></tr></thead>
+ <tbody>{#each list as r (r.key)}{@render row(r)}{/each}</tbody></Table.Root></div>{/snippet}
 {#snippet group(s:Shown)}{@const open=!shut.includes(s.g.view.group.id)}{@const every=[...s.rows,...flat(s.kids)]}<section class={['min-w-0 rounded-lg border',s.g.view.depth&&'border-l-4']}>
  <div class="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2.5">
   <h3 class="min-w-0"><button type="button" class="flex min-w-0 items-center gap-2 text-left" aria-expanded={open} onclick={()=>toggle(s.g.view.group.id)}><ChevronRight class={`no-print size-4 shrink-0 transition-transform${open?' rotate-90':''}`}/><span class="min-w-0"><span class="block font-semibold">{s.g.view.group.name}</span><span class="label block tabular-nums">{s.g.view.depth?`${s.g.view.path} · `:''}{imitation?'whole stock':viewRange(s.g.view)} · {s.count} low{s.rows.length&&s.kids.length?` (${s.rows.length} here)`:''}</span></span></button></h3>
@@ -88,7 +89,7 @@
   </div>
   <div class="flex flex-wrap items-center gap-2">
    <ToggleGroup.Root type="single" variant="outline" size="sm" value={show} onValueChange={v=>{if(v)show=v as typeof show}} aria-label="Show">{#each filters as [v,label] (v)}<ToggleGroup.Item value={v}>{label} {v==='all'?tree.all.length:tree.all.filter(r=>(v==='ordered')===(r.ordered.length>0)).length}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
-   {#each (['high','medium','low'] as Priority[]) as p (p)}<button type="button" class={['rounded-full border px-3 py-1 text-sm',level===p?'bg-black text-white':'hover:bg-muted']} aria-pressed={level===p} onclick={()=>level=level===p?'':p}>{({high:'High',medium:'Medium',low:'Low'})[p]} {counts[p]}</button>{/each}
+   {#each (['high','medium','low'] as Priority[]) as p (p)}<Button size="sm" variant={level===p?'default':'outline'} class="rounded-full" aria-pressed={level===p} onclick={()=>level=level===p?'':p}>{({high:'High',medium:'Medium',low:'Low'})[p]} {counts[p]}</Button>{/each}
    {#if groups.length}<span class="ml-auto flex gap-2"><Button variant="outline" size="sm" onclick={()=>shut=[]}><ChevronsUpDown data-icon="inline-start"/>Expand all</Button><Button variant="outline" size="sm" onclick={()=>shut=(tree?.groups ?? []).flatMap(function ids(g:LowGroup):string[]{return [g?.view?.group?.id ?? '',...(g?.kids ?? []).flatMap(ids)]})}><ChevronsDownUp data-icon="inline-start"/>Collapse all</Button></span>{/if}
   </div>
   {#if made.length}<section class="rounded-lg border px-4 py-3"><div class="flex items-center justify-between gap-2"><p class="font-medium">Orders made</p><Button variant="ghost" size="icon-sm" aria-label="Hide" onclick={()=>made=[]}><X/></Button></div>

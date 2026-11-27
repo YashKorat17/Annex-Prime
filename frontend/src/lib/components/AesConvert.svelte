@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { ArrowLeft, ArrowRight, Check, TriangleAlert } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -116,9 +117,9 @@
   {:else}
    <div class="grid gap-3">
     <p class="label">{invoiceTypes[type]} invoice to {party?.name} on {date}, worked out as your books do: your products' GST slabs and {igst?'IGST (another state)':'CGST and SGST (your state)'}.</p>
-    <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Product</th><th class="num">Net</th>{#if !imit}<th class="num">Fine</th>{/if}<th class="num">Amount</th><th class="num">GST</th></tr></thead><tbody>
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th><th class="num">Net</th>{#if !imit}<th class="num">Fine</th>{/if}<th class="num">Amount</th><th class="num">GST</th></tr></thead><tbody>
      {#each lines as l,i (i)}<tr><td><div class="font-medium">{l.description}</div><div class="label">{picks[i]===none?'Not in my products: no stock moves':l.hsn?`HSN ${l.hsn}`:''}</div></td><td class="num">{grams(l.netWeightMg)}{l.pieces?` · ${l.pieces} pcs`:''}</td>{#if !imit}<td class="num">{grams(l.fineMg)}</td>{/if}<td class="num">{money(l.amountPaise)}</td><td class="num">{noTax?'—':`${money(taxes[i])}`}<div class="label">{noTax?'':percent(l.taxBps)}</div></td></tr>{/each}
-    </tbody></table></div>
+    </tbody></Table.Root></div>
     <dl class="ml-auto grid w-full max-w-sm gap-1 tabular-nums">
      <div class="flex justify-between"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
      <div class="flex justify-between"><dt>Tax</dt><dd>{noTax?'Without tax':money(total-subtotal)}</dd></div>

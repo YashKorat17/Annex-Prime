@@ -97,7 +97,7 @@
     {#if error}<p class="text-destructive text-center" role="alert">{error}</p>{:else if busy}<p class="label text-center">Signing in…</p>{/if}
     {#if chosenPin?.expiresAt}{@const left=Math.ceil((Date.parse(chosenPin.expiresAt)-Date.now())/86400000)}{#if left<=7}<p class="text-center text-xs font-medium text-amber-700" role="status">This M-Pin expires {left<=0?'today':left===1?'tomorrow':`in ${left} days`}: change it under Settings → Devices. M-Pins are changed every 60 days.</p>{/if}{/if}
     <p class="label text-center text-xs">Forgot it? Sign in with your password, then set a new one under Settings → Devices. Five wrong tries remove it from this device.</p>
-    <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><button type="button" class="font-medium underline underline-offset-2" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</button><button type="button" class="label underline underline-offset-2" disabled={busy} onclick={forgetPin} title="Removes every M-Pin of this device; it then signs in with the password">Forget this device</button></div>
+    <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><Button variant="link" size="sm" class="h-auto p-0 text-current underline font-medium" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</Button><Button variant="link" size="sm" class="h-auto p-0 text-current underline label" disabled={busy} onclick={forgetPin} title="Removes every M-Pin of this device; it then signs in with the password">Forget this device</Button></div>
    {:else if mode==='login'}
     <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password: it opens the company you registered. A company with a password of its own opens with that password; the others open with the M-Pin each one has on this device (Settings → Devices).</p></div>
     {#if device?.expired}<p class="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800" role="status">The M-Pin on this device expired: M-Pins are changed every 60 days. Sign in with your password, then set a new one under Settings → Devices.</p>{/if}
@@ -108,7 +108,7 @@
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" size="lg" disabled={busy}>{busy?'Signing in…':'Sign in'}<ArrowRight data-icon="inline-end"/></Button>
     </form>
-    {#if device?.set}<button type="button" class="label justify-self-start underline underline-offset-2" onclick={()=>{usePassword=false;error=''}}>Sign in with an M-Pin instead</button>{/if}
+    {#if device?.set}<Button variant="link" size="sm" class="h-auto p-0 text-current underline label justify-self-start" onclick={()=>{usePassword=false;error=''}}>Sign in with an M-Pin instead</Button>{/if}
     <p class="label text-sm">New to AnnexOne? <a href="/register" class="font-medium text-black underline underline-offset-2">Register your business</a></p>
    {:else if mode==='register'}
     <div><h2 class="text-2xl font-semibold tracking-tight">Register your business</h2><p class="label mt-1 text-sm">Step {step} of 3 · {['Business details','Owner account','Verify email'][step-1]}</p>
@@ -141,7 +141,7 @@
      {:else}
       <div class="flex gap-3 rounded-md border p-3"><MailCheck class="size-5 shrink-0"/><p>{notice||`Enter the 6-digit code we emailed to ${biz.email}.`}</p></div>
       <label class="grid gap-1.5"><span class="label">Verification code</span><Input bind:value={biz.otp} required pattern={patterns.otp} inputmode="numeric" maxlength={6} autocomplete="one-time-code" autofocus class="text-center text-lg tracking-[0.5em]"/></label>
-      <button type="button" class="label justify-self-start underline underline-offset-2" disabled={busy} onclick={registerCode}>Send a new code</button>
+      <Button variant="link" size="sm" class="h-auto p-0 text-current underline label justify-self-start" disabled={busy} onclick={registerCode}>Send a new code</Button>
      {/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <div class="flex gap-2">{#if step>1}<Button type="button" variant="outline" size="lg" onclick={()=>{step--;error=''}}><ArrowLeft data-icon="inline-start"/>Back</Button>{/if}<Button type="submit" size="lg" class="flex-1" disabled={busy}>{busy?'Please wait…':step===1?'Continue':step===2?'Email me a code':'Create company'}{#if !busy}<ArrowRight data-icon="inline-end"/>{/if}</Button></div>
@@ -159,7 +159,7 @@
      {/if}
      {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
      <Button type="submit" size="lg" disabled={busy}>{busy?'Please wait…':codeSent?'Change password':'Email me a code'}</Button>
-     {#if codeSent}<button type="button" class="label justify-self-start underline underline-offset-2" disabled={busy} onclick={()=>sendCode('reset',reset.email)}>Send a new code</button>{/if}
+     {#if codeSent}<Button variant="link" size="sm" class="h-auto p-0 text-current underline label justify-self-start" disabled={busy} onclick={()=>sendCode('reset',reset.email)}>Send a new code</Button>{/if}
     </form>
     <p class="label text-sm"><a href="/login" class="font-medium text-black underline underline-offset-2">Back to sign in</a></p>
    {/if}

@@ -97,6 +97,17 @@ CREATE TABLE IF NOT EXISTS site_meta(
 	updated_at INTEGER NOT NULL
 );
 PRAGMA user_version = 2;`
+	// v3 (2026-11-27): what visitors send through a site's forms (sitedata.go).
+	shopSchemaV3 = `
+CREATE TABLE IF NOT EXISTS site_entries(
+	id TEXT PRIMARY KEY,
+	tbl TEXT NOT NULL,
+	data TEXT NOT NULL,
+	ip TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS site_entries_tbl ON site_entries(tbl, created_at);
+PRAGMA user_version = 3;`
 )
 
 // errShopperTaken: a shop account with this phone or email is already in the shop.
@@ -169,6 +180,9 @@ func (a *App) openShopDB(ctx context.Context, linkID, tid string) (*sql.DB, erro
 		if err == nil && tid != "" {
 			err = a.importShopV2Data(ctx, db, linkID, tid)
 		}
+	}
+	if err == nil {
+		_, err = db.ExecContext(ctx, shopSchemaV3) // every table IF NOT EXISTS: safe on any version
 	}
 	if err != nil {
 		db.Close()

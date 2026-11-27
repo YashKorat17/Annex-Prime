@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { ContextMenu } from 'bits-ui';
  import { PlayCircle, CircleCheck, RotateCcw, Trash2, Pencil } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -24,7 +25,7 @@
  async function remove() { if (!removing) return; await run(store.removeProcess(product, removing.id)); removing = null; }
  let columns = $derived(9 + Number(customer) + Number(writable));
 </script>
-<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>#</th><th>Process</th><th>Template</th>{#if customer}<th>Customer</th>{/if}<th>Employees</th><th class="num">Rates</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
+<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>#</th><th>Process</th><th>Template</th>{#if customer}<th>Customer</th>{/if}<th>Employees</th><th class="num">Rates</th><th class="num">Customer pays</th><th class="num">Works cost</th><th class="num">Profit</th><th>Status</th>{#if writable}<th class="no-print text-right">Actions</th>{/if}</tr></thead><tbody>
  {#each steps as p (p.id)}
   {@const f=stepFigures(store.company,p,byStep.get(p.id))}{@const by=f.works.find(w=>w.id===p.workId)}{@const tpl=processTemplate(store.company,p)}{@const party=customerOf(p.customerId)}
   {@const team=[...new Set([...stepEmployees(p),...f.works.map(w=>w.customerId)])]}{@const own=p.customerId===selfCustomer}
@@ -63,7 +64,7 @@
    </ContextMenu.Content></ContextMenu.Portal>
   </ContextMenu.Root>
  {:else}<tr><td colspan={columns} class="label py-8 text-center">{empty}</td></tr>{/each}
-</tbody></table></div>
+</tbody></Table.Root></div>
 <ProcessEdit {store} {product} bind:step={editing}/>
 <Dialog.Root open={!!removing} onOpenChange={o => { if (!o) removing = null; }}><Dialog.Content class="sm:max-w-md">
  <Dialog.Header><Dialog.Title>Delete process {removing?.name}?</Dialog.Title><Dialog.Description>It comes off {product.name}. Works linked to it keep their figures and lose the link.</Dialog.Description></Dialog.Header>

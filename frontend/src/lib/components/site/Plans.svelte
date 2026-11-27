@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Check, CircleCheck, CircleX, Clock, LoaderCircle, Minus, Wallet } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -71,9 +72,9 @@
   </div>
 
   {#if signedIn && info?.orders.length}<section class="grid gap-3" aria-labelledby="plan-payments"><h2 id="plan-payments" class="text-xl font-semibold">Your payments</h2>
-   <div class="overflow-x-auto rounded-xl border"><table class="w-full min-w-[32rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-4 py-2.5 font-medium">Plan</th><th class="px-4 py-2.5 font-medium">Paid with</th><th class="px-4 py-2.5 text-right font-medium">Amount</th><th class="px-4 py-2.5 font-medium">Status</th><th class="px-4 py-2.5 font-medium">Date</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-xl border"><Table.Root class="w-full min-w-[32rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-4 py-2.5 font-medium">Plan</th><th class="px-4 py-2.5 font-medium">Paid with</th><th class="px-4 py-2.5 text-right font-medium">Amount</th><th class="px-4 py-2.5 font-medium">Status</th><th class="px-4 py-2.5 font-medium">Date</th></tr></thead><tbody>
     {#each info.orders as o (o.id)}<tr class="border-t"><td class="px-4 py-2.5 font-medium">{o.planName}</td><td class="px-4 py-2.5">{o.method === 'phonepe' ? 'PhonePe' : `Bank transfer${o.ref ? ` · ${o.ref}` : ''}`}</td><td class="px-4 py-2.5 text-right tabular-nums">{money(o.amountPaise)}</td><td class="px-4 py-2.5"><span class={['rounded-full px-2 py-0.5 text-xs font-medium', o.state === 'paid' ? 'bg-emerald-100 text-emerald-800' : o.state === 'failed' || o.state === 'rejected' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900']}>{orderWords[o.state]}</span>{#if o.endsAt && o.state === 'paid'}<span class="label block text-xs">Until {day(o.endsAt)}</span>{/if}</td><td class="px-4 py-2.5 whitespace-nowrap">{day(o.createdAt)}</td></tr>{/each}
-   </tbody></table></div></section>{/if}
+   </tbody></Table.Root></div></section>{/if}
 
   <section class="grid gap-4" aria-labelledby="every-plan">
    <h2 id="every-plan" class="text-xl font-semibold">In every plan</h2>
@@ -83,14 +84,14 @@
   <section class="grid gap-4" aria-labelledby="compare">
    <h2 id="compare" class="text-xl font-semibold">What each plan opens</h2>
    <div class="overflow-x-auto rounded-xl border">
-    <table class="w-full min-w-[36rem] text-sm">
+    <Table.Root class="w-full min-w-[36rem] text-sm">
      <thead class="bg-muted text-left"><tr><th scope="col" class="px-4 py-3 font-medium">Part of AnnexOne</th>{#each plans as p (p.id)}<th scope="col" class="px-4 py-3 text-center font-medium">{p.name}</th>{/each}</tr></thead>
      {#each groups as [group, features] (group)}<tbody class="border-t">
       <tr><th scope="rowgroup" colspan={plans.length + 1} class="px-4 pt-4 pb-1 text-left font-semibold">{group}</th></tr>
       {#each features as f (f.key)}<tr class="border-t first:border-t-0"><th scope="row" class="px-4 py-2.5 text-left font-normal"><span class="block">{f.label}</span><span class="block text-xs text-muted-foreground">{f.about}</span></th>
        {#each plans as p (p.id)}<td class="px-4 py-2.5 text-center">{#if p.features.includes(f.key)}<Check class="mx-auto size-4" aria-label="Included"/>{:else}<Minus class="mx-auto size-4 text-muted-foreground/60" aria-label="Not included"/>{/if}</td>{/each}</tr>{/each}
      </tbody>{/each}
-    </table>
+    </Table.Root>
    </div>
    <p class="text-sm text-muted-foreground">Prices are in Indian rupees. {payable ? `The account’s owner buys a plan here${info?.phonepe ? ' with PhonePe (UPI, cards, net banking)' : ''}${info?.bank?.account || info?.upi ? `${info?.phonepe ? ' or' : ''} by bank transfer` : ''}; it starts at once for every company on the account.` : `A plan is given to your account by AnnexOne; ${signedIn ? 'ask for a change from Customer care → Problems.' : 'after you register, buy or ask for one inside AnnexOne.'}`}</p>
   </section>

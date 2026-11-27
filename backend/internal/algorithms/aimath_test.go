@@ -39,3 +39,12 @@ func TestForecastEnsembleWAPEAccuracyAndShortSeriesSigma(t *testing.T) {
 		t.Fatalf("expected positive Sigma for 30-day series, got %v", shortEns.Sigma)
 	}
 }
+
+func TestBGNBDExpectedFiniteAtBoundary(t *testing.T) {
+	// Near-boundary a ~ 1.0005 and high r should remain finite and non-negative.
+	m := BGNBD{r: 50, alpha: 0.01, a: 1.0005, b: 0.01}
+	v := m.Expected(10, 40, 52, 52)
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		t.Fatalf("expected finite non-negative Expected, got %v", v)
+	}
+}

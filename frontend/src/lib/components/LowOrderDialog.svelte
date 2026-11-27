@@ -70,7 +70,7 @@
  <form class="grid gap-4" onsubmit={submit}>
   <div class="grid gap-3 sm:grid-cols-[2fr_1fr]">
    <div class="field"><span class="label">Order to (vendor or customer)</span><Combobox options={parties} bind:value={vendorId} label="Order to" placeholder="Search name, phone or city…"/>
-    {#if suggested.length}<span class="label">AI suggests {#each suggested.slice(0,3) as [id,s],i (id)}{i?', ':''}<button type="button" class="underline hover:text-black" onclick={()=>vendorId=id}>{s.name}</button> for {s.n} line{s.n===1?'':'s'}{s.orders?` (ordered ${s.orders}×)`:''}{/each}</span>{/if}</div>
+    {#if suggested.length}<span class="label">AI suggests {#each suggested.slice(0,3) as [id,s],i (id)}{i?', ':''}<Button variant="link" size="sm" class="h-auto p-0 text-current underline" onclick={()=>vendorId=id}>{s.name}</Button> for {s.n} line{s.n===1?'':'s'}{s.orders?` (ordered ${s.orders}×)`:''}{/each}</span>{/if}</div>
    <div class="field"><label class="field"><span class="label">Wanted by (optional)</span><Input type="date" bind:value={dueDate}/></label>
     {#if canRemind&&dueDate}<label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={remind}/>Remind me on this date</label>{/if}</div>
   </div>

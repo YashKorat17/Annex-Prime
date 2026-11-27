@@ -86,8 +86,8 @@
         <p class="flex items-center gap-2 font-medium"><Landmark class="size-4"/>Bank transfer (NEFT, IMPS, RTGS)</p>
         <dl class="grid gap-1.5">
          {#if p.bank.holder}<div class="flex justify-between gap-3"><dt class="label">Account name</dt><dd class="text-right font-medium" translate="no">{p.bank.holder}</dd></div>{/if}
-         <div class="flex items-center justify-between gap-3"><dt class="label">Account number</dt><dd class="flex items-center gap-1 font-medium tabular-nums" translate="no">{p.bank.account}<button type="button" class="rounded p-1 hover:bg-muted" aria-label="Copy account number" onclick={() => copy(p.bank!.account, 'Account number')}><Copy class="size-3.5"/></button></dd></div>
-         <div class="flex items-center justify-between gap-3"><dt class="label">IFSC</dt><dd class="flex items-center gap-1 font-medium" translate="no">{p.bank.ifsc}<button type="button" class="rounded p-1 hover:bg-muted" aria-label="Copy IFSC" onclick={() => copy(p.bank!.ifsc, 'IFSC')}><Copy class="size-3.5"/></button></dd></div>
+         <div class="flex items-center justify-between gap-3"><dt class="label">Account number</dt><dd class="flex items-center gap-1 font-medium tabular-nums" translate="no">{p.bank.account}<Button variant="ghost" size="icon-xs" aria-label="Copy account number" onclick={() => copy(p.bank!.account, 'Account number')}><Copy class="size-3.5"/></Button></dd></div>
+         <div class="flex items-center justify-between gap-3"><dt class="label">IFSC</dt><dd class="flex items-center gap-1 font-medium" translate="no">{p.bank.ifsc}<Button variant="ghost" size="icon-xs" aria-label="Copy IFSC" onclick={() => copy(p.bank!.ifsc, 'IFSC')}><Copy class="size-3.5"/></Button></dd></div>
          {#if p.bank.name}<div class="flex justify-between gap-3"><dt class="label">Bank</dt><dd class="text-right" translate="no">{p.bank.name}{p.bank.branch ? `, ${p.bank.branch}` : ''}</dd></div>{/if}
         </dl>
        </div>

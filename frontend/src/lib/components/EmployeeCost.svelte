@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onDestroy } from 'svelte';
  import { Plus, Trash2, Copy, Star, Save, Columns3, Wand2, Hammer } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -119,10 +120,10 @@
  </div>
 
  {#if comparing}
-  <div class="overflow-x-auto rounded-lg border bg-white px-2"><table class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
+  <div class="overflow-x-auto rounded-lg border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
    {#each rows as [label, show, tone] (label)}<tr><td class={tone}>{label}</td>{#each apiList as e (e.id)}<td class={['num', tone]}>{show(employeeCostTotals(e))}</td>{/each}</tr>{/each}
    <tr><td>Working days · hours</td>{#each apiList as e (e.id)}<td class="num">{e.daysPerMonth} · {(e.minutesPerDay / 60).toLocaleString('en-IN', { maximumFractionDigits: 2 })} h</td>{/each}</tr>
-  </tbody></table></div>
+  </tbody></Table.Root></div>
  {:else if v && current && totals}
   <div class="flex flex-wrap items-end gap-2">
    {#if writable}<label class="field min-w-56 flex-1"><span class="label">Version name</span><Input maxlength={80} bind:value={v.name}/></label>
@@ -153,7 +154,7 @@
 
   <fieldset class="form-card min-w-0" disabled={!writable}>
    <div class="form-card-head"><h3>What {employee.name} costs</h3><p>Pay and everything else the business spends on them: an amount a month, a year (a twelfth goes in each month) or a working day (times the working days).</p></div>
-   {#if v.costs.length}<div class="overflow-x-auto"><table class="data-table w-full min-w-[34rem]"><thead><tr><th>Cost</th><th class="num">Amount (₹)</th><th>Every</th><th class="num">A month</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
+   {#if v.costs.length}<div class="overflow-x-auto"><Table.Root class="data-table w-full min-w-[34rem]"><thead><tr><th>Cost</th><th class="num">Amount (₹)</th><th>Every</th><th class="num">A month</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
     {#each v.costs as l, i (l.id)}<tr>
      <td><Input aria-label="Cost name" maxlength={80} bind:value={l.name} placeholder="e.g. Salary" list="employee-costs"/></td>
      <td class="w-36"><Input aria-label="Amount" type="number" min="0" step="0.01" bind:value={l.amount}/></td>
@@ -162,7 +163,7 @@
      {#if writable}<td><Button type="button" size="icon" variant="ghost" aria-label="Remove cost" onclick={() => v!.costs.splice(i, 1)}><Trash2/></Button></td>{/if}
     </tr>{/each}
     <tr class="font-semibold"><td colspan="3">Fixed costs a month</td><td class="num text-rose-700">{money(totals.fixedPaise)}</td>{#if writable}<td></td>{/if}</tr>
-   </tbody></table></div>{:else}<p class="label">No costs yet.</p>{/if}
+   </tbody></Table.Root></div>{:else}<p class="label">No costs yet.</p>{/if}
    <datalist id="employee-costs">{#each usualCosts as [name] (name)}<option value={name}></option>{/each}</datalist>
    {#if writable}<div class="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onclick={() => addCost()}><Plus data-icon="inline-start"/>Cost</Button>
     {#each usualCosts.filter(([name]) => !v!.costs.some(l => l.name.toLowerCase() === name.toLowerCase())) as [name, per] (name)}<Button type="button" size="sm" variant="ghost" onclick={() => addCost(name, per)}><Plus data-icon="inline-start"/>{name}</Button>{/each}</div>{/if}
@@ -170,7 +171,7 @@
 
   <fieldset class="form-card min-w-0" disabled={!writable}>
    <div class="form-card-head"><h3>The work {employee.name} gives</h3><p>Each work: how much of it they do in a day spent on it alone, the share of their time it takes (blank everywhere: shared evenly), what they are paid for each unit besides their fixed costs (piece work), and what a customer is charged for each. A work's cost is its share of the fixed costs plus its pay.</p></div>
-   {#if v.outputs.length}<div class="overflow-x-auto"><table class="data-table w-full min-w-[62rem]"><thead><tr><th>Work</th><th>Template</th><th>Unit</th><th class="num">A day, alone</th><th class="num">Share of time (%)</th><th class="num">Pay / unit (₹)</th><th class="num">Charge / unit (₹)</th><th class="num">A month</th><th class="num">Cost / unit</th><th class="num">Profit a month</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
+   {#if v.outputs.length}<div class="overflow-x-auto"><Table.Root class="data-table w-full min-w-[62rem]"><thead><tr><th>Work</th><th>Template</th><th>Unit</th><th class="num">A day, alone</th><th class="num">Share of time (%)</th><th class="num">Pay / unit (₹)</th><th class="num">Charge / unit (₹)</th><th class="num">A month</th><th class="num">Cost / unit</th><th class="num">Profit a month</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
     {#each v.outputs as o, i (o.id)}{@const t = totals.outputs[i]}{@const real = perDay(o.templateId, o.unit)}<tr>
      <td><Input aria-label="Work name" maxlength={80} bind:value={o.name} placeholder="e.g. Polish"/></td>
      <td class="w-40"><NativeSelect class="w-full" aria-label="Work template" value={o.templateId} onchange={e => pickTemplate(o, e.currentTarget.value)}><option value="">None</option>{#each store.company.workTemplates ?? [] as tp (tp.id)}<option value={tp.id}>{tp.name}</option>{/each}</NativeSelect></td>
@@ -184,7 +185,7 @@
      <td class={['num whitespace-nowrap font-medium', t.profitPaise < 0 ? 'text-destructive' : 'text-emerald-700']}>{o.charge ? money(t.profitPaise) : '—'}{#if o.charge}<div class="label font-normal">{percent(t.marginBps)} of {money(t.chargePaise)}</div>{/if}</td>
      {#if writable}<td><Button type="button" size="icon" variant="ghost" aria-label="Remove work" onclick={() => v!.outputs.splice(i, 1)}><Trash2/></Button></td>{/if}
     </tr>{/each}
-   </tbody></table></div>{:else}<p class="label">No work yet. Add what {employee.name} makes, such as Polish in grams or Filing in pieces.</p>{/if}
+   </tbody></Table.Root></div>{:else}<p class="label">No work yet. Add what {employee.name} makes, such as Polish in grams or Filing in pieces.</p>{/if}
    {#if totals.shareBps > 10000}<p class="text-destructive text-sm" role="alert">The shares of time add up to {percent(totals.shareBps)}; keep them at 100% or less.</p>
    {:else if totals.idleShare > 0 && v.outputs.length}<p class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">{percent(Math.round(totals.idleShare * 10000))} of the working time is on no work: {money(totals.idlePaise)} a month is paid for it all the same.</p>{/if}
    {#if writable}<div class="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onclick={() => addOutput()}><Plus data-icon="inline-start"/>Work</Button>
@@ -210,12 +211,12 @@
      <ToggleGroup.Root type="single" variant="outline" size="sm" value={String(span)} onValueChange={v=>{if(v)span=Number(v)}} aria-label="Period">{#each [30, 90, 365] as d (d)}<ToggleGroup.Item value={String(d)} class="h-7 px-2 text-xs">{d === 365 ? 'A year' : `${d} days`}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
     {#if actual.works}
      <p class="label">{actual.works} work{actual.works === 1 ? '' : 's'} on {actual.days} day{actual.days === 1 ? '' : 's'} from {actual.start} · they earned {money(actual.paise)}, {money(Math.round(actual.paise / Math.max(1, actual.days)))} a day worked.</p>
-     <table class="w-full text-sm"><thead><tr class="label text-left"><th class="py-1 font-normal">Work</th><th class="num py-1 font-normal">Done</th><th class="num py-1 font-normal">A day worked</th><th class="num py-1 font-normal">Earned</th></tr></thead><tbody>
+     <Table.Root class="w-full text-sm"><thead><tr class="label text-left"><th class="py-1 font-normal">Work</th><th class="num py-1 font-normal">Done</th><th class="num py-1 font-normal">A day worked</th><th class="num py-1 font-normal">Earned</th></tr></thead><tbody>
       {#each actual.rows as r (r.key)}<tr class="border-t border-dashed"><td class="py-1.5">{r.name}<div class="label">{r.works} work{r.works === 1 ? '' : 's'} on {r.days} day{r.days === 1 ? '' : 's'}</div></td>
        <td class="num py-1.5">{[r.mg ? grams(r.mg) : '', r.pieces ? `${r.pieces} pcs` : ''].filter(Boolean).join(' · ') || '—'}</td>
        <td class="num py-1.5">{[r.mg ? grams(Math.round(r.mg / actual.days)) : '', r.pieces ? `${(r.pieces / actual.days).toLocaleString('en-IN', { maximumFractionDigits: 1 })} pcs` : ''].filter(Boolean).join(' · ') || '—'}</td>
        <td class="num py-1.5">{money(r.paise)}</td></tr>{/each}
-     </tbody></table>
+     </tbody></Table.Root>
      <p class="label">At the fixed costs above, {actual.span} days cost about {money(Math.round(totals.fixedPaise * actual.span / 30))} besides what the works earned.</p>
      {#if writable && v.outputs.some(o => perDay(o.templateId, o.unit) !== undefined)}<Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={useActual}><Wand2 data-icon="inline-start"/>Use what they did as a day's work</Button>{/if}
     {:else}<p class="label">No work entries for {employee.name} in the last {span} days. Their works fill this in, and the estimate can then take its quantities from them.</p>{/if}

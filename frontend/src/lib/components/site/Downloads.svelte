@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Copy, Download, ExternalLink } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -86,9 +87,9 @@
 
  {#if earlier.length}<section aria-labelledby="earlier" class="grid gap-3 border-t pt-10">
   <h2 id="earlier" class="text-xl font-semibold">Earlier versions</h2>
-  <div class="overflow-x-auto rounded-xl border"><table class="w-full min-w-[32rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-4 py-2.5 font-medium">Version</th><th class="px-4 py-2.5 font-medium">Published</th><th class="px-4 py-2.5 text-right font-medium">Size</th><th class="px-4 py-2.5"><span class="sr-only">Download</span></th></tr></thead><tbody>
+  <div class="overflow-x-auto rounded-xl border"><Table.Root class="w-full min-w-[32rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-4 py-2.5 font-medium">Version</th><th class="px-4 py-2.5 font-medium">Published</th><th class="px-4 py-2.5 text-right font-medium">Size</th><th class="px-4 py-2.5"><span class="sr-only">Download</span></th></tr></thead><tbody>
    {#each earlier as d (d.file)}<tr class="border-t"><td class="px-4 py-2.5">{d.app} {d.version}</td><td class="px-4 py-2.5">{day(d.updatedAt)}</td><td class="px-4 py-2.5 text-right tabular-nums">{megabytes(d.size)}</td><td class="px-4 py-2.5 text-right"><a href={d.url} download={d.file} class="font-medium underline underline-offset-4">Download</a></td></tr>{/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
  </section>{/if}
 
  <section aria-labelledby="phones" class="grid gap-3 border-t pt-10">

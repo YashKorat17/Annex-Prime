@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { payState } from '$lib/algorithms';
  import { ArrowRight, FileDown, BellRing } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -44,7 +45,7 @@
 </script>
 <!-- Stories of the company and its customers and suppliers on AnnexOne (posts.svelte.ts). -->
 <StoryBar canPost={canWrite('posts')}/>
-{#snippet more(key:string,total:number)}{#if total>few}<button type="button" class="label w-full border-t px-4 py-2 text-center hover:bg-muted hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</button>{/if}{/snippet}
+{#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
 <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
  {#each stats as s}<a href={s.href} class="rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}
 </div>
@@ -52,9 +53,9 @@
  <div class="grid content-start gap-6">
   <section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="font-semibold">Recent invoices</h2><Button variant="ghost" size="sm" href="/invoices">View all<ArrowRight data-icon="inline-end"/></Button></div>
-   <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><table class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
+   <TableMenu rows={invoices.slice(0,few)} {menu} class="overflow-x-auto px-2"><Table.Root class="data-table w-full"><thead><tr><th>Invoice</th><th>Customer</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>
     {#each invoices.slice(0,few) as inv,i}<tr data-menu={i}><td><a class="font-medium hover:underline" href={`/invoices/${inv.id}`}>{inv.code}</a><div class="label">{dateLabel(inv.date)}</div></td><td>{inv.customerName}</td><td class="num">{money(inv.amountPaise)}</td><td><Status value={payState(inv,records)}/></td></tr>{:else}<tr><td colspan="4" class="label">No invoices yet.</td></tr>{/each}
-   </tbody></table></TableMenu>
+   </tbody></Table.Root></TableMenu>
   </section>
   {#if due.length}<section class="min-w-0 rounded-lg border">
    <div class="flex items-center justify-between border-b px-4 py-3"><h2 class="flex items-center gap-2 font-semibold"><BellRing class="size-4"/>Reminders due</h2><Button variant="ghost" size="sm" href="/reminders">Annex Reminder<ArrowRight data-icon="inline-end"/></Button></div>

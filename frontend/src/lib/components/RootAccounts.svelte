@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { BadgeCheck, Ban, ChevronDown, ChevronRight, Gift, Search, UserCheck, XCircle } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -66,10 +67,10 @@
  </div>
  <div class="overflow-x-auto rounded-lg border px-2">
   {#if !rows.length}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No account matches.'}</p>
-  {:else if view==='accounts'}<table class="data-table w-full"><thead><tr><th></th><th>Account</th><th>Companies</th><th>Team</th><th>Plan</th><th>Joined</th><th class="text-right">Manage</th></tr></thead><tbody>
+  {:else if view==='accounts'}<Table.Root class="data-table w-full"><thead><tr><th></th><th>Account</th><th>Companies</th><th>Team</th><th>Plan</th><th>Joined</th><th class="text-right">Manage</th></tr></thead><tbody>
    {#each rows as x (x.id)}
     <tr>
-     <td><button type="button" class="grid size-7 place-items-center rounded hover:bg-muted" aria-label={expanded.includes(x.id)?'Hide companies and team':'Show companies and team'} aria-expanded={expanded.includes(x.id)} onclick={()=>toggle(x.id)}>{#if expanded.includes(x.id)}<ChevronDown class="size-4"/>{:else}<ChevronRight class="size-4"/>{/if}</button></td>
+     <td><Button variant="ghost" size="icon-xs" aria-label={expanded.includes(x.id)?'Hide companies and team':'Show companies and team'} aria-expanded={expanded.includes(x.id)} onclick={()=>toggle(x.id)}>{#if expanded.includes(x.id)}<ChevronDown class="size-4"/>{:else}<ChevronRight class="size-4"/>{/if}</Button></td>
      <td><div class="font-medium">{x.name}{#if x.root}<Badge class="ml-1.5">Root</Badge>{/if}{#if !x.active}<Badge variant="outline" class="ml-1.5">Off</Badge>{/if}{#if x.deleteAt}<Badge variant="outline" class="ml-1.5">Deleting {dateLabel(x.deleteAt)}</Badge>{/if}</div><div class="label">{x.email}{x.username?` · @${x.username}`:''}</div></td>
      <td>{#each x.companies??[] as co (co.id)}<div>{co.name}<span class="label"> · {co.slug}</span></div>{/each}</td>
      <td class="tabular-nums">{(x.team??[]).length}</td>
@@ -89,10 +90,10 @@
      {#if x.access.suspended}<p class="md:col-span-2">Suspended: {x.access.suspended}</p>{/if}
     </div></td></tr>{/if}
    {/each}
-  </tbody></table>
-  {:else}<table class="data-table w-full"><thead><tr><th>Person</th><th>Role</th><th>Company</th><th>Account's plan</th></tr></thead><tbody>
+  </tbody></Table.Root>
+  {:else}<Table.Root class="data-table w-full"><thead><tr><th>Person</th><th>Role</th><th>Company</th><th>Account's plan</th></tr></thead><tbody>
    {#each people as p (p.id)}<tr><td><div class="font-medium">{p.name}{#if !p.active}<Badge variant="outline" class="ml-1.5">Off</Badge>{/if}</div><div class="label">{p.email}{p.username?` · @${p.username}`:''}</div></td><td class="capitalize">{p.role}</td><td>{p.company}</td><td>{accessLabel(p.account.access)}{p.account.access.suspended?' · suspended':''}</td></tr>{/each}
-  </tbody></table>{/if}
+  </tbody></Table.Root>{/if}
  </div>
  {#if total>size}<div class="flex items-center justify-between gap-2"><span class="label">{page*size+1}–{Math.min(total,(page+1)*size)} of {total} accounts</span><div class="flex gap-2"><Button size="sm" variant="outline" disabled={loading||page===0} onclick={()=>{page--;void load()}}>Previous</Button><Button size="sm" variant="outline" disabled={loading||(page+1)*size>=total} onclick={()=>{page++;void load()}}>Next</Button></div></div>{/if}
 </div>

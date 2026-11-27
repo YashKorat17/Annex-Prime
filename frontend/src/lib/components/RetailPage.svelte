@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Search, Banknote, Eye, Phone, Printer, Store, Download, FileDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -183,7 +184,7 @@
   <Tabs.Content value="bills">
    <!-- Wide screens: a table. Phones: one card a bill. -->
    <TableMenu rows={shown.slice(0, limit)} menu={billMenu}>
-   <div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><table class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   <div class="hidden overflow-x-auto rounded-md border bg-white px-2 md:block"><Table.Root class="data-table w-full"><thead><tr><th>Bill</th><th>Buyer</th><th>Items</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
      <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
@@ -202,7 +203,7 @@
       </div></td>
      </tr>
     {:else}<tr><td colspan="8" class="label py-10 text-center">{bills.length ? (periodBills.length ? 'No retail bills match.' : `No retail bills in ${periodLabel}. Choose another period.`) : 'No retail bills yet.'}</td></tr>{/each}
-   </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</table></div>
+   </tbody>{#if shown.length > 1}<tfoot><tr class="font-semibold"><td colspan="3">{shown.length} bills</td><td class="num">{money(shown.reduce((s, r) => s + r.amountPaise, 0))}</td><td class="num">{money(shown.reduce((s, r) => s + Math.min(r.paidPaise, r.amountPaise), 0))}</td><td class="num text-red-700">{money(shown.reduce((s, r) => s + due(r), 0))}</td><td colspan="2"></td></tr></tfoot>{/if}</Table.Root></div>
    <ul class="grid gap-2 md:hidden">
     {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
      <li data-menu={i} class="rounded-lg border bg-white p-3">
@@ -222,17 +223,17 @@
   </Tabs.Content>
 
   <Tabs.Content value="buyers">
-   <div class="overflow-x-auto rounded-md border bg-white px-2"><table class="data-table w-full"><thead><tr><th>Buyer</th><th class="num">Bills</th><th class="num">Bought</th><th class="num">Owes</th><th>Last bill</th></tr></thead><tbody>
+   <div class="overflow-x-auto rounded-md border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th>Buyer</th><th class="num">Bills</th><th class="num">Bought</th><th class="num">Owes</th><th>Last bill</th></tr></thead><tbody>
     {#each foundBuyers.slice(0, limit) as b (b.key)}
      <tr class="cursor-pointer hover:bg-muted/40" onclick={() => findBuyer(b)}>
-      <td><button type="button" class="text-left font-medium hover:underline" onclick={e => { e.stopPropagation(); findBuyer(b); }}>{b.name}</button><span class="label block">{[b.phone, b.city].filter(Boolean).join(' · ') || '—'}</span></td>
+      <td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={e => { e.stopPropagation(); findBuyer(b); }}>{b.name}</Button><span class="label block">{[b.phone, b.city].filter(Boolean).join(' · ') || '—'}</span></td>
       <td class="num">{b.bills.length}</td>
       <td class="num">{money(b.bought)}</td>
       <td class={['num', b.owes > 0 && 'font-semibold text-red-700']}>{b.owes ? money(b.owes) : 'Nil'}</td>
       <td class="whitespace-nowrap">{dateLabel(b.last)}</td>
      </tr>
     {:else}<tr><td colspan="5" class="label py-10 text-center">{buyers.length ? 'No buyers match.' : 'No retail buyers yet. Each retail bill names its buyer.'}</td></tr>{/each}
-   </tbody></table></div>
+   </tbody></Table.Root></div>
    {#if foundBuyers.length > limit}<div class="mt-3 flex justify-center"><Button variant="outline" onclick={() => limit += 50}>Show more</Button></div>{/if}
   </Tabs.Content>
  </Tabs.Root>

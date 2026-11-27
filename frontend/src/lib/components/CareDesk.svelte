@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import * as Tabs from '$lib/components/ui/tabs';
  import { Copy, FolderOpen, MessageSquareWarning, Send, ShieldAlert } from '@lucide/svelte';
@@ -48,9 +49,9 @@
   <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Customer care">
    {#each [...(team?[['reports',`Reports${waiting?` (${waiting} open)`:''}`],['safety','Safety report']]:[]),['problems',`Problems${problemsWaiting?` (${problemsWaiting} open)`:''}`]] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
-  <Tabs.Content value="reports"><TableMenu rows={list} menu={reportMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
-   {#each list as t,i (t.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{openId=t.id;reply=''}}>{t.code}</button>{#if t.linkName}<div class="label">{t.linkName}</div>{/if}</td><td><div class="font-medium">{t.name}</div><div class="label">{t.phone||t.email}</div></td><td><span class="inline-flex items-center gap-1.5">{#if safetyTopic(t.topic)}<ShieldAlert class="size-4 shrink-0" aria-label="Safety report"/>{/if}{careTopics[t.topic]||t.topic}</span></td><td class="whitespace-nowrap">{dateLabel(t.createdAt)}</td><td><Status value={t.status}/></td></tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No reports yet. What customers send from your links shows here.'}</p>{/if}</TableMenu></Tabs.Content>
+  <Tabs.Content value="reports"><TableMenu rows={list} menu={reportMenu} class="overflow-x-auto rounded-lg border px-2">{#if list.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>From</th><th>About</th><th>Date</th><th>Status</th></tr></thead><tbody>
+   {#each list as t,i (t.id)}<tr data-menu={i}><td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={()=>{openId=t.id;reply=''}}>{t.code}</Button>{#if t.linkName}<div class="label">{t.linkName}</div>{/if}</td><td><div class="font-medium">{t.name}</div><div class="label">{t.phone||t.email}</div></td><td><span class="inline-flex items-center gap-1.5">{#if safetyTopic(t.topic)}<ShieldAlert class="size-4 shrink-0" aria-label="Safety report"/>{/if}{careTopics[t.topic]||t.topic}</span></td><td class="whitespace-nowrap">{dateLabel(t.createdAt)}</td><td><Status value={t.status}/></td></tr>{/each}
+  </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No reports yet. What customers send from your links shows here.'}</p>{/if}</TableMenu></Tabs.Content>
   <Tabs.Content value="safety" class="grid gap-3">
    {#if report}
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -63,12 +64,12 @@
      {@render tile('Wrong sign-ins, 30 days',report.refused,'On your customer links',true)}
      {@render tile('Paused or ended links',report.stopped,'Not opening now')}
     </div>
-    <div class="overflow-x-auto rounded-lg border px-2">{#if report.recent?.length}<table class="data-table w-full"><thead><tr><th>When</th><th>What</th><th>Address</th></tr></thead><tbody>{#each report.recent as r}<tr><td class="whitespace-nowrap">{whenLabel(r.at)}</td><td>{r.detail}</td><td class="tabular-nums">{r.ip}</td></tr>{/each}</tbody></table>{:else}<p class="label px-2 py-8 text-center">No wrong sign-ins in the last 30 days.</p>{/if}</div>
+    <div class="overflow-x-auto rounded-lg border px-2">{#if report.recent?.length}<Table.Root class="data-table w-full"><thead><tr><th>When</th><th>What</th><th>Address</th></tr></thead><tbody>{#each report.recent as r}<tr><td class="whitespace-nowrap">{whenLabel(r.at)}</td><td>{r.detail}</td><td class="tabular-nums">{r.ip}</td></tr>{/each}</tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No wrong sign-ins in the last 30 days.</p>{/if}</div>
    {:else}<p class="label py-8 text-center">{loading?'Loading…':'The safety report is unavailable.'}</p>{/if}
   </Tabs.Content>
-  <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.problems.length}<table class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>
-   {#each store.problems as p,i (p.id)}<tr data-menu={i}><td><button type="button" class="font-medium hover:underline" onclick={()=>{problemId=p.id;more=''}}>{p.code}</button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td>{problemTopics[p.topic]||p.topic}{#if p.messages?.some(m=>m.from==='root')}<div class="label">AnnexOne answered</div>{/if}</td><td>{p.by}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
-  </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No problems reported. Use Report a problem when something in AnnexOne does not work.'}</p>{/if}</TableMenu></Tabs.Content>
+  <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.problems.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>
+   {#each store.problems as p,i (p.id)}<tr data-menu={i}><td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={()=>{problemId=p.id;more=''}}>{p.code}</Button>{#if p.page}<div class="label">{p.page}</div>{/if}</td><td>{problemTopics[p.topic]||p.topic}{#if p.messages?.some(m=>m.from==='root')}<div class="label">AnnexOne answered</div>{/if}</td><td>{p.by}</td><td class="whitespace-nowrap">{dateLabel(p.createdAt)}</td><td><Status value={p.status}/></td></tr>{/each}
+  </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No problems reported. Use Report a problem when something in AnnexOne does not work.'}</p>{/if}</TableMenu></Tabs.Content>
  </Tabs.Root>
 </div>
 

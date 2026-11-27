@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { LockKeyhole, LockKeyholeOpen } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -21,7 +22,7 @@
 
 <div class="grid gap-3">
  {#if list}<p class="label max-w-3xl">A browser is blocked for {list.deviceHours} hours at {list.deviceStrikes} suspicious points within an hour, and its sessions there end. A client (one address and connection kind) is blocked for {list.clientHours} hour at {list.clientStrikes} points, except for browsers that signed in here before, so one bad device does not lock out a shop's whole team. Your own main device is never blocked.</p>{/if}
- <div class="overflow-x-auto rounded-lg border px-2">{#if rows.length}<table class="data-table w-full"><thead><tr><th>When</th><th>Blocked</th><th>Whose</th><th>Why</th><th>Status</th><th class="text-right">Manage</th></tr></thead><tbody>
+ <div class="overflow-x-auto rounded-lg border px-2">{#if rows.length}<Table.Root class="data-table w-full"><thead><tr><th>When</th><th>Blocked</th><th>Whose</th><th>Why</th><th>Status</th><th class="text-right">Manage</th></tr></thead><tbody>
   {#each rows as b (b.id)}<tr>
    <td class="whitespace-nowrap">{whenLabel(b.at)}</td>
    <td><div class="font-medium">{b.device}</div><div class="label tabular-nums">{b.ip} · {b.kind==='device'?'this browser':'this address and connection'}</div></td>
@@ -33,5 +34,5 @@
     <Button size="sm" variant="outline" disabled={!!busy} onclick={()=>act(b,()=>liftBlock(b.id))}><LockKeyholeOpen data-icon="inline-start"/>{busy===b.id?'Lifting…':'Lift'}</Button>
    {/if}</div></td>
   </tr>{/each}
- </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No device has been blocked.'}</p>{/if}</div>
+ </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'No device has been blocked.'}</p>{/if}</div>
 </div>

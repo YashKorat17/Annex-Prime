@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Eye, FileDown, FolderOpen, Printer, Undo2, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -42,7 +43,7 @@
 </script>
 {#if error}<p class="text-destructive mb-2" role="alert">{error}</p>{/if}
 <TableMenu {rows} menu={settleMenu} class="overflow-x-auto rounded-lg border px-2">
- {#if rows.length}<table class="data-table w-full"><thead><tr><th>Settlement</th>{#if !party}<th>{customers?'Customer':'Employee'}</th>{/if}<th class="num">Opening</th><th class="num">Carried forward</th><th class="num">Closed</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+ {#if rows.length}<Table.Root class="data-table w-full"><thead><tr><th>Settlement</th>{#if !party}<th>{customers?'Customer':'Employee'}</th>{/if}<th class="num">Opening</th><th class="num">Carried forward</th><th class="num">Closed</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
   {#each rows as s,i (s.id)}<tr data-menu={i}>
    <td><div class="font-medium">{s.code}</div><div class="label">{dateLabel(s.date)}</div></td>
    {#if !party}<td><a class="hover:underline" href={`/${type}/${s.customerId}`}>{s.customerName}</a></td>{/if}
@@ -51,14 +52,14 @@
    <td class="num">{s.settledDocs}</td>
    <td class="no-print"><div class="flex justify-end gap-1"><Button variant="outline" size="sm" disabled={busy} onclick={()=>show(s)}><FolderOpen data-icon="inline-start"/>Open</Button><Button variant="outline" size="sm" disabled={busy} onclick={()=>statement(s)}><FileDown data-icon="inline-start"/>PDF</Button>{#if writable}<Button variant="ghost" size="icon-sm" aria-label={`Undo ${s.code}`} title="Undo this settlement" disabled={busy} onclick={()=>undoing=s}><Undo2/></Button>{/if}</div></td>
   </tr>{/each}
- </tbody></table>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Nothing settled yet. Settlement on a page of a customer or employee closes their account.'}</p>{/if}
+ </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':'Nothing settled yet. Settlement on a page of a customer or employee closes their account.'}</p>{/if}
 </TableMenu>
 <Dialog.Root open={!!opened} onOpenChange={o=>{if(!o)opened=null}}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
  {#if opened}<Dialog.Header><Dialog.Title>{opened.settlement.code} · {opened.party.name}</Dialog.Title><Dialog.Description>Settled on {dateLabel(opened.settlement.date)}. These are closed, and each opens as a PDF.</Dialog.Description></Dialog.Header>
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
- <TableMenu rows={opened.docs} menu={docMenu} class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th class="text-right">PDF</th></tr></thead><tbody>
+ <TableMenu rows={opened.docs} menu={docMenu} class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Detail</th><th class="num">Amount</th><th class="text-right">PDF</th></tr></thead><tbody>
   {#each opened.docs as x,i (x.id)}<tr data-menu={i}><td class="font-medium whitespace-nowrap">{x.code}</td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{detail(x)}</td><td class="num">{value(x)}</td><td class="text-right"><Button variant="ghost" size="icon-sm" aria-label={`PDF of ${x.code}`} title="PDF" disabled={busy} onclick={()=>docPDF(x)}><FileDown/></Button></td></tr>{/each}
- </tbody></table></TableMenu>{/if}
+ </tbody></Table.Root></TableMenu>{/if}
 </Dialog.Content></Dialog.Root>
 <Dialog.Root open={!!undoing} onOpenChange={o=>{if(!o)undoing=null}}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Undo {undoing?.code}?</Dialog.Title><Dialog.Description>Its {undoing?.settledDocs} documents come back to the lists and can be edited again, and the opening balance goes back to what it was. The closing balance stays the same. Only a party's latest settlement can be undone.</Dialog.Description></Dialog.Header>
  <div class="flex justify-end gap-2"><Button variant="ghost" onclick={()=>undoing=null}>Keep</Button><Button variant="destructive" disabled={busy} onclick={undo}>{busy?'Undoing…':'Undo settlement'}</Button></div></Dialog.Content></Dialog.Root>

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { onDestroy } from 'svelte';
  import { Plus, Trash2, Copy, Star, Save, Columns3, GripVertical, ChevronUp, ChevronDown, ChevronRight, FileDown, ChevronsDownUp, ChevronsUpDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -172,9 +173,9 @@
   <Button type="button" size="sm" variant="outline" disabled={!sourceVersion} onclick={copyFrom}><Copy data-icon="inline-start"/>Copy here</Button></div>{/if}
 
  {#if comparing}
-  <div class="overflow-x-auto rounded-lg border bg-white px-2"><table class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
+  <div class="overflow-x-auto rounded-lg border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th></th>{#each versions as x (x.id)}<th class="num">{x.primary ? '★ ' : ''}{x.name}</th>{/each}</tr></thead><tbody>
    {#each rows as [label, show, tone] (label)}<tr><td class={tone}>{label}</td>{#each apiList as m (m.id)}<td class={['num', tone]}>{show(marginTotals(m), m)}</td>{/each}</tr>{/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
  {:else if v && current && totals}
   <!-- The version: its name and actions. Never disabled while saving: auto-save runs while you type. -->
   <div class="flex flex-wrap items-end gap-2">
@@ -221,7 +222,7 @@
     </div>
     {#if !folded[g.id]}
      <fieldset class="grid min-w-0 gap-2" disabled={!writable}>
-      {#if g.lines.length}<div class="overflow-x-auto"><table class="data-table w-full min-w-[56rem]"><thead><tr>{#if writable}<th class="w-16"></th>{/if}<th>Cost</th><th class="num">Pieces</th><th class="num">Qty</th><th>Unit</th><th class="num">Rate (₹)</th><th class="num">Credit rate (₹)</th><th class="num">Days</th><th class="num">Amount</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
+      {#if g.lines.length}<div class="overflow-x-auto"><Table.Root class="data-table w-full min-w-[56rem]"><thead><tr>{#if writable}<th class="w-16"></th>{/if}<th>Cost</th><th class="num">Pieces</th><th class="num">Qty</th><th>Unit</th><th class="num">Rate (₹)</th><th class="num">Credit rate (₹)</th><th class="num">Days</th><th class="num">Amount</th>{#if writable}<th></th>{/if}</tr></thead><tbody>
        {#each g.lines as l, li (l.id)}<tr class={[over === `l${gi}.${li}` && 'bg-muted shadow-[inset_0_2px_0_0_black]', drag?.group === gi && drag?.line === li && 'opacity-50']} ondragover={e => { if (drag?.line !== undefined) { e.stopPropagation(); enter(e, `l${gi}.${li}`, true); } }} ondrop={e => dropOnLine(e, gi, li)}>
         {#if writable}<td class="whitespace-nowrap"><span class="inline-flex cursor-grab align-middle text-muted-foreground active:cursor-grabbing" role="button" tabindex="-1" aria-label={`Drag ${l.name || 'cost line'}`} title="Drag to move the line, also into another group" draggable="true" ondragstart={e => start(e, { group: gi, line: li })} ondragend={end}><GripVertical class="size-4"/></span><span class="inline-flex"><Button type="button" size="icon-sm" variant="ghost" aria-label="Move line up" disabled={gi === 0 && li === 0} onclick={() => stepLine(gi, li, -1)}><ChevronUp/></Button><Button type="button" size="icon-sm" variant="ghost" aria-label="Move line down" disabled={gi === v.groups.length - 1 && li === g.lines.length - 1} onclick={() => stepLine(gi, li, 1)}><ChevronDown/></Button></span></td>{/if}
         <td><Input aria-label="Cost name" list="cost-book" maxlength={120} bind:value={l.name} onchange={() => fill(l)} placeholder={l.kind === 'piece' ? 'e.g. Stone setting' : 'e.g. Casting'}/></td>
@@ -234,7 +235,7 @@
         <td class="num whitespace-nowrap font-medium">{money(lineAmount(l))}{#if l.credit}<div class="label font-normal">{money(lineAmount(l, true))} credit</div>{/if}</td>
         {#if writable}<td><Button type="button" size="icon" variant="ghost" aria-label="Remove cost" onclick={() => g.lines.splice(li, 1)}><Trash2/></Button></td>{/if}
        </tr>{/each}
-      </tbody></table></div>{:else if drag?.line !== undefined}<p class="label rounded-md border border-dashed px-3 py-2">Drop the line here</p>{:else}<p class="label px-1">No costs in this group yet.</p>{/if}
+      </tbody></Table.Root></div>{:else if drag?.line !== undefined}<p class="label rounded-md border border-dashed px-3 py-2">Drop the line here</p>{:else}<p class="label px-1">No costs in this group yet.</p>{/if}
       {#if writable}<div class="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onclick={() => addLine(g, 'weight')}><Plus data-icon="inline-start"/>Weight line</Button><Button type="button" size="sm" variant="outline" onclick={() => addLine(g, 'piece')}><Plus data-icon="inline-start"/>Piece line</Button></div>{/if}
      </fieldset>
     {/if}
@@ -271,12 +272,12 @@
        <span class="font-semibold tabular-nums">{money(gt.paise)}</span>
       </Collapsible.Trigger>
       <Collapsible.Content>
-       {#if g.lines.length}<table class="w-full text-sm"><tbody>
+       {#if g.lines.length}<Table.Root class="w-full text-sm"><tbody>
         {#each g.lines as l (l.id)}{@const cost = marginLineCost(l)}{@const credit = marginLineCost(l, true)}
          <tr class="border-t border-dashed"><td class="py-1.5 pr-2 pl-9">{l.name || 'Unnamed cost'}<div class="label">{marginQtyText(l)} × {money(l.ratePaise)} / {marginRateUnit(l)}{l.creditPaise ? ` · credit ${money(l.creditPaise)}` : ''}{l.days ? ` · ${l.days} days` : ''}</div></td>
           <td class="num py-1.5 pr-3 align-top">{money(cost)}{#if credit !== cost}<div class="label">{money(credit)} credit</div>{/if}</td></tr>
         {/each}
-       </tbody></table>{:else}<p class="label pb-2 pl-9">No costs in this group.</p>{/if}
+       </tbody></Table.Root>{:else}<p class="label pb-2 pl-9">No costs in this group.</p>{/if}
       </Collapsible.Content>
      </Collapsible.Root>
     {/each}

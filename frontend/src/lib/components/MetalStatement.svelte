@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Download, ReceiptText } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -19,10 +20,10 @@
  {#if result.error||exportError}<p class="text-destructive" role="alert">{result.error||exportError}</p>{/if}
  {#if result.statement}{@const s=result.statement}
   <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">{#each [['Opening',s.openingMg],['Added',s.inMg],['Removed',s.outMg],['Closing',s.closingMg]] as [label,mg]}<div class="rounded-lg border p-3"><div class="label">{label}</div><div class="text-lg font-semibold tabular-nums">{grams(Number(mg))}</div></div>{/each}</div>
-  <div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Date / entry</th><th>Source</th><th class="num">Added</th><th class="num">Removed</th><th class="num">Balance</th></tr></thead><tbody>
+  <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Date / entry</th><th>Source</th><th class="num">Added</th><th class="num">Removed</th><th class="num">Balance</th></tr></thead><tbody>
    {#each s.entries as e (e.id)}<tr><td><a class="font-medium hover:underline" href={`/metal-stock/${e.id}`}>{e.name}</a><div class="label">{dateLabel(e.date)} · {e.reference}</div></td><td>{e.source}</td><td class="num">{e.inMg?grams(e.inMg):'—'}</td><td class="num">{e.outMg?grams(e.outMg):'—'}</td><td class="num">{grams(e.balanceMg)}</td></tr>
    {:else}<tr><td colspan="5"><div class="grid justify-items-center gap-2 py-6 text-muted-foreground"><ReceiptText size={22}/><p>No metal stock entries in this period.</p></div></td></tr>{/each}
-  </tbody></table></div>
+  </tbody></Table.Root></div>
   <p class="label">Fine payments received add to metal stock and fine paid out removes from it. Stock checks record what was weighed and move nothing. Deleted entries were reversed and are left out.</p>
  {/if}
 </div>

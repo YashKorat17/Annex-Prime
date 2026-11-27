@@ -329,7 +329,7 @@
          <span class="label">The scale reads through AnnexOne Desktop, which your plan leaves out. Type the weight.</span>
         </div>
        {/if}
-       <div class="grid grid-cols-3 gap-3">
+       <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <label class="field"><span class="label">Gross ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={gross} onfocus={() => (bagFocused = false)} oninput={() => follow = false}/></label>
         <label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={prefs.bag} onfocus={() => (bagFocused = true)}/></label>
         <div class="field"><span class="label">Net ({wUnit})</span><div class="flex h-9 items-center rounded-md bg-muted px-2.5 font-medium tabular-nums">{w(netMg)}</div></div>

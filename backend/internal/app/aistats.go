@@ -120,10 +120,12 @@ func (a *App) ensureStatsIndexes(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	_, err := db.Collection("ai_snapshots").Indexes().CreateOne(ctx, mongo.IndexModel{
+	if _, err := db.Collection("ai_snapshots").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "kind", Value: 1}, {Key: "made_day", Value: -1}},
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	return ensurePatternIndexes(ctx, db)
 }
 
 func statPredID(parts ...string) string {
@@ -175,6 +177,9 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 			for _, p := range pending {
 				actual, note, ok := actuals.measureOutcome(p)
 				if !ok {
+					// One that can never be checked (a kind or a day it cannot read) is set aside, not left pending
+					// in front of the rest: only the oldest 400 are read each time.
+					_, _ = col.UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}})
 					continue
 				}
 				absErr := actual - p.Predicted
@@ -384,6 +389,7 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 type bookActuals struct {
 	today       int
 	salesDaily  map[string]map[int]float64 // measure -> dayNumber -> total
+	partySales  map[int]float64            // dayNumber -> amount bought by known buyers (an account, a phone or a name)
 	profitDaily map[string]map[int]float64 // measure -> dayNumber -> profit
 	prodDaily   map[string]map[int]float64 // productID -> dayNumber -> netWeightMg
 	custDays    map[string][]int           // partyKey -> sorted sale dayNumbers
@@ -399,8 +405,9 @@ func buildBookActualLookup(b *aiBook) *bookActuals {
 		profitDaily: map[string]map[int]float64{
 			"amount": pAmt, "fine": pFine,
 		},
-		prodDaily: map[string]map[int]float64{},
-		custDays:  map[string][]int{},
+		prodDaily:  map[string]map[int]float64{},
+		custDays:   map[string][]int{},
+		partySales: map[int]float64{},
 	}
 	for _, r := range b.bills {
 		d, ok := dayNumber(r.Date)
@@ -411,9 +418,9 @@ func buildBookActualLookup(b *aiBook) *bookActuals {
 		for _, m := range []string{"amount", "weight", "fine"} {
 			out.salesDaily[m][d] += s * measureOf(r, m)
 		}
-		if s > 0 {
-			k, _, _ := b.partyKey(r)
-			if k != "" {
+		if k, _, _ := b.partyKey(r); k != "" {
+			out.partySales[d] += s * float64(r.AmountPaise)
+			if s > 0 {
 				out.custDays[k] = append(out.custDays[k], d)
 			}
 		}
@@ -454,18 +461,21 @@ func (a *bookActuals) measureOutcome(p aiPredictionDoc) (float64, string, bool) 
 		}
 		return total, "", true
 	case "demand", "reorder":
+		// As the demand reads a product's days: a day's sales less its returns, never below nothing (a return
+		// does not undo another day's demand).
 		series := a.prodDaily[p.TargetID]
 		var total float64
 		for d := from; d <= to; d++ {
-			total += series[d]
+			total += math.Max(0, series[d])
 		}
 		return total, "", true
 	case "customers":
 		if p.TargetID == "portfolio" {
-			series := a.salesDaily["amount"]
+			// What the known buyers bought: the prediction is theirs, and walk-in bills with no name or phone
+			// would read as the customers buying more than predicted.
 			var total float64
 			for d := from; d <= to; d++ {
-				total += series[d]
+				total += a.partySales[d]
 			}
 			return total, "", true
 		}
@@ -672,17 +682,16 @@ func (a *App) persistAIInsights(ctx context.Context, tid string, metal Metal, to
 		})
 	}
 
-	// Portfolio 30-day customer sales expectation + top recurring customer visits.
+	// Portfolio 30-day customer sales expectation: every known buyer (not only the listed 1000), the raw figure before
+	// the learnt correction stored apart, so the correction is learnt from the model and not from itself.
 	if customers.Total > 0 {
-		var total30 float64
-		for _, c := range customers.List {
-			total30 += c.Amount.Value12 / 12.0
-		}
+		total30 := customers.TotalValue12["amount"] * 30 / 365
+		raw30 := customers.rawValue12 * 30 / 365
 		if total30 > 0 {
 			addPred(aiPredictionDoc{
 				Kind: "customers", Measure: "amount", TargetID: "portfolio", TargetName: "Customer portfolio (30d)",
 				MadeDay: todayStr, TargetDay: dayString(baseDay + 29), HorizonDays: 30,
-				RawPredicted: roundTo(total30, 2), Predicted: roundTo(total30, 2),
+				RawPredicted: roundTo(raw30, 2), Predicted: roundTo(total30, 2),
 				Low: roundTo(total30*0.65, 2), High: roundTo(total30*1.35, 2),
 			})
 		}

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Tabs } from 'bits-ui';
  import { ArrowLeft, Building, Check, ChevronRight, Eye, KeyRound, LoaderCircle, LockKeyhole, LockKeyholeOpen, LogOut, Plus, Printer, Save, Trash2 } from '@lucide/svelte';
  import { cn } from '$lib/utils';
@@ -453,7 +454,7 @@
       {#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use: it cannot be renamed or removed</span>{:else}<Button type="button" size="sm" variant="outline" class="justify-self-start" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>{metalRows.splice(i,1);queueSettings()}}>Remove {m.name||'metal'}</Button>{/if}
      </div>
     {/each}</div>
-    <div class="hidden overflow-x-auto rounded-md border px-2 xl:block"><table class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Count by</th><th>Metal stock</th><th></th></tr></thead><tbody>
+    <div class="hidden overflow-x-auto rounded-md border px-2 xl:block"><Table.Root class="data-table w-full"><thead><tr><th>Name</th><th>Type</th><th>Decimals (precision)</th><th>Count by</th><th>Metal stock</th><th></th></tr></thead><tbody>
      {#each metalRows as m,i (i)}{@const used=inUse(m.name)}<tr>
       <td><span class="flex items-center gap-1.5"><span class={['metal-dot',m.name.toLowerCase()]}></span>{#if builtIn(m)||used}<span class="font-medium">{m.name}</span>{:else}<Input class="min-w-32" aria-label="Metal name" maxlength={30} bind:value={m.name} placeholder="Brass"/>{/if}</span></td>
       <td>{#if builtIn(m)}Precious{:else if used}<span class="capitalize">{m.type}</span>{:else}<NativeSelect class="w-full min-w-28" aria-label="Type" bind:value={m.type}><option value="precious">Precious</option><option value="imitation">Imitation</option></NativeSelect>{/if}</td>
@@ -462,7 +463,7 @@
       <td class="num">{m.type==='imitation'?'—':grams(metalStock(c,m.name))}</td>
       <td>{#if used}<span class="label" title="Products, racks, bills, payments, balances or metal stock hold it">In use</span>{:else}<Button type="button" size="sm" variant="ghost" disabled={metalRows.length<2} title={metalRows.length<2?'At least one metal stays':''} onclick={()=>{metalRows.splice(i,1);queueSettings()}}>Remove</Button>{/if}</td>
      </tr>{/each}
-    </tbody></table></div>
+    </tbody></Table.Root></div>
     <div class="flex flex-wrap gap-2"><Button type="button" variant="outline" onclick={()=>addMetal()}>Add metal</Button>{#each ['Gold','Silver'].filter(n=>!metalNames.includes(n)) as n (n)}<Button type="button" variant="outline" onclick={()=>{addMetal(n);queueSettings()}}>Add {n}</Button>{/each}{#if !metalNames.some(x=>x.toLowerCase()==='general')}<Button type="button" variant="outline" title="Any goods, with no touch or fine: bills take a weight or pieces" onclick={()=>{addMetal('General','imitation');queueSettings()}}>Add General</Button>{/if}<Button type="button" variant="outline" onclick={()=>{addImitation();queueSettings()}} disabled={imitationMetals.every(n=>metalNames.some(x=>x.toLowerCase()===n.toLowerCase()))}>Add imitation metals ({imitationMetals.join(', ')})</Button></div>
     <span class="label">Decimals and unit set how weights show on screen. Weights as weighed and stock keep every milligram.</span>
     <span class="label">Fine is kept to these decimals: each bill line and payment row rounds its fine, so bills, statements and balances add up to what they show. Changing them works out the fine of open bills and payments again from their weights, and balances follow; settled ones stay as they were.</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { Plus, Save, Trash2, ArrowUp, ArrowDown, Sparkles, Layers, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -276,7 +277,7 @@
     <!-- Steps Table -->
     {#if rows.length}
      <div class="overflow-x-auto rounded-lg border bg-white">
-      <table class="data-table w-full text-sm">
+      <Table.Root class="data-table w-full text-sm">
        <thead>
         <tr class="bg-muted/40">
          <th class="w-10 text-center">#</th>
@@ -358,7 +359,7 @@
          </tr>
         {/each}
        </tbody>
-      </table>
+      </Table.Root>
      </div>
 
      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

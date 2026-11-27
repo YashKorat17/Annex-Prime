@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { ChevronDown, ChevronRight, Eye, Pencil, Plus, Trash2, Hourglass, PackageCheck, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -184,7 +185,7 @@
     {#if step}<div class="flex min-w-0 items-center gap-2">{@render status(r)}<span class="label truncate">{productOf(r)?.name} · {step.name}</span></div>{/if}
    </article>{/each}</div>{/if}
   <div class={['overflow-x-auto rounded-lg border px-2', pageRows.length && 'hidden md:block print:block']}>
-   {#if pageRows.length}<table class="data-table w-full"><thead><tr>
+   {#if pageRows.length}<Table.Root class="data-table w-full"><thead><tr>
     {#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work on this page that can be deleted" disabled={!pageRows.some(deletable)} checked={allTicked(pageRows)} indeterminate={someTicked(pageRows)} onCheckedChange={v => tickAll(pageRows, !!v)}/></th>{/if}
     <th>Reference</th><th>Date</th><th>Employee</th><th>Job</th>
     {#if template}{#each fields as f (f.key)}<th class={align(f.type)}>{f.label}{f.unit ? ` (${f.unit})` : ''}</th>{/each}{:else}<th>Work</th>{/if}
@@ -199,13 +200,13 @@
      {#if template}{#each fields as f (f.key)}<td class={align(f.type)}>{workCell(r, f, show)}</td>{/each}{:else}<td class="min-w-48">{workDetail(r)}</td>{/if}
      <td class="num font-semibold">{money(r.amountPaise)}</td><td class="num">{@render profit(earned(r), r.amountPaise)}</td><td>{@render status(r)}</td><td class="no-print">{@render actions(r)}</td>
     </tr>{/each}
-   </tbody></table>
+   </tbody></Table.Root>
    {:else}<p class="label px-4 py-12 text-center">No {template?.name ?? ''} works{rows.length ? ' here' : ' yet'}.</p>{/if}
   </div>
  {:else}
   <p class="label">One row a job and employee: the works one employee hands back on one product made for a customer, added up. Works on no process group by employee.</p>
   <div class="overflow-x-auto rounded-lg border px-2">
-   {#if pageGroups.length}<table class="data-table w-full"><thead><tr>{#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work in the groups on this page that can be deleted" disabled={!pageGroups.some(g => (g?.works ?? []).some(deletable))} checked={allTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} indeterminate={someTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} onCheckedChange={v => tickAll((pageGroups ?? []).flatMap(g => g?.works ?? []), !!v)}/></th>{/if}<th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   {#if pageGroups.length}<Table.Root class="data-table w-full"><thead><tr>{#if writable}<th class="no-print w-8"><Checkbox aria-label="Select every work in the groups on this page that can be deleted" disabled={!pageGroups.some(g => (g?.works ?? []).some(deletable))} checked={allTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} indeterminate={someTicked((pageGroups ?? []).flatMap(g => g?.works ?? []))} onCheckedChange={v => tickAll((pageGroups ?? []).flatMap(g => g?.works ?? []), !!v)}/></th>{/if}<th class="w-8"></th><th>Job</th><th>Employee</th><th class="num">Entries</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Amount</th><th class="num" title="What the customer pays for these works, less their amount">Profit</th><th>Status</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each pageGroups as g (g.key)}
      <tr class={[allTicked(g.works) && 'bg-red-50/60']}>
       {#if writable}<td class="no-print"><Checkbox aria-label={`Select the works of this group (${g.works.length})`} disabled={!g.works.some(deletable)} checked={allTicked(g.works)} indeterminate={someTicked(g.works)} onCheckedChange={v => tickAll(g.works, !!v)}/></td>{/if}
@@ -225,7 +226,7 @@
       </div>{/each}
      </div></td></tr>{/if}
     {/each}
-   </tbody><tfoot><tr class="font-semibold">{#if writable}<td class="no-print"></td>{/if}<td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td class="num">{@render profit(totals.billedWorks || totals.billed ? totals.billed : undefined, totals.billedWorks)}</td><td colspan="2"></td></tr></tfoot></table>
+   </tbody><tfoot><tr class="font-semibold">{#if writable}<td class="no-print"></td>{/if}<td></td><td>{groups.length} group{groups.length === 1 ? '' : 's'}</td><td></td><td class="num">{list.length}</td><td class="num">{grams(totals.weight)}</td><td class="num">{totals.pieces.toLocaleString('en-IN')}</td><td class="num">{money(totals.amount)}</td><td class="num">{@render profit(totals.billedWorks || totals.billed ? totals.billed : undefined, totals.billedWorks)}</td><td colspan="2"></td></tr></tfoot></Table.Root>
    {:else}<p class="label px-4 py-12 text-center">Nothing to group yet: works you save show up here, added up by job and employee.</p>{/if}
   </div>
  {/if}

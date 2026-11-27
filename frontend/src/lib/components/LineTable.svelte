@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import type { Snippet } from 'svelte';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { money, percent, retailLabour, retailRate, retailUnitLabel, shownUnit, touchAsked, unitRate, unitWeight, type Line, type WeightUnit } from '$lib/types';
@@ -22,7 +23,7 @@
  const where=(l:Line)=>[l.rackName&&`rack ${l.rackName}`,style==='tax'?(l.touchBps?`stock at ${percent(l.touchBps)}`:l.pieces?`${l.pieces} pcs`:''):l.stockTouchBps?`stock at ${percent(l.stockTouchBps)}`:''].filter(Boolean).join(' · ');
  const perGram=(paise:number|undefined)=>`${money(paise??0)}/g`;
 </script>
-<table class="data-table w-full"><thead><tr>
+<Table.Root class="data-table w-full"><thead><tr>
  {#if selected}<th class="w-8"><Checkbox aria-label="Select every line" checked={lines.length>0&&selected.length===lines.length} indeterminate={selected.length>0&&selected.length<lines.length} onCheckedChange={v=>tickAll(v)}/></th>{/if}
  {#if style==='tax'}<th>Name</th><th>HSN</th><th class="num">{noWeight?'Pieces':'Qty'}</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Amount</th>
  {:else if style==='retail'}<th>Product</th><th class="num">Qty</th><th class="num">Touch</th><th class="num">Wstg</th><th class="num">Rate</th><th class="num">Labour / price</th><th class="num">Fine rate</th><th class="num">Amount</th>
@@ -37,4 +38,4 @@
   {:else}{#if !noWeight}<td class="num">{noTouch&&!l.weightMg?'—':w(l.weightMg)}</td>{/if}{#if !noTouch}<td class="num">{l.bagCount?`${l.bagCount} bag${l.bagCount>1?'s':''} · ${w(l.bagWeightMg)}`:'—'}{#if l.bags.length}<div class="label">{l.bags.map(b=>`${b.count} × ${w(b.bagWeightMg)}`).join(' + ')}</div>{/if}</td><td class="num">{w(l.netWeightMg)}</td>{/if}{#if noTouch}<td class="num">{l.pieces||'—'}</td>{:else}<td class="num">{touchAsked(l)} + <span class={red(!l.wastageBps)}>{percent(l.wastageBps)}</span></td><td class="num">{w(l.fineMg)}</td>{/if}<td class={['num',red(!l.ratePaise)]}>{l.rateType==='piece'?`${l.pieces} pc × ${money(l.ratePaise)}`:unitRate(l.ratePaise,u)}</td><td class="num">{money(l.amountPaise)}{#if tax}<div class="label">+ tax {money(tax)} ({percent(l.taxBps)})</div>{/if}</td>{/if}
   {#if actions}<td class="whitespace-nowrap">{@render actions(i)}</td>{/if}
  </tr>{/each}
-</tbody></table>
+</tbody></Table.Root>

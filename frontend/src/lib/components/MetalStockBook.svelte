@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { ArrowDownToLine, ArrowUpFromLine, ChevronLeft, ChevronRight, ClipboardCheck, Eye, Pencil, Trash2, Printer, Plus, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import TableMenu from './TableMenu.svelte';
@@ -55,13 +56,13 @@
  {@const green=tone==='in'}
  <div class="min-w-0">
   <div class={['flex items-center justify-between gap-2 px-3 py-1.5 text-sm font-semibold',green?'bg-emerald-50 text-emerald-800':'bg-red-50 text-red-800']}><span class="flex items-center gap-1.5">{#if green}<ArrowDownToLine class="size-4"/>Added{:else}<ArrowUpFromLine class="size-4"/>Deducted{/if}</span><span class="tabular-nums">{list.length?`${green?'+':'−'}${grams(sum)}`:'—'}</span></div>
-  {#if list.length}<table class="data-table w-full"><tbody>
+  {#if list.length}<Table.Root class="data-table w-full"><tbody>
    {#each list as r (r.id)}<tr data-menu={at.get(r.id)}>
     <td class="min-w-36"><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}{r.purity?` · ${r.purity}`:''} · {source(r)}</div></td>
     <td class={['num font-semibold whitespace-nowrap',green?'text-emerald-700':'text-red-700']}>{green?'+':'−'}{grams(r.weightMg)}</td>
     <td class="no-print w-px">{@render actions(r)}</td>
    </tr>{/each}
-  </tbody></table>{:else}<p class="label px-3 py-3">{green?'Nothing added this day.':'Nothing deducted this day.'}</p>{/if}
+  </tbody></Table.Root>{:else}<p class="label px-3 py-3">{green?'Nothing added this day.':'Nothing deducted this day.'}</p>{/if}
  </div>
 {/snippet}
 
@@ -118,7 +119,7 @@
  {#if checks.length}
   <section class="overflow-hidden rounded-xl border bg-white" aria-label="Stock checks">
    <header class="flex items-center justify-between gap-2 border-b bg-muted/60 px-4 py-2.5"><h3 class="flex items-center gap-2 font-semibold"><ClipboardCheck class="size-4"/>Stock checks</h3><span class="label">Weighed by hand; they move nothing</span></header>
-   <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th class="w-28">Date</th><th>Entry</th><th class="num">Physical</th><th class="num">Computer</th><th class="num">Difference</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
+   <div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th class="w-28">Date</th><th>Entry</th><th class="num">Physical</th><th class="num">Computer</th><th class="num">Difference</th><th class="no-print text-right">Actions</th></tr></thead><tbody>
     {#each checks as r (r.id)}{@const diff=r.weightMg-r.bookMg}<tr data-menu={at.get(r.id)}>
      <td class="whitespace-nowrap">{dateLabel(dayOf(r))}</td>
      <td><a class="font-medium hover:underline" href={view(r)}>{r.name||r.code}</a><div class="label">{r.code}</div></td>
@@ -126,7 +127,7 @@
      <td class={['num font-semibold',diff>0?'text-emerald-700':diff<0?'text-red-700':'']}>{signedGrams(diff)}</td>
      <td class="no-print">{@render actions(r)}</td>
     </tr>{/each}
-   </tbody></table></div>
+   </tbody></Table.Root></div>
   </section>
  {/if}
 </TableMenu>

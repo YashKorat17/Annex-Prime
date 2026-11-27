@@ -1,4 +1,5 @@
 <script lang="ts">
+ import * as Table from '$lib/components/ui/table';
  import { Search, Download, Eye, Copy } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -30,14 +31,14 @@
  <Button variant="outline" onclick={exportCSV}><Download data-icon="inline-start"/>Export</Button>
 </div>
 {#if error}<p class="mt-2 text-destructive" role="alert">{error}</p>{/if}
-<TableMenu rows={filtered} {menu} class="mt-4 overflow-x-auto rounded-lg border px-2"><table class="data-table w-full"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Record</th></tr></thead><tbody>
- {#each filtered as event,i (event.id)}<tr data-menu={i}><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><button class="text-left font-medium hover:underline" onclick={()=>show(event)}>{event.action}</button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
-</tbody></table></TableMenu>
+<TableMenu rows={filtered} {menu} class="mt-4 overflow-x-auto rounded-lg border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Record</th></tr></thead><tbody>
+ {#each filtered as event,i (event.id)}<tr data-menu={i}><td class="whitespace-nowrap">{when(event.at)}</td><td>{event.actor}<div class="label">{event.actorEmail||event.actorRole||''}</div></td><td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={()=>show(event)}>{event.action}</Button></td><td>{event.detail}<div class="label">{event.entity||''}</div></td></tr>{:else}<tr><td colspan="4" class="label">{busy?'Loading…':'No activity matches.'}</td></tr>{/each}
+</tbody></Table.Root></TableMenu>
 <div class="mt-3 flex items-center justify-between gap-2"><span class="label">{live?`${total} events · page ${page}`:`${filtered.length} events`}</span>{#if live}<div class="flex gap-2"><Button variant="outline" size="sm" disabled={busy||page===1} onclick={()=>load(page-1)}>Previous</Button><Button variant="outline" size="sm" disabled={busy||page*pageRows>=total} onclick={()=>load(page+1)}>Next</Button></div>{/if}</div>
 {/if}
 <Dialog.Root bind:open><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><Dialog.Header><Dialog.Title>{selected?.action}</Dialog.Title><Dialog.Description>{selected?.detail}</Dialog.Description></Dialog.Header>{#if selected}
  <dl class="facts"><div><dt>User</dt><dd>{selected.actor} {selected.actorEmail?`(${selected.actorEmail})`:''}</dd></div><div><dt>Role</dt><dd>{selected.actorRole||'—'}</dd></div><div><dt>Time</dt><dd>{when(selected.at)}</dd></div><div><dt>Record</dt><dd class="break-all">{selected.entity||'record'} / {selected.recordId||'—'}</dd></div><div><dt>IP address</dt><dd>{selected.ip||'—'}</dd></div></dl>
  <h3 class="font-semibold">Changed fields</h3>
- {#if selected.changes?.length}<div class="overflow-x-auto rounded-md border px-2"><table class="data-table w-full"><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>{#each selected.changes as change}<tr><td><code>{change.field}</code></td><td><pre class="max-w-xs text-xs whitespace-pre-wrap break-all">{value(change.before)}</pre></td><td><pre class="max-w-xs text-xs whitespace-pre-wrap break-all">{value(change.after)}</pre></td></tr>{/each}</tbody></table></div>{:else}<p class="label">No field changes were recorded for this event.</p>{/if}
+ {#if selected.changes?.length}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead><tbody>{#each selected.changes as change}<tr><td><code>{change.field}</code></td><td><pre class="max-w-xs text-xs whitespace-pre-wrap break-all">{value(change.before)}</pre></td><td><pre class="max-w-xs text-xs whitespace-pre-wrap break-all">{value(change.after)}</pre></td></tr>{/each}</tbody></Table.Root></div>{:else}<p class="label">No field changes were recorded for this event.</p>{/if}
  <p class="label">Passwords, session tokens and other secrets are never stored in the log.</p>
 {/if}</Dialog.Content></Dialog.Root>
