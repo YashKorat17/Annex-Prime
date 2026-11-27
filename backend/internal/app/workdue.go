@@ -344,6 +344,15 @@ func plural(n int) string {
 // retireMultiWorks, once at start-up: "net weight × rate, many products" became net weight × rate when every
 // template took many products (2026-11-14). Its templates and works move over; a work's figures stay as they are.
 func (a *App) retireMultiWorks(ctx context.Context) {
+	// Once: works have no index by type, so the look for old ones read every work of every company at each start-up.
+	if n, err := a.db.Collection("meta").CountDocuments(ctx, bson.M{"_id": "multi-works-retired"}); err != nil || n > 0 {
+		return
+	}
+	defer func() {
+		if ctx.Err() == nil {
+			_, _ = a.db.Collection("meta").UpdateOne(ctx, bson.M{"_id": "multi-works-retired"}, bson.M{"$set": bson.M{"at": time.Now().UTC()}}, options.UpdateOne().SetUpsert(true))
+		}
+	}()
 	res, err := a.db.Collection("companies").UpdateMany(ctx, bson.M{"w_tpl.type": "multi"}, bson.M{"$set": bson.M{"w_tpl.$[t].type": "weight"}},
 		options.UpdateMany().SetArrayFilters([]any{bson.M{"t.type": "multi"}}))
 	if err != nil {

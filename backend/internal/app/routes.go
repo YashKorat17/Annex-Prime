@@ -40,7 +40,7 @@ func (a *App) Router() *gin.Engine {
 		_ = r.SetTrustedProxies([]string{})
 	}
 	// hostGate first: master.<DOMAIN> is the root console's own service (master.go), the same port, another API.
-	r.Use(recoverPanic(), a.hostGate, a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
+	r.Use(recoverPanic(), a.hostGate, a.requestGuard, a.admit, a.blockedDevice, logSlow, gzipJSON)
 	r.GET("/api/status", a.status)
 	r.GET("/robots.txt", a.robots)
 	r.GET("/sitemap.xml", a.sitemap)
@@ -54,7 +54,7 @@ func (a *App) Router() *gin.Engine {
 	a.publicRoutes(r)
 
 	// entitled: the account's plan opens the route's feature and root has not suspended it (plans.go).
-	api := r.Group("/api", a.authenticate, a.rateLimit("api", 240, time.Minute), a.entitled, ownBody, a.watchStock, a.announce)
+	api := r.Group("/api", a.authenticate, a.localRateLimit("api", 240, time.Minute), a.entitled, ownBody, a.watchStock, a.announce)
 	a.accountRoutes(api)
 	a.companyRoutes(api)
 	a.recordRoutes(api)
@@ -298,9 +298,9 @@ func (a *App) printingRoutes(api *gin.RouterGroup) {
 func (a *App) toolRoutes(api *gin.RouterGroup) {
 	api.GET("/scan/:channel/events", a.scanEvents)
 	api.POST("/scan/:channel", a.sendScan)
-	api.GET("/search", a.searchRecords)
+	api.GET("/search", a.searchSeated, a.searchRecords)
 	// AnnexOne AI (ai.go): worked out here from the company's bills; reorders become purchase orders.
-	ai := api.Group("/ai", a.rateLimit("ai", 30, time.Minute))
+	ai := api.Group("/ai", a.rateLimit("ai", 30, time.Minute), a.seated)
 	ai.GET("", a.aiInsights)
 	ai.GET("/reorder", a.aiReorder)
 	ai.GET("/statistics", a.aiStatistics)

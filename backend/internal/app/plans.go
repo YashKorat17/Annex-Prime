@@ -217,9 +217,11 @@ func accessFrom(owner User, sub *Subscription, plan, dflt *Plan, now time.Time) 
 	return x
 }
 
-// accessTTL is how long Redis keeps an account's access: root's changes to one account forget it at once, a changed
-// plan reaches every account within this.
-const accessTTL = 30 * time.Second
+// accessTTL is how long Redis keeps an account's access. Every change forgets it at once: root's to one account
+// (accessChanged) and to a plan (forgetAllAccess), and a subscription's end shortens it (accessFor). It was 30 seconds,
+// so every company in use read its owner, subscription and plans again twice a minute: with thousands signed in, most
+// of the API's work.
+const accessTTL = 10 * time.Minute
 
 func (a *App) accessKey(tid string) string { return "annexprime:" + a.cfg.Database + ":access:" + tid }
 
@@ -227,9 +229,17 @@ func (a *App) accessKey(tid string) string { return "annexprime:" + a.cfg.Databa
 // never past the end of a subscription.
 func (a *App) accessFor(ctx context.Context, tid string) (Access, error) {
 	key := a.accessKey(tid)
-	if raw, err := a.redis.Get(ctx, key).Bytes(); err == nil {
+	raw, hot := a.hotAccess.get(key)
+	var err error
+	if !hot {
+		raw, err = a.redis.Get(ctx, key).Bytes()
+	}
+	if err == nil {
 		var x Access
 		if json.Unmarshal(raw, &x) == nil && (x.EndsAt == nil || x.EndsAt.After(time.Now())) {
+			if !hot {
+				a.hotAccess.put(key, raw)
+			}
 			return x, nil
 		}
 	}
@@ -243,6 +253,7 @@ func (a *App) accessFor(ctx context.Context, tid string) (Access, error) {
 	}
 	if raw, e := json.Marshal(x); e == nil {
 		_ = a.redis.Set(ctx, key, raw, ttl).Err()
+		a.hotAccess.put(key, raw)
 	}
 	return x, nil
 }
@@ -286,16 +297,28 @@ func (a *App) readAccess(ctx context.Context, tid string) (Access, error) {
 }
 
 // defaultPlan is the plan accounts without a live subscription are on, or nil when root marked none.
+// It is the same for every account, so it is kept here for a minute; a plan saved or deleted forgets it (forgetAllAccess).
 func (a *App) defaultPlan(ctx context.Context) (*Plan, error) {
+	a.dfltMu.Lock()
+	if time.Since(a.dfltAt) < time.Minute {
+		p := a.dflt
+		a.dfltMu.Unlock()
+		return p, nil
+	}
+	a.dfltMu.Unlock()
 	var p Plan
 	err := a.db.Collection("plans").FindOne(ctx, bson.M{"dflt": true}).Decode(&p)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil, nil
-	}
-	if err != nil {
+	var found *Plan
+	switch {
+	case err == nil:
+		found = &p
+	case !errors.Is(err, mongo.ErrNoDocuments):
 		return nil, err
 	}
-	return &p, nil
+	a.dfltMu.Lock()
+	a.dflt, a.dfltAt = found, time.Now()
+	a.dfltMu.Unlock()
+	return found, nil
 }
 
 // ownerOf is the user ID of the account that runs company tid: a firm names its owner, a registered company is its
@@ -324,6 +347,7 @@ func (a *App) accessChanged(ctx context.Context, ownerID string) {
 	for _, tid := range firmIDs(owner) {
 		keys = append(keys, a.accessKey(tid))
 	}
+	a.hotAccess.forget(keys...)
 	_ = a.redis.Del(context.WithoutCancel(ctx), keys...).Err()
 	for _, tid := range firmIDs(owner) {
 		a.changed(tid, "access", "")
@@ -333,6 +357,10 @@ func (a *App) accessChanged(ctx context.Context, ownerID string) {
 // forgetAllAccess drops every account's access from Redis after a plan changes, so it applies at once.
 func (a *App) forgetAllAccess(ctx context.Context) {
 	ctx = context.WithoutCancel(ctx)
+	a.hotAccess.clear()
+	a.dfltMu.Lock()
+	a.dfltAt = time.Time{}
+	a.dfltMu.Unlock()
 	iter := a.redis.Scan(ctx, 0, a.accessKey("*"), 500).Iterator()
 	keys := []string{}
 	for iter.Next(ctx) {

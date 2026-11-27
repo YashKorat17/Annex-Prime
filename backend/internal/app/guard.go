@@ -343,15 +343,23 @@ func (a *App) userKey(id string) string { return "annexprime:" + a.cfg.Database 
 // or running it as a firm. The copy in Redis keeps no password hash (withHash reads it when a check needs it).
 func (a *App) activeUser(ctx context.Context, id, tid string) (User, error) {
 	var u User
-	raw, err := a.redis.Get(ctx, a.userKey(id)).Bytes()
+	key := a.userKey(id)
+	raw, hot := a.hotUsers.get(key)
+	var err error
+	if !hot {
+		raw, err = a.redis.Get(ctx, key).Bytes()
+	}
 	if err != nil || bson.Unmarshal(raw, &u) != nil || u.ID != id {
-		u = User{}
+		u, hot = User{}, false
 		if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"pwd_h": 0})).Decode(&u); err != nil {
 			return User{}, err
 		}
 		if raw, err = bson.Marshal(u); err == nil {
-			_ = a.redis.Set(ctx, a.userKey(id), raw, userTTL).Err()
+			_ = a.redis.Set(ctx, key, raw, userTTL).Err()
 		}
+	}
+	if !hot && raw != nil {
+		a.hotUsers.put(key, raw)
 	}
 	if !u.Active || u.DeleteAt != nil || (u.TenantID != tid && !slices.Contains(u.Firms, tid)) {
 		return User{}, mongo.ErrNoDocuments
@@ -368,6 +376,7 @@ func (a *App) forgetUser(ctx context.Context, ids ...string) {
 		}
 	}
 	if len(keys) > 0 {
+		a.hotUsers.forget(keys...)
 		_ = a.redis.Del(context.WithoutCancel(ctx), keys...).Err()
 	}
 }

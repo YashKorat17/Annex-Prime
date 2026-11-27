@@ -1,4 +1,4 @@
-import type { Access, Company, ERPRecord, Firm, User, Workspace, PrintingDevice, PrintJobPayload, PrintLayout, DevicePortConfig, DeviceInput } from './types';
+import type { Access, Company, ERPRecord, Firm, Kind, User, Workspace, PrintingDevice, PrintJobPayload, PrintLayout, DevicePortConfig, DeviceInput } from './types';
 import { canRead, kinds, normalize } from './types';
 let csrf = '';
 // The firm this tab shows: a switch in another tab makes the API refuse this tab's calls (412), and it reloads.
@@ -28,11 +28,20 @@ function checkVersion(response: Response) {
  versionTold = true;
  void import('svelte-sonner').then(({ toast }) => toast.info(`AnnexOne ${server} is on the server; this page is ${appVersion}.`, { duration: Infinity, action: { label: 'Reload', onClick: () => location.reload() } }));
 }
-export async function api<T = Reply>(path: string, method = 'GET', body?: unknown, proof?: string): Promise<T> {
+// A busy server answers a read 503 with Retry-After (admission, the API's admit.go): it comes back a moment later, up to six
+// times, each wait longer and spread at random so that many tabs do not all return at once.
+const busyTries = 6;
+export async function api<T = Reply>(path: string, method = 'GET', body?: unknown, proof?: string, tries = 0): Promise<T> {
  const form = body instanceof FormData;
  const response = await fetch(`/api${path}`, { method, credentials:'same-origin', headers: { 'X-Tab':tabId, ...(firm ? {'X-Firm':firm} : {}), ...(body !== undefined && !form ? {'Content-Type':'application/json'} : {}), ...(method !== 'GET' ? {'X-CSRF-Token':csrf} : {}), ...(proof ? {'X-Risk-Proof':proof} : {}) }, body: form ? body : body !== undefined ? JSON.stringify(body) : undefined })
   .catch(() => { throw new Error('No connection to the server. Check the network and try again.'); });
  checkVersion(response);
+ if (response.status === 503 && method === 'GET' && tries < busyTries && response.headers.get('Retry-After')) {
+  void response.body?.cancel().catch(() => {});
+  const wait = Number(response.headers.get('Retry-After')) * 1000 * (tries + 1) * (0.5 + Math.random());
+  await new Promise(done => setTimeout(done, wait));
+  return api<T>(path, method, body, proof, tries + 1);
+ }
  const data = await response.json().catch(() => ({}));
  // The sign-in risk check asked for its quick check (428): solved here, the call goes once more with the answer.
  if (response.status === 428 && data.challenge && !proof) {
@@ -102,13 +111,30 @@ export function sendPart(path: string, part: Blob, progress: (loaded: number) =>
  });
 }
 export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; }
-export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[] }> {
- // Every list API sends 15 rows unless asked for more (limit). Records come in pages of 500, each starting where the one before
- // ended (after/next): no page re-reads the records before it and none needs a count, so a long list loads in a few quick requests.
- const lists = await Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = ''; while (true) { const result = await api<Reply<ERPRecord[]>>(`/records/${kind}?limit=500&after=${encodeURIComponent(after)}`); rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return rows; }));
- const admin = ['owner','admin'].includes(role);
- const [team, audit, me] = await Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[]}), api<AuthResponse>('/auth/me')]);
- return { records:lists.flat().map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [] };
+// cursors: where each list's next delta starts (the API's cursor of its last load), by kind.
+export type ListCursors = Partial<Record<Kind, number>>;
+type ListReply = Reply<ERPRecord[]> & { cursor?: number; gone?: string[]; full?: boolean };
+// The team, the activity log and the signed-in person come with every load, alongside the lists, not after them: from far
+// away (India to a server in Europe) each wait in turn is a round trip.
+const extras = (role: string) => { const admin = ['owner','admin'].includes(role); return Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[] as User[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[] as Workspace['audit']}), api<AuthResponse>('/auth/me')]); };
+export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[]; cursors: ListCursors }> {
+ // Every list API sends 15 rows unless asked for more (limit). Records come in pages of 2000, each starting where the one before
+ // ended (after/next): no page re-reads the records before it and none needs a count, so most lists load in one request.
+ const [lists, [team, audit, me]] = await Promise.all([Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = '', cursor = 0; while (true) { const result = await api<ListReply>(`/records/${kind}?limit=2000&after=${encodeURIComponent(after)}`); cursor ||= result.cursor ?? 0; rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return { kind, rows, cursor }; })), extras(role)]);
+ const cursors: ListCursors = {};
+ for (const l of lists) if (l.cursor) cursors[l.kind] = l.cursor;
+ return { records:lists.flatMap(l => l.rows).map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [], cursors };
+}
+// loadChanges asks each list only for what changed since its last load (?since=): the records saved since, and the IDs of those
+// deleted or settled since (gone). null when a list must load whole (no cursor yet, or more changed than a delta holds).
+export async function loadChanges(role: string, cursors: ListCursors): Promise<(Omit<Workspace, 'records'> & { company: Company; firms: Firm[]; cursors: ListCursors; changed: ERPRecord[]; gone: string[] }) | null> {
+ const readable = kinds.filter(kind => canRead(role, kind));
+ if (readable.some(kind => !cursors[kind])) return null;
+ const [lists, [team, audit, me]] = await Promise.all([Promise.all(readable.map(async kind => ({ kind, reply: await api<ListReply>(`/records/${kind}?since=${cursors[kind]}`) }))), extras(role)]);
+ if (lists.some(l => l.reply.full || !l.reply.cursor)) return null;
+ const next: ListCursors = {};
+ for (const l of lists) next[l.kind] = l.reply.cursor;
+ return { changed:lists.flatMap(l => l.reply.data).map(normalize), gone:lists.flatMap(l => l.reply.gone ?? []), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [], cursors:next };
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
 export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);

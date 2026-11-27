@@ -651,6 +651,8 @@ type Record struct {
 	BusinessName string   `bson:"bus_n,omitempty" json:"businessName,omitempty"`
 	Email        string   `bson:"email,omitempty" json:"email,omitempty"`
 	Phones       []string `bson:"phones,omitempty" json:"phones,omitempty"`
+	// PhoneKeys: each phone's last ten digits, written with the record (phonekeys.go), so a number is found by an index.
+	PhoneKeys []string `bson:"phk,omitempty" json:"-"`
 	Address      string   `bson:"addr,omitempty" json:"address,omitempty"`
 	City         string   `bson:"city,omitempty" json:"city,omitempty"`
 	State        string   `bson:"state,omitempty" json:"state,omitempty"` // customers: decides CGST + SGST or IGST (see interState)

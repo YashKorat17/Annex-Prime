@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"cmp"
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,6 +133,9 @@ func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, i
 	}
 	defer os.Remove(tmp.Name())
 	z := zip.NewWriter(tmp)
+	// The fastest deflate: a whole database is tens of gigabytes of JSON, and the default level spends several times the
+	// time for a file only a little smaller, the database held busy all the while.
+	z.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.BestSpeed) })
 	for _, name := range names {
 		w, err := z.Create(name + ".jsonl")
 		if err != nil {
@@ -458,8 +462,14 @@ func (a *App) restoreBackup(c *gin.Context) {
 	a.rangeGroupsFromStock(ctx)
 	a.productGroupsToRange(ctx)
 	a.rangeGroupsNested(ctx)
+	// Records from before phone keys come back without theirs (and the mark that all have them may come back too).
+	a.phoneKeysReady.Store(false)
+	if _, e := a.db.Collection("meta").DeleteOne(ctx, bson.M{"_id": phoneKeysMeta}); e == nil {
+		a.spawn("phone keys", a.fillPhoneKeys)
+	}
 	if b.Whole {
-		a.claimRoot(ctx) // the root claim came back with the meta collection
+		a.claimRoot(ctx)          // the root claim came back with the meta collection
+		a.index.stale.Store(true) // the whole copy is rewritten, whatever mark of a sync the backup held
 		a.spawn("search resync", a.syncSearchIndex)
 	} else {
 		tid := b.TenantID
@@ -897,12 +907,23 @@ func (a *App) autoBackups() {
 		time.Sleep(time.Hour)
 	}
 }
+
+// autoBackupLimit is how long an automatic backup of the whole database may take; autoBackupRetry how long the next try
+// waits after one that did not finish.
+const autoBackupLimit, autoBackupRetry = 8 * time.Hour, 6 * time.Hour
+
 func (a *App) backupDue() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), autoBackupLimit)
 	defer cancel()
 	var last Backup
 	err := a.db.Collection("backups").FindOne(ctx, bson.M{"auto": true, "all": true, "status": "ready"}, options.FindOne().SetSort(bson.D{{Key: "c_at", Value: -1}})).Decode(&last)
 	if err == nil && time.Since(last.CreatedAt) < 24*time.Hour {
+		return
+	}
+	// A run that failed, ran out of time or was cut off by a restart waits autoBackupRetry before the next: each reads the
+	// whole database, and trying again every hour after one that cannot finish would keep it busy around the clock.
+	var tried Backup
+	if e := a.db.Collection("backups").FindOne(ctx, bson.M{"auto": true, "all": true}, options.FindOne().SetSort(bson.D{{Key: "c_at", Value: -1}})).Decode(&tried); e == nil && tried.Status != "ready" && time.Since(tried.CreatedAt) < autoBackupRetry {
 		return
 	}
 	b := Backup{ID: uuid.NewString(), Whole: true, Status: "running", Auto: true, Counts: bson.M{}, CreatedAt: time.Now().UTC().Truncate(time.Millisecond), ByName: "Automatic"}

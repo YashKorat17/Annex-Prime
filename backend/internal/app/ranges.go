@@ -544,6 +544,13 @@ func (a *App) rangeGroupsFromStock(ctx context.Context) {
 	}
 }
 
+// bornMigrated marks a new company as past the range-group migrations above and below: it has no products to copy, and
+// unmarked, every start-up after it was made would read its products again to find nothing (with thousands of companies,
+// minutes before the API answers).
+func bornMigrated(c *Company) {
+	c.RangeMoved, c.RangeMins, c.ProductGroupsMoved, c.RangeNested = true, true, true, true
+}
+
 // productGroupsToRange copies the products' own groups (grp, such as "Chain" or "Shop / Front Counter") into range
 // groups without a range, once per company, at start-up and after a restore of an older backup: one group per metal
 // and place, nested as the place says, each product in the group of its place. A group already there by that name and

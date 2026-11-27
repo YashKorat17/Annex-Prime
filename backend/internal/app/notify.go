@@ -51,12 +51,26 @@ func lowRack(r Record, s Settings, weight func(int64) string) string {
 // watchStock checks for low stock and low racks after every change to records (invoices, stock
 // adjustments, racks, conversions), after a restore and after Settings (the low rack weight), once the
 // change is saved.
+// Only saves that can move stock count: of products, racks, bills and works (which may take their products' stock), and
+// a record's stock, rack or conversion actions. A customer, expense or payment saved used to start the check too, which
+// reads every product and rack of the company: at a few saves a second, a tenth of the API's work.
 func (a *App) watchStock(c *gin.Context) {
 	c.Next()
-	if p := c.FullPath(); c.Request.Method != "GET" && c.Writer.Status() < 300 && (strings.HasPrefix(p, "/api/records/") || p == "/api/backups/:id/restore" || p == "/api/company/settings" || p == "/api/company") {
+	p := c.FullPath()
+	if c.Request.Method == "GET" || c.Writer.Status() >= 300 {
+		return
+	}
+	moves := p == "/api/backups/:id/restore" || p == "/api/company/settings" || p == "/api/company"
+	if strings.HasPrefix(p, "/api/records/") {
+		moves = stockKinds[c.Param("kind")] || strings.HasSuffix(p, "/stock") || strings.HasSuffix(p, "/shift") || strings.HasSuffix(p, "/convert") || strings.HasSuffix(p, "/issue")
+	}
+	if moves {
 		a.checkLowSoon(tenant(c))
 	}
 }
+
+// stockKinds are the records whose saves can move a product's or rack's stock.
+var stockKinds = map[string]bool{"products": true, "racks": true, "invoices": true, "retail": true, "works": true}
 
 // checkLowSoon runs one check a few seconds after a run of changes, not one per change: a check reads every
 // product and rack with a limit, and scanning stock in makes many changes a minute. It sees them all.

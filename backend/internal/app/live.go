@@ -122,6 +122,9 @@ func (a *App) changed(tid, area, tab string) {
 	if tid == "" {
 		return
 	}
+	if area == "all" {
+		a.lists.clear() // a restore: records may come back as they were, with older stamps
+	}
 	if !intelQuiet[area] {
 		a.intelTouched(tid) // the analytics engine's reports are of the old books now (intel.go)
 	}

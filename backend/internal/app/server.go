@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,6 +56,22 @@ type App struct {
 	kafka *kafkaBus
 	// shops are the shops' own SQLite databases open now (shopdb.go).
 	shops shopStore
+	// hotUsers and hotAccess keep the signed-in person and the company's plan for a moment (hot.go).
+	hotUsers, hotAccess *hotCache
+	// lists holds the first page of whole lists as sent, while they stay as they were (listcache.go).
+	lists *listCache
+	// seats are the heavy reads running now, heavySeats at most (admit.go).
+	seats chan struct{}
+	// lanes are the light reads running now (admit.go).
+	lanes chan struct{}
+	// searches are the searches running now (admit.go searchSeated).
+	searches chan struct{}
+	// dflt is the default plan as last read, at dfltAt (plans.go defaultPlan).
+	dfltMu sync.Mutex
+	dflt   *Plan
+	dfltAt time.Time
+	// phoneKeysReady: every customer and product has its phone keys, so phone lookups use their index (phonekeys.go).
+	phoneKeysReady atomic.Bool
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -77,10 +94,20 @@ func (a *App) spawn(name string, fn func()) {
 	}()
 }
 
+// Connection pools. Every signed-in request makes two Redis calls and usually a MongoDB read or two, so a burst of
+// thousands at once (a server restart, a busy morning) waited on go-redis's default of 10 connections a processor and
+// MongoDB's pool growing two connections at a time (each signs in, SCRAM), and failed on the waits. Both servers take
+// hundreds of connections without trouble.
+const (
+	redisPool    = 256
+	mongoMinPool = 32
+	mongoMaxPool = 256
+)
+
 func New(ctx context.Context, cfg Config) (*App, error) {
 	// Idle connections close after a while instead of being held for good; AppName tells this API's connections
 	// apart in MongoDB's own logs and currentOp.
-	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second).SetConnectTimeout(5 * time.Second).SetMinPoolSize(4).SetMaxConnIdleTime(5 * time.Minute).SetAppName("annexprime"))
+	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second).SetConnectTimeout(5 * time.Second).SetMinPoolSize(mongoMinPool).SetMaxPoolSize(mongoMaxPool).SetMaxConnecting(8).SetMaxConnIdleTime(5 * time.Minute).SetAppName("annexprime"))
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +119,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	// Redis is in trouble: the request hears so in seconds instead of piling up behind it. A request's own
 	// deadline counts too. Pub/sub waits for messages without a read timeout of its own (see liveHub).
 	opts := &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DialTimeout: 5 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second,
-		ContextTimeoutEnabled: true, PoolTimeout: 4 * time.Second, MinIdleConns: 2, ConnMaxIdleTime: 5 * time.Minute}
+		ContextTimeoutEnabled: true, PoolTimeout: 4 * time.Second, PoolSize: redisPool, MinIdleConns: 16, ConnMaxIdleTime: 5 * time.Minute}
 	quit := make(chan struct{})
 	var memory *miniredis.Miniredis
 	if !cfg.Redis {
@@ -130,7 +157,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now()}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -140,6 +167,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		a.Close()
 		return nil, err
 	}
+	// Blocks first: the migrations below share the start-up time, and a slow one must not leave blocked devices let in.
+	a.loadBlocks(ctx)
 	a.claimRoot(ctx)
 	a.syncCompanyUsernames(ctx)
 	a.dropFirmPasswords(ctx)
@@ -152,7 +181,6 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
 	a.linkOrdersOnce(ctx)
-	a.loadBlocks(ctx)
 	if err = a.startKafka(); err != nil {
 		a.Close()
 		return nil, err
@@ -169,6 +197,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoCustomerDues()
 	go a.autoExpireStories()
 	go safely("shop databases", a.shopLoop)
+	go safely("phone keys", a.fillPhoneKeys)
 	return a, nil
 }
 func (a *App) Close() {
@@ -182,6 +211,16 @@ func (a *App) Close() {
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
+		}
+		// Saves still waiting for the search copy mark their companies, which the next start rewrites.
+	drain:
+		for {
+			select {
+			case rows := <-a.indexQ:
+				a.searchDirty(tidsOf(rows)...)
+			default:
+				break drain
+			}
 		}
 		a.closeKafka()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -348,17 +387,80 @@ func ok(c *gin.Context, status int, message string, data any) {
 
 var gzipPool = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
 
+// The compressed reply is held and sent in one write with its length, instead of the 4 KB pieces net/http writes a
+// streamed body in: a list of 800 bills (130 KB) took some 30 system calls and chunked framing, a third of the API's
+// CPU under load. Past gzipHold it is sent on in pieces of that size, so a large file never sits whole in memory.
+// A reply under gzipMin goes out as it is: most API replies are a few hundred bytes, which gzip makes no smaller and
+// costs a compressor's start each time.
+const gzipHold, gzipMin = 1 << 20, 1 << 10
+
+var heldPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
 type gzipWriter struct {
 	gin.ResponseWriter
-	gz *gzip.Writer
+	small []byte // the reply while it is under gzipMin
+	wrote bool   // the handler wrote a body
+	gz    *gzip.Writer
+	held  *bytes.Buffer
+	sent  bool // part of the body went out already: the rest follows unsized
 }
 
 func (w *gzipWriter) Write(b []byte) (int, error) {
+	w.wrote = true
 	if w.gz == nil {
+		if len(w.small)+len(b) < gzipMin {
+			w.small = append(w.small, b...)
+			return len(b), nil
+		}
+		w.held = heldPool.Get().(*bytes.Buffer)
+		w.held.Reset()
 		w.gz = gzipPool.Get().(*gzip.Writer)
-		w.gz.Reset(w.ResponseWriter)
+		w.gz.Reset(heldSink{w})
+		if len(w.small) > 0 {
+			if _, err := w.gz.Write(w.small); err != nil {
+				return 0, err
+			}
+			w.small = nil
+		}
 	}
 	return w.gz.Write(b)
+}
+
+// heldSink takes what gzip makes, sending it on in pieces once it grows past gzipHold.
+type heldSink struct{ w *gzipWriter }
+
+func (s heldSink) Write(b []byte) (int, error) {
+	n, _ := s.w.held.Write(b)
+	if s.w.held.Len() >= gzipHold {
+		s.w.sent = true
+		if _, err := s.w.ResponseWriter.Write(s.w.held.Bytes()); err != nil {
+			return n, err
+		}
+		s.w.held.Reset()
+	}
+	return n, nil
+}
+
+// finish sends what is held, sized when it is the whole body: as it is when small, else compressed.
+func (w *gzipWriter) finish() {
+	if w.gz == nil {
+		w.Header().Del("Content-Encoding")
+		w.Header().Set("Content-Length", strconv.Itoa(len(w.small)))
+		_, _ = w.ResponseWriter.Write(w.small)
+		return
+	}
+	_ = w.gz.Close()
+	gzipPool.Put(w.gz)
+	if !w.sent {
+		w.Header().Set("Content-Length", strconv.Itoa(w.held.Len()))
+	}
+	if w.held.Len() > 0 {
+		_, _ = w.ResponseWriter.Write(w.held.Bytes())
+	}
+	if w.held.Cap() <= 4*gzipHold {
+		heldPool.Put(w.held)
+	}
+	w.held = nil
 }
 func (w *gzipWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
 
@@ -381,10 +483,18 @@ func gzipJSON(c *gin.Context) {
 	c.Header("Vary", "Accept-Encoding")
 	w := &gzipWriter{ResponseWriter: c.Writer}
 	c.Writer = w
+	// A handler that panics leaves its held reply unsent: the recovery's 500 goes out plain instead.
+	defer func() {
+		if r := recover(); r != nil {
+			c.Writer = w.ResponseWriter
+			w.Header().Del("Content-Encoding")
+			w.Header().Del("Content-Length")
+			panic(r)
+		}
+	}()
 	c.Next()
-	if w.gz != nil {
-		_ = w.gz.Close()
-		gzipPool.Put(w.gz)
+	if w.wrote {
+		w.finish()
 	} else if !w.Written() || w.Status() == 204 {
 		w.Header().Del("Content-Encoding")
 	}

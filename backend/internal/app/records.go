@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -121,29 +122,50 @@ func (a *App) listRecords(c *gin.Context) {
 		filter["$or"] = or
 	}
 	page, _ := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
-	// 15 a page unless the request asks for more (defaultLimit); the app asks for 500 and follows next.
+	// 15 a page unless the request asks for more (defaultLimit); the app asks for 2000 and follows next.
 	limit, _ := strconv.ParseInt(c.DefaultQuery("limit", strconv.Itoa(defaultLimit)), 10, 64)
 	kind := c.Param("kind")
+	// since: what changed after the app's last load of this list (its reply's cursor), see changedSince.
+	if since, delta := c.GetQuery("since"); delta && q == "" {
+		a.changedSince(c, kind, since)
+		return
+	}
 	// after: where the page before ended (its reply's next), blank for the first. The app loads whole lists so:
 	// a page starts where the last one ended, never stepping over the records before it, and needs no count.
 	if after, keyset := c.GetQuery("after"); keyset {
-		if limit < 1 || limit > 500 {
-			fail(c, 400, "Limit must be 1–500")
+		if limit < 1 || limit > maxKeysetPage {
+			fail(c, 400, fmt.Sprintf("Limit must be 1–%d", maxKeysetPage))
 			return
 		}
+		if after == "" && q == "" && a.heldFirstPage(c, kind, filter, limit) {
+			return
+		}
+		if !a.takeSeat(c) {
+			return
+		}
+		leave := sync.OnceFunc(a.leaveSeat) // the seat covers the reading, not the sending
+		defer leave()
+		// Taken before the read, so a save that lands while the pages load comes again in the first delta.
+		cursor := syncCursor(time.Now())
 		rows, next, err := a.pageAfter(c.Request.Context(), kind, filter, after, limit)
 		if err != nil {
 			operationError(c, err)
 			return
 		}
 		a.withNames(c.Request.Context(), rows)
-		c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", len(rows), kind), "data": rows, "next": next, "limit": limit})
+		leave()
+		c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", len(rows), kind), "data": rows, "next": next, "limit": limit, "cursor": cursor})
 		return
 	}
 	if page < 1 || page > 500 || limit < 1 || limit > 200 {
 		fail(c, 400, "Page must be 1–500 and limit 1–200")
 		return
 	}
+	if !a.takeSeat(c) {
+		return
+	}
+	leave := sync.OnceFunc(a.leaveSeat)
+	defer leave()
 	rows, err := a.findRecords(c.Request.Context(), kind, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
 	if err != nil {
 		dbError(c, err)
@@ -158,7 +180,60 @@ func (a *App) listRecords(c *gin.Context) {
 			return
 		}
 	}
+	leave()
 	c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s found", total, kind), "data": rows, "total": total, "page": page, "limit": limit})
+}
+
+// maxKeysetPage is the most records one keyset page holds. The app loads whole lists, and from far away (a phone in
+// India on a server in Europe) every page in turn costs a round trip, so a list of a few thousand comes in one.
+const maxKeysetPage = 2000
+
+// Delta loads. The app keeps every list in memory; after a save, a live update from another device or a reconnect it
+// used to load them all again, every record of every kind, for each open tab. Now it asks each list only for what
+// changed since its last load: every save stamps u_at (a balance or stock moved by a bill too), deletes and
+// settlements included, and the (tid, u_at) index finds those at once.
+//
+// syncOverlap goes back before the time a load started, so a save whose transaction began before that time and
+// committed after it still comes in the next delta (a request lasts at most 12 s, see requestGuard); records it
+// sends twice are replaced by themselves. Past maxDelta, the app loads the list whole instead.
+const (
+	syncOverlap = 30 * time.Second
+	maxDelta    = 1000
+)
+
+// syncCursor is where the next delta starts, for a load that began at t: Unix milliseconds.
+func syncCursor(t time.Time) int64 { return t.Add(-syncOverlap).UnixMilli() }
+
+// changedSince answers ?since=<cursor>: the live records of the kind changed at or after it (data, with their
+// names), the IDs of those deleted or settled since (gone), and the cursor of the next delta; or {full: true} when
+// more changed than a delta holds (a restore, a bulk edit), and the app reloads the list.
+func (a *App) changedSince(c *gin.Context, kind, since string) {
+	ms, err := strconv.ParseInt(since, 10, 64)
+	if err != nil || ms <= 0 {
+		fail(c, 400, "This list position is not valid; reload the page")
+		return
+	}
+	cursor := syncCursor(time.Now())
+	ctx := c.Request.Context()
+	rows, err := a.findRecords(ctx, kind, bson.M{"tid": tenant(c), "u_at": bson.M{"$gte": time.UnixMilli(ms).UTC()}}, options.Find().SetSort(bson.D{{Key: "u_at", Value: 1}}).SetLimit(maxDelta+1))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if len(rows) > maxDelta {
+		c.JSON(200, gin.H{"message": "Reload the list", "full": true, "data": []Record{}, "cursor": cursor})
+		return
+	}
+	live, gone := make([]Record, 0, len(rows)), []string{}
+	for _, r := range rows {
+		if r.IsDelete || r.IsSettle {
+			gone = append(gone, r.ID)
+		} else {
+			live = append(live, r)
+		}
+	}
+	a.withNames(ctx, live)
+	c.JSON(200, gin.H{"message": fmt.Sprintf("%d %s changed", len(live)+len(gone), kind), "data": live, "gone": gone, "cursor": cursor})
 }
 
 // recordsByID reads live records of one kind in one query; a missing ID is simply not in the map.

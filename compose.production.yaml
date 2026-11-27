@@ -43,6 +43,9 @@ services:
       CARE_EMAIL: ${CARE_EMAIL:-}
       # The server key M-Pins are hashed under; blank makes one in the app_data volume instead.
       MPIN_KEY: ${MPIN_KEY:-}
+      # Go's collector: under load a larger heap between collections spends less CPU on them; the soft limit keeps it bounded.
+      GOGC: "200"
+      GOMEMLIMIT: 3GiB
     volumes: [app_data:/data]
     security_opt: [no-new-privileges:true]
     depends_on:
@@ -67,11 +70,15 @@ services:
     # The old one is removed first: a restarted container keeps /tmp, and the kernel's fs.protected_regular stops even
     # root from writing over a file in sticky /tmp that it does not own (mongodb's, 400), so the restart crash-looped.
     entrypoint: [bash, -c, 'rm -f /tmp/mongo.key && printf %s "$$MONGO_KEY" > /tmp/mongo.key && chmod 400 /tmp/mongo.key && chown 999:999 /tmp/mongo.key && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/mongo.key --bind_ip_all']
+    # mongosh is a Node.js program: each check costs 1–3 s of CPU, so every 5 s it held a core busy around the clock.
+    # Every 2 s while starting (start_interval), then every 60 s.
     healthcheck:
       test: [CMD-SHELL, "mongosh --quiet --eval 'db.getSiblingDB(\"admin\").auth(\"annexprime\", process.env.MONGO_INITDB_ROOT_PASSWORD); try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"mongo:27017\"}]}).ok }'"]
-      interval: 5s
+      interval: 60s
       timeout: 10s
-      retries: 30
+      retries: 3
+      start_period: 120s
+      start_interval: 2s
     volumes: [mongo_data:/data/db]
     networks: [internal]
   # Everything the app keeps in Redis ends by itself (sessions, codes, counters, locks), so memory follows use.

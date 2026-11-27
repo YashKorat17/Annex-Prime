@@ -216,11 +216,23 @@ func (a *App) blockedDevice(c *gin.Context) {
 	}
 	dev := deviceOf(c)
 	keys := []string{a.blockKey("client", clientOf(c)), a.blockKey("dev", cmpOr(dev, "-")), riskKey("known", cmpOr(dev, "-"))}
+	// The session comes in the same call, so authenticate needs no Redis call of its own (one round trip fewer a request).
+	token, _ := sessionToken(c)
+	if len(token) == 64 {
+		keys = append(keys, sessionKey(token))
+	}
 	vals, err := a.redis.MGet(c.Request.Context(), keys...).Result()
 	if err != nil {
 		// Redis down: the rate limits and sessions refuse the call anyway.
 		c.Next()
 		return
+	}
+	if len(keys) == 4 {
+		p := prefetched{key: keys[3]}
+		if v, ok := vals[3].(string); ok {
+			p.raw = []byte(v)
+		}
+		c.Set("prefetched", p)
 	}
 	if (dev != "" && vals[1] != nil) || (vals[0] != nil && (dev == "" || vals[2] == nil)) {
 		c.Header("Connection", "close")

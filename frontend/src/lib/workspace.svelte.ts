@@ -1,4 +1,4 @@
-import { api, sendFile, setAuth, loadWorkspace, searchRecords, sessionEnded, shrinkImage, thumbImage, tabId, getPrintingDevices, type AuthResponse, type Reply } from './api';
+import { api, sendFile, setAuth, loadWorkspace, loadChanges, searchRecords, sessionEnded, shrinkImage, thumbImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
@@ -10,6 +10,35 @@ const noCompany = (): Company => ({ id:'', name:'', slug:'', currency:'INR' });
 // The header switch's choice lasts for this tab; a new tab opens in the company's metal (Settings).
 const metalKey = 'annexprime-metal';
 const savedMetal = (): Metal | null => { try { return sessionStorage.getItem(metalKey); } catch { return null; } };
+// How long the lists go on deltas before one whole load (see WorkspaceStore.load).
+const wholeEvery = 10 * 60_000;
+// merged applies a delta to the lists: a changed record replaces its old copy (a new one goes first, as put does), a gone one
+// (deleted or settled) leaves, and the records that name a changed party, product or rack show its new name, as the API's
+// withNames writes them on a whole load.
+function merged(records: ERPRecord[], changed: ERPRecord[], gone: string[]): ERPRecord[] {
+ if (!changed.length && !gone.length) return records;
+ const drop = new Set(gone), fresh = new Map(changed.map(r => [r.id, r]));
+ const kept: ERPRecord[] = [];
+ for (const r of records) {
+  if (drop.has(r.id)) continue;
+  const f = fresh.get(r.id);
+  if (f) fresh.delete(r.id);
+  kept.push(f ?? r);
+ }
+ const all = [...fresh.values(), ...kept];
+ const names = new Map<string, string>(), racks = new Map<string, string>();
+ for (const r of changed) if (r.kind === 'racks') racks.set(r.id, r.name); else if (r.kind === 'customers' || r.kind === 'employees' || r.kind === 'products') names.set(r.id, r.name);
+ if (!names.size && !racks.size) return all;
+ return all.map(r => {
+  const party = r.kind !== 'retail' && r.customerId ? names.get(r.customerId) : undefined;
+  const lines = r.lines.some(l => names.has(l.productId) || racks.has(l.rackId));
+  const items = r.rackItems.some(i => names.has(i.productId));
+  if (party === undefined && !lines && !items) return r;
+  return { ...r, ...(party !== undefined ? { customerName: party } : {}),
+   ...(lines ? { lines: r.lines.map(l => ({ ...l, description: names.get(l.productId) ?? l.description, rackName: racks.get(l.rackId) ?? l.rackName })) } : {}),
+   ...(items ? { rackItems: r.rackItems.map(i => ({ ...i, productName: names.get(i.productId) ?? i.productName })) } : {}) };
+ });
+}
 // Everything comes from the API; each change refreshes the workspace and returns the API's message.
 // Saves and deletes show their record at once and reload the rest in the background.
 export class WorkspaceStore {
@@ -116,8 +145,9 @@ export class WorkspaceStore {
    // The browser retries a dropped stream by itself, but not a refused one (session ended, server restarted).
    if (events.readyState === EventSource.CLOSED) setTimeout(() => { if (this.user && this.events === events) { this.listen(); this.sync(); } }, 5000);
   };
-  // Whatever changed while the stream was down comes with one reload.
-  events.onopen = () => { if (dropped) { dropped = false; this.reload('all'); } };
+  // Whatever changed while the stream was down comes with one reload: a delta, as every save stamps when it was made, so
+  // a server restart does not make every open tab load every record at once.
+  events.onopen = () => { if (dropped) { dropped = false; this.reload('all', false); } };
   events.onmessage = e => {
    try {
     const { area, tab } = JSON.parse(e.data);
@@ -125,12 +155,14 @@ export class WorkspaceStore {
    } catch { /* not an update */ }
   };
  }
- private reload(area: string) {
+ private reload(area: string, whole = area === 'all') {
   if (area === 'signed-out') return sessionEnded();
   // Root gave the account another plan, ended it or suspended it: the page starts again with what it opens now.
   if (area === 'access') { void import('svelte-sonner').then(({ toast }) => toast.info('Your AnnexOne plan changed. Reloading…')); setTimeout(() => location.reload(), 1500); return; }
   this.changes[area] = (this.changes[area] ?? 0) + 1;
   const all = area === 'all', is = (...areas: string[]) => all || areas.includes(area);
+  // A restore replaced everything, records with older stamps among them: the lists load whole.
+  if (whole) this.whole = true;
   const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
   if (is('records', 'settlements', 'company', 'team', 'web-orders', 'aes')) quiet(this.refresh());
   if (is('backups')) opened('backups', () => this.loadBackups());
@@ -145,13 +177,19 @@ export class WorkspaceStore {
   if (is('problems', 'notices')) opened('problems', () => this.loadProblems());
   if (is('printing')) quiet(this.loadPrintingDevices());
  }
- // One reload at a time: every save reloads the workspace, so saves in a row share the next reload instead of each fetching every record.
+ // One reload at a time: every save reloads the workspace, so saves in a row share the next reload.
  private loading: Promise<void> | null = null;
  private again = false;
  private loadedAt = 0;
+ // The lists load whole once; after that a reload asks each only for what changed since (loadChanges), so a save, a live
+ // update or a click fetches a few records instead of every record of every kind. They load whole again after a restore or a
+ // dropped live stream (whole), when a list changed past what a delta holds, and every wholeEvery, should a change have
+ // slipped past its stamp.
+ private cursors: ListCursors | null = null;
+ private whole = false;
+ private wholeAt = 0;
  // Live updates bring other tabs' and devices' changes; as a fallback the app also reloads when a form is
  // opened (a click), at most every 5 seconds. Focus, hover and the tab coming into view load nothing.
- // ponytail: every change reloads every record; send the changed records in the update once lists grow large.
  sync() { if (Date.now() - this.loadedAt > 5000) this.refresh().catch(() => { /* the next reload catches up */ }); }
  refresh(): Promise<void> {
   if (this.loading) { this.again = true; return this.loading; }
@@ -163,10 +201,21 @@ export class WorkspaceStore {
    this.again = false;
    if (!this.user) return;
    this.loadedAt = Date.now();
+   const role = this.user.role, cursors = this.cursors;
+   const whole = !cursors || this.whole || Date.now() - this.wholeAt > wholeEvery;
+   this.whole = false;
    try {
-    const { company, firms, ...data } = await loadWorkspace(this.user.role);
+    const delta = whole ? null : await loadChanges(role, cursors);
     if (!this.user) return;
-    this.data = data; this.firms = firms; this.setCompany(company); this.loadError = '';
+    if (delta) {
+     this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team, audit: delta.audit };
+     this.cursors = delta.cursors; this.firms = delta.firms; this.setCompany(delta.company);
+    } else {
+     const { company, firms, cursors: next, ...data } = await loadWorkspace(role);
+     if (!this.user) return;
+     this.data = data; this.cursors = next; this.wholeAt = Date.now(); this.firms = firms; this.setCompany(company);
+    }
+    this.loadError = '';
     if (hasFeature('printing')) quiet(this.loadPrintingDevices());
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
   } while (this.again);
@@ -185,7 +234,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls

@@ -206,6 +206,7 @@ func (a *App) createFirm(c *gin.Context) {
 		return
 	}
 	firm, msg := cleanCompany(Company{Name: in.Name, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
+	bornMigrated(&firm)
 	if msg != "" {
 		fail(c, 400, msg)
 		return

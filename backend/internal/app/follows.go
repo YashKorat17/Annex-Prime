@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
@@ -454,27 +455,13 @@ func (a *App) discover(c *gin.Context) {
 		add(slices.DeleteFunc(slices.Clone(x.network.Companies), func(id string) bool { return has(x.following, id) })...)
 		if self.State != "" {
 			// The most followed businesses of the state, then the newest.
-			var nearby []string
-			cur, err := a.db.Collection("follows").Aggregate(ctx, mongo.Pipeline{
-				{{Key: "$group", Value: bson.M{"_id": "$b", "n": bson.M{"$sum": 1}}}},
-				{{Key: "$sort", Value: bson.D{{Key: "n", Value: -1}}}},
-				{{Key: "$limit", Value: 500}},
-			})
-			var top []struct {
-				ID string `bson:"_id"`
-			}
-			if err == nil {
-				err = cur.All(ctx, &top)
-			}
+			nearby, err := a.mostFollowed(ctx)
 			if err != nil {
 				dbError(c, err)
 				return
 			}
-			for _, t := range top {
-				nearby = append(nearby, t.ID)
-			}
 			var inState []companyCard
-			cur, err = a.db.Collection("companies").Find(ctx, bson.M{"state": self.State, "_id": bson.M{"$ne": me}}, options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(300))
+			cur, err := a.db.Collection("companies").Find(ctx, bson.M{"state": self.State, "_id": bson.M{"$ne": me}}, options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(300))
 			if err == nil {
 				err = cur.All(ctx, &inState)
 			}
@@ -507,6 +494,40 @@ func (a *App) discover(c *gin.Context) {
 		return
 	}
 	ok(c, 200, "Businesses", cards)
+}
+
+// mostFollowed is the 500 most followed businesses on AnnexOne, most first. It counts every follow there is, the same for
+// every reader, so it is worked out once every few minutes (Redis) instead of on each Discover.
+func (a *App) mostFollowed(ctx context.Context) ([]string, error) {
+	key := "annexprime:" + a.cfg.Database + ":most-followed"
+	if raw, err := a.redis.Get(ctx, key).Bytes(); err == nil {
+		var ids []string
+		if json.Unmarshal(raw, &ids) == nil {
+			return ids, nil
+		}
+	}
+	cur, err := a.db.Collection("follows").Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$group", Value: bson.M{"_id": "$b", "n": bson.M{"$sum": 1}}}},
+		{{Key: "$sort", Value: bson.D{{Key: "n", Value: -1}}}},
+		{{Key: "$limit", Value: 500}},
+	})
+	var top []struct {
+		ID string `bson:"_id"`
+	}
+	if err == nil {
+		err = cur.All(ctx, &top)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(top))
+	for _, t := range top {
+		ids = append(ids, t.ID)
+	}
+	if raw, e := json.Marshal(ids); e == nil {
+		_ = a.redis.Set(ctx, key, raw, 5*time.Minute).Err()
+	}
+	return ids, nil
 }
 
 // followChanged handles follow.created and follow.removed: the followed business hears of a new follower (a notice,

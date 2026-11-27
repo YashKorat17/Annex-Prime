@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.30', date: '2026-11-27',
+  changes: [
+   'Faster everywhere, most of all far from the server (India to Europe): after a save, a change on another device or a lost connection, the app now loads only what changed since, not every record again. Opening the app loads each list in one request, with the team and the activity log alongside.',
+   'Lists that did not change since they were last loaded come back at once, from the server’s memory.',
+   'A busy server now answers in turn instead of slowing every request until they fail; the app asks again by itself a moment later, and a busy server no longer signs anyone out.',
+   'The AES page, Discover, sign-up, a new company and a business’s phone number linking to others’ customers no longer read every company’s records; the server starts in seconds, and backups, search and its database checks no longer keep the server busy.',
+  ],
+ },
+ {
   version: '1.29', date: '2026-11-27',
   changes: [
    'AI insights with every model (the sales and profit forecasts, patterns, reordering and the analytics engine) is now for the root account and the people it lets in, one by one, in the root console (Users and accounts → Everyone → AI insights).',

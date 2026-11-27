@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -123,16 +124,52 @@ func (a *App) rateLimit(scope string, max int, duration time.Duration) gin.Handl
 			fail(c, 503, "Authentication service unavailable")
 			return
 		}
-		if n > int64(max) {
-			// Past the limit once is a suspicious point or three; three times past it is a flood, which blocks the browser.
-			switch n {
-			case int64(max) + 1:
-				a.strike(c, strikeFlood, "past the "+scope+" rate limit")
-			case 3 * int64(max):
-				a.strike(c, strikeFloodBig, "three times past the "+scope+" rate limit")
-			}
-			c.Header("Retry-After", fmt.Sprint(int(duration.Seconds())))
-			fail(c, 429, "Too many requests. Please try again later.")
+		if a.overLimit(c, scope, n, max, duration) {
+			return
+		}
+		c.Next()
+	}
+}
+
+// overLimit answers 429 to the request that made count n of a window allowing max.
+func (a *App) overLimit(c *gin.Context, scope string, n int64, max int, duration time.Duration) bool {
+	if n <= int64(max) {
+		return false
+	}
+	// Past the limit once is a suspicious point or three; three times past it is a flood, which blocks the browser.
+	switch n {
+	case int64(max) + 1:
+		a.strike(c, strikeFlood, "past the "+scope+" rate limit")
+	case 3 * int64(max):
+		a.strike(c, strikeFloodBig, "three times past the "+scope+" rate limit")
+	}
+	c.Header("Retry-After", fmt.Sprint(int(duration.Seconds())))
+	fail(c, 429, "Too many requests. Please try again later.")
+	return true
+}
+
+// localRateLimit is rateLimit counted in this process instead of Redis, for the limit every signed-in request passes
+// (240 a minute a person): one Redis call fewer on each, a fifth of a light request's work under load. The API runs as
+// one process, so the count is the same; run several behind one address and this goes back to rateLimit.
+func (a *App) localRateLimit(scope string, max int, duration time.Duration) gin.HandlerFunc {
+	var mu sync.Mutex
+	window, counts := int64(0), map[string]int64{}
+	return func(c *gin.Context) {
+		identity := c.ClientIP()
+		if s, ok := c.Get("session"); ok {
+			v := s.(Session)
+			identity = v.TenantID + ":" + v.UserID
+		}
+		w := time.Now().Unix() / int64(duration.Seconds())
+		mu.Lock()
+		if w != window {
+			window = w
+			clear(counts)
+		}
+		counts[identity]++
+		n := counts[identity]
+		mu.Unlock()
+		if a.overLimit(c, scope, n, max, duration) {
 			return
 		}
 		c.Next()
@@ -157,26 +194,51 @@ func (a *App) countFail(ctx context.Context, key string) {
 		log.Printf("counting a wrong password failed: %v", err)
 	}
 }
-func (a *App) authenticate(c *gin.Context) {
+
+// sessionToken is the session a request carries: its cookie, else a bearer token (header, or ?token= for a stream).
+func sessionToken(c *gin.Context) (token string, bearer bool) {
 	token, err := c.Cookie("annexprime_session")
-	isBearer := false
 	if err != nil || len(token) != 64 {
 		auth := c.GetHeader("Authorization")
 		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-			token = strings.TrimSpace(auth[7:])
-			isBearer = true
+			token, bearer = strings.TrimSpace(auth[7:]), true
 		} else if q := c.Query("token"); len(q) == 64 {
-			token = q
-			isBearer = true
+			token, bearer = q, true
 		}
 	}
+	return token, bearer
+}
+
+// prefetched is the session blockedDevice read with its own keys, in the same Redis call; raw nil: no such session.
+type prefetched struct {
+	key string
+	raw []byte
+}
+
+func (a *App) authenticate(c *gin.Context) {
+	token, isBearer := sessionToken(c)
 	if len(token) != 64 {
 		fail(c, 401, "Please sign in")
 		return
 	}
 	key := sessionKey(token)
-	data, err := a.redis.Get(c.Request.Context(), key).Bytes()
+	var data []byte
+	var err error
+	if p, ok := c.Get("prefetched"); ok && p.(prefetched).key == key {
+		if data = p.(prefetched).raw; data == nil {
+			err = redis.Nil
+		}
+	} else {
+		data, err = a.redis.Get(c.Request.Context(), key).Bytes()
+	}
 	var s Session
+	// Only a session that is gone signs the person out (401: the app goes to sign-in). Redis slow or down answers 503,
+	// which the app tries again: under load a timeout here used to sign out everyone it touched.
+	if err != nil && !errors.Is(err, redis.Nil) {
+		c.Header("Retry-After", "2")
+		fail(c, 503, "The server is busy; trying again")
+		return
+	}
 	if err != nil || json.Unmarshal(data, &s) != nil {
 		fail(c, 401, "Session expired. Please sign in.")
 		return
@@ -197,8 +259,13 @@ func (a *App) authenticate(c *gin.Context) {
 	// The session works in the account's own company or one of its firms (see firms.go). The person comes from
 	// Redis for a few seconds after each read (activeUser), so most requests make no MongoDB read for it.
 	u, err := a.activeUser(c.Request.Context(), s.UserID, s.TenantID)
-	if err != nil {
+	if errors.Is(err, mongo.ErrNoDocuments) {
 		fail(c, 401, "Account unavailable")
+		return
+	}
+	if err != nil {
+		c.Header("Retry-After", "2")
+		fail(c, 503, "The server is busy; trying again")
 		return
 	}
 	if !isBearer && c.Request.Method != "GET" && subtle.ConstantTimeCompare([]byte(c.GetHeader("X-CSRF-Token")), []byte(s.CSRF)) != 1 {
@@ -329,6 +396,7 @@ func (a *App) register(c *gin.Context) {
 	in.Username = strings.ToLower(strings.TrimSpace(in.Username))
 	company, msg := cleanCompany(Company{Name: in.Company, BusinessType: in.BusinessType, Email: in.Email, Phone: in.Phone, Address: in.Address, City: in.City, State: in.State, Pincode: in.Pincode, GSTIN: in.GSTIN, PAN: in.PAN})
 	company.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
+	bornMigrated(&company)
 	in.Name = titleWords(in.Name)
 	if msg == "" {
 		msg = startIndustry(&company, in.Industry, in.WorksIn, in.CountBy, in.GST)
@@ -490,7 +558,20 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 
 // syncCompanyUsernames copies each owner's primary username onto their primary company where missing.
 func (a *App) syncCompanyUsernames(ctx context.Context) {
-	cur, err := a.db.Collection("users").Find(ctx, bson.M{"role": "owner", "uname": bson.M{"$gt": ""}, "active": true}, options.Find().SetProjection(bson.M{"tid": 1, "uname": 1}))
+	// Only the companies without one: an update for every owner made start-up take a minute with 40,000 companies.
+	cur, err := a.db.Collection("companies").Find(ctx, bson.M{"$or": bson.A{bson.M{"uname": ""}, bson.M{"uname": bson.M{"$exists": false}}}}, options.Find().SetProjection(bson.M{"_id": 1}))
+	if err != nil {
+		return
+	}
+	var bare []Company
+	if cur.All(ctx, &bare) != nil || len(bare) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(bare))
+	for _, co := range bare {
+		ids = append(ids, co.ID)
+	}
+	cur, err = a.db.Collection("users").Find(ctx, bson.M{"tid": bson.M{"$in": ids}, "role": "owner", "uname": bson.M{"$gt": ""}, "active": true}, options.Find().SetProjection(bson.M{"tid": 1, "uname": 1}))
 	if err != nil {
 		return
 	}

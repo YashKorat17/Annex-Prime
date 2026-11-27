@@ -24,6 +24,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
@@ -40,7 +41,8 @@ type searchIndex struct {
 	// points that carry an older one, which are records deleted, settled or gone since (prune).
 	stamp atomic.Int64
 	gate  sync.RWMutex // a new stamp waits for writes still carrying the old one
-	// stale: a change did not reach Qdrant (it was down, or the queue was full); healSearchIndex resyncs.
+	// stale: the whole copy must be written again (a sync failed, or Redis could not keep a company's dirty mark, see
+	// searchDirty); healSearchIndex does it. A save that missed Qdrant marks only its company.
 	stale   atomic.Bool
 	syncing sync.Mutex // one resync at a time
 }
@@ -114,7 +116,7 @@ func (q *searchIndex) call(ctx context.Context, method, path string, body, out a
 
 // ensure makes the collection and its payload indexes. The sparse index lives on disk (memory-mapped), so
 // Qdrant's memory stays small however many records there are; the operating system keeps the busy parts cached.
-func (q *searchIndex) ensure(ctx context.Context) error {
+func (q *searchIndex) ensure(ctx context.Context) (made bool, err error) {
 	// Collections of earlier versions (products only, then records without IDF) are replaced by this one.
 	for _, old := range []string{"annexprime_product_search", "annexprime_record_search"} {
 		_ = q.call(ctx, "DELETE", "../"+old, nil, nil)
@@ -137,8 +139,9 @@ func (q *searchIndex) ensure(ctx context.Context) error {
 	// The payload (three small fields) stays on disk too; its indexes below are what filters read.
 	if q.call(ctx, "GET", "", nil, &info) != nil {
 		if err := q.call(ctx, "PUT", "", gin.H{"sparse_vectors": gin.H{"text": gin.H{"modifier": "idf", "index": gin.H{"on_disk": true}}}, "on_disk_payload": true}, nil); err != nil {
-			return err
+			return false, err
 		}
+		made = true
 	} else if index := info.Result.Config.Params.Sparse["text"].Index; index == nil || ((index.OnDisk == nil || !*index.OnDisk) && index.Memory != "cold") {
 		// A collection made by an earlier version keeps its sparse index in memory; Qdrant moves it to disk in the background.
 		if err := q.call(ctx, "PATCH", "", gin.H{"sparse_vectors": gin.H{"text": gin.H{"index": gin.H{"on_disk": true}}}}, nil); err != nil {
@@ -153,10 +156,10 @@ func (q *searchIndex) ensure(ctx context.Context) error {
 		{"field_name": "sync", "field_schema": gin.H{"type": "integer", "lookup": false, "range": true}},
 	} {
 		if err := q.call(ctx, "PUT", "/index?wait=true", field, nil); err != nil {
-			return err
+			return made, err
 		}
 	}
-	return nil
+	return made, nil
 }
 
 // nextStamp starts a sync: from here on points carry a stamp newer than any written before. Writes still in
@@ -169,9 +172,9 @@ func (q *searchIndex) nextStamp() int64 {
 	return next
 }
 
+// upsert writes records' points; a caller notes a failure (searchDirty, or stale during a sync).
 func (q *searchIndex) upsert(ctx context.Context, rows []Record) error {
 	if q.resting() {
-		q.stale.Store(true)
 		return errSearchDown
 	}
 	q.gate.RLock()
@@ -197,14 +200,12 @@ func (q *searchIndex) upsert(ctx context.Context, rows []Record) error {
 	if len(points) > 0 {
 		if err := q.call(ctx, "PUT", "/points?wait=true", gin.H{"points": points}, nil); err != nil {
 			q.failed()
-			q.stale.Store(true)
 			return err
 		}
 	}
 	if len(deleted) > 0 {
 		if err := q.call(ctx, "POST", "/points/delete?wait=true", gin.H{"points": deleted}, nil); err != nil {
 			q.failed()
-			q.stale.Store(true)
 			return err
 		}
 	}
@@ -365,15 +366,24 @@ func (a *App) syncSearchIndex() {
 		return
 	}
 	defer a.index.syncing.Unlock()
-	a.index.stale.Store(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), fullSyncLimit)
 	defer cancel()
-	if err := a.index.ensure(ctx); err != nil {
+	made, err := a.index.ensure(ctx)
+	if err != nil {
 		a.index.failed()
 		a.index.stale.Store(true)
 		log.Printf("search: Qdrant is unavailable, using MongoDB search: %v", err)
 		return
 	}
+	// At start-up the copy is in step when a full sync finished into this collection before: the saves since went to it
+	// one by one, and those that did not reach it marked their company (searchDirty), which the heal loop rewrites.
+	if !made && !a.index.stale.Load() {
+		if n, e := a.db.Collection("meta").CountDocuments(ctx, bson.M{"_id": searchSyncMeta}); e == nil && n > 0 {
+			a.healDirty()
+			return
+		}
+	}
+	a.index.stale.Store(false)
 	stamp := a.index.nextStamp()
 	total := 0
 	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
@@ -388,7 +398,64 @@ func (a *App) syncSearchIndex() {
 		log.Printf("search: removing old records from Qdrant failed: %v", err)
 		return
 	}
+	if _, err := a.db.Collection("meta").UpdateOne(ctx, bson.M{"_id": searchSyncMeta}, bson.M{"$set": bson.M{"at": time.Now().UTC(), "n": total}}, options.UpdateOne().SetUpsert(true)); err != nil {
+		log.Printf("search: %v", err)
+	}
 	log.Printf("search: %d records synced to Qdrant", total)
+}
+
+// Keeping the search copy in step. It used to be rewritten whole on every start-up and after any change that missed
+// Qdrant: every record of every company, which on a large database (tens of millions of records) outlasted its 30
+// minutes and then ran again every 5. Now the whole copy is written once (searchSyncMeta marks it done), and a save that
+// does not reach Qdrant marks its company in a Redis set (searchDirty), which outlives a restart; the heal loop rewrites
+// only those companies' points (resyncCompany).
+const (
+	searchSyncMeta = "search-sync-v1"
+	fullSyncLimit  = 12 * time.Hour
+)
+
+func (a *App) searchDirtyKey() string { return "annexprime:" + a.cfg.Database + ":search-dirty" }
+
+// searchDirty marks the companies of records whose save did not reach the search copy; past Redis too, the whole copy
+// is rewritten.
+func (a *App) searchDirty(tids ...string) {
+	members := []any{}
+	for _, tid := range tids {
+		if tid != "" && !slices.Contains(members, any(tid)) {
+			members = append(members, tid)
+		}
+	}
+	if len(members) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := a.redis.SAdd(ctx, a.searchDirtyKey(), members...).Err(); err != nil {
+		a.index.stale.Store(true)
+	}
+}
+
+func tidsOf(rows []Record) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.TenantID)
+	}
+	return out
+}
+
+// healDirty rewrites the points of the companies marked dirty, a few at a time, while Qdrant answers.
+func (a *App) healDirty() {
+	for !a.index.resting() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		tids, err := a.redis.SPopN(ctx, a.searchDirtyKey(), 20).Result()
+		cancel()
+		if err != nil || len(tids) == 0 {
+			return
+		}
+		for _, tid := range tids {
+			a.resyncCompany(tid)
+		}
+	}
 }
 
 // resyncCompany rewrites one company's points, after a restore replaced its records, and removes those of the
@@ -400,7 +467,7 @@ func (a *App) resyncCompany(tid string) {
 	a.index.syncing.Lock()
 	defer a.index.syncing.Unlock()
 	if a.index.resting() {
-		a.index.stale.Store(true)
+		a.searchDirty(tid)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -409,13 +476,13 @@ func (a *App) resyncCompany(tid string) {
 	total := 0
 	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
 		if err := a.syncKind(ctx, kind, bson.M{"tid": tid}, &total); err != nil {
-			a.index.stale.Store(true)
+			a.searchDirty(tid)
 			log.Printf("search: syncing %s of %s failed: %v", kind, tid, err)
 			return
 		}
 	}
 	if err := a.index.prune(ctx, stamp, tid); err != nil {
-		a.index.stale.Store(true)
+		a.searchDirty(tid)
 		log.Printf("search: removing old records of %s from Qdrant failed: %v", tid, err)
 	}
 }
@@ -432,8 +499,13 @@ func (a *App) healSearchIndex() {
 		case <-a.quit:
 			return
 		case <-tick.C:
-			if a.index.stale.Load() && !a.index.resting() {
+			if a.index.resting() {
+				continue
+			}
+			if a.index.stale.Load() {
 				safely("search resync", a.syncSearchIndex)
+			} else {
+				safely("search heal", a.healDirty)
 			}
 		}
 	}
@@ -478,8 +550,8 @@ func (a *App) indexRecords(rows ...Record) {
 	select {
 	case a.indexQ <- rows:
 	default:
-		a.index.stale.Store(true)
-		log.Printf("search: the queue is full; %d records wait for the next resync", len(rows))
+		a.searchDirty(tidsOf(rows)...)
+		log.Printf("search: the queue is full; %d records wait for their companies' resync", len(rows))
 	}
 }
 
@@ -488,7 +560,7 @@ func (a *App) indexRecords(rows ...Record) {
 func (a *App) indexWorker() {
 	for rows := range a.indexQ {
 		if a.index.resting() {
-			a.index.stale.Store(true)
+			a.searchDirty(tidsOf(rows)...)
 			continue
 		}
 		safely("search update", func() {
@@ -496,11 +568,15 @@ func (a *App) indexWorker() {
 			defer cancel()
 			a.withNames(ctx, rows) // a record is found by the names it shows, which it does not store
 			if err := a.index.upsert(ctx, rows); err != nil {
-				log.Printf("search: index update failed; a resync follows once Qdrant answers: %v", err)
+				a.searchDirty(tidsOf(rows)...)
+				log.Printf("search: index update failed; its company is resynced once Qdrant answers: %v", err)
 			}
 		})
 	}
 }
+
+// literalBudget is how long search's text pass may read each module (searchRecords).
+const literalBudget = 800 * time.Millisecond
 
 // qrKinds are the kinds that carry a QR code (createRecord clears it on the rest).
 var qrKinds = []string{"products", "racks"}
@@ -553,7 +629,8 @@ func (a *App) searchRecords(c *gin.Context) {
 		vector <- vectorHit{ids, err}
 	}()
 	// find reads every searched module at once, each newest first; limit keeps the newest of them all.
-	find := func(extra func(kind string) bson.M, limit int64) ([]Record, error) {
+	// budget > 0 bounds each module's read: one that runs out gives what it found by then, nothing at worst.
+	find := func(extra func(kind string) bson.M, limit int64, budget time.Duration) ([]Record, error) {
 		found, errs := make([][]Record, len(searched)), make([]error, len(searched))
 		var wg sync.WaitGroup
 		for i, k := range searched {
@@ -569,7 +646,16 @@ func (a *App) searchRecords(c *gin.Context) {
 				if limit > 0 {
 					opts.SetLimit(limit)
 				}
-				found[i], errs[i] = a.findRecords(ctx, k, merge(base, extra(k)), opts)
+				read := ctx
+				if budget > 0 {
+					var cancel context.CancelFunc
+					read, cancel = context.WithTimeout(ctx, budget)
+					defer cancel()
+				}
+				found[i], errs[i] = a.findRecords(read, k, merge(base, extra(k)), opts)
+				if budget > 0 && errs[i] != nil && ctx.Err() == nil && (mongo.IsTimeout(errs[i]) || errors.Is(errs[i], context.DeadlineExceeded)) {
+					found[i], errs[i] = nil, nil
+				}
 			}()
 		}
 		wg.Wait()
@@ -589,7 +675,7 @@ func (a *App) searchRecords(c *gin.Context) {
 			return bson.M{"$or": bson.A{bson.M{"qr": q}, bson.M{"code": q}}}
 		}
 		return bson.M{"code": q}
-	}, 0)
+	}, 0, 0)
 	if err != nil {
 		dbError(c, err)
 		return
@@ -599,7 +685,10 @@ func (a *App) searchRecords(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	literal, err := find(func(string) bson.M { return bson.M{"$or": or} }, max(30, limit))
+	// The text is looked for in every field of every record of each module, which no index serves: a rare word reads a
+	// company's every record. That pass has literalBudget; on a busy server it gives what it found by then, and the exact
+	// matches and Qdrant's carry the rest, so searches cannot hold the disk from everyone else.
+	literal, err := find(func(string) bson.M { return bson.M{"$or": or} }, max(30, limit), literalBudget)
 	if err != nil {
 		dbError(c, err)
 		return
@@ -616,7 +705,7 @@ func (a *App) searchRecords(c *gin.Context) {
 		for i, id := range ids {
 			rank[id] = i + 1
 		}
-		if similar, err = find(func(string) bson.M { return bson.M{"_id": bson.M{"$in": ids}} }, 0); err != nil {
+		if similar, err = find(func(string) bson.M { return bson.M{"_id": bson.M{"$in": ids}} }, 0, 0); err != nil {
 			dbError(c, err)
 			return
 		}

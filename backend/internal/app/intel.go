@@ -98,7 +98,21 @@ var (
 	intelWarm   = map[string]*time.Timer{}
 	// intelSlots limits how many reports are worked out at once, so a burst cannot take every core.
 	intelSlots = make(chan struct{}, 2)
+	// warmSlot is the background warm-ups' own: one at a time, and one that finds it taken is skipped (the page works the
+	// report out when it opens). They used to share intelSlots and to run for every company that had opened AI insights
+	// in the last 7 days, after each burst of saves: with many companies at work, both slots stayed busy recomputing
+	// forecasts nobody was looking at, and a person opening the page waited behind them.
+	warmSlot = make(chan struct{}, 1)
 )
+
+// warming marks a context as a background warm-up's (intelWarmLater).
+type warming struct{}
+
+// intelWatchFor is how long after a person last opened AI insights the reports are worked out ahead for them.
+const intelWatchFor = time.Hour
+
+// errWarmBusy: a background warm-up found its slot taken and gave way.
+var errWarmBusy = errors.New("intel warm-up skipped: another is running")
 
 // intelWarmLater waits for 20 quiet seconds after the last change (a bill saved in several steps is one change),
 // then works out the report for each metal looked at lately and tells the open pages.
@@ -119,8 +133,11 @@ func (a *App) intelWarmLater(tid string) {
 		default:
 		}
 		a.spawn("intel warm-up", func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), warming{}, true), 3*time.Minute)
 			defer cancel()
+			if n, err := a.redis.Exists(ctx, a.intelKey("watch", tid)).Result(); err != nil || n == 0 {
+				return // nobody opened the page lately: it works the report out when it opens
+			}
 			s, err := a.settingsFor(ctx, tid)
 			if err != nil {
 				return
@@ -142,6 +159,9 @@ func (a *App) intelWarmLater(tid string) {
 					} else {
 						load := func(ctx context.Context) (*intelData, error) { return a.intelLoad(ctx, tid, metal, imitation, unit) }
 						_, err = a.intelFor(ctx, tid, metal, false, load)
+					}
+					if errors.Is(err, errWarmBusy) {
+						return
 					}
 					if err != nil {
 						log.Printf("intel warm-up (%s) for %s %s: %v", kind, tid, m, err)
@@ -185,6 +205,10 @@ func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Meta
 	pipe := a.redis.TxPipeline()
 	pipe.SAdd(ctx, set, string(metal))
 	pipe.Expire(ctx, set, 7*24*time.Hour)
+	background := ctx.Value(warming{}) != nil
+	if !background {
+		pipe.Set(ctx, a.intelKey("watch", tid), "1", intelWatchFor)
+	}
 	_, _ = pipe.Exec(ctx)
 	type envelope struct {
 		Version string          `json:"v"`
@@ -230,12 +254,21 @@ func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Meta
 	} else {
 		defer a.redis.Del(context.WithoutCancel(ctx), lock)
 	}
-	select {
-	case intelSlots <- struct{}{}:
-	case <-ctx.Done():
-		return zero, false, ctx.Err()
+	if background {
+		select {
+		case warmSlot <- struct{}{}:
+			defer func() { <-warmSlot }()
+		default:
+			return zero, false, errWarmBusy
+		}
+	} else {
+		select {
+		case intelSlots <- struct{}{}:
+		case <-ctx.Done():
+			return zero, false, ctx.Err()
+		}
+		defer func() { <-intelSlots }()
 	}
-	defer func() { <-intelSlots }()
 	v, err := compute(ver, today)
 	if err != nil {
 		return zero, false, err

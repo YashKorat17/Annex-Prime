@@ -270,7 +270,7 @@ func (a *App) deliver(ctx context.Context, tid string, customers []string, to Co
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	var sent int64
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now}, "$unset": bson.M{"aes_add": "", "aes_rem": "", "aes_cv": ""}})
+		res, err := a.col(kind).UpdateMany(ctx, aesOnly(kind, bson.M{"tid": tid, "cus_id": bson.M{"$in": customers}, "status": bson.M{"$ne": "draft"}, "is_delete": bson.M{"$ne": true}, "aes_to": bson.M{"$ne": to.ID}}), bson.M{"$set": bson.M{"aes_to": to.ID, "aes_at": now, "u_at": now}, "$unset": bson.M{"aes_add": "", "aes_rem": "", "aes_cv": ""}})
 		if err != nil {
 			return sent, err
 		}
@@ -291,7 +291,7 @@ func (a *App) shareCustomer(ctx context.Context, tid string, party Record) (to C
 		return found, sent, 0, err
 	}
 	for _, kind := range aesKinds {
-		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$unset": bson.M{"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": "", "aes_cv": ""}})
+		res, err := a.col(kind).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": party.ID, "aes_to": bson.M{"$gt": ""}}, bson.M{"$set": bson.M{"u_at": time.Now().UTC()}, "$unset": bson.M{"aes_to": "", "aes_at": "", "aes_add": "", "aes_rem": "", "aes_cv": ""}})
 		if err != nil {
 			return Company{}, 0, taken, err
 		}
@@ -356,8 +356,7 @@ func (a *App) claimInvoices(ctx context.Context, company Company) (int64, []Reco
 			if len(last10) > 10 {
 				last10 = last10[len(last10)-10:]
 			}
-			phoneRegex := strings.Join(strings.Split(last10, ""), `[^0-9]*`) + "$"
-			match = append(match, bson.M{"phones": bson.M{"$regex": phoneRegex}})
+			match = append(match, a.phoneMatch(ctx, last10))
 		}
 	}
 	if len(match) == 0 {
@@ -422,16 +421,14 @@ func (a *App) linkAnnexUserByPhone(ctx context.Context, company Company, usernam
 	if len(last10) > 10 {
 		last10 = last10[len(last10)-10:]
 	}
-	phoneRegex := strings.Join(strings.Split(last10, ""), `[^0-9]*`) + "$"
-	filter := bson.M{
-		"phones": bson.M{"$regex": phoneRegex},
+	filter := merge(a.phoneMatch(ctx, last10), bson.M{
 		"$or": bson.A{
 			bson.M{"uname": ""},
 			bson.M{"uname": bson.M{"$exists": false}},
 		},
-	}
+	})
 	for _, col := range []string{"customers", "products"} {
-		res, err := a.db.Collection(col).UpdateMany(ctx, filter, bson.M{"$set": bson.M{"uname": username}})
+		res, err := a.db.Collection(col).UpdateMany(ctx, filter, bson.M{"$set": bson.M{"uname": username, "u_at": time.Now().UTC()}})
 		if err != nil {
 			log.Printf("AES: linking %s by phone failed: %v", col, err)
 		} else if res.ModifiedCount > 0 {
