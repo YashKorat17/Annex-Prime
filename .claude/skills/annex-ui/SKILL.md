@@ -1,0 +1,71 @@
+---
+name: annex-ui
+description: Build or change AnnexOne web app UI (frontend/, Svelte 5 runes, shadcn-svelte, Tailwind 4) — pages, forms, tables, tiles, dialogs, phone layouts, the workspace store and i18n. Use for any .svelte or frontend/src/lib change.
+---
+
+# AnnexOne UI
+
+## Where things are
+
+- `frontend/src/App.svelte` draws the page `routes.ts` names; `router.svelte.ts` moves between them (plain `<a href>`
+  links are intercepted, so use `href`, not click handlers, to navigate).
+- `src/lib/workspace.svelte.ts` — the signed-in store (`store`): `store.records` (every list, all metals),
+  `store.view` (the current metal's), `store.company`, `store.user`, `store.metal`, actions (`store.action(r, 'archive')`,
+  `store.addImage(file, use)`, `store.put(r)`). Saves go through it so lists stay in step (delta loading, `loadChanges`).
+- `src/lib/api.ts` — `api<Reply<T>>(path, method, body)`; replies are `{message, data}` or `{error}`.
+- `src/lib/types.ts` — `ERPRecord`, `Kind`, formatters (`money`, `grams`, `percent`, `dateLabel`, `today`),
+  permissions (`canWrite(role, kind)`, `hasFeature`), `imageSrc(id, small)`.
+- `src/lib/validate.ts` — `titleWords`, `title` (input handler that title-cases), `validPhone`, `patterns`.
+- `src/app.css` — shared classes: `label` (muted small text), `field` (label + input stack), `form-card`,
+  `grid-form`, `data-table` (with `th.num` / `td.num` for figures), `no-print`.
+
+## Components: shadcn-svelte first
+
+Build from `$lib/components/ui/*` (Button, Input, NativeSelect, Tabs, ToggleGroup, Table, Popover, Dialog, Sheet,
+Card, Badge, Tooltip, DropdownMenu, ContextMenu, ScrollArea, Skeleton, Empty, Command…), not hand-rolled divs.
+
+- Missing component: in `frontend/`, copy `package.json` first, run
+  `npx shadcn-svelte@1.8.1 add <names> --no-deps-install -y`, then restore `package.json` (the CLI downgrades
+  `tailwind-variants` and adds packages).
+- Icons: `@lucide/svelte`; inside a Button use `<Icon data-icon="inline-start"/>`.
+- Toasts: `toast.success/error` from `svelte-sonner`.
+- Tooltips need a `Tooltip.Provider` around them.
+- A Popover that must not steal focus from an input (suggestions): `customAnchor`, `trapFocus={false}`,
+  `onOpenAutoFocus={e => e.preventDefault()}` — see `BuyerField.svelte`. Its width var is `--bits-floating-anchor-width`.
+
+## Svelte 5 style here
+
+- Runes only: `$state`, `$derived`, `$derived.by`, `$effect`, `$props`, `$bindable`. Function bindings
+  (`bind:open={() => a, v => a = v}`) are fine.
+- Dense code: one-space indent, several statements a line where they belong together. Comment why, in plain sentences.
+- Heavy lists: derive once (`$derived`) and slice for display (`shown.slice(0, limit)` + "Show more"); never loop
+  the whole of `store.records` inside markup.
+
+## Layout rules (checked on 375–1366 px)
+
+- Phones first: tables become cards below `md` (`hidden md:block` table + `md:hidden` list).
+- Grids use `grid-cols-2 lg:grid-cols-4` (Tailwind's `minmax(0,1fr)`), flex children get `min-w-0`, long text `truncate`.
+- Big figures in tiles: add `use:fit` (`$lib/fit`) so ₹ crores and millions of rows shrink to fit, never spill.
+- Forms size by their own column: `@container` + `@md:grid-cols-2`, not screen breakpoints.
+- Row menus: wrap tables in `TableMenu` with `data-menu={i}` rows (right-click / long-press).
+- In `Dialog` (translated on `sm` and up), keep `sticky` to `max-sm:`.
+
+## Images
+
+- Always `imageSrc(id, true)` (`?size=thumb`) in lists and grids, with `loading="lazy" decoding="async"`, fixed
+  size classes and `object-cover`. Full size only in viewers (`ImageViewer.svelte`).
+- Upload through `store.addImage` (or `prepareImage` in `api.ts`): one decode, 1600 px JPEG + 480 px thumb.
+
+## i18n
+
+`src/lib/i18n` translates any text node matching its dictionary, user data included. Mark names, captions, hashtags,
+cities and phone numbers `translate="no"`.
+
+## Check
+
+```bash
+cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error
+cd frontend && npx vite build --outDir /tmp/dist-check --emptyOutDir
+```
+
+Headless Chromium here reports `(hover: hover)` false: `hover:` UI never shows in screenshots; count elements instead.

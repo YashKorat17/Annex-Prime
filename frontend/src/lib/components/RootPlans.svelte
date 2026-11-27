@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import { onMount } from 'svelte';
  import { Pencil, Plus, Trash2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -49,7 +50,7 @@
  </div>
  {#if list?.plans.length}<div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
   {#each list.plans as p (p.id)}<section class="grid content-start gap-2 rounded-lg border p-4">
-   <div class="flex items-start justify-between gap-2"><div><h3 class="font-semibold">{p.name}</h3><div class="text-lg font-semibold tabular-nums">{p.pricePaise?money(p.pricePaise):'Free'}<span class="label font-normal">{p.days?` · ${p.days} days`:' · no end'}</span></div></div><div class="flex flex-wrap justify-end gap-1">{#if p.default}<Badge>Default</Badge>{/if}<Badge variant="outline">{p.active?'On':'Off'}</Badge></div></div>
+   <div class="flex items-start justify-between gap-2"><div><h3 class="font-semibold">{p.name}</h3><div use:fit class="text-lg font-semibold tabular-nums">{p.pricePaise?money(p.pricePaise):'Free'}<span class="label font-normal">{p.days?` · ${p.days} days`:' · no end'}</span></div></div><div class="flex flex-wrap justify-end gap-1">{#if p.default}<Badge>Default</Badge>{/if}<Badge variant="outline">{p.active?'On':'Off'}</Badge></div></div>
    {#if p.about}<p class="label">{p.about}</p>{/if}
    <p class="text-sm">{(p.features??[]).length} of {list.features.length} features{#if (p.features??[]).length}: {(p.features??[]).map(label).join(', ')}{/if}</p>
    <p class="label">{p.maxUsers?`Up to ${p.maxUsers} team members`:'Any number of team members'} · {p.maxCompanies?`up to ${p.maxCompanies} compan${p.maxCompanies===1?'y':'ies'}`:`up to ${list.maxCompanies} companies`} · {list.accounts[p.id]??0} account{(list.accounts[p.id]??0)===1?'':'s'} on it</p>

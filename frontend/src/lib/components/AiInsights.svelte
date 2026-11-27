@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onMount, untrack } from 'svelte';
  import { Ban, BrainCircuit, CalendarClock, CircleCheck, Coins, Copy, FileDown, FlaskConical, Hourglass, MessageCircle, Network, PackageSearch, Phone, RefreshCw, Repeat, Send, ShoppingCart, Sparkles, TrendingDown, TrendingUp, Truck, Users } from '@lucide/svelte';
@@ -266,7 +267,7 @@
 
 {#snippet head(Icon:typeof Users,title:string,note:string)}<div class="flex items-start gap-2.5"><Icon class="mt-0.5 size-4 shrink-0"/><div><h2 class="font-semibold">{title}</h2><p class="label">{note}</p></div></div>{/snippet}
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
-{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
+{#snippet tile(label:string,value:string,sub:string)}<div class="min-w-0 rounded-lg border p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
 {#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each t==='statistics'&&!full?meanings[t].slice(0,2):meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
 {#snippet empty(text:string)}<p class="label px-4 py-3">{text}</p>{/snippet}

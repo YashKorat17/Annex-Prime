@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { ArrowLeft, Check, CircleDot, ListOrdered, Network, Pencil, Plus, Trash2, Wrench, Workflow } from '@lucide/svelte';
@@ -74,7 +75,7 @@
    </div>
    <dl class="grid grid-cols-2 border-t bg-muted/30 sm:grid-cols-4 sm:divide-x">
     {#each [[own ? 'Worth' : 'Customer pays', own ? '—' : money(job.totalPaise), own ? 'The company’s own work' : `${money(job.donePaise)} on finished steps`, ''], ['Works cost', money(job.costPaise), `${job.works} work${job.works === 1 ? '' : 's'} · ${job.employees.length} employee${job.employees.length === 1 ? '' : 's'}`, ''], ['Actual profit', money(job.profitPaise), 'Customer pays less the works', signed(job.profitPaise)], ['Margin', margin === null ? '—' : `${margin}%`, 'Of what the customer pays', margin === null ? '' : signed(job.profitPaise)]] as [label, big, small, tone] (label)}
-     <div class="px-4 py-3 max-sm:odd:border-r max-sm:[&:nth-child(-n+2)]:border-b sm:px-5"><dt class="label">{label}</dt><dd class={['text-lg font-semibold tabular-nums', tone]}>{big}</dd><dd class="label truncate">{small}</dd></div>
+     <div class="px-4 py-3 max-sm:odd:border-r max-sm:[&:nth-child(-n+2)]:border-b sm:px-5"><dt class="label">{label}</dt><dd use:fit class={['text-lg font-semibold tabular-nums', tone]}>{big}</dd><dd class="label truncate">{small}</dd></div>
     {/each}
    </dl>
   </section>

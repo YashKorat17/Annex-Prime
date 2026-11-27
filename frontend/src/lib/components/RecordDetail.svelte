@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import AesAccept from './AesAccept.svelte';
  import SendDocument from './SendDocument.svelte';
@@ -198,7 +199,7 @@
  <div class="flex items-baseline justify-between gap-2 text-sm"><span class="font-medium">{label}</span><span class="label tabular-nums">{limit?`${fmt(Math.max(used,0))} of ${fmt(limit)}`:'No limit'}</span></div>
  {#if limit}{@const pct=Math.min(100,Math.max(0,used)*100/limit)}<div class="h-2 overflow-hidden rounded-full bg-muted" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.max(used,0)}><div class={['h-full rounded-full transition-[width]',used>limit?'bg-red-600':pct>=80?'bg-amber-500':fill]} style={`width:${pct}%`}></div></div>{/if}
 </div>{/snippet}
-{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
+{#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div use:fit class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
 {#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-2"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
  <BalanceChange wide fine={!imit} entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg}/></section>{/snippet}
 {#snippet partyTabs(tabs:string[][])}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: open and settled data`}>
@@ -304,7 +305,7 @@
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
  {:else if r.kind==='products'}
-  {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}><img src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></button>{/each}</div>{/if}
+  {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}><img loading="lazy" decoding="async" src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></button>{/each}</div>{/if}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts">
     <div><dt>Category</dt><dd>{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>

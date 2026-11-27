@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { AlertTriangle, BrainCircuit, CalendarRange, Check, CircleCheck, Clock, Coins, FileDown, Hammer, PackageX, Percent, Save, SlidersHorizontal, Sparkles, TrendingDown, TrendingUp, Trophy, Users, Warehouse } from '@lucide/svelte';
@@ -660,7 +661,7 @@
   {#each tiles as t (t.label)}
    <div class="min-w-0 rounded-lg border p-4">
     <div class="label">{t.label}</div>
-    <div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{t.value}</div>
+    <div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{t.value}</div>
     <div class="label mt-1">{t.sub}</div>
    </div>
   {/each}
@@ -842,7 +843,7 @@
     {@render head(Coins, allModels ? 'Monthly profit and AI forecast' : 'Monthly profit', `Actual ${activeProfitKind === 'fine' ? `fine ${metal.toLowerCase()}` : 'rupee'} profit for the last 12 months${allModels ? ' plus AI-calibrated 3-month profit forecast' : ''}.`)}
     <div class="flex items-center gap-3">
      {#if !imit}{@render toggle('Profit measure', [['amount', 'Amount'], ['fine', 'Fine']], activeProfitKind, v => (profitKind = v as ProfitKind))}{/if}
-     {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div class="text-xl font-semibold tabular-nums text-emerald-700">{showProfit(nextProfitMonth.forecast)}</div></div>{/if}
+     {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div use:fit class="text-xl font-semibold tabular-nums text-emerald-700">{showProfit(nextProfitMonth.forecast)}</div></div>{/if}
     </div>
    </div>
    <div class="p-4">
@@ -882,7 +883,7 @@
   <section class="min-w-0 rounded-lg border">
    <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
     {@render head(TrendingUp, allModels ? 'Monthly sales and forecast' : 'Monthly sales', `The last 12 months${allModels ? ', this month so far, and the next 3 months' : ' and this month so far'} (${activeMeasure === 'fine' ? 'fine' : activeMeasure === 'weight' ? 'net weight' : 'amount'}).`)}
-    {#if next.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(next.month, true)}</div><div class="text-xl font-semibold tabular-nums">{show(next.forecast)}</div></div>{/if}
+    {#if next.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(next.month, true)}</div><div use:fit class="text-xl font-semibold tabular-nums">{show(next.forecast)}</div></div>{/if}
    </div>
    <div class="p-4">
     <div class="relative h-56 pl-14">
@@ -922,10 +923,10 @@
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(BrainCircuit, `AI prediction database & learning loop (${st.database})`, st.note || 'Every forecast (sales, profit, demand, reorder, customers) is saved permanently, compared against actuals once target windows close, and used to calibrate future predictions.')}</div>
    <div class="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Stored predictions</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.totalPredictions}</div><div class="label mt-1">{st.evaluated} checked · {st.pending} upcoming</div></div>
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Achievements</div><div class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{st.achievements}</div><div class="label mt-1">{st.evaluated ? `${st.accuracyPct.toFixed(1)}% hit rate` : 'Pending first evaluation'}</div></div>
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Errors</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.errors}</div><div class="label mt-1">{st.evaluated ? `Mean error ${st.meanPctError.toFixed(1)}%` : '—'}</div></div>
-    <div class="min-w-0 rounded-lg border p-4"><div class="label">Win streak</div><div class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.streak}</div><div class="label mt-1">Consecutive achieved windows</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Stored predictions</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.totalPredictions}</div><div class="label mt-1">{st.evaluated} checked · {st.pending} upcoming</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Achievements</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">{st.achievements}</div><div class="label mt-1">{st.evaluated ? `${st.accuracyPct.toFixed(1)}% hit rate` : 'Pending first evaluation'}</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Errors</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.errors}</div><div class="label mt-1">{st.evaluated ? `Mean error ${st.meanPctError.toFixed(1)}%` : '—'}</div></div>
+    <div class="min-w-0 rounded-lg border p-4"><div class="label">Win streak</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{st.streak}</div><div class="label mt-1">Consecutive achieved windows</div></div>
    </div>
 
    {#if errPoints.length > 0}

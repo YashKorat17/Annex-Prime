@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.32', date: '2026-11-27',
+  changes: [
+   'Retail bills remember your buyers: start typing a name or phone number and the buyers you billed before drop down under the box, with their city, how many bills and what they still owe. Pick one (arrow keys and Enter, or a tap) to fill the whole buyer. A full phone number you billed before fills the name and city by itself and shows the buyer’s earlier bills and any amount still owed. City suggests the cities on your earlier bills.',
+   'Photos upload faster and smaller: each photo is read once and its full and small copies are made side by side, product photos go up three at a time with a count (Uploading 2 of 5…), and the camera’s hidden details (such as where a photo was taken) are left off.',
+   'Lists with many photos load lighter: photos below the screen load only as you scroll to them, and a business’s logo or an AES signature is found at once however many businesses and bills the server holds.',
+   'Large figures stay readable: amounts in crores and counts in millions shrink to fit their tile on every page (Retail, Records, Statistics, Overview, Reminders and more) instead of running out of it.',
+  ],
+ },
+ {
   version: '1.31', date: '2026-11-27',
   changes: [
    'Invoices: Type (Sales, Purchase, Sales return, Purchase return) no longer runs over With tax / Without tax. A row of choices that does not fit now wraps onto a second line, on every page, in place of spilling over the field beside it.',

@@ -1,4 +1,4 @@
-import { api, sendFile, setAuth, loadWorkspace, loadChanges, searchRecords, sessionEnded, shrinkImage, thumbImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
+import { api, sendFile, setAuth, loadWorkspace, loadChanges, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
@@ -293,9 +293,10 @@ export class WorkspaceStore {
  search(q: string, kind?: Kind) { return searchRecords(q, kind); }
  // Uploads one photo (product), signature, logo or banner; the API stores it under uploads/<company>/<use>/ and returns its ID.
  async addImage(file: File, use: 'products' | 'signatures' | 'logos' | 'banners' = 'products') {
-  const form = new FormData(); const full = await shrinkImage(file); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + '.jpg');
   // Product photos and banners also go up small: lists and shops show that copy (?size=thumb).
-  if (use === 'products' || use === 'banners') form.append('thumb', await thumbImage(full), 'thumb.jpg');
+  const { full, thumb } = await prepareImage(file, use === 'products' || use === 'banners');
+  const form = new FormData(); form.append('use', use); form.append('file', full, file.name.replace(/\.[^.]*$/, '') + '.jpg');
+  if (thumb) form.append('thumb', thumb, 'thumb.jpg');
   return (await api<Reply<{ id: string }>>('/images', 'POST', form)).data.id;
  }
  addUser(input: { name: string; email: string; username: string; password: string; role: string }) { return this.after(api('/team', 'POST', input)); }

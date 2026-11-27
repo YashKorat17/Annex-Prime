@@ -138,33 +138,38 @@ export async function loadChanges(role: string, cursors: ListCursors): Promise<(
 }
 // Exact code or QR first, then the closest matches from the vector index (Qdrant), in any module or one.
 export const searchRecords = async (q: string, kind?: string) => (await api<Reply<ERPRecord[]>>(`/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`)).data.map(normalize);
-// Photos are shrunk in the browser (longest side 1600 px, JPEG) so uploads stay small and quick.
-export async function shrinkImage(file: File): Promise<Blob> {
- let bitmap: ImageBitmap;
- try { bitmap = await createImageBitmap(file); } catch { throw new Error(`${file.name} is not an image this browser can read. Use a JPEG, PNG or WebP photo.`); }
- const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
- const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
- const g = canvas.getContext('2d')!;
- // JPEG has no transparency: a transparent PNG (a signature) would otherwise turn black.
- g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
- g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
- bitmap.close();
- for (const quality of [0.85, 0.7, 0.5]) { const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', quality)); if (blob && blob.size < 4_500_000) return blob; }
- throw new Error('This image is too detailed to upload. Try a smaller photo.');
+// Photos are made ready in the browser before they go up, so uploads stay small and quick on a shop's mobile data:
+// the file is decoded once, turned upright by its camera tag, and drawn at most 1600 px on its longest side (JPEG on
+// white: a transparent PNG signature would otherwise turn black). Where a small copy is asked for (lists and a shop's
+// front show it, about 480 px, under 512 KB), it is drawn from that same decode, not from the compressed photo, so it
+// is sharper and costs no second decode; both are encoded side by side. Re-encoding also drops the camera's tags (a
+// phone's GPS position), which a product photo on a public shop page must not carry.
+async function encode(bitmap: ImageBitmap, side: number, qualities: number[], limit: number): Promise<Blob | null> {
+ const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+ const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
+ // OffscreenCanvas encodes off the page's thread where the browser has it; an older one uses a canvas element.
+ const off = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : null;
+ const canvas = off ?? Object.assign(document.createElement('canvas'), { width: w, height: h });
+ const g = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+ g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+ g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+ g.drawImage(bitmap, 0, 0, w, h);
+ for (const quality of qualities) {
+  const blob = off ? await off.convertToBlob({ type: 'image/jpeg', quality }) : await new Promise<Blob | null>(done => (canvas as HTMLCanvasElement).toBlob(done, 'image/jpeg', quality));
+  if (blob && blob.size < limit) return blob;
+ }
+ return null;
 }
-
-// The small copy of a photo that lists and a shop's front show (about 480 px, under 512 KB), so a page of many photos
-// loads quickly and spends little data; the full photo opens on the product's own page.
-export async function thumbImage(file: Blob): Promise<Blob> {
- const bitmap = await createImageBitmap(file);
- const scale = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
- const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
- const g = canvas.getContext('2d')!;
- g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
- g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
- bitmap.close();
- for (const quality of [0.75, 0.55, 0.4]) { const blob = await new Promise<Blob | null>(done => canvas.toBlob(done, 'image/jpeg', quality)); if (blob && blob.size < 500_000) return blob; }
- throw new Error('The small copy of this photo could not be made. Try a smaller photo.');
+export async function prepareImage(file: Blob, withThumb = false): Promise<{ full: Blob; thumb?: Blob }> {
+ const name = file instanceof File ? file.name : 'This file';
+ let bitmap: ImageBitmap;
+ try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error(`${name} is not an image this browser can read. Use a JPEG, PNG or WebP photo.`); }
+ try {
+  const [full, thumb] = await Promise.all([encode(bitmap, 1600, [0.82, 0.7, 0.5], 4_500_000), withThumb ? encode(bitmap, 480, [0.72, 0.55, 0.4], 500_000) : Promise.resolve(undefined)]);
+  if (!full) throw new Error('This image is too detailed to upload. Try a smaller photo.');
+  if (withThumb && !thumb) throw new Error('The small copy of this photo could not be made. Try a smaller photo.');
+  return { full, thumb: thumb ?? undefined };
+ } finally { bitmap.close(); }
 }
 
 // AnnexOne Desktop Desktop App

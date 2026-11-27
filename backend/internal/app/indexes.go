@@ -66,6 +66,9 @@ func indexModels() map[string][]mongo.IndexModel {
 			{Keys: one("set.rc_on"), Options: options.Index().SetPartialFilterExpression(bson.M{"set.rc_on": true})},
 			// Discover shows the newest businesses of the reader's state.
 			{Keys: bson.D{{Key: "state", Value: 1}, {Key: "c_at", Value: -1}}},
+			// A business's logo shows to any signed-in business (a bill received on AES prints with it): the image API finds
+			// the company holding a logo by it, not by a walk through every company (images.go).
+			{Keys: one("logo_img"), Options: filled("logo_img")},
 		},
 		// One user at most carries root (see claimRoot). firms: the team of a firm includes the owner who runs it.
 		// del_at: the hourly account deletion reads the accounts whose lock-in is over.
@@ -177,6 +180,8 @@ func indexModels() map[string][]mongo.IndexModel {
 	converted := mongo.IndexModel{Keys: key("conv_id", 1), Options: filled("conv_id")}
 	// AES looks across companies: invoices and payments that reached one, and customers holding its GSTIN or a username.
 	reached := mongo.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: filled("aes_to")}
+	// The signature an AES acceptance was signed with shows to both businesses: the image API finds the record by it (images.go).
+	signed := mongo.IndexModel{Keys: one("aes_accept.sign"), Options: filled("aes_accept.sign")}
 	// A joining business finds the customers and products holding its phone number by their phone keys (phonekeys.go).
 	phoned := mongo.IndexModel{Keys: one("phk"), Options: options.Index().SetPartialFilterExpression(bson.M{"phk": bson.M{"$exists": true}})}
 	// The low stock and low rack checks read only what has a minimum.
@@ -191,13 +196,13 @@ func indexModels() map[string][]mongo.IndexModel {
 		"products": {partyIfAny, names, qr, qrFind, phoned, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}, {Keys: key("prc.emp_ids", 1), Options: filled("prc.emp_ids")}},
 		"racks":    {partyIfAny, names, qr, qrFind, {Keys: key("r_items.pro_id", 1)}, minimum},
 		// A shop's top sellers count the bills of its products over the last year.
-		"invoices": {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, {Keys: key("date", 1)}, partner},
+		"invoices": {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, signed, {Keys: key("date", 1)}, partner},
 		// Retail bills (their own table) have no customer; the Retail page reads them by date.
 		"retail":      {partyIfAny, {Keys: key("lines.pro_id", 1, "date", 1)}, {Keys: key("date", 1)}, partner},
 		"estimates":   {party, lines, converted},
 		// Purchase orders reach the business they are placed with (AES) as bills do: its AES page reads them by aes_to.
-		"orders":      {party, lines, converted, reached},
-		"payments":    {party, settled, reached},
+		"orders":      {party, lines, converted, reached, signed},
+		"payments":    {party, settled, reached, signed},
 		"expenses":    {partyIfAny},
 		"commodities": {partyIfAny, {Keys: key("pay_id", 1), Options: filled("pay_id")}, {Keys: key("c", 1, "date", 1)}},
 		"employees":   {partyIfAny, names},

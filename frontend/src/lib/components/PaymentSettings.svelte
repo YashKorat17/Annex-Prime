@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import SettingsCard from './SettingsCard.svelte';
  import { CircleCheck, Landmark, Pencil, RefreshCw, Smartphone, Wallet } from '@lucide/svelte';
@@ -42,9 +43,9 @@
    {#if setup.online && direct}<Badge class={setup.sandbox ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white'}>{setup.sandbox ? 'Test mode' : 'On'}</Badge>{:else if setup.online}<Badge variant="destructive">Add your account</Badge>{:else}<Badge variant="outline">Off for now</Badge>{/if}
   </div>
   <div class="grid gap-3 sm:grid-cols-3">
-   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">Due to you</span><span class="text-xl font-semibold tabular-nums">{money(setup.duePaise)}</span><span class="label text-xs">{setup.dueCount} payment{setup.dueCount === 1 ? '' : 's'}</span></div>
-   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">Paid out</span><span class="text-xl font-semibold tabular-nums">{money(setup.settlements.reduce((s, x) => s + x.amountPaise, 0))}</span><span class="label text-xs">{setup.settlements.length} transfer{setup.settlements.length === 1 ? '' : 's'}</span></div>
-   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">AnnexOne's fee</span><span class="text-xl font-semibold tabular-nums">{percent(setup.feeBps)}</span><span class="label text-xs">of each payment</span></div>
+   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">Due to you</span><span use:fit class="text-xl font-semibold tabular-nums">{money(setup.duePaise)}</span><span class="label text-xs">{setup.dueCount} payment{setup.dueCount === 1 ? '' : 's'}</span></div>
+   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">Paid out</span><span use:fit class="text-xl font-semibold tabular-nums">{money(setup.settlements.reduce((s, x) => s + x.amountPaise, 0))}</span><span class="label text-xs">{setup.settlements.length} transfer{setup.settlements.length === 1 ? '' : 's'}</span></div>
+   <div class="grid gap-0.5 rounded-md border px-4 py-3"><span class="label text-xs">AnnexOne's fee</span><span use:fit class="text-xl font-semibold tabular-nums">{percent(setup.feeBps)}</span><span class="label text-xs">of each payment</span></div>
   </div>
   <div class="flex items-center justify-between gap-2"><span class="font-medium">Payments</span><Button size="sm" variant="ghost" disabled={busy} onclick={load}><RefreshCw data-icon="inline-start"/>Reload</Button></div>
   {#if setup.splits.length}<div class="overflow-x-auto rounded-md border"><Table.Root class="w-full min-w-[40rem] text-sm"><thead class="bg-muted text-left"><tr><th class="px-3 py-2 font-medium">Payment</th><th class="px-3 py-2 font-medium">Date</th><th class="px-3 py-2 text-right font-medium">Amount</th><th class="px-3 py-2 text-right font-medium">Fee</th><th class="px-3 py-2 text-right font-medium">Your share</th><th class="px-3 py-2 font-medium">Status</th></tr></thead><tbody>

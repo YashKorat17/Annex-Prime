@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { Tabs } from 'bits-ui';
  import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Link2, Globe } from '@lucide/svelte';
@@ -188,9 +189,9 @@
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
 {#if kind==='expenses'}<div class="mt-3 grid grid-cols-3 gap-2 text-sm" aria-label="Totals of what is listed">
- <div class="rounded-lg border p-3"><div class="label">Incomes</div><div class="text-lg font-semibold tabular-nums text-emerald-700">+{money(flowTotals.in)}</div></div>
- <div class="rounded-lg border p-3"><div class="label">Expenses</div><div class="text-lg font-semibold tabular-nums text-red-700">−{money(flowTotals.out)}</div></div>
- <div class="rounded-lg border p-3"><div class="label">Net</div><div class={['text-lg font-semibold tabular-nums',flowTotals.in-flowTotals.out<0&&'text-red-700']}>{money(flowTotals.in-flowTotals.out)}</div></div>
+ <div class="rounded-lg border p-3"><div class="label">Incomes</div><div use:fit class="text-lg font-semibold tabular-nums text-emerald-700">+{money(flowTotals.in)}</div></div>
+ <div class="rounded-lg border p-3"><div class="label">Expenses</div><div use:fit class="text-lg font-semibold tabular-nums text-red-700">−{money(flowTotals.out)}</div></div>
+ <div class="rounded-lg border p-3"><div class="label">Net</div><div use:fit class={['text-lg font-semibold tabular-nums',flowTotals.in-flowTotals.out<0&&'text-red-700']}>{money(flowTotals.in-flowTotals.out)}</div></div>
 </div>{/if}
 {#if kind==='commodities'}<MetalStockBook {company} {records} rows={filtered} {metal} {writable} remove={r=>deleting=r} menu={rowMenu}/>
 <!-- Works: a tab for each work template and a grouped view by job and employee, as in Annex Enterprise. -->

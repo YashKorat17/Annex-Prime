@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
@@ -108,7 +109,7 @@
   <Tabs.Content value="comments" class="grid gap-3">{#if tab==='comments'}<LinkComments/>{/if}</Tabs.Content>
   <Tabs.Content value="orders" class="grid gap-3">
    <div class="grid grid-cols-2 gap-2 lg:grid-cols-4" aria-label="Web orders in figures">
-    {#each [['Orders',String(orderSums.all),'From your shopping links'],['Waiting for you',String(orderSums.waiting),'Accept or reject them'],['Paid online',money(orderSums.paid),`${orderSums.paidCount} order${orderSums.paidCount===1?'':'s'} on PhonePe`],['Order value',money(orderSums.value),'Priced orders not turned down']] as [label,value,note] (label)}<div class="grid gap-0.5 rounded-lg border bg-white p-3"><span class="label">{label}</span><span class="text-lg font-semibold tabular-nums">{value}</span><span class="label">{note}</span></div>{/each}
+    {#each [['Orders',String(orderSums.all),'From your shopping links'],['Waiting for you',String(orderSums.waiting),'Accept or reject them'],['Paid online',money(orderSums.paid),`${orderSums.paidCount} order${orderSums.paidCount===1?'':'s'} on PhonePe`],['Order value',money(orderSums.value),'Priced orders not turned down']] as [label,value,note] (label)}<div class="grid gap-0.5 rounded-lg border bg-white p-3"><span class="label">{label}</span><span use:fit class="text-lg font-semibold tabular-nums">{value}</span><span class="label">{note}</span></div>{/each}
    </div>
    {#if store.webOrders.length}<TableMenu rows={store.webOrders} menu={orderMenu} class="grid gap-2 md:hidden">{#each store.webOrders as w,i (w.id)}<article class="record-card" data-menu={i}>
     <button type="button" class="flex items-start justify-between gap-3 text-left after:absolute after:inset-0" onclick={()=>openOrder(w)}><span class="min-w-0"><span class="block font-semibold">{w.code}{w.orderCode?` · ${w.orderCode}`:''}</span><span class="label flex items-center gap-1">{#if verifiedMatch(w.match)}<BadgeCheck class="size-3.5 shrink-0"/>{/if}<span class="truncate">{w.buyer.name} · {w.buyer.phone}</span></span></span><Status value={stateOf(w)}/></button>

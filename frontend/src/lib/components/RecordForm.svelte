@@ -11,6 +11,8 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
+ import BuyerField from './BuyerField.svelte';
+ import { retailBuyers, buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
  import ScanPanel from './ScanPanel.svelte';
  import RackPicker from './RackPicker.svelte';
  import RetailPriceEditor, { toRows as retailRows, toPrice as retailPriceOf } from './RetailPriceEditor.svelte';
@@ -102,7 +104,14 @@
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
  const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??''});
  const startCustomer=(()=>records.find(x=>x.id===start.customerId))();
- let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city}:fromCustomer(startCustomer))());let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
+ let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city}:fromCustomer(startCustomer))());
+ // A retail bill remembers the counter's earlier buyers (lib/retailbuyers.ts): typing a name or number suggests them, picking one fills
+ // the buyer, and a full number already billed fills the name and city still empty. The buyer's earlier bills show under the boxes.
+ let buyers=$derived(kind==='retail'?retailBuyers(records.filter(x=>x.id!==start.id)):[]);
+ let cities=$derived([...new Set(buyers.map(b=>b.city).filter(Boolean))].sort().slice(0,200));
+ let knownBuyer=$derived(kind==='retail'?buyerByPhone(buyers,shopper.phones):undefined);
+ function pickBuyer(b:RetailBuyer){shopper={name:b.name,businessName:b.businessName,phones:b.phones.join(', '),city:b.city}}
+ function phonesTyped(){const b=buyerByPhone(buyers,shopper.phones);if(b){if(!shopper.name.trim())shopper.name=b.name;if(!shopper.city.trim())shopper.city=b.city}}let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
  // A payment is rows of cash, fine and fine cut, any number of each. Inputs show rupees and the metal's unit, and a fine cut's
  // rate is per that unit: in kg it is kept a kg (rateKgPaise), exact to the paisa, else a gram (ratePaise).
  // Editing a payment starts from its rows (start.id is set only when a saved record is edited);
@@ -715,7 +724,11 @@
  async function addWorkRow(){if(hasPieces(workType))pieceRows.push({name:'',pieces:undefined,rate:undefined});else itemRows.push({productId:'',name:'',weight:undefined,touch:undefined});await tick();const names=formEl?.querySelectorAll<HTMLInputElement>(hasPieces(workType)?'input[aria-label="Piece name"]':'input[aria-label^="Work product"]');names?.[names.length-1]?.focus()}
  // A new payment row, with its first field ready to type in.
  async function addRow(mode:PayPart['mode']){payRows.push({mode,method:'Cash'});await tick();formEl?.querySelector<HTMLInputElement>(`[data-pay-row="${payRows.length-1}"] input`)?.focus()}
- async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;uploading=true;formError='';try{for(const file of [...input.files||[]].slice(0,8-images.length))images.push(await addImage(file))}catch(err){formError=(err as Error).message}finally{uploading=false;input.value=''}}
+ // Photos go up three at a time and keep the order they were picked in; one that fails leaves the others added.
+ let upDone=$state(0),upAll=$state(0);
+ async function upload(e:Event){const input=e.currentTarget as HTMLInputElement;const files=[...input.files||[]].slice(0,8-images.length);if(!files.length)return;uploading=true;formError='';upDone=0;upAll=files.length;const got:(string|undefined)[]=new Array(files.length);let next=0,failed='';
+  const worker=async()=>{while(next<files.length){const i=next++;try{got[i]=await addImage(files[i])}catch(err){failed||=(err as Error).message}finally{upDone++}}};
+  try{await Promise.all(Array.from({length:Math.min(3,files.length)},worker));for(const id of got)if(id&&images.length<8)images.push(id);if(failed)formError=failed}finally{uploading=false;input.value=''}}
  async function save(e:SubmitEvent){
   e.preventDefault();formError='';
   // Save & Print, Save & Instant Print or Save & PDF; Save, Enter, Alt S and Ctrl Enter only save.
@@ -1009,9 +1022,9 @@
    </section>{/if}
    <section class="form-card">{@render head(Images,'Images','Up to 8.')}
     <div class="flex flex-wrap gap-2">
-     {#each images as image,i (image)}<div class="relative"><button type="button" class="block cursor-zoom-in rounded" aria-label={`See product image ${i+1} full size`} onclick={()=>viewImages(images,i,'Product photos')}><img src={imageSrc(image)} alt={`Product image ${i+1}`} class="size-20 rounded border object-cover"/></button><button type="button" class="absolute -top-2 -right-2 rounded-full border bg-white p-0.5" aria-label={`Remove image ${i+1}`} onclick={()=>images.splice(i,1)}><X class="size-3"/></button></div>{/each}
+     {#each images as image,i (image)}<div class="relative"><button type="button" class="block cursor-zoom-in rounded" aria-label={`See product image ${i+1} full size`} onclick={()=>viewImages(images,i,'Product photos')}><img loading="lazy" decoding="async" src={imageSrc(image)} alt={`Product image ${i+1}`} class="size-20 rounded border object-cover"/></button><button type="button" class="absolute -top-2 -right-2 rounded-full border bg-white p-0.5" aria-label={`Remove image ${i+1}`} onclick={()=>images.splice(i,1)}><X class="size-3"/></button></div>{/each}
      {#if images.length<8}<label class="text-muted-foreground grid size-20 cursor-pointer place-items-center rounded border border-dashed hover:bg-muted"><ImagePlus class="size-5"/><span class="sr-only">Add images</span><input type="file" accept="image/*" multiple class="sr-only" onchange={upload} disabled={uploading}/></label>{/if}
-    </div>{#if uploading}<span class="label">Uploading…</span>{/if}
+    </div>{#if uploading}<span class="label tabular-nums" aria-live="polite">Uploading {Math.min(upDone+1,upAll)} of {upAll}…</span>{/if}
    </section>
    <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/>
    </section>
@@ -1116,11 +1129,13 @@
      {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
       <div class="grid gap-3 @md:grid-cols-2 @3xl:grid-cols-4">
-       <label class="field"><span class="label">{kind==='retail'?'Buyer name':'Name'}</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/></label>
+       <label class="field"><span class="label">{kind==='retail'?'Buyer name':'Name'}</span>{#if kind==='retail'}<BuyerField maxlength={160} {buyers} onpick={pickBuyer} oninput={title} bind:value={shopper.name} placeholder={buyers.length?'Type to find an earlier buyer':undefined}/>{:else}<Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/>{/if}</label>
        {#if kind!=='retail'}<label class="field"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName}/></label>{/if}
-       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Mobile numbers *</span><span class="text-[11px] text-muted-foreground">Multiple supported</span></span><Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/></label>
-       <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city}/></label>
+       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Mobile numbers *</span><span class="text-[11px] text-muted-foreground">Multiple supported</span></span>{#if kind==='retail'}<BuyerField type="tel" inputmode="tel" required maxlength={300} {buyers} onpick={pickBuyer} oninput={phonesTyped} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{:else}<Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{/if}</label>
+       <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city} list={kind==='retail'&&cities.length?'retail-cities':undefined}/></label>
       </div>
+      {#if kind==='retail'&&cities.length}<datalist id="retail-cities">{#each cities as c (c)}<option value={c}></option>{/each}</datalist>{/if}
+      {#if knownBuyer}<p class="label rounded-md bg-muted px-3 py-2 text-sm" aria-live="polite"><span class="font-medium text-foreground">Returning buyer</span> · {knownBuyer.bills} earlier bill{knownBuyer.bills===1?'':'s'} · {money(knownBuyer.boughtPaise)} bought · last {dateLabel(knownBuyer.last)}{#if knownBuyer.owesPaise}{' · '}<span class="font-medium text-red-700">{money(knownBuyer.owesPaise)} still owed</span>{/if}</p>{/if}
       {#if customer}<Button variant="link" size="sm" class="h-auto p-0 text-current underline label justify-self-start" onclick={()=>{customerId='';shopper=fromCustomer()}}>New customer instead</Button>{/if}
      {:else if customer}{@render partyFacts(customer)}{/if}
      <div class="grid-form"><label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>{#if !isRetail}<label class="field"><span class="label">{kind==='estimates'?'Valid until':kind==='orders'?'Delivery due':'Due date'}</span><Input name="dueDate" type="date" value={start.dueDate}/></label>{/if}

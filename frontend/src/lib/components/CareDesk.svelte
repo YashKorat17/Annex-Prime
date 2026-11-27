@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
  import * as Tabs from '$lib/components/ui/tabs';
@@ -40,7 +41,7 @@
  let helpPage=$derived(`${location.origin}/help`);
 </script>
 
-{#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
+{#snippet tile(label:string,value:number,note:string,warn=false)}<div class={['grid gap-0.5 rounded-lg border p-3',warn&&value>0&&'border-black']}><div class="label">{label}</div><div use:fit class="text-2xl font-semibold tabular-nums">{value}</div><div class="label">{note}</div></div>{/snippet}
 <div class="grid gap-3">
  <div class="flex flex-wrap items-center justify-between gap-2">{#if team}<p class="label">Customers reach you from the Customer care link on your shared pages, or at <a class="underline underline-offset-2" href={`/help`} target="_blank" rel="noopener">{helpPage}</a> with your company ID, {store.company.slug}.</p>{:else}<p class="label">Something not working in AnnexOne? Report it here; AnnexOne answers under Problems.</p>{/if}
   <div class="flex flex-wrap gap-2">{#if team}<Button variant="outline" size="sm" onclick={()=>copy(helpPage)}><Copy data-icon="inline-start"/>Copy page address</Button>{/if}<Button size="sm" onclick={()=>reporting=true}><MessageSquareWarning data-icon="inline-start"/>Report a problem</Button></div></div>

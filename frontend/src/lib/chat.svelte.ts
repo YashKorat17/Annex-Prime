@@ -1,4 +1,4 @@
-import { api, sendFile, shrinkImage, thumbImage, type Reply } from './api';
+import { api, sendFile, prepareImage, type Reply } from './api';
 import type { BusinessCard, PostKind } from './posts.svelte';
 // Messages between businesses on AnnexOne (backend chat.go), as Instagram's direct messages: text with emoji, photos, posts and
 // reels sent on, replies, one reaction from each side, and unsending. Both businesses' open pages hear of each change (the live
@@ -19,10 +19,10 @@ export const listChats = () => api<Reply<ChatSummary[]>>('/chat').then(r => r.da
 export const getConversation = (tid: string, before?: string) => api<Reply<Conversation>>(`/chat/with/${tid}${before ? `?before=${encodeURIComponent(before)}` : ''}`).then(r => r.data);
 export const sendText = (tid: string, text: string, replyTo?: string, post?: string) => api<Reply<Message>>(`/chat/with/${tid}`, 'POST', { text, replyTo, post });
 export async function sendPhoto(tid: string, file: File, text: string, replyTo?: string) {
- const photo = await shrinkImage(file);
+ const { full, thumb } = await prepareImage(file, true);
  const form = new FormData();
- form.append('file', photo, 'photo.jpg');
- form.append('thumb', await thumbImage(photo), 'photo.thumb.jpg');
+ form.append('file', full, 'photo.jpg');
+ if (thumb) form.append('thumb', thumb, 'photo.thumb.jpg');
  form.set('text', text);
  if (replyTo) form.set('replyTo', replyTo);
  return sendFile<Reply<Message>>(`/chat/with/${tid}/photo`, form, () => {});

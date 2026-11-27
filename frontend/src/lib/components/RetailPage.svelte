@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { Search, Banknote, Eye, Phone, Printer, Store, Download, FileDown } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -142,7 +143,7 @@
  </div>
 
  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
+  {#each tiles as [label, big, small] (label)}<div class="rounded-lg border bg-white p-3 sm:p-4"><div class="label">{label}</div><div use:fit class="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{big}</div><div class="label truncate">{small}</div></div>{/each}
  </div>
 
  {#if periodBills.length}

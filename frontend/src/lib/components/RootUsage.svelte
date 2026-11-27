@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { untrack } from 'svelte';
  import { Download, Search } from '@lucide/svelte';
@@ -35,7 +36,7 @@
  $effect(()=>{if(view!=='activity')return;void q;void store.changes.root;clearTimeout(activityTimer);activityTimer=setTimeout(()=>void untrack(()=>loadActivity(1)),250);return()=>clearTimeout(activityTimer)});
 </script>
 
-{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
+{#snippet tile(label:string,value:string|number,note='')}<div class="grid gap-0.5 rounded-lg border p-3"><div class="label">{label}</div><div use:fit class="truncate text-2xl font-semibold tabular-nums">{value}</div>{#if note}<div class="label">{note}</div>{/if}</div>{/snippet}
 
 <div class="grid gap-4">
  {#if usage}<div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">

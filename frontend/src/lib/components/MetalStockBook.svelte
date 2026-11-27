@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { ArrowDownToLine, ArrowUpFromLine, ChevronLeft, ChevronRight, ClipboardCheck, Eye, Pencil, Trash2, Printer, Plus, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -77,9 +78,9 @@
    </div>
    <div class="grid gap-3">
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-     <div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><div class="text-xs font-medium text-emerald-800">Added</div><div class="text-lg font-semibold text-emerald-700 tabular-nums">+{grams(inMg)}</div><div class="label">{added.length} entr{added.length===1?'y':'ies'}</div></div>
-     <div class="rounded-lg border border-red-200 bg-red-50 p-3"><div class="text-xs font-medium text-red-800">Deducted</div><div class="text-lg font-semibold text-red-700 tabular-nums">−{grams(outMg)}</div><div class="label">{deducted.length} entr{deducted.length===1?'y':'ies'}</div></div>
-     <div class="col-span-2 rounded-lg border p-3 sm:col-span-1"><div class="text-xs font-medium">Net {from||to?'in these dates':'of all entries'}</div><div class={['text-lg font-semibold tabular-nums',inMg-outMg>0?'text-emerald-700':inMg-outMg<0?'text-red-700':'']}>{signedGrams(inMg-outMg)}</div><div class="label">{book?`Opening ${grams(book.openingMg)} → closing ${grams(book.closingMg)}`:'Added − deducted'}</div></div>
+     <div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><div class="text-xs font-medium text-emerald-800">Added</div><div use:fit class="text-lg font-semibold text-emerald-700 tabular-nums">+{grams(inMg)}</div><div class="label">{added.length} entr{added.length===1?'y':'ies'}</div></div>
+     <div class="rounded-lg border border-red-200 bg-red-50 p-3"><div class="text-xs font-medium text-red-800">Deducted</div><div use:fit class="text-lg font-semibold text-red-700 tabular-nums">−{grams(outMg)}</div><div class="label">{deducted.length} entr{deducted.length===1?'y':'ies'}</div></div>
+     <div class="col-span-2 rounded-lg border p-3 sm:col-span-1"><div class="text-xs font-medium">Net {from||to?'in these dates':'of all entries'}</div><div use:fit class={['text-lg font-semibold tabular-nums',inMg-outMg>0?'text-emerald-700':inMg-outMg<0?'text-red-700':'']}>{signedGrams(inMg-outMg)}</div><div class="label">{book?`Opening ${grams(book.openingMg)} → closing ${grams(book.closingMg)}`:'Added − deducted'}</div></div>
     </div>
     <!-- Added against deducted, as one bar. -->
     <div class="flex h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label={`Added ${grams(inMg)}, deducted ${grams(outMg)}`}>{#if inMg+outMg}<div class="h-full bg-emerald-500" style:width={`${inShare}%`}></div><div class="h-full bg-red-500" style:width={`${100-inShare}%`}></div>{/if}</div>

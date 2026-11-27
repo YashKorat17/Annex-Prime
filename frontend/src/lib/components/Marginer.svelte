@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onDestroy } from 'svelte';
  import { Plus, Trash2, Copy, Star, Save, Columns3, GripVertical, ChevronUp, ChevronDown, ChevronRight, FileDown, ChevronsDownUp, ChevronsUpDown } from '@lucide/svelte';
@@ -145,7 +146,7 @@
 </script>
 
 {#snippet figure(label: string, value: string, tone: string, hint: string)}
- <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
+ <div class="rounded-lg border bg-white px-3 py-2.5"><div class="label">{label}</div><div use:fit class={['text-lg font-semibold tabular-nums', tone]}>{value}</div><div class="label truncate">{hint}</div></div>
 {/snippet}
 
 {#snippet priceCard(p: Price)}

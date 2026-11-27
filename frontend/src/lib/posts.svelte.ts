@@ -1,4 +1,4 @@
-import { api, sendFile, sendPart, shrinkImage, thumbImage, type Reply } from './api';
+import { api, sendFile, sendPart, prepareImage, type Reply } from './api';
 // Business profiles, as on Instagram (backend posts.go): photo posts (up to 10 at once), reels (videos of any length) and stories
 // (photos and videos for 24 hours; a long video becomes one-minute parts), each with a caption and hashtags. Every business on
 // AnnexOne sees a public profile; a private one shows to its network (customers and suppliers on AnnexOne) and the businesses it
@@ -137,7 +137,7 @@ async function upload(blob: Blob, progress: (sent: number) => void): Promise<str
  return id;
 }
 
-// publish sends a post: photos are shrunk here (1600 px JPEG) with a small copy each, a video goes as it is with its cover and
+// publish sends a post: photos are made ready here (1600 px JPEG, prepareImage) with a small copy each, a video goes as it is with its cover and
 // its length (a story splits a long one by it). Every file goes up in parts first; the post then names the uploads.
 export async function publish(kind: PostKind, files: File[], caption: string, tags: string, progress: (percent: number) => void) {
  const prepared: { blob: Blob; thumb: Blob | null; seconds: number }[] = [];
@@ -147,8 +147,8 @@ export async function publish(kind: PostKind, files: File[], caption: string, ta
    const { seconds, cover } = await videoInfo(file);
    prepared.push({ blob: file, thumb: cover, seconds });
   } else {
-   const photo = await shrinkImage(file);
-   prepared.push({ blob: photo, thumb: await thumbImage(photo), seconds: 0 });
+   const { full, thumb } = await prepareImage(file, true);
+   prepared.push({ blob: full, thumb: thumb ?? null, seconds: 0 });
   }
  }
  const total = prepared.reduce((n, p) => n + p.blob.size, 0) || 1;

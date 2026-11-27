@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import QRCode from 'qrcode';
  import { Ban, CircleCheck, Copy, ExternalLink, IndianRupee, Landmark, MessageCircle, Plus, QrCode, RefreshCw, Settings2, Wallet } from '@lucide/svelte';
@@ -65,8 +66,8 @@
   <Alert.Root><Landmark/><Alert.Title>First add where payments go</Alert.Title><Alert.Description><p>Payment links pay straight into your bank account or UPI ID. Add them under Settings → Business{setup.online ? ', and links take PhonePe too' : ''}.</p>{#if canSetUp}<div class="mt-2 flex gap-2"><Button size="sm" href="/settings?tab=business">Add bank account</Button><Button size="sm" variant="outline" href="/settings?tab=payments">Payment settings</Button></div>{/if}</Alert.Description></Alert.Root>
  {/if}
  <div class="grid gap-3 sm:grid-cols-3">
-  <div class="grid gap-0.5 rounded-lg border bg-white px-4 py-3"><span class="label text-xs">Received</span><span class="text-xl font-semibold tabular-nums">{money(paidTotal)}</span></div>
-  <div class="grid gap-0.5 rounded-lg border bg-white px-4 py-3"><span class="label text-xs">Waiting</span><span class="text-xl font-semibold tabular-nums">{money(waitingTotal)}</span></div>
+  <div class="grid gap-0.5 rounded-lg border bg-white px-4 py-3"><span class="label text-xs">Received</span><span use:fit class="text-xl font-semibold tabular-nums">{money(paidTotal)}</span></div>
+  <div class="grid gap-0.5 rounded-lg border bg-white px-4 py-3"><span class="label text-xs">Waiting</span><span use:fit class="text-xl font-semibold tabular-nums">{money(waitingTotal)}</span></div>
   <div class="flex items-center gap-3 rounded-lg border bg-white px-4 py-3"><span class={['grid size-9 shrink-0 place-items-center rounded-lg', setup?.online ? 'bg-[#5f259f] text-white' : 'bg-muted']}><Wallet class="size-4"/></span><span class="grid min-w-0 gap-0.5"><span class="text-sm font-medium">{setup?.online ? `PhonePe${setup.sandbox ? ' (test)' : ''} · AnnexOne` : 'Direct payments'}</span><span class="label truncate text-xs">{setup?.online ? 'UPI, cards, net banking' : 'UPI and bank transfer'}</span></span>{#if canSetUp}<Button size="icon" variant="ghost" class="ml-auto" href="/settings?tab=payments" aria-label="Payment settings" title="Payment settings"><Settings2/></Button>{/if}</div>
  </div>
  <div class="flex justify-end"><Button onclick={start} disabled={!direct}><Plus data-icon="inline-start"/>New payment link</Button></div>
