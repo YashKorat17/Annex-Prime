@@ -140,6 +140,7 @@ type RootAccount struct {
 	Email        string        `json:"email"`
 	Username     string        `json:"username"`
 	Root         bool          `json:"root,omitempty"`
+	AIFull       bool          `json:"aiFull,omitempty"` // root let the owner use every model of AI insights (aiAccess)
 	Active       bool          `json:"active"`
 	CreatedAt    time.Time     `json:"createdAt"`
 	DeleteAt     *time.Time    `json:"deleteAt,omitempty"`
@@ -164,6 +165,7 @@ type RootCompany struct {
 
 type RootMember struct {
 	ID        string    `json:"id"`
+	AIFull    bool      `json:"aiFull,omitempty"`
 	Name      string    `json:"name"`
 	Email     string    `json:"email"`
 	Username  string    `json:"username"`
@@ -295,7 +297,7 @@ func (a *App) readAccounts(ctx context.Context) ([]RootAccount, error) {
 		if o.Role != "owner" {
 			continue
 		}
-		x := RootAccount{ID: o.ID, Name: o.Name, Email: o.Email, Username: o.Username, Root: o.Root, Active: o.Active, CreatedAt: o.CreatedAt, DeleteAt: o.DeleteAt, Companies: []RootCompany{}, Team: []RootMember{}, Subscription: bySub[o.ID]}
+		x := RootAccount{ID: o.ID, Name: o.Name, Email: o.Email, Username: o.Username, Root: o.Root, AIFull: o.AIFull, Active: o.Active, CreatedAt: o.CreatedAt, DeleteAt: o.DeleteAt, Companies: []RootCompany{}, Team: []RootMember{}, Subscription: bySub[o.ID]}
 		for _, tid := range firmIDs(o) {
 			co, found := byCompany[tid]
 			if !found {
@@ -303,7 +305,7 @@ func (a *App) readAccounts(ctx context.Context) ([]RootAccount, error) {
 			}
 			x.Companies = append(x.Companies, RootCompany{ID: co.ID, Name: co.Name, Slug: co.Slug, GSTIN: co.GSTIN, City: co.City, State: co.State, Main: tid == o.TenantID, CreatedAt: co.CreatedAt, Verified: co.Verified || o.Root})
 			for _, m := range team[tid] {
-				x.Team = append(x.Team, RootMember{ID: m.ID, Name: m.Name, Email: m.Email, Username: m.Username, Role: m.Role, Active: m.Active, Company: co.Name, CreatedAt: m.CreatedAt})
+				x.Team = append(x.Team, RootMember{ID: m.ID, AIFull: m.AIFull, Name: m.Name, Email: m.Email, Username: m.Username, Role: m.Role, Active: m.Active, Company: co.Name, CreatedAt: m.CreatedAt})
 			}
 		}
 		var plan *Plan
@@ -541,6 +543,58 @@ func (a *App) suspendAccount(c *gin.Context) {
 	}
 	a.notice(ctx, owner.TenantID, Notice{Kind: noticeAccount, Text: "AnnexOne lifted the suspension of your account", Link: "/", From: "AnnexOne"}, false)
 	ok(c, 200, owner.Name+"'s account works again", nil)
+}
+
+// aiAccess: POST /root/people/:id/ai {on} lets one person, an owner or a member of a team, use every model of AI insights
+// (the forecasts, patterns, reordering and the analytics engine), or takes it back: they see Statistics, Demand and
+// Customers then. Root has every model always.
+func (a *App) aiAccess(c *gin.Context) {
+	var in struct {
+		On bool `json:"on"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid request", err)
+		return
+	}
+	ctx := c.Request.Context()
+	var u User
+	err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": c.Param("id")}, options.FindOne().SetProjection(bson.M{"name": 1, "tid": 1, "firms": 1, "root": 1, "ai_full": 1})).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		fail(c, 404, "No such person")
+		return
+	}
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if u.Root {
+		fail(c, 409, "The root account has every AI model always")
+		return
+	}
+	update, action := bson.M{"$unset": bson.M{"ai_full": ""}}, "took back AI insights"
+	if in.On {
+		update, action = bson.M{"$set": bson.M{"ai_full": true}}, "gave AI insights"
+	}
+	err = a.tx(ctx, func(ctx context.Context) error {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID}, update); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, action, "users", u.ID, u.Name, map[string]any{"aiFull": u.AIFull}, map[string]any{"aiFull": in.On})
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.forgetUser(ctx, u.ID)
+	// Open pages of the person's companies read who they are again.
+	for _, tid := range firmIDs(u) {
+		a.changed(tid, "access", "")
+	}
+	if in.On {
+		ok(c, 200, u.Name+" can use every model of AI insights", nil)
+		return
+	}
+	ok(c, 200, u.Name+" sees Statistics, Demand and Customers", nil)
 }
 
 // ----- plans -----

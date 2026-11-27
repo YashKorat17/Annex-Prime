@@ -16,7 +16,7 @@
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, featureLabels, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, fullAi, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase, patterns } from '$lib/validate';
  import { afterSave, deliveryRow, type AfterSave } from '$lib/rowmenu';
@@ -114,6 +114,8 @@
   if(view.page==='chat')return view.with?[{label:'Messages',href:'/chat'},{label:'Conversation'}]:[{label:'Messages'}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
   if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
+  // AI insights is Statistics for those root has not let use every model.
+  if(view.page==='ai'&&!fullAi(user))return [{label:'Statistics'}];
   return [{label:pageTitles[view.page]}]});
  let title=$derived(crumbs.at(-1)!.label);
  $effect(()=>{document.title=`${user?title:authMode?authTitles[authMode]:sitePage?siteTitles[sitePage]:'Not found'} · AnnexOne`});

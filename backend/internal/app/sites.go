@@ -239,7 +239,7 @@ func sitePrice(calc map[string]any) int64 {
 	return int64(math.Round(n * 100))
 }
 
-// ----- AnnexOne Desktop: /api/printer/sites -----
+// ----- AnnexOne Desktop: /api/desktop/sites -----
 
 // siteRoom is how many sites the account may still build; -1: any number.
 func (a *App) siteRoom(c *gin.Context, tid string) (left, most int, err error) {
@@ -258,7 +258,7 @@ func (a *App) siteRoom(c *gin.Context, tid string) (left, most int, err error) {
 	return max(x.MaxSites-int(n), 0), x.MaxSites, err
 }
 
-// printerSites: GET /api/printer/sites, the company's sites and how many the account can build.
+// printerSites: GET /api/desktop/sites, the company's sites and how many the account can build.
 func (a *App) printerSites(c *gin.Context) {
 	tid := printerOf(c).TenantID
 	var list []Site
@@ -306,7 +306,7 @@ type siteUpload struct {
 	Tables   []SiteTable       `json:"tables"` // the site's database, rows included (sitedata.go)
 }
 
-// printerSaveSite: POST /api/printer/sites makes a site, PUT /api/printer/sites/:id uploads a new build of one.
+// printerSaveSite: POST /api/desktop/sites makes a site, PUT /api/desktop/sites/:id uploads a new build of one.
 func (a *App) printerSaveSite(c *gin.Context) {
 	dev, u, ctx := printerOf(c), actor(c), c.Request.Context()
 	var in siteUpload
@@ -542,7 +542,7 @@ func (a *App) writeSite(id string, files []cleanFile) error {
 	return os.RemoveAll(old)
 }
 
-// printerDeleteSite: DELETE /api/printer/sites/:id, a site no link shows any more.
+// printerDeleteSite: DELETE /api/desktop/sites/:id, a site no link shows any more.
 func (a *App) printerDeleteSite(c *gin.Context) {
 	dev, ctx := printerOf(c), c.Request.Context()
 	s, err := a.companySite(ctx, dev.TenantID, c.Param("id"))

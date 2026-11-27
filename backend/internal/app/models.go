@@ -355,6 +355,9 @@ type User struct {
 	MainDevice   string    `bson:"main_dev,omitempty" json:"-"` // hash of the device cookie of the browser that signs out the others
 	// Root: the one root account of the whole server, for its whole life (see claimRoot). It alone uses backups.
 	Root bool `bson:"root,omitempty" json:"root,omitempty"`
+	// AIFull: root let this person use every model of AI insights (root.go aiAccess); without it, and not root, the
+	// page is Statistics with Demand and Customers (fullAI).
+	AIFull bool `bson:"ai_full,omitempty" json:"aiFull,omitempty"`
 	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).
 	Firms []string `bson:"firms,omitempty" json:"-"`
 	// LastFirm: the company the account worked in last; signing in again starts there when it opens (see firms.go).

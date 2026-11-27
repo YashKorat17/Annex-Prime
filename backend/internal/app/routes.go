@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -13,7 +14,8 @@ import (
 //
 //	/api/status                 open: {"status":"ok"} or {"status":"down"} (status.go)
 //	/api/auth/*                 sign-in, codes, M-Pins: rateLimit, riskCheck
-//	/api/printer/*              AnnexOne Desktop: printerAuth, entitled, rateLimit, ownBody, ownData
+//	/api/desktop/*              AnnexOne Desktop: printerAuth, entitled, rateLimit, ownBody, ownData; also at
+//	                            /api/printer/*, its address before 1.11
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
 //	/api/posts/*                profiles, posts, reels and stories (posts.go, reels.go, uploads.go) and follows
@@ -48,7 +50,7 @@ func (a *App) Router() *gin.Engine {
 	})
 	r.GET("/w/:key/*path", a.rateLimit("site-files", 1200, time.Minute), a.siteFiles)
 	a.authRoutes(r)
-	a.printerRoutes(r)
+	a.desktopRoutes(r)
 	a.publicRoutes(r)
 
 	// entitled: the account's plan opens the route's feature and root has not suspended it (plans.go).
@@ -88,40 +90,70 @@ func (a *App) authRoutes(r *gin.Engine) {
 	pub.DELETE("/mpin", a.forgetPin)
 }
 
-// printerRoutes: AnnexOne Desktop (printer.go) signs in once here and gets a printer token, which opens
-// /api/printer/* and no other API; browser sessions open nothing here. A job or layout by ID must be the computer's
-// own company's (a job: this computer's own).
-func (a *App) printerRoutes(r *gin.Engine) {
-	r.POST("/api/printer/login", a.rateLimit("printer-login", 10, time.Minute), a.riskCheck("printer sign-in"), a.printerLogin)
-	p := r.Group("/api/printer", a.printerAuth, a.entitled, a.rateLimit("printer", 240, time.Minute), ownBody)
-	p.GET("/me", a.printerMe)
-	p.POST("/switch-company", a.printerSwitchCompany)
-	p.POST("/logout", a.printerLogout)
-	p.POST("/heartbeat", a.printerHeartbeat)
-	p.GET("/events", a.printerEvents)
-	job := p.Group("/jobs/:id", a.ownData(ownDeviceJob))
-	job.POST("/status", a.printerJobStatus)
-	job.GET("/file", a.printerJobFile)
-	// Layouts: the two built-in product labels and the company's own, which the app makes for the print pages
-	// (printpages.go) and labels.
-	p.GET("/layout-types", a.listLayoutTypes)
-	p.GET("/layouts", a.listCompanyLayouts)
-	p.POST("/layouts", a.saveLayout)
-	p.PUT("/layouts/:id", a.saveLayout)
-	p.DELETE("/layouts/:id", a.deleteLayout)
-	// The company's print settings, the same as the web app's Settings → Printing.
-	p.GET("/print-settings", a.printerPrintSettings)
-	p.PUT("/print-settings", a.printerSavePrintSettings)
-	p.POST("/input", a.printerDeviceInput)
-	p.POST("/ports", a.printerUpdatePorts)
-	// The site builder's sites (sites.go): upload a built site, list and delete them. Room is the plan's (defaultSites).
-	p.GET("/sites", a.printerSites)
-	p.POST("/sites", a.printerSaveSite)
-	p.PUT("/sites/:id", a.printerSaveSite)
-	p.DELETE("/sites/:id", a.printerDeleteSite)
-	// What visitors sent through a site's forms, on every link that shows it (sitedata.go).
-	p.GET("/sites/:id/entries", a.printerSiteEntries)
+// desktopRoutes: AnnexOne Desktop's API (printer.go, printing.go, printvars.go, desktopdata.go, sites.go). The app signs
+// in once and gets a printer token, which opens /api/desktop/* and no other API; browser sessions open nothing here. A
+// job or layout by ID must be the computer's own company's (a job: this computer's own).
+//
+// The same routes answer at /api/printer/* (legacyDesktopAPI), where AnnexOne Desktop 1.10 and older call them, with
+// the print settings 1.6 still reads. Guards name the routes once, by their /api/desktop/* form (asDesktop).
+func (a *App) desktopRoutes(r *gin.Engine) {
+	for _, base := range []string{desktopAPI, legacyDesktopAPI} {
+		// 1. Signing in: once per computer, risk-checked; the reply holds the token once.
+		r.POST(base+"/login", a.rateLimit("printer-login", 10, time.Minute), a.riskCheck("printer sign-in"), a.printerLogin)
+		p := r.Group(base, a.printerAuth, a.entitled, a.rateLimit("printer", 240, time.Minute), ownBody)
+		// 2. This computer: who signed it in and its plan, another of the account's companies, alive, signed out.
+		p.GET("/me", a.printerMe)
+		p.POST("/switch-company", a.printerSwitchCompany)
+		p.POST("/heartbeat", a.printerHeartbeat)
+		p.POST("/logout", a.printerLogout)
+		// 3. Print jobs: the live stream that brings them, a job's file, how its printing went.
+		p.GET("/events", a.printerEvents)
+		job := p.Group("/jobs/:id", a.ownData(ownDeviceJob))
+		job.GET("/file", a.printerJobFile)
+		job.POST("/status", a.printerJobStatus)
+		// 4. Layouts: their types and variables, the two built-in product labels and the company's own, which the app
+		// makes for the print pages (printpages.go) and labels.
+		p.GET("/layout-types", a.listLayoutTypes)
+		p.GET("/layouts", a.listCompanyLayouts)
+		p.POST("/layouts", a.saveLayout)
+		p.PUT("/layouts/:id", a.saveLayout)
+		p.DELETE("/layouts/:id", a.deleteLayout)
+		// 5. Data: what each record sends a layout, as a print job of it carries it, for the designer (desktopdata.go).
+		p.GET("/data", a.desktopSources)
+		p.GET("/data/:kind", a.desktopRecords)
+		p.GET("/data/:kind/:id", a.desktopRecordData)
+		// 6. Scales, scanners and COM ports: a reading, and this computer's ports.
+		p.POST("/input", a.printerDeviceInput)
+		p.POST("/ports", a.printerUpdatePorts)
+		// 7. The site builder's sites (sites.go): list, upload a build, delete; what visitors sent through a site's forms
+		// (sitedata.go). Room is the plan's (defaultSites).
+		p.GET("/sites", a.printerSites)
+		p.POST("/sites", a.printerSaveSite)
+		p.PUT("/sites/:id", a.printerSaveSite)
+		p.DELETE("/sites/:id", a.printerDeleteSite)
+		p.GET("/sites/:id/entries", a.printerSiteEntries)
+		if base == legacyDesktopAPI {
+			// The company's print settings, read by AnnexOne Desktop 1.6 alone.
+			p.GET("/print-settings", a.printerPrintSettings)
+			p.PUT("/print-settings", a.printerSavePrintSettings)
+		}
+	}
 }
+
+// desktopAPI is where AnnexOne Desktop's API answers; legacyDesktopAPI its old address, kept for the apps installed
+// before 1.11.
+const desktopAPI, legacyDesktopAPI = "/api/desktop", "/api/printer"
+
+// asDesktop writes a path or route of the old /api/printer/* as /api/desktop/*, so a guard names each route once.
+func asDesktop(p string) string {
+	if strings.HasPrefix(p, legacyDesktopAPI+"/") {
+		return desktopAPI + p[len(legacyDesktopAPI):]
+	}
+	return p
+}
+
+// isDesktop: a path or route of AnnexOne Desktop's API, at either address.
+func isDesktop(p string) bool { return strings.HasPrefix(asDesktop(p), desktopAPI+"/") }
 
 // publicRoutes: pages people outside the company open: links, customer care and the public site. Nothing here reads a
 // team session.
@@ -246,7 +278,7 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 }
 
 // printingRoutes: printing (printing.go) from the web app: the company's computers running AnnexOne Desktop, the
-// print jobs sent to them and the COM ports of those computers. The app itself never uses these; it has /api/printer/*
+// print jobs sent to them and the COM ports of those computers. The app itself never uses these; it has /api/desktop/*
 // with its own token.
 func (a *App) printingRoutes(api *gin.RouterGroup) {
 	p := api.Group("/printing")
@@ -396,6 +428,8 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.PUT("/accounts/:id/subscription", a.giveSubscription)
 	root.DELETE("/accounts/:id/subscription", a.endSubscription)
 	root.POST("/accounts/:id/suspend", a.suspendAccount)
+	// Every model of AI insights for one person, an owner or a team member (aiAccess).
+	root.POST("/people/:id/ai", a.aiAccess)
 	// Subscription plans (root.go), not the companies' own Planner (planner.go).
 	root.GET("/plans", a.listPlans)
 	// Root's PhonePe gateway and bank account for plans, and the plan payments (payments.go).

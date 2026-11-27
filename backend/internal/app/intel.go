@@ -303,7 +303,7 @@ func quantRound(v float64) float64 { return float64(int64(v*1000+0.5)) / 1000 }
 
 // GET /ai/models?metal=&fresh=1 : every model of the analytics engine, with what it found or what it still needs.
 func (a *App) aiModels(c *gin.Context) {
-	if !requireRead(c, "invoices") || !requireRead(c, "products") {
+	if !aiFullOnly(c) || !requireRead(c, "invoices") || !requireRead(c, "products") {
 		return
 	}
 	metal, imitation, err := a.aiMetal(c)

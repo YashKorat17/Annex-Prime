@@ -11,7 +11,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
- import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, suspendAccount, setVerified, type GiveInput } from '$lib/root';
+ import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, setAiAccess, suspendAccount, setVerified, type GiveInput } from '$lib/root';
  import { accessLabel, dateLabel, money, type Plan, type RootAccount, type RootOverview } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Users and accounts: every account on the server (its owner, companies and team) with its plan. Give a plan or full access, free of
@@ -27,7 +27,7 @@
  let timer:ReturnType<typeof setTimeout>|undefined;
  function search(){clearTimeout(timer);timer=setTimeout(()=>{page=0;void load()},300)}
  // Everyone: each account's owner, then its team, with the account's plan.
- let people=$derived((rows??[]).flatMap(x=>x?[{id:x.id,name:x.name,email:x.email,username:x.username,role:x.root?'root':'owner',active:x.active,company:(x.companies??[]).map(c=>c.name).join(', '),account:x},...(x.team??[]).map(m=>({id:m.id,name:m.name,email:m.email,username:m.username,role:m.role,active:m.active,company:m.company,account:x}))]:[]));
+ let people=$derived((rows??[]).flatMap(x=>x?[{id:x.id,name:x.name,email:x.email,username:x.username,role:x.root?'root':'owner',root:!!x.root,aiFull:!!x.aiFull,active:x.active,company:(x.companies??[]).map(c=>c.name).join(', '),account:x},...(x.team??[]).map(m=>({id:m.id,name:m.name,email:m.email,username:m.username,role:m.role,root:false,aiFull:!!m.aiFull,active:m.active,company:m.company,account:x}))]:[]));
  const toggle=(id:string)=>expanded=expanded.includes(id)?expanded.filter(x=>x!==id):[...expanded,id];
  async function run(call:()=>Promise<{message:string}>){busy=true;try{toast.success((await call()).message);await load();return true}catch(e){if(!locked(e))toast.error((e as Error).message);return false}finally{busy=false}}
  // Days are India's: a subscription runs to the end of its last day there.
@@ -91,8 +91,8 @@
     </div></td></tr>{/if}
    {/each}
   </tbody></Table.Root>
-  {:else}<Table.Root class="data-table w-full"><thead><tr><th>Person</th><th>Role</th><th>Company</th><th>Account's plan</th></tr></thead><tbody>
-   {#each people as p (p.id)}<tr><td><div class="font-medium">{p.name}{#if !p.active}<Badge variant="outline" class="ml-1.5">Off</Badge>{/if}</div><div class="label">{p.email}{p.username?` · @${p.username}`:''}</div></td><td class="capitalize">{p.role}</td><td>{p.company}</td><td>{accessLabel(p.account.access)}{p.account.access.suspended?' · suspended':''}</td></tr>{/each}
+  {:else}<Table.Root class="data-table w-full"><thead><tr><th>Person</th><th>Role</th><th>Company</th><th>Account's plan</th><th title="Every model of AI insights: forecasts, patterns, reordering, the analytics engine. Without it the person sees Statistics, Demand and Customers.">AI insights</th></tr></thead><tbody>
+   {#each people as p (p.id)}<tr><td><div class="font-medium">{p.name}{#if !p.active}<Badge variant="outline" class="ml-1.5">Off</Badge>{/if}</div><div class="label">{p.email}{p.username?` · @${p.username}`:''}</div></td><td class="capitalize">{p.role}</td><td>{p.company}</td><td>{accessLabel(p.account.access)}{p.account.access.suspended?' · suspended':''}</td><td>{#if p.root}<span class="label">Always</span>{:else}<label class="flex items-center gap-2"><Checkbox checked={p.aiFull} disabled={busy} aria-label={`Every model of AI insights for ${p.name}`} onCheckedChange={v=>run(()=>setAiAccess(p.id,!!v))}/><span class="label">{p.aiFull?'Every model':'Statistics'}</span></label>{/if}</td></tr>{/each}
   </tbody></Table.Root>{/if}
  </div>
  {#if total>size}<div class="flex items-center justify-between gap-2"><span class="label">{page*size+1}–{Math.min(total,(page+1)*size)} of {total} accounts</span><div class="flex gap-2"><Button size="sm" variant="outline" disabled={loading||page===0} onclick={()=>{page--;void load()}}>Previous</Button><Button size="sm" variant="outline" disabled={loading||(page+1)*size>=total} onclick={()=>{page++;void load()}}>Next</Button></div></div>{/if}

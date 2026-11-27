@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,9 +10,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Layout types (GET /api/printer/layout-types, for AnnexOne Desktop's Labels page) are the kinds of
+// Layout types (GET /api/desktop/layout-types, for AnnexOne Desktop's Labels page) are the kinds of
 // printout a printing layout is made for. Only product labels print with a layout now: the two built-in ones, a tag
 // and a barcode (printing.go). Every other printout is the PDF the web app builds, sent as it is. A job sent with a
 // product (POST /api/printing/jobs {layoutId, record: {kind: "products", id}}) gets its variables filled from it here
@@ -128,17 +130,26 @@ var layoutTypes = []LayoutType{
 	},
 	{
 		Key: "rack", Name: "Rack label", Paper: "label", Records: []string{"racks", "products"},
-		Description: "A shelf, tray or safe label showing the rack code, name, items and weights.",
+		Description: "A shelf, tray or safe label showing the rack code, name, its products and weights.",
 		Variables: []LayoutVar{
 			lv("name", "Rack name", "text", "Counter Tray A1"),
 			lv("code", "Rack code", "text", "RK-A1"),
 			lv("qrCode", "QR code", "qr", "RK-A1"),
+			lv("group", "Rack group", "text", "Showroom"),
 			lv("location", "Location", "text", "Showroom Safe 1"),
 			lv("metal", "Metal", "text", "Gold"),
 			lv("capacity", "Capacity", "weight", "2500.000"),
 			lv("totalWeight", "Current weight", "weight", "842.650"),
 			lv("pieces", "Pieces", "number", "64"),
+			lv("count", "Product lines", "number", "3"),
+			lv("touchRange", "Touch range", "text", "91.60 – 92.00"),
 			lv("notes", "Notes", "text", "22K Ring Trays"),
+			// The products on the rack, one line for each product and touch, as the rack holds them.
+			{Key: "products", Label: "Products", Kind: "list", Items: []LayoutVar{
+				lv("no", "No.", "number", "1"), lv("name", "Product", "text", "Gold Ring 22K"), lv("code", "Code", "text", "PRD-0012"),
+				lv("qrCode", "QR code", "qr", "PRD-0012"), lv("group", "Group", "text", "Rings"), lv("touch", "Touch %", "percent", "91.60"),
+				lv("weight", "Weight", "weight", "152.300"), lv("pieces", "Pieces", "number", "32"),
+			}},
 		},
 	},
 	{
@@ -237,7 +248,7 @@ func layoutTypeOf(key string) (LayoutType, bool) {
 	return LayoutType{}, false
 }
 
-// listLayoutTypes: GET /printer/layout-types.
+// listLayoutTypes: GET /desktop/layout-types.
 func (a *App) listLayoutTypes(c *gin.Context) {
 	types := allLayoutTypes()
 	ok(c, 200, strconv.Itoa(len(types))+" layout types", types)
@@ -317,13 +328,25 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 		}
 	}
 	if kind == "racks" {
-		var weight, pieces int64
+		var weight, pieces, low, high int64
 		for _, item := range r.RackItems {
 			weight += item.WeightMg
 			pieces += item.Pieces
+			if item.TouchBps > 0 {
+				if low == 0 || item.TouchBps < low {
+					low = item.TouchBps
+				}
+				high = max(high, item.TouchBps)
+			}
 		}
-		out["name"], out["code"], out["location"], out["metal"], out["notes"] = r.Name, r.Code, cmpOr(r.Group, r.Address), string(r.Metal), r.Notes
-		out["capacity"], out["totalWeight"], out["pieces"] = gramsText(r.WeightMg), gramsText(weight), countOpt(pieces)
+		touchRange := touchText(low)
+		if high > low {
+			touchRange += " – " + touchText(high)
+		}
+		out["name"], out["code"], out["group"], out["location"], out["metal"], out["notes"] = r.Name, r.Code, r.Group, cmpOr(r.Group, r.Address), string(r.Metal), r.Notes
+		// weight: what layouts made before 1.29 named the current weight.
+		out["capacity"], out["totalWeight"], out["weight"], out["pieces"] = gramsText(r.WeightMg), gramsText(weight), gramsText(weight), countOpt(pieces)
+		out["count"], out["touchRange"], out["products"] = countOpt(int64(len(r.RackItems))), touchRange, a.rackProducts(ctx, tid, company, r)
 		return out, nil
 	}
 	// The print pages' layouts: the record's own number and party; the web app sends the rest with the job.
@@ -344,4 +367,33 @@ func (a *App) layoutData(ctx context.Context, c *gin.Context, typeKey, kind, id 
 	out["partyAddress"] = addr
 	out["buyerName"], out["buyerPhone"], out["buyerAddress"], out["buyerGstin"] = cmpOr(r.CustomerName, party.Name), phones, addr, party.GSTIN
 	return out, nil
+}
+
+// rackProducts are a rack's products as its label's table prints them: one row for each product and touch, in the
+// rack's order, with the product's code, QR code and group.
+func (a *App) rackProducts(ctx context.Context, tid string, company Company, rack Record) []map[string]any {
+	ids := make([]string, 0, len(rack.RackItems))
+	for _, item := range rack.RackItems {
+		ids = append(ids, item.ProductID)
+	}
+	byID := map[string]Record{}
+	if len(ids) > 0 {
+		products, err := a.findRecords(ctx, "products", bson.M{"_id": bson.M{"$in": ids}, "tid": tid}, options.Find().SetProjection(bson.M{"name": 1, "code": 1, "qr": 1}))
+		if err != nil {
+			log.Printf("rack %s label: reading its products failed: %v", rack.ID, err)
+		}
+		for _, p := range products {
+			byID[p.ID] = p
+		}
+	}
+	groups := productGroupNames(company)
+	out := make([]map[string]any, 0, len(rack.RackItems))
+	for i, item := range rack.RackItems {
+		p := byID[item.ProductID]
+		out = append(out, map[string]any{
+			"no": strconv.Itoa(i + 1), "name": cmpOr(item.ProductName, p.Name), "code": p.Code, "qrCode": cmpOr(p.QRCode, p.Code), "group": groups[item.ProductID],
+			"touch": touchText(item.TouchBps), "weight": gramsText(item.WeightMg), "pieces": countOpt(item.Pieces),
+		})
+	}
+	return out
 }

@@ -343,7 +343,11 @@ export function changeNotes(paise: number) {
 export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × ${money(n.valuePaise)}`).join(' + ');
 // root: the one root account of the whole server, for its whole life; it alone sees backups.
 // signature: the person's own saved signature (an image ID), used to accept AES invoices with a signature.
-export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; signature?: string }
+export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; signature?: string;
+ /** Root let this person use every model of AI insights (root console); else the page is Statistics: Demand and Customers. */
+ aiFull?: boolean }
+/** Every model of AI insights (forecasts, patterns, reordering, the analytics engine): root and the people root lets in. */
+export const fullAi = (user: Pick<User, 'root' | 'aiFull'> | null | undefined) => !!(user?.root || user?.aiFull);
 // An AES acceptance (backend aesaccept.go): who accepted and when, the signature image when signed, and an open asking to take it back
 // (undoBy: the company that asked; the other one approves).
 export interface AesAcceptance { at: string; byName: string; sign?: string; undoBy?: string; undoByName?: string; undoAt?: string }
@@ -486,8 +490,8 @@ export interface Feature { key: string; label: string; group: string; about: str
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; maxSites?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
 export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string ; verified?: boolean }
-export interface RootMember { id: string; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
-export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
+export interface RootMember { id: string; aiFull?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
+export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; aiFull?: boolean; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
 export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }
 export interface Problem { id: string; code: string; topic: string; status: 'open'|'working'|'resolved'; by: string; email: string; company: string; slug: string; page: string; device: string; version: string; messages: { id: string; from: 'user'|'root'; by: string; text: string; at: string }[] | null; createdAt: string; updatedAt: string }
 export const problemTopics: Record<string,string> = { bug:'Something does not work', data:'Wrong numbers or data', slow:'Slow or not loading', print:'Printing', account:'Sign-in, account or devices', plan:'My plan or billing', idea:'An idea', other:'Something else' };

@@ -200,8 +200,8 @@ func (a *App) Close() {
 func logSlow(c *gin.Context) {
 	start := time.Now()
 	c.Next()
-	route, took := c.FullPath(), time.Since(start)
-	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || route == "/api/posts" || route == "/api/posts/:id/media/:n" || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/printer/events" || route == "/api/printing/input/stream" || route == "/api/printing/jobs" || route == "/api/printer/jobs/:id/file" || strings.HasPrefix(route, "/api/public/downloads") || strings.HasPrefix(route, "/api/downloads") || strings.HasPrefix(route, "/api/root/downloads")
+	route, took := asDesktop(c.FullPath()), time.Since(start)
+	long := strings.HasPrefix(route, "/api/backups") || strings.HasPrefix(route, "/api/images") || route == "/api/posts" || route == "/api/posts/:id/media/:n" || strings.HasPrefix(route, "/api/scan/") || route == "/api/live" || route == "/api/public/links/:token/live" || route == "/api/desktop/events" || route == "/api/printing/input/stream" || route == "/api/printing/jobs" || route == "/api/desktop/jobs/:id/file" || strings.HasPrefix(route, "/api/public/downloads") || strings.HasPrefix(route, "/api/downloads") || strings.HasPrefix(route, "/api/root/downloads")
 	if c.Writer.Status() >= 500 || (took > 2*time.Second && !long) {
 		log.Printf("request %s %s %s: %d in %s", c.Writer.Header().Get("X-Request-ID"), c.Request.Method, route, c.Writer.Status(), took.Round(time.Millisecond))
 	}

@@ -5,6 +5,24 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.29', date: '2026-11-27',
+  changes: [
+   'AI insights with every model (the sales and profit forecasts, patterns, reordering and the analytics engine) is now for the root account and the people it lets in, one by one, in the root console (Users and accounts → Everyone → AI insights).',
+   'Everyone else has Statistics in its place: Statistics & Profit, Demand and Customers, with no forecast. The server sends them no more than that.',
+   'Rack labels printed with your own layout now fill the rack’s products: a products table (name, code, QR code, group, touch, weight, pieces, one row for each product and touch), with the rack group, the number of product lines and the touch range.',
+   'AnnexOne Desktop’s API has its own address, /api/desktop/, in a clear order: signing in, this computer, print jobs, layouts, data, scales and ports, sites. Desktops installed before keep working at the old address.',
+   'New for AnnexOne Desktop’s designer: the data API lists what each record sends a layout, so a layout can be tried with a real record.',
+  ],
+  desktop: {
+   version: '1.11.0',
+   changes: [
+    'Designer → Variables → From AnnexOne: pick where the values come from (products, racks, bills, payments, works, customers…) and a record, and see every value the API sends this layout from it. The page draws and test-prints with them; a value the layout type does not list can be added as your own variable, a list as a table.',
+    'The designer offers only the variables AnnexOne really fills: rack labels no longer offered a products list that never came. Rack labels now get their products from the server.',
+    'Talks to AnnexOne at its new desktop address (/api/desktop/), and to servers not yet updated at the old one, by itself.',
+   ],
+  },
+ },
+ {
   version: '1.28', date: '2026-11-27',
   changes: [
    'AI → Patterns: the repeating patterns in your sales and profit (days of the week, weeks of the month, months of the year, and festivals: Dhanteras and Diwali, Akshaya Tritiya, Navratri, Karva Chauth, Raksha Bandhan, Gudi Padwa) are each learnt from older days and checked on newer days they never saw. Only a pattern that made those predictions better is used; the rest show why not (no clear effect, made predictions worse, or too little history yet). Every day’s check is kept in the statistics database, with how often each pattern passed and failed.',

@@ -14,6 +14,8 @@ export const rootAccounts = (q: string, filter: string, limit: number, offset: n
 export interface GiveInput { planId?: string; full: boolean; free: boolean; endsAt: string; note: string }
 export const giveSubscription = (id: string, input: GiveInput) => api<Reply<Subscription>>(`/root/accounts/${id}/subscription`, 'PUT', input);
 export const endSubscription = (id: string) => api<Reply>(`/root/accounts/${id}/subscription`, 'DELETE');
+/** Every model of AI insights for one person (owner or team member), or Statistics, Demand and Customers only. */
+export const setAiAccess = (personId: string, on: boolean) => api<Reply>(`/root/people/${personId}/ai`, 'POST', { on });
 export const suspendAccount = (id: string, suspend: boolean, reason = '') => api<Reply>(`/root/accounts/${id}/suspend`, 'POST', { suspend, reason });
 export interface PlanList { plans: Plan[]; accounts: Record<string, number>; features: Feature[]; maxCompanies: number }
 export const rootPlans = async () => (await api<Reply<PlanList>>('/root/plans')).data;

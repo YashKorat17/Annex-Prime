@@ -373,25 +373,25 @@ var routeFeatures = []struct {
 	{"", "/api/web-orders", "links", false},
 	// Sites (sites.go): the templates links pick, and AnnexOne Desktop's site builder uploading them.
 	{"", "/api/sites", "links", false},
-	{"", "/api/printer/sites", "links", false},
+	{"", "/api/desktop/sites", "links", false},
 	{"", "/api/care", "care", false},
 	{"", "/api/ai/works", "work", true},
 	{"", "/api/ai", "ai", false},
 	{"", "/api/scan/", "scanner", false},
 	// AnnexOne Desktop's parts before the app itself; a scale or scanner reading is checked by its kind (printerDeviceInput).
 	{"POST", "/api/printing/jobs", "instant", true},
-	{"POST", "/api/printer/layouts", "layouts", true},
-	{"PUT", "/api/printer/layouts/:id", "layouts", true},
-	{"DELETE", "/api/printer/layouts/:id", "layouts", true},
+	{"POST", "/api/desktop/layouts", "layouts", true},
+	{"PUT", "/api/desktop/layouts/:id", "layouts", true},
+	{"DELETE", "/api/desktop/layouts/:id", "layouts", true},
 	{"", "/api/printing/", "printing", false},
-	{"", "/api/printer/", "printing", false},
+	{"", "/api/desktop/", "printing", false},
 	{"POST", "/api/team", "team", true},
 	{"POST", "/api/firms", "firms", true},
 }
 
 // featureOf is the feature a request needs, from its route; "" for what every plan has.
 func featureOf(c *gin.Context) string {
-	route, method := c.FullPath(), c.Request.Method
+	route, method := asDesktop(c.FullPath()), c.Request.Method
 	if strings.HasPrefix(route, "/api/records/:kind") {
 		switch {
 		case strings.Contains(route, "/processes"):
@@ -430,7 +430,7 @@ func (a *App) entitled(c *gin.Context) {
 		return
 	}
 	if f := featureOf(c); !x.has(f) {
-		if (f == "printing" || strings.HasPrefix(route, "/api/printer/")) && (x.Free || strings.EqualFold(x.Plan, "free")) {
+		if (f == "printing" || isDesktop(route)) && (x.Free || strings.EqualFold(x.Plan, "free")) {
 			fail(c, 402, "Free plan accounts cannot use AnnexOne Desktop. Please upgrade to a paid plan.")
 			return
 		}

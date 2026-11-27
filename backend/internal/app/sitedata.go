@@ -461,7 +461,7 @@ func (a *App) siteEntries(ctx context.Context, link Link, t SiteTable, limit int
 	return out, rows.Err()
 }
 
-// printerSiteEntries: GET /api/printer/sites/:id/entries?table=&limit= is what visitors sent through the site's forms,
+// printerSiteEntries: GET /api/desktop/sites/:id/entries?table=&limit= is what visitors sent through the site's forms,
 // on every shopping link that shows it, newest first (AnnexOne Desktop → Site builder → Database → Answers).
 func (a *App) printerSiteEntries(c *gin.Context) {
 	dev, ctx := printerOf(c), c.Request.Context()

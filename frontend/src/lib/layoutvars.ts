@@ -66,13 +66,19 @@ export function paymentVars(r: ERPRecord) {
  };
 }
 
-/** A rack: its code, name, location/group, capacity, current weight & items. */
+/** A rack: its code, name, group, location, capacity, current weight, pieces and touch range. Its products (the label's
+ * products table: name, code, QR code, group, touch, weight, pieces) the API fills from the rack (printvars.go), so they are
+ * not sent here and the server's stay. */
 export function rackVars(r: ERPRecord) {
- const totalMg = (r.rackItems ?? []).reduce((s, x) => s + (x.weightMg || 0), 0);
- const pcs = piecesOf(r.rackItems ?? []);
+ const items = r.rackItems ?? [];
+ const totalMg = items.reduce((s, x) => s + (x.weightMg || 0), 0);
+ const pcs = piecesOf(items);
+ const touches = items.map(x => x.touchBps).filter(t => t > 0);
+ const low = touches.length ? Math.min(...touches) : 0, high = touches.length ? Math.max(...touches) : 0;
  return {
-  name: r.name, code: r.code, qrCode: r.qrCode || r.code, location: r.group || r.address || '', metal: r.metal,
-  capacity: weight(r.weightMg), totalWeight: weight(totalMg), pieces: pcs ? String(pcs) : '', notes: r.notes,
+  name: r.name, code: r.code, qrCode: r.qrCode || r.code, group: r.group || '', location: r.group || r.address || '', metal: r.metal,
+  capacity: weight(r.weightMg), totalWeight: weight(totalMg), weight: weight(totalMg), pieces: pcs ? String(pcs) : '', count: items.length ? String(items.length) : '',
+  touchRange: high > low ? `${touch(low)} – ${touch(high)}` : touch(low), notes: r.notes,
  };
 }
 

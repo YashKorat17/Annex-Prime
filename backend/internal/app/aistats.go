@@ -788,7 +788,7 @@ func (a *App) persistReorderPredictions(ctx context.Context, tid string, metal M
 
 // aiStatistics: GET /api/ai/statistics?metal=... returns all-time stored predictions, achievements, errors, and calibration.
 func (a *App) aiStatistics(c *gin.Context) {
-	if !requireRead(c, "invoices") || !requireRead(c, "products") {
+	if !aiFullOnly(c) || !requireRead(c, "invoices") || !requireRead(c, "products") {
 		return
 	}
 	metal, imitation, err := a.aiMetal(c)

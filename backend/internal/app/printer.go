@@ -25,9 +25,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// AnnexOne Desktop signs in once (POST /api/printer/login) with the email or username and password of the
+// AnnexOne Desktop signs in once (POST /api/desktop/login) with the email or username and password of the
 // company's owner, an admin or a manager, and gets a printer token of its own: "apt_" and 64 hex characters. Only
-// /api/printer/* takes it (printerAuth): the session check of every other API (authenticate) takes the browser's
+// /api/desktop/* takes it (printerAuth): the session check of every other API (authenticate) takes the browser's
 // 64-character session tokens and nothing else, so the printer token opens no other API, and a browser session
 // opens nothing here. The computer's record keeps the token's SHA-256 (printing_devices.tok_h) and who signed it in.
 // The token has no expiry: it ends when the app signs out, the computer is removed in Settings → Printing, the person
@@ -88,7 +88,7 @@ func printerCompany(c Company) gin.H {
 	return gin.H{"id": c.ID, "name": c.Name, "username": c.Username, "city": c.City}
 }
 
-// printerLogin: POST /api/printer/login {login, password, clientId, name, hostname, os, version} signs the app in
+// printerLogin: POST /api/desktop/login {login, password, clientId, name, hostname, os, version} signs the app in
 // for the account's registered company and answers its printer token, once; the app keeps it.
 func (a *App) printerLogin(c *gin.Context) {
 	var in struct {
@@ -300,7 +300,7 @@ func (a *App) printerMe(c *gin.Context) {
 	ok(c, 200, "Signed in as "+u.Name+" · "+company.Name, gin.H{"device": list[0], "user": printerUser(u), "company": printerCompany(company), "companies": allCompanies, "plan": desktopPlan(access)})
 }
 
-// printerSwitchCompany: POST /api/printer/switch-company {companyId, mpin} switches printer to another of the user's companies using M-PIN.
+// printerSwitchCompany: POST /api/desktop/switch-company {companyId, mpin} switches printer to another of the user's companies using M-PIN.
 func (a *App) printerSwitchCompany(c *gin.Context) {
 	var in struct {
 		CompanyID string `json:"companyId"`

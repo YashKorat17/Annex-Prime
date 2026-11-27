@@ -15,15 +15,20 @@
  import AiPatterns from './AiPatterns.svelte';
  import { route, go } from '$lib/router.svelte';
  import { demandClasses, loadInsights, loadModels, loadReorder, segments, sendReorder, weekdays, type Insights, type Measure, type PurchaseOrder, type ReorderItem, type ReorderPlan, type ReorderSent, type Segment, type Trend, type Urgency, type ModelsReport, type AnalyticsModel } from '$lib/ai';
- import { canWrite, dateLabel, grams, money, percent, today } from '$lib/types';
+ import { canWrite, dateLabel, fullAi, grams, money, percent, today } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // AnnexOne AI: the server works it all out from the bills of the metal the app works in (ai.go); this page shows it.
  // It loads when the page opens, and the reorder plan when its tab is opened or an option changes — nothing loads on hover.
  let {store}:{store:WorkspaceStore}=$props();
  const tabs=[['overview','Overview',Sparkles],['statistics','Statistics & Profit',Coins],['forecast','Sales & Profit Forecast',CalendarClock],['demand','Demand',TrendingUp],['patterns','Patterns',Repeat],['reorder','Reordering',ShoppingCart],['customers','Customers',Users],['models','Models',FlaskConical]] as const;
  type Tab=(typeof tabs)[number][0];
- let tab=$derived<Tab>((tabs.find(t=>t[0]===route.query.get('tab'))?.[0])??'overview');
- const open=(t:Tab)=>go(`/ai${t==='overview'?'':`?tab=${t}`}`,true);
+ // Every model for root and the people root lets in (root console); for everyone else the page is Statistics: Statistics &
+ // Profit, Demand and Customers, and the server sends no more than those (ai.go statisticsOnly).
+ let full=$derived(fullAi(store.user));
+ let shownTabs=$derived(full?tabs:tabs.filter(t=>t[0]==='statistics'||t[0]==='demand'||t[0]==='customers'));
+ let home=$derived<Tab>(full?'overview':'statistics');
+ let tab=$derived<Tab>((shownTabs.find(t=>t[0]===route.query.get('tab'))?.[0])??home);
+ const open=(t:Tab)=>go(`/ai${t===home?'':`?tab=${t}`}`,true);
  const few=8;
  let all=$state<Record<string,boolean>>({});
  const cap=<T,>(key:string,list:T[])=>all[key]?list:list.slice(0,few);
@@ -40,7 +45,7 @@
  let measure=$state<Measure>('amount');
  let measures=$derived<[Measure,string][]>(forecastKind==='profit'?(ai?.imitation?[['amount','Amount']]:[['amount','Amount'],['fine','Fine']]):ai?.imitation?[['amount','Amount'],['weight','Weight']]:[['amount','Amount'],['weight','Weight'],['fine','Fine']]);
  let activeMeasure=$derived<Measure>(measures.some(([m])=>m===measure)?measure:'amount');
- let forecast=$derived(ai?(forecastKind==='profit'?(ai.profitForecast?.[activeMeasure==='fine'?'fine':'amount']??ai.profitForecast?.amount??ai.forecast.amount):(ai.forecast[activeMeasure]??ai.forecast.amount)):null);
+ let forecast=$derived(ai?.forecast?(forecastKind==='profit'?(ai.profitForecast?.[activeMeasure==='fine'?'fine':'amount']??ai.profitForecast?.amount??ai.forecast.amount):(ai.forecast[activeMeasure]??ai.forecast.amount)):null);
  let selling=$derived((ai?.demand??[]).filter(d=>d.perDay>0));
  let groups=$derived(ai?.groups??[]);
  let people=$derived(ai?.customers);
@@ -65,7 +70,7 @@
  const pValue=(p:number)=>p<0.001?'p < 0.001':`p = ${p.toFixed(3)}`;
 
  // The briefing: the few things worth knowing today, in words.
- let briefing=$derived.by(()=>{const out:{text:string;tab:Tab}[]=[];if(!ai)return out;const f=ai.forecast.amount;
+ let briefing=$derived.by(()=>{const out:{text:string;tab:Tab}[]=[];if(!ai?.forecast)return out;const f=ai.forecast.amount;
   if(f.ready){const c=f.change;out.push({tab:'forecast',text:`Expect about ${money(Math.round(f.next30.value))} of ${store.metal.toLowerCase()} sales in the next 30 days${c!==null?`, ${Math.abs(Math.round(c*100))}% ${c>=0?'more':'less'} than the pace of the last 30`:''}${f.early?' (an early estimate from your first days of sales)':''}.`})}
   const pf=ai.profitForecast?.amount;
   if(pf?.ready){const pc=pf.change;out.push({tab:'statistics',text:`Expected rupee profit over the next 30 days is about ${money(Math.round(pf.next30.value))}${pc!==null?` (${pc>=0?'+':''}${Math.round(pc*100)}% vs last 30 days)`:''}.`})}
@@ -263,23 +268,23 @@
 {#snippet more(key:string,total:number)}{#if total>few}<Button variant="ghost" class="label h-auto w-full rounded-none border-t px-4 py-2 font-normal hover:text-black" onclick={()=>all[key]=!all[key]}>{all[key]?'Show fewer':`Show all ${total}`}</Button>{/if}{/snippet}
 {#snippet tile(label:string,value:string,sub:string)}<div class="rounded-lg border p-4"><div class="label">{label}</div><div class="mt-1 text-2xl font-semibold tabular-nums">{value}</div><div class="label mt-1">{sub}</div></div>{/snippet}
 {#snippet trend(t:Trend,p:number)}{#if t}<span class={['inline-flex items-center gap-1 text-xs',t==='falling'?'text-muted-foreground':'font-medium']} title={t==='rising'||t==='falling'?`Mann-Kendall ${pValue(p)}`:undefined}>{#if t==='falling'}<TrendingDown class="size-3.5"/>{:else}<TrendingUp class="size-3.5"/>{/if}{trendWords[t]}</span>{/if}{/snippet}
-{#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
+{#snippet meaning(t:Tab)}<Collapsible.Root class="rounded-lg border px-4 py-3"><Collapsible.Trigger class="w-full cursor-pointer text-left font-medium">What the numbers mean</Collapsible.Trigger><Collapsible.Content><dl class="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">{#each t==='statistics'&&!full?meanings[t].slice(0,2):meanings[t] as [term,text] (term)}<dt class="font-medium">{term}</dt><dd class="label">{text}</dd>{/each}</dl></Collapsible.Content></Collapsible.Root>{/snippet}
 {#snippet empty(text:string)}<p class="label px-4 py-3">{text}</p>{/snippet}
 {#snippet toggle(list:[string,string][],current:string,pick:(v:string)=>void,label:string)}<ToggleGroup.Root type="single" variant="outline" size="sm" value={current} onValueChange={v=>{if(v)pick(v)}} aria-label={label}>{#each list as [v,text] (v)}<ToggleGroup.Item value={v}>{text}</ToggleGroup.Item>{/each}</ToggleGroup.Root>{/snippet}
 
 <div class="grid gap-6">
  <div class="flex flex-wrap items-center justify-between gap-3">
-  <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>AnnexOne AI works on your {store.metal.toLowerCase()} bills on your own server: forecasting models, demand classes, trend tests and customer models. It is a guide; check before you act.</p>
+  <p class="label flex max-w-3xl items-start gap-2"><BrainCircuit class="mt-0.5 size-4 shrink-0"/>{#if full}AnnexOne AI works on your {store.metal.toLowerCase()} bills on your own server: forecasting models, demand classes, trend tests and customer models. It is a guide; check before you act.{:else}Your {store.metal.toLowerCase()} sales and profit, what each product sells, and your customers, worked out from your bills. It is a guide; check before you act.{/if}</p>
   <Button variant="outline" size="sm" disabled={loading} onclick={()=>load(true)}><RefreshCw data-icon="inline-start" class={loading?'animate-spin':''}/>{loading?'Working…':'Work it out again'}</Button>
  </div>
  <Tabs.Root value={tab} onValueChange={v=>{if(v)open(v as Tab)}}>
-  <Tabs.List class="no-scrollbar w-full justify-start overflow-x-auto" aria-label="AI insights">
-   {#each tabs as [t,label,Icon] (t)}<Tabs.Trigger value={t} class="shrink-0"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+  <Tabs.List class="no-scrollbar w-full justify-start overflow-x-auto" aria-label={full?'AI insights':'Statistics'}>
+   {#each shownTabs as [t,label,Icon] (t)}<Tabs.Trigger value={t} class="shrink-0"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
   </Tabs.List>
  </Tabs.Root>
 
  {#if failed&&!ai&&tab!=='models'}<div class="grid justify-items-center gap-3 rounded-lg border px-4 py-10 text-center"><p class="font-medium">The insights could not be worked out</p><p class="label">{failed}</p><Button variant="outline" onclick={()=>load()}>Try again</Button></div>
- {:else if !ai&&tab!=='reorder'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">Working out the models on your bills…</p>
+ {:else if !ai&&tab!=='reorder'&&tab!=='models'}<p class="label rounded-lg border px-4 py-10 text-center">{full?'Working out the models on your bills…':'Working out your statistics…'}</p>
  {:else if tab==='overview'&&ai&&forecast}
   <section class="rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Sparkles,'Today\'s briefing','What the models see in your bills, most useful first.')}</div>
@@ -577,7 +582,7 @@
   </section>
   {@render meaning('customers')}
  {:else if tab==='statistics'}
-  <AiStatisticsPanel {store} {ai} onRefresh={load}/>
+  <AiStatisticsPanel {store} {ai} allModels={full} onRefresh={load}/>
   {@render meaning('statistics')}
  {/if}
 </div>

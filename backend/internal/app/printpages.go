@@ -143,7 +143,7 @@ func (a *App) checkPages(ctx context.Context, tid string, pages map[string]*Page
 // ----- layouts AnnexOne Desktop makes -----
 
 // The company's own layouts live in printing_layouts beside the built-in ones (presetLayouts). AnnexOne Desktop
-// makes, changes and deletes them (/api/printer/layouts); the web app lists them for each print page.
+// makes, changes and deletes them (/api/desktop/layouts); the web app lists them for each print page.
 const maxLayouts = 100
 
 // companyLayouts are the company's own layouts, newest change first.

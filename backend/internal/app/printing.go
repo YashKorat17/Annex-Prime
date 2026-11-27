@@ -23,7 +23,7 @@ import (
 )
 
 // Printing with AnnexOne Desktop, the Windows desktop app beside a shop's printers. The app signs in once
-// (printer.go) and keeps a stream open to /api/printer/events; the web app sends it print jobs here (its Instant
+// (printer.go) and keeps a stream open to /api/desktop/events; the web app sends it print jobs here (its Instant
 // Print). A job is either ready content (html, text, receipt, image, pdf, raw), above all the PDF the web app built,
 // or one of the two built-in product label layouts with the data its variables name (printvars.go). The web app's
 // side is /api/printing/*: the company's printing computers, its jobs and the two layouts.
@@ -146,7 +146,7 @@ type PrintJob struct {
 	Content   string           `bson:"content,omitempty" json:"content,omitempty"`
 	URL       string           `bson:"url,omitempty" json:"url,omitempty"`
 	// File: the job's PDF or picture was sent with it (the web app's own PDF of a bill, say) and waits in
-	// printing_files; the app downloads it from /api/printer/jobs/:id/file with its token. FileType is its type.
+	// printing_files; the app downloads it from /api/desktop/jobs/:id/file with its token. FileType is its type.
 	File     bool            `bson:"file,omitempty" json:"file,omitempty"`
 	FileType string          `bson:"f_type,omitempty" json:"fileType,omitempty"`
 	Size     int64           `bson:"size,omitempty" json:"size,omitempty"`
@@ -938,7 +938,7 @@ func (a *App) controlDevicePort(c *gin.Context) {
 	ok(c, 200, msg, cfg)
 }
 
-// printerDeviceInput: POST /api/printer/input receives serial device readings from AnnexOne Desktop.
+// printerDeviceInput: POST /api/desktop/input receives serial device readings from AnnexOne Desktop.
 func (a *App) printerDeviceInput(c *gin.Context) {
 	dev := printerOf(c)
 	var in DeviceInput
@@ -983,7 +983,7 @@ func (a *App) printerDeviceInput(c *gin.Context) {
 	ok(c, 200, "Device input received", in)
 }
 
-// printerUpdatePorts: POST /api/printer/ports updates the list of detected serial ports from the desktop app.
+// printerUpdatePorts: POST /api/desktop/ports updates the list of detected serial ports from the desktop app.
 func (a *App) printerUpdatePorts(c *gin.Context) {
 	dev := printerOf(c)
 	var in struct {

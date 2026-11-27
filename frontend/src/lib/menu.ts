@@ -1,5 +1,5 @@
 import { Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, Link2, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog } from '@lucide/svelte';
-import { canRead, canWrite, hasFeature, pageOpens, type User } from './types';
+import { canRead, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
 import { gatedOff, gates } from './gates.svelte';
@@ -33,7 +33,7 @@ export const menu = (user: User): MenuSection[] => allowed(user, [
 export const apps = (user: User): MenuSection[] => {
  const admin = ['owner', 'admin'].includes(user.role);
  return allowed(user, [
-  { title: 'Insights', items: [{ href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' }, { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
+  { title: 'Insights', items: [fullAi(user) ? { href: '/ai', label: 'AI insights', icon: Sparkles, about: 'Statistics, profit, forecasts, patterns and what to buy' } : { href: '/ai', label: 'Statistics', icon: Sparkles, about: 'Sales, profit, demand and customers' }, { href: '/scanner', label: 'Scanner', icon: ScanLine, about: 'Scan products with this phone' }] },
   { title: 'Sales', items: [{ href: '/orders', label: 'Orders', icon: ShoppingBag, about: 'Customer orders to make or deliver' }] },
   { title: 'Inventory', items: [{ href: '/racks', label: 'Racks', icon: Warehouse, about: 'What sits on each rack' }] },
   { title: 'Finance', items: [{ href: '/reminders', label: 'Annex Reminder', icon: BellRing, about: 'Salaries, vendor bills, orders and milestones due' }] },

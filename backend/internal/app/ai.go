@@ -1392,7 +1392,45 @@ func (a *App) aiInsights(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	if !fullAI(actor(c)) {
+		if raw, err = statisticsOnly(raw); err != nil {
+			dbError(c, err)
+			return
+		}
+		ok(c, 200, "Statistics", raw)
+		return
+	}
 	ok(c, 200, "AI insights", raw)
+}
+
+// fullAI: root, and the people root lets in (User.AIFull, root.go aiAccess), use every model of AI insights: the
+// forecasts, patterns, the prediction database, reordering and the analytics engine. Everyone else's page is Statistics
+// with Demand and Customers (statisticsOnly).
+func fullAI(u User) bool { return u.Root || u.AIFull }
+
+// aiFullOnly answers 403 to a model of AI insights asked for by someone root has not let in (fullAI).
+func aiFullOnly(c *gin.Context) bool {
+	if !fullAI(actor(c)) {
+		fail(c, 403, "AI insights' forecasts and models are for the root account and the people it lets in")
+		return false
+	}
+	return true
+}
+
+// statisticsOnly keeps of the AI page what Statistics shows: demand by product and group, and customers; the forecasts,
+// patterns, prediction history and the analytics engine stay out.
+func statisticsOnly(raw json.RawMessage) (json.RawMessage, error) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, err
+	}
+	out := map[string]json.RawMessage{"full": json.RawMessage("false")}
+	for _, k := range []string{"metal", "imitation", "today", "demand", "groups", "customers"} {
+		if v, found := all[k]; found {
+			out[k] = v
+		}
+	}
+	return json.Marshal(out)
 }
 
 func (a *App) insightsFor(ctx context.Context, tid string, metal Metal, imitation bool, unit string, fresh bool) (json.RawMessage, error) {

@@ -61,7 +61,7 @@ const (
 
 // streams are the routes that stay open while their page or app does (each reconnects if one drops).
 func streaming(p string) bool {
-	return (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || p == "/api/printer/events" || p == "/api/printing/input/stream"
+	return (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || asDesktop(p) == "/api/desktop/events" || p == "/api/printing/input/stream"
 }
 
 // requestGuard sets the security headers of every reply, caps the body and the time a request may take, and refuses
@@ -117,12 +117,12 @@ func (a *App) requestGuard(c *gin.Context) {
 		timeout = 30 * time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-	case strings.HasPrefix(p, "/api/printer/sites") && c.Request.Method != "GET":
+	case strings.HasPrefix(asDesktop(p), "/api/desktop/sites") && c.Request.Method != "GET":
 		limit, timeout = maxSiteUpload, 10*time.Minute // a built site, its images as base64 (sites.go)
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-	case p == "/api/printing/jobs" || (strings.HasPrefix(p, "/api/printer/jobs/") && strings.HasSuffix(p, "/file")):
+	case p == "/api/printing/jobs" || (strings.HasPrefix(asDesktop(p), "/api/desktop/jobs/") && strings.HasSuffix(p, "/file")):
 		limit, timeout = printBody, 90*time.Second
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
@@ -136,7 +136,7 @@ func (a *App) requestGuard(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	// AnnexOne Desktop's API takes its token in the Authorization header, never a cookie, so another site's page
 	// cannot send it; the desktop app's requests carry no browser origin.
-	if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !strings.HasPrefix(p, "/api/printer/") && !a.allowedOrigin(c) {
+	if c.Request.Method != "GET" && c.Request.Method != "HEAD" && !isDesktop(p) && !a.allowedOrigin(c) {
 		a.strike(c, strikeOrigin, "a change sent from another site's page")
 		fail(c, 403, "Request origin is not allowed")
 		return

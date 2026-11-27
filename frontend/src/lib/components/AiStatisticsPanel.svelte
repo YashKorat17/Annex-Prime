@@ -12,7 +12,8 @@
  import { canWrite, dateLabel, docFine, grams, isImitation, isLowRack, lowList, metalSetting, money, rackLimit, retailMetal, selfCustomer, settingsOf, stepFigures, stockTotal, today, workBilled, worksByStep, type BulkEdit, type ERPRecord, type MetalSetting } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
- let { store, ai, onRefresh }: { store: WorkspaceStore; ai: Insights | null; onRefresh: (fresh?: boolean) => void | Promise<void> } = $props();
+ // allModels: root, or someone root lets use every model of AI insights; without it no forecast is drawn (Statistics alone).
+ let { store, ai, onRefresh, allModels = true }: { store: WorkspaceStore; ai: Insights | null; onRefresh: (fresh?: boolean) => void | Promise<void>; allModels?: boolean } = $props();
 
  type Measure = 'amount' | 'weight' | 'fine';
  type ProfitKind = 'amount' | 'fine';
@@ -413,7 +414,7 @@
    return {
     month,
     actual: month <= thisMonth ? sums.get(month) ?? 0 : undefined,
-    forecast: am?.forecast !== undefined ? Math.round(am.forecast) : fit && i >= 12 ? Math.max(0, Math.round(fit(i - start))) : undefined,
+    forecast: !allModels ? undefined : am?.forecast !== undefined ? Math.round(am.forecast) : fit && i >= 12 ? Math.max(0, Math.round(fit(i - start))) : undefined,
    };
   });
  });
@@ -500,7 +501,7 @@
    return {
     month: m,
     actual: m <= thisMonth ? actualMap.get(m) ?? 0 : undefined,
-    forecast: am?.forecast !== undefined ? Math.round(am.forecast) : undefined,
+    forecast: allModels && am?.forecast !== undefined ? Math.round(am.forecast) : undefined,
    };
   });
  });
@@ -640,7 +641,7 @@
  <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 p-3">
   <div class="grid gap-1">
    <div class="flex items-center gap-1.5 text-sm font-medium"><CalendarRange class="size-4" />Date range: {periodLabel}</div>
-   <p class="label">{metal} sales, profit, product breakdowns and prediction history for this period.</p>
+   <p class="label">{metal} sales, profit{allModels ? ', product breakdowns and prediction history' : ' and product breakdowns'} for this period.</p>
   </div>
   <div class="flex flex-wrap items-center gap-2">
    {@render toggle('Date range', periods, period, v => (period = v as PeriodKey))}
@@ -838,7 +839,7 @@
  <div class="grid gap-6 lg:grid-cols-2">
   <section class="min-w-0 rounded-lg border">
    <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-    {@render head(Coins, 'Monthly profit and AI forecast', `Actual ${activeProfitKind === 'fine' ? `fine ${metal.toLowerCase()}` : 'rupee'} profit for the last 12 months plus AI-calibrated 3-month profit forecast.`)}
+    {@render head(Coins, allModels ? 'Monthly profit and AI forecast' : 'Monthly profit', `Actual ${activeProfitKind === 'fine' ? `fine ${metal.toLowerCase()}` : 'rupee'} profit for the last 12 months${allModels ? ' plus AI-calibrated 3-month profit forecast' : ''}.`)}
     <div class="flex items-center gap-3">
      {#if !imit}{@render toggle('Profit measure', [['amount', 'Amount'], ['fine', 'Fine']], activeProfitKind, v => (profitKind = v as ProfitKind))}{/if}
      {#if nextProfitMonth.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(nextProfitMonth.month, true)}</div><div class="text-xl font-semibold tabular-nums text-emerald-700">{showProfit(nextProfitMonth.forecast)}</div></div>{/if}
@@ -873,14 +874,14 @@
     <div class="mt-2 flex gap-0.5 pl-14">{#each monthlyProfit as m, i (m.month)}<span class={['label min-w-0 flex-1 truncate text-center', i % 2 && 'max-sm:invisible', m.month === thisMonth && 'font-semibold text-foreground']}>{monthName(m.month)}</span>{/each}</div>
     <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
      <span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-emerald-700"></span>Actual profit</span>
-     <span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] border border-dashed border-emerald-700 bg-emerald-500/20"></span>AI profit forecast</span>
+     {#if allModels}<span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] border border-dashed border-emerald-700 bg-emerald-500/20"></span>AI profit forecast</span>{/if}
     </div>
    </div>
   </section>
 
   <section class="min-w-0 rounded-lg border">
    <div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-    {@render head(TrendingUp, 'Monthly sales and forecast', `The last 12 months, this month so far, and the next 3 months (${activeMeasure === 'fine' ? 'fine' : activeMeasure === 'weight' ? 'net weight' : 'amount'}).`)}
+    {@render head(TrendingUp, allModels ? 'Monthly sales and forecast' : 'Monthly sales', `The last 12 months${allModels ? ', this month so far, and the next 3 months' : ' and this month so far'} (${activeMeasure === 'fine' ? 'fine' : activeMeasure === 'weight' ? 'net weight' : 'amount'}).`)}
     {#if next.forecast !== undefined}<div class="text-right"><div class="label">Expected in {monthName(next.month, true)}</div><div class="text-xl font-semibold tabular-nums">{show(next.forecast)}</div></div>{/if}
    </div>
    <div class="p-4">
@@ -908,14 +909,14 @@
     <div class="mt-2 flex gap-0.5 pl-14">{#each monthly as m, i (m.month)}<span class={['label min-w-0 flex-1 truncate text-center', i % 2 && 'max-sm:invisible', m.month === thisMonth && 'font-semibold text-foreground']}>{monthName(m.month)}</span>{/each}</div>
     <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
      <span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-black"></span>Sales</span>
-     <span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] border border-dashed border-muted-foreground bg-[repeating-linear-gradient(135deg,var(--input)_0_2px,transparent_2px_6px)]"></span>Forecast</span>
+     {#if allModels}<span class="label inline-flex items-center gap-1.5"><span class="size-3 rounded-[3px] border border-dashed border-muted-foreground bg-[repeating-linear-gradient(135deg,var(--input)_0_2px,transparent_2px_6px)]"></span>Forecast</span>{/if}
     </div>
    </div>
   </section>
  </div>
 
  <!-- AI Self-Correction Loop, Error Trend Chart & Discovered Patterns -->
- {#if ai?.statistics}
+ {#if allModels && ai?.statistics}
   {@const st = ai.statistics}
   {@const kinds = Object.entries(st.byKind ?? {})}
   <section class="min-w-0 rounded-lg border">
@@ -1020,7 +1021,7 @@
  {/if}
 
  <!-- Patterns found from past data -->
- {#if ai?.patterns && (ai.patterns.items.length || ai.patterns.monthPart.some(v => v > 0))}
+ {#if allModels && ai?.patterns && (ai.patterns.items.length || ai.patterns.monthPart.some(v => v > 0))}
   <section class="min-w-0 rounded-lg border">
    <div class="border-b px-4 py-3">{@render head(Sparkles, 'Patterns discovered from past data', 'Recurring weekday, monthly cycle, seasonal, product rhythm, and prediction-error patterns.')}</div>
    <div class="grid gap-4 p-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
