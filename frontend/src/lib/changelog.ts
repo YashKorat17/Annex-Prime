@@ -5,6 +5,25 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.33', date: '2026-11-28',
+  changes: [
+   'AnnexOne Cloud: put your own website live on its own address, such as shreeram.one.anxme.in, with HTTPS. Build it your way (Next.js, SvelteKit, Nuxt, Astro, Vite, any Node.js server, or plain HTML) with its own backend and database, and upload it from AnnexOne Desktop.',
+   'Uploading goes in clear steps: choose the project folder, Upload, Check (the server tells you the framework, how it installs, builds and starts, and anything that stops it), then the Build button appears. The build runs in a sandbox with its log on screen, and when it finishes a success message shows your site live.',
+   'Your site takes from AnnexOne only your public products and your business details, live, at /_annex on its own address (company, products, categories, product photos). Orders, payments and buyers’ accounts are your site’s own.',
+   'Each site has limits like a small private server: disk, memory, CPU, bandwidth a month, upload size and build time. An account has one site; the root account any number. Root sets each site’s limits (and whether its server may reach the internet) in the root console’s new Cloud tab, and can stop, start or delete any site.',
+   'New Cloud page (More apps → Online → Cloud site): your site’s steps, usage against its limits, the build and server logs, its environment variables (kept sealed, never shown again), restart, stop, its address and name, and how to read your products from your site.',
+   'The site builder’s templates that shopping links showed are gone, with their pricing rules and payment settings on the server: no new shopping link is made. Shopping links made before keep their orders and tracking pages; Links now points you to AnnexOne Cloud.',
+   'A cleaner look everywhere: a soft grey canvas with white cards, a refined sidebar and header, quieter tables with a hover line, rounder cards, a calmer account menu and toasts, and pages that fade in.',
+   'In AnnexOne Desktop the title bar has a rounded address bar in the middle, as in Safari: a lock while the connection is secure, the page’s title and the server. Click it to copy the page’s address.',
+  ],
+  desktop: { version: '1.12.0', changes: [
+   'AnnexOne Cloud page: pick your project folder, upload it (node_modules, build output and .env files stay behind), see the check, press Build, follow its log live, and get a success message with your site’s address. Restart, stop, env variables and logs are on the same page.',
+   'The site builder now makes a whole app: your pages as a Svelte app with its own Node.js backend and SQLite database (buyers’ accounts, cart, orders, Razorpay on your own account, your forms and tables, an /admin page). Publish it to AnnexOne Cloud, save it as a project folder (with Dockerfile and README), or deploy it to any Linux server over SSH.',
+   'Images & PDFs (the Studio): make and edit pictures end to end (crop, flip, turn, brightness, contrast, colour, blur, black and white, sepia, rounded corners, shadows, and take a plain background away), with text and shapes. Ready-made product cards, sale banners and product catalogues from your AnnexOne products. Save as PNG, JPEG, WebP or a PDF.',
+   'The title bar shows a lock and the page in a rounded address bar, as in Safari.',
+  ] },
+ },
+ {
   version: '1.32', date: '2026-11-27',
   changes: [
    'Retail bills remember your buyers: start typing a name or phone number and the buyers you billed before drop down under the box, with their city, how many bills and what they still owe. Pick one (arrow keys and Enter, or a tap) to fill the whole buyer. A full phone number you billed before fills the name and city by itself and shows the buyer’s earlier bills and any amount still owed. City suggests the cities on your earlier bills.',

@@ -4,7 +4,7 @@
  import { onMount } from 'svelte';
  import { Tabs } from 'bits-ui';
  import QRCode from 'qrcode';
- import { BadgeCheck, Copy, ExternalLink, FolderOpen, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert, Users, Wallet } from '@lucide/svelte';
+ import { BadgeCheck, Cloud, Copy, ExternalLink, FolderOpen, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert, Users, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -20,7 +20,7 @@
  import ShopCustomers from './ShopCustomers.svelte';
  import { api, type Reply } from '$lib/api';
  import { route, go } from '$lib/router.svelte';
- import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, money, percent, verifiedMatch, whenLabel, type Link, type Site, type WebOrder } from '$lib/types';
+ import { canWrite, dateLabel, grams, linkPath, linkState, matchLabels, money, percent, verifiedMatch, whenLabel, type Link, type WebOrder } from '$lib/types';
  import { domain } from '$lib/site';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Links: pages shared with people outside the company, and the orders that came in on them. The open tab is in the address, as in Settings.
@@ -37,10 +37,9 @@
  let order=$state<WebOrder|null>(null);let customerId=$state('');let asNew=$state(false);let touches=$state<(number|undefined)[]>([]);let weights=$state<(number|undefined)[]>([]);let refusing=$state(false);let reason=$state('');
  // Asking for payment of an accepted order: a payment link for the amount, shown on the buyer's tracking page too.
  let asking=$state(false);let askRupees=$state<number|undefined>();
- // A shopping link shows a site built in AnnexOne Desktop: its template's name.
- let sites=$state<Site[]>([]);
- const siteLabel=(l:Link)=>{const s=sites.find(x=>x.id===l.siteId);return s?`${s.name} · version ${s.version}`:'No template yet: edit it to choose a site'};
- onMount(()=>{Promise.all([canLink?store.loadLinks():null,canOrder?store.loadWebOrders():null,canLink?api<Reply<Site[]>>('/sites').then(r=>sites=r.data??[]):null]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
+ // Shopping links are from before AnnexOne Cloud (v1.33): they keep their orders; a shop is now a cloud site (/cloud).
+ const siteLabel=(_l:Link)=>'Made before AnnexOne Cloud';
+ onMount(()=>{Promise.all([canLink?store.loadLinks():null,canOrder?store.loadWebOrders():null]).catch(e=>error=(e as Error).message).finally(()=>loading=false)});
  let shops=$derived(store.links.filter(l=>l.type==='shop'));let accounts=$derived(store.links.filter(l=>l.type==='customer'));
  let waiting=$derived(store.webOrders.filter(w=>w.status==='new').length);
  // Web orders added up: how many came in, how many wait for an answer, what was paid online and what the live ones are worth.
@@ -90,7 +89,7 @@
     <Button variant="ghost" size="icon" title="Delete" aria-label={`Delete ${l.name}`} onclick={()=>removing=l}><Trash2/></Button>
    </div></td>
   </tr>{/each}
- </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':customer?'No customer links yet. Give a customer their own ID and password to see their account.':'No shopping links yet. Make one to share your products and take orders.'}</p>{/if}</TableMenu>
+ </tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">{loading?'Loading…':customer?'No customer links yet. Give a customer their own ID and password to see their account.':'No shopping links from before AnnexOne Cloud.'}</p>{/if}</TableMenu>
 {/snippet}
 
 {#if !tabs.length}<p>Your role does not allow this.</p>
@@ -103,7 +102,10 @@
   <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Links">
    {#each [['shop',`Shopping links (${shops.length})`],['customer',`Customer links (${accounts.length})`],['pay','Payment links'],['orders',`Web orders${waiting?` (${waiting} new)`:''}`],['comments','Comments']].filter(([value])=>tabs.includes(value)) as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
-  <Tabs.Content value="shop" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'shop'}}><Plus data-icon="inline-start"/>New shopping link</Button></div>{@render rows(shops,false)}</Tabs.Content>
+  <Tabs.Content value="shop" class="grid gap-3">
+   <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-gradient-to-br from-zinc-50 to-white p-4"><div class="flex items-start gap-3"><span class="grid size-9 shrink-0 place-items-center rounded-lg bg-zinc-950 text-white"><Cloud class="size-4"/></span><div><p class="font-medium">Your shop is now a website on AnnexOne Cloud</p><p class="label">Build it in Next.js, SvelteKit or AnnexOne Desktop's builder, with its own orders and payments; it reads your public products from AnnexOne. Shopping links made before keep their orders here.</p></div></div><Button href="/cloud"><Cloud data-icon="inline-start"/>Open Cloud</Button></div>
+   {#if shops.length}{@render rows(shops,false)}{/if}
+  </Tabs.Content>
   <Tabs.Content value="customer" class="grid gap-3"><div class="flex justify-end"><Button onclick={()=>form={type:'customer'}}><Plus data-icon="inline-start"/>New customer link</Button></div>{@render rows(accounts,true)}</Tabs.Content>
   <Tabs.Content value="pay" class="grid gap-3">{#if tab==='pay'}<PayLinks {store}/>{/if}</Tabs.Content>
   <Tabs.Content value="comments" class="grid gap-3">{#if tab==='comments'}<LinkComments/>{/if}</Tabs.Content>

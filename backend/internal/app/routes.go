@@ -1,8 +1,6 @@
 package app
 
 import (
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -17,6 +15,8 @@ import (
 //	/api/desktop/*              AnnexOne Desktop: printerAuth, entitled, rateLimit, ownBody, ownData; also at
 //	                            /api/printer/*, its address before 1.11
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
+//	/api/cloud/feed/*           a cloud site's server reading its company's public data, through the runner (cloud.go)
+//	<slug>.<CLOUD_DOMAIN>       AnnexOne Cloud sites: every path goes to the site (hostGate, cloud.go)
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
 //	/api/posts/*                profiles, posts, reels and stories (posts.go, reels.go, uploads.go) and follows
 //	                            (follows.go), seen by every business on AnnexOne unless a profile is private
@@ -44,11 +44,8 @@ func (a *App) Router() *gin.Engine {
 	r.GET("/api/status", a.status)
 	r.GET("/robots.txt", a.robots)
 	r.GET("/sitemap.xml", a.sitemap)
-	// A shop's site on a server without shops' own addresses (sites.go); with a DOMAIN, <slug>.<DOMAIN> serves it (static).
-	r.GET("/w/:key", func(c *gin.Context) {
-		c.Redirect(http.StatusMovedPermanently, "/w/"+url.PathEscape(c.Param("key"))+"/")
-	})
-	r.GET("/w/:key/*path", a.rateLimit("site-files", 1200, time.Minute), a.siteFiles)
+	// A cloud site's server reading its company's public products and details, through the runner (cloud.go cloudFeed).
+	r.GET("/api/cloud/feed/:site/*path", a.cloudFeed)
 	a.authRoutes(r)
 	a.desktopRoutes(r)
 	a.publicRoutes(r)
@@ -90,7 +87,7 @@ func (a *App) authRoutes(r *gin.Engine) {
 	pub.DELETE("/mpin", a.forgetPin)
 }
 
-// desktopRoutes: AnnexOne Desktop's API (printer.go, printing.go, printvars.go, desktopdata.go, sites.go). The app signs
+// desktopRoutes: AnnexOne Desktop's API (printer.go, printing.go, printvars.go, desktopdata.go, cloud.go). The app signs
 // in once and gets a printer token, which opens /api/desktop/* and no other API; browser sessions open nothing here. A
 // job or layout by ID must be the computer's own company's (a job: this computer's own).
 //
@@ -125,19 +122,32 @@ func (a *App) desktopRoutes(r *gin.Engine) {
 		// 6. Scales, scanners and COM ports: a reading, and this computer's ports.
 		p.POST("/input", a.printerDeviceInput)
 		p.POST("/ports", a.printerUpdatePorts)
-		// 7. The site builder's sites (sites.go): list, upload a build, delete; what visitors sent through a site's forms
-		// (sitedata.go). Room is the plan's (defaultSites).
-		p.GET("/sites", a.printerSites)
-		p.POST("/sites", a.printerSaveSite)
-		p.PUT("/sites/:id", a.printerSaveSite)
-		p.DELETE("/sites/:id", a.printerDeleteSite)
-		p.GET("/sites/:id/entries", a.printerSiteEntries)
+		// 7. AnnexOne Cloud (cloud.go): the company's site, uploaded from this computer in parts, checked, built and run.
+		// An account has one site (root any number).
+		cloudSiteRoutes(p, a)
 		if base == legacyDesktopAPI {
 			// The company's print settings, read by AnnexOne Desktop 1.6 alone.
 			p.GET("/print-settings", a.printerPrintSettings)
 			p.PUT("/print-settings", a.printerSavePrintSettings)
 		}
 	}
+}
+
+// cloudSiteRoutes: the company's AnnexOne Cloud site (cloud.go), the same for the web app (/api/cloud) and AnnexOne Desktop
+// (/api/desktop/cloud). Each handler finds the site among the company's own (cloudSiteOf); changes need the owner or an admin.
+func cloudSiteRoutes(g *gin.RouterGroup, a *App) {
+	g.GET("/cloud", a.cloudList)
+	g.POST("/cloud/sites", a.rateLimit("cloud-new", 10, time.Hour), a.cloudCreate)
+	one := g.Group("/cloud/sites/:id")
+	one.GET("", a.cloudGet)
+	one.PATCH("", a.cloudUpdate)
+	one.DELETE("", a.cloudDelete)
+	// A project's zip, 8 MB a part, in order; the last part hands it to the runner's check.
+	one.PUT("/upload", a.rateLimit("cloud-upload", 600, time.Hour), a.cloudUpload)
+	one.POST("/build", a.rateLimit("cloud-build", 30, time.Hour), a.cloudBuild)
+	one.POST("/start", a.rateLimit("cloud-run", 60, time.Hour), a.cloudStart)
+	one.POST("/stop", a.rateLimit("cloud-run", 60, time.Hour), a.cloudStop)
+	one.GET("/logs", a.cloudLogs)
 }
 
 // desktopAPI is where AnnexOne Desktop's API answers; legacyDesktopAPI its old address, kept for the apps installed
@@ -174,14 +184,11 @@ func (a *App) publicRoutes(r *gin.Engine) {
 	open.POST("/links/:token/my-orders", a.rateLimit("link-my-orders", 30, time.Minute), a.publicLink, a.myWebOrders)
 	// Buyers' comments on a link's products (linkcomments.go).
 	open.GET("/links/:token/comments/:product", a.publicLink, a.productComments)
-	// A shop site's own tables (sitedata.go): rows the builder opened to visitors, and its forms' answers.
-	open.GET("/links/:token/data/:table", a.publicLink, a.siteTableRows)
-	open.POST("/links/:token/data/:table", a.rateLimit("site-form", 8, 10*time.Minute), a.publicLink, a.addSiteEntry)
 	open.POST("/links/:token/comments/:product", a.rateLimit("link-comment", 5, 10*time.Minute), a.publicLink, a.addLinkComment)
 	open.GET("/orders/:track", a.trackWebOrder)
 	// Paying a web order online again, after a try failed or was left (links.go).
 	open.POST("/orders/:track/pay", a.rateLimit("web-pay", 20, time.Hour), a.payWebOrder)
-	// The buyer calls off an order not yet answered (sites.go).
+	// The buyer calls off an order not yet answered (links.go).
 	open.POST("/orders/:track/cancel", a.rateLimit("web-cancel", 10, time.Hour), a.cancelWebOrder)
 	open.GET("/shop-host", a.shopHost)
 	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
@@ -386,8 +393,8 @@ func (a *App) linkRoutes(api *gin.RouterGroup) {
 	// The shop accounts buyers made on a shop's site, kept in the shop's own database (shopdb.go).
 	links.GET("/:id/customers", a.ownData(ownLink), a.shopCustomers)
 	links.GET("/:id/data", a.ownData(ownLink), a.shopSiteData)
-	// The sites a shopping link can show, built in AnnexOne Desktop (sites.go).
-	api.GET("/sites", a.listSites)
+	// The company's AnnexOne Cloud site, from the web app (cloud.go).
+	cloudSiteRoutes(api, a)
 	api.GET("/web-orders", a.listWebOrders)
 	// Orders → Received: a link order's buyer, address and payment; Orders → Sent: orders placed on other shops (weborders.go).
 	api.GET("/web-orders/of/:order", a.webOrderOf)
@@ -442,6 +449,12 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.POST("/plans", a.savePlan)
 	root.PATCH("/plans/:id", a.savePlan)
 	root.DELETE("/plans/:id", a.deletePlan)
+	// AnnexOne Cloud (cloud.go): every company's site, its limits, stopping, starting and deleting it.
+	root.GET("/cloud", a.rootCloud)
+	root.PATCH("/cloud/:id", a.rootCloudLimits)
+	root.POST("/cloud/:id/stop", a.rootCloudStop)
+	root.POST("/cloud/:id/start", a.rootCloudStart)
+	root.DELETE("/cloud/:id", a.rootCloudDelete)
 	// Whether the public Plans page shows (site.go).
 	root.PUT("/site", a.saveSiteFlags)
 	root.GET("/problems", a.rootProblems)

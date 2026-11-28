@@ -13,6 +13,7 @@ import { pathKind, type Kind } from './types';
 //   /reels                                  reels ranked for the business: who it follows, its network, its state, what it watches
 //   /chat  /chat/<company>                  messages between businesses on AnnexOne (lib/chat.svelte.ts)
 //   /settings  /team  /root …               the pages listed in appPages
+//   /cloud                                  the company's website on AnnexOne Cloud (lib/cloud.ts, CloudPage.svelte)
 // Customers' pages (/s, /c, /t, /help and a shop's own web address) are another app (main.ts → public/Public.svelte).
 
 export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms';
@@ -32,9 +33,9 @@ const aliases: Record<string, string> = {
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'links', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root', 'changelog'] as const;
+export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'links', 'cloud', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root', 'changelog'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console', changelog: 'Changelog' };
+export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', links: 'Links', cloud: 'Cloud', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console', changelog: 'Changelog' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

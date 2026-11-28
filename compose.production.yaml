@@ -1,7 +1,7 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app, MongoDB (a replica set with a password),
 # Redis, Qdrant, Apache Kafka (the app's events) and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
-# 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for shops with their own web address (shreeram.DOMAIN) and
-#    the root account's master console (master.DOMAIN, the root console and backups), and open ports 80 and 443.
+# 1. Point DOMAIN's DNS at the server, and *.DOMAIN too for AnnexOne Cloud's sites (shreeram.DOMAIN, or set CLOUD_DOMAIN
+#    and point *.CLOUD_DOMAIN here) and the root account's master console (master.DOMAIN), and open ports 80 and 443.
 #    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
 # 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
 #    and set DOMAIN in .env to the server's domain.
@@ -11,8 +11,9 @@
 name: annexprime-production
 services:
   app:
-    # The frontend reads DOMAIN when it is built, to open a shop on its own web address.
+    # The frontend reads DOMAIN when it is built. The image is named, so the cloud runner below runs the same one.
     build: { context: ., args: { DOMAIN: "${DOMAIN:?Set DOMAIN in .env}" } }
+    image: annexone-app:latest
     restart: unless-stopped
     environment:
       APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
@@ -46,6 +47,17 @@ services:
       # Go's collector: under load a larger heap between collections spends less CPU on them; the soft limit keeps it bounded.
       GOGC: "200"
       GOMEMLIMIT: 3GiB
+      # AnnexOne Cloud (backend cloud.go): the runner below, the key both share, where sites open and new sites' limits.
+      CLOUD_URL: http://cloud:7070
+      CLOUD_KEY: ${CLOUD_KEY:-}
+      CLOUD_DOMAIN: ${CLOUD_DOMAIN:-}
+      CLOUD_DISK_MB: ${CLOUD_DISK_MB:-1024}
+      CLOUD_MEMORY_MB: ${CLOUD_MEMORY_MB:-512}
+      CLOUD_CPU_MILLI: ${CLOUD_CPU_MILLI:-500}
+      CLOUD_BANDWIDTH_GB: ${CLOUD_BANDWIDTH_GB:-50}
+      CLOUD_UPLOAD_MB: ${CLOUD_UPLOAD_MB:-200}
+      CLOUD_BUILD_MINUTES: ${CLOUD_BUILD_MINUTES:-15}
+      CLOUD_RPM: ${CLOUD_RPM:-600}
     volumes: [app_data:/data]
     security_opt: [no-new-privileges:true]
     depends_on:
@@ -54,6 +66,31 @@ services:
       # Not waited for: the app dials Kafka again until it answers and handles events itself meanwhile.
       kafka: { condition: service_started }
     networks: [internal]
+  # AnnexOne Cloud's runner (backend/cmd/cloud, internal/cloud): it builds the sites people upload from AnnexOne Desktop in
+  # throwaway Node containers and runs each site's server in a container of its own, limited in memory, CPU and processes,
+  # on the sites network, which has no way out to the internet. It alone holds the Docker socket (root on this machine),
+  # so it runs as root and answers only the app, with CLOUD_KEY. The sites' files are in /srv/annex-cloud on the host, at
+  # the same path inside, because the containers it makes mount them from the host.
+  cloud:
+    image: annexone-app:latest
+    pull_policy: never
+    entrypoint: [/app/annexone-cloud]
+    user: "0:0"
+    restart: unless-stopped
+    environment:
+      CLOUD_KEY: ${CLOUD_KEY:-}
+      CLOUD_DIR: /srv/annex-cloud
+      CLOUD_APP_URL: http://app:8080
+      CLOUD_NETWORK: annex-cloud-sites
+      CLOUD_NODE_IMAGE: ${CLOUD_NODE_IMAGE:-node:24-alpine}
+      CLOUD_BUILDS: ${CLOUD_BUILDS:-2}
+      CLOUD_BUILD_MEMORY_MB: ${CLOUD_BUILD_MEMORY_MB:-2048}
+    volumes: [/var/run/docker.sock:/var/run/docker.sock, /srv/annex-cloud:/srv/annex-cloud]
+    depends_on: [app]
+    networks:
+      internal: {}
+      # Sites reach the runner as "cloud" here, for their company's data (/_annex).
+      sites: { aliases: [cloud] }
   # MongoDB 9.0 opens data written by 8.0 or 8.3 (2026-11-16: was mongo:8.0). The data keeps featureCompatibilityVersion
   # 8.0 until, after a few days without trouble: docker compose exec mongo mongosh -u annexprime -p --eval
   # 'db.adminCommand({setFeatureCompatibilityVersion: "9.0", confirm: true})'. Until then going back to mongo:8.0 works.
@@ -159,6 +196,8 @@ services:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
       # AnnexMart's old address: Caddy redirects it to DOMAIN (Caddyfile), so links shared before v1.20 still land.
       DOMAIN_MART: ${DOMAIN_MART:-annexmart.localhost}
+      # AnnexOne Cloud's sites on a domain of their own (Caddyfile); blank: under DOMAIN, which *.DOMAIN covers.
+      CLOUD_DOMAIN: ${CLOUD_DOMAIN:-cloud.localhost}
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
     depends_on: [app]
     networks: [internal]
@@ -166,6 +205,10 @@ networks:
   internal:
     ipam:
       config: [{ subnet: 172.30.0.0/24 }]
+  # AnnexOne Cloud's sites run here (the runner adds their containers): internal, so no site reaches the internet on it.
+  sites:
+    name: annex-cloud-sites
+    internal: true
 volumes:
   app_data:
   mongo_data:

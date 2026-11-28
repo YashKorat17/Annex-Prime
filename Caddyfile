@@ -1,7 +1,7 @@
 # HTTPS for compose.production.yaml: Caddy gets and renews a certificate for DOMAIN and passes requests to the app.
-# A shopping link with its own web address opens at <slug>.DOMAIN (a wildcard DNS record points them all here).
-# Each gets its own certificate on its first visit, and only after the app's ask endpoint confirms the slug exists,
-# so a made-up name cannot make Caddy request certificates.
+# AnnexOne Cloud's sites open at <slug>.DOMAIN, or <slug>.CLOUD_DOMAIN (a wildcard DNS record points them all here).
+# Each gets its own certificate on its first visit, and only after the app's ask endpoint confirms a site has the name,
+# so a made-up name cannot make Caddy request certificates. The app passes their visitors on to the cloud runner.
 {
 	servers {
 		# DOMAIN may sit behind Cloudflare's proxy. Requests from Cloudflare's own addresses
@@ -48,4 +48,17 @@ master.{$DOMAIN} {
 		on_demand
 	}
 	import app
+}
+
+# AnnexOne Cloud's sites on a domain of their own (CLOUD_DOMAIN; compose sets cloud.localhost when it is blank, so this
+# block then matches nothing real). Never set CLOUD_DOMAIN to DOMAIN itself: *.DOMAIN above already serves sites there,
+# and two blocks for one address stop Caddy from starting.
+*.{$CLOUD_DOMAIN} {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	reverse_proxy app:8080 {
+		header_up X-Forwarded-For {client_ip}
+	}
 }

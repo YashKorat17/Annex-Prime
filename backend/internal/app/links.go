@@ -144,7 +144,7 @@ func (l Link) state(now time.Time) string {
 // (ProductSell.NoLinks).
 func shopFilter(l Link, company Company) bson.M {
 	filter := bson.M{"tid": l.TenantID, "is_delete": bson.M{"$ne": true}, "sell.nol": bson.M{"$ne": true}}
-	if l.Metal != "" { // a link with a site (sites.go) shows the public products of every metal
+	if l.Metal != "" { // a link made with a site of the old site builder shows the public products of every metal
 		filter["c"] = l.Metal
 	}
 	if len(l.ProductIDs) > 0 {
@@ -182,9 +182,6 @@ type linkInput struct {
 	CustomerID  string     `json:"customerId"`
 	Login       string     `json:"login"`
 	Password    string     `json:"password"`
-	// A shopping link: its template (a site built in AnnexOne Desktop) and the values of the site's local variables.
-	SiteID string            `json:"siteId"`
-	Vars   map[string]string `json:"vars"`
 }
 
 // fillLink checks the form and copies it onto a link. The password is hashed before the transaction opens.
@@ -200,7 +197,7 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 	if len(l.About) > 3000 {
 		return businessError("Keep the About us text to 3,000 characters")
 	}
-	// What search engines and shared links show (shopseo.go).
+	// What search engines and shared links showed of a link's page (before AnnexOne Cloud); kept as typed.
 	l.Description, l.NoIndex, l.Keywords = strings.Join(strings.Fields(in.Description), " "), in.NoIndex, nil
 	if utf8.RuneCountInString(l.Description) > 300 {
 		return businessError("Keep the description for search to 300 characters")
@@ -242,20 +239,8 @@ func (a *App) fillLink(ctx context.Context, tid string, l *Link, in linkInput) e
 		l.CustomerID, l.CustomerName, l.Login = party.ID, party.Name, login
 		return nil
 	}
-	// A shopping link is a site built in AnnexOne Desktop (sites.go), at its own address. Its products are the company's
-	// public products of every metal (Public product on each, Change catalog on many), each with what it shows.
-	site, e := a.companySite(ctx, tid, in.SiteID)
-	if e != nil {
-		return businessError("Choose a template: a site built and uploaded in AnnexOne Desktop's site builder")
-	}
-	if l.Vars, e = cleanLinkVars(site, in.Vars); e != nil {
-		return e
-	}
-	l.Site, l.Metal, l.Group, l.ProductIDs, l.Categories, l.Show, l.NoComments = site.ID, "", "", nil, nil, slices.Clone(linkFields), true
-	l.Kind, l.Pay = Wholesale, ""
-	if site.priced() {
-		l.Kind, l.Pay = Retail, site.Pay
-	}
+	// A shopping link made before AnnexOne Cloud keeps what it sells as it was; new shops are sites (cloud.go), so no new
+	// shopping link is made (createLink).
 	return nil
 }
 
@@ -313,8 +298,12 @@ func (a *App) createLink(c *gin.Context) {
 		badBody(c, "Invalid link", err)
 		return
 	}
-	if in.Type != "shop" && in.Type != "customer" {
-		fail(c, 400, "Choose a shopping link or a customer link")
+	if in.Type == "shop" {
+		fail(c, 410, "Shopping links are now sites on AnnexOne Cloud: make your shop in AnnexOne Desktop (Settings → Cloud) and it shows your public products itself")
+		return
+	}
+	if in.Type != "customer" {
+		fail(c, 400, "Choose a customer link")
 		return
 	}
 	hash := ""
@@ -502,10 +491,8 @@ type shopProduct struct {
 	// Buyers' comments: how many, and their stars on average in tenths (45 is 4.5), of those that gave stars.
 	Comments int   `json:"comments,omitempty"`
 	Stars    int64 `json:"stars,omitempty"`
-	// A link with a site (sites.go): the product's metal, and what the site's pricing rules work out for it (price, in
-	// rupees a piece, is PricePaise too).
-	Metal Metal          `json:"metal,omitempty"`
-	Calc  map[string]any `json:"calc,omitempty"`
+	// The product's metal: AnnexOne Cloud sites get it (cloud.go cloudData).
+	Metal Metal `json:"metal,omitempty"`
 }
 
 // variantAt is a variant as an order of qty pieces buys it: the wastage and rate of the highest quantity price it reaches.
@@ -857,29 +844,27 @@ func (a *App) publicLink(c *gin.Context) {
 }
 
 // shopHost answers Caddy's on-demand TLS check (Caddyfile, ?domain=<host>): a certificate is made only for the
-// web address of a shopping link that exists, so made-up names cannot make the server ask for certificates.
+// address of an AnnexOne Cloud site that exists (cloud.go), so made-up names cannot make the server ask for certificates.
 func (a *App) shopHost(c *gin.Context) {
 	// The master console's address (master.go) gets its certificate the same way.
 	if a.cfg.Domain != "" && bareHost(c.Query("domain")) == a.masterHost() {
 		ok(c, 200, "Master console", nil)
 		return
 	}
-	slug := a.hostSlug(c.Query("domain"))
-	if slug == "" || a.db.Collection("links").FindOne(c.Request.Context(), bson.M{"site": slug}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err() != nil {
-		fail(c, 404, "No shop has this address")
+	slug := a.cloudSlug(c.Query("domain"))
+	if slug == "" || a.db.Collection("cloud_sites").FindOne(c.Request.Context(), bson.M{"slug": slug}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err() != nil {
+		fail(c, 404, "No site has this address")
 		return
 	}
-	ok(c, 200, "Shop found", nil)
+	ok(c, 200, "Site found", nil)
 }
 
 // shopCatalog is what a shopping link sells now: its products (only those of ids, when given), each with the stock that
-// is free and, on a link with a site, the price its rules work out. linkPage and the site's search pages (shopseo.go) share it.
+// is free.
 type shopCatalog struct {
 	rows     []Record
 	products []shopProduct
-	site     *Site
 	kind     string
-	vars     map[string]string
 }
 
 func (a *App) shopCatalog(ctx context.Context, link Link, company Company, ids []string) (shopCatalog, error) {
@@ -899,25 +884,11 @@ func (a *App) shopCatalog(ctx context.Context, link Link, company Company, ids [
 	if err != nil {
 		return shopCatalog{}, err
 	}
-	site, err := a.linkSite(ctx, link)
-	if err != nil {
-		return shopCatalog{}, err
-	}
-	cat := shopCatalog{rows: rows, site: site, kind: link.kindOf(), vars: linkVars(site, link), products: make([]shopProduct, len(rows))}
-	if site != nil {
-		cat.kind = map[bool]string{true: Retail, false: Wholesale}[site.priced()]
-	}
+	cat := shopCatalog{rows: rows, kind: link.kindOf(), products: make([]shopProduct, len(rows))}
 	places := productGroupNames(company)
 	for i, p := range rows {
 		p.Stocks = freeStock(p, held)
-		if site == nil {
-			cat.products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
-			continue
-		}
-		// A site gets every field links can show; the server prices each product by the site's rules.
-		cat.products[i] = shownProduct(p, linkFields, places[p.ID], Wholesale)
-		cat.products[i].Metal, cat.products[i].Calc = p.Metal, site.calc(p, cat.vars)
-		cat.products[i].PricePaise = sitePrice(cat.products[i].Calc)
+		cat.products[i] = shownProduct(p, link.Show, places[p.ID], link.kindOf())
 	}
 	return cat, nil
 }
@@ -943,7 +914,7 @@ func (a *App) linkPage(c *gin.Context) {
 			dbError(c, err)
 			return
 		}
-		products, site, kind, vars := cat.products, cat.site, cat.kind, cat.vars
+		products, kind := cat.products, cat.kind
 		if err = a.placeSales(ctx, link.TenantID, products); err != nil {
 			log.Printf("ranking the sales of link %s failed: %v", link.ID, err) // the shop opens without Top selling and Trending
 		}
@@ -955,19 +926,10 @@ func (a *App) linkPage(c *gin.Context) {
 		// Customer care and safety for the site's own pages: the care page (report a problem, check a link, stay safe) knows
 		// the shop from ?link=; a buyer's orders are /my-orders and each one's page /t/<code>.
 		page["description"], page["keywords"], page["care"] = link.Description, link.Keywords, a.publicURL()+"/help?link="+link.Token
-		if site != nil {
-			page["vars"], page["site"] = vars, gin.H{"name": site.Name, "version": site.Version}
-		}
-		// How a retail order can be paid now: online only when the gateway is on (the site's own, or AnnexOne's with the
-		// business's account for its shares); a link set to online only takes no order while it is not.
+		// How a retail order can be paid now: online only when AnnexOne's gateway is on with the business's account for
+		// its shares; a link set to online only takes no order while it is not.
 		if kind == Retail {
 			mode, online := link.Pay, a.onlineFor(ctx, company)
-			if site != nil {
-				mode, online = site.Pay, a.siteOnline(site)
-				if online {
-					page["gateway"] = site.Gateway
-				}
-			}
 			ways := []string{}
 			if mode != PayLater && online {
 				ways = append(ways, PayOnline)
@@ -1413,17 +1375,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		fail(c, 400, fmt.Sprintf("Add between 1 and %d products", maxWebLines))
 		return
 	}
-	// A link with a site (sites.go) sells as its pricing rules say, and is paid on the business's own gateway.
-	site, err := a.linkSite(ctx, link)
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	vars := linkVars(site, link)
 	retail, mode := link.kindOf() == Retail, link.Pay
-	if site != nil {
-		retail, mode = site.priced(), site.Pay
-	}
 	online := false
 	if retail {
 		switch {
@@ -1433,7 +1385,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 			fail(c, 400, "Choose how to pay")
 			return
 		}
-		if online && (site == nil && !a.onlineFor(ctx, company) || site != nil && !a.siteOnline(site)) {
+		if online && !a.onlineFor(ctx, company) {
 			fail(c, 409, "Online payment is not available right now. Contact "+company.Name+" to order.")
 			return
 		}
@@ -1485,9 +1437,6 @@ func (a *App) placeWebOrder(c *gin.Context) {
 				return
 			}
 			price, v := retailPrice(p, l.VariantID)
-			if site != nil {
-				price, v = sitePrice(site.calc(p, vars)), nil
-			}
 			if price <= 0 {
 				fail(c, 409, p.Name+" has no price online now. Remove it, or contact "+company.Name+" for it.")
 				return
@@ -1587,15 +1536,7 @@ func (a *App) placeWebOrder(c *gin.Context) {
 		}
 	}
 	redirect, reply := "", gin.H{}
-	if online && site != nil {
-		w.Status, w.Pay = "unpaid", &WebPay{AmountPaise: total, TriedAt: now, State: "pending", Gateway: site.Gateway, Site: site.ID}
-		order, page, extra, e := a.siteCheckout(ctx, site, w, company, requestOrigin(c))
-		if e != nil {
-			operationError(c, e)
-			return
-		}
-		w.Pay.Orders, w.Pay.URL, redirect, reply = []string{order}, page, page, extra
-	} else if online {
+	if online {
 		order := "AOW" + randomWord(20, payAlphabet)
 		page, e := a.checkout(ctx, order, total, "Order "+w.Code+" from "+company.Name, a.siteBase(c)+"/t/"+w.Track, company)
 		if e != nil {
@@ -1622,6 +1563,41 @@ func (a *App) placeWebOrder(c *gin.Context) {
 	}
 	reply["code"], reply["track"], reply["redirectUrl"] = w.Code, w.Track, redirect
 	ok(c, 201, "Pay for "+w.Code+" to place it", reply)
+}
+
+// cancelWebOrder: POST /api/public/orders/:track/cancel, the buyer calls off an order the business has not answered.
+// One paid online gets its money back first; if the gateway refuses, the order stays as it is.
+func (a *App) cancelWebOrder(c *gin.Context) {
+	ctx := c.Request.Context()
+	var w WebOrder
+	if !tokenPattern.MatchString(c.Param("track")) || a.db.Collection("web_orders").FindOne(ctx, bson.M{"trk": c.Param("track")}).Decode(&w) != nil {
+		fail(c, 404, "We could not find this order")
+		return
+	}
+	_ = a.refreshWebPay(ctx, &w, true)
+	if w.Status != "new" && w.Status != "unpaid" {
+		fail(c, 409, "This order has been answered; contact the business to change it")
+		return
+	}
+	if w.Pay != nil && w.Pay.State == "paid" {
+		if err := a.refundWebPay(ctx, &w); err != nil {
+			operationError(c, err)
+			return
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	res, err := a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID, "status": bson.M{"$in": bson.A{"new", "unpaid"}}}, bson.M{"$set": bson.M{"status": "rejected", "why": "Cancelled by the buyer", "u_at": now}})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if res.ModifiedCount == 0 {
+		fail(c, 409, "This order has been answered; contact the business to change it")
+		return
+	}
+	a.visitorAudit(c, w.TenantID, w.Buyer.Name, "cancelled web order", "links", w.LinkID, w.Code)
+	a.shopChanged(w.TenantID)
+	ok(c, 200, "Order "+w.Code+" cancelled", gin.H{"status": "rejected"})
 }
 
 // tellWebOrder tells the team of a web order: when it is placed, or when an online one is paid.
@@ -1653,10 +1629,10 @@ func (a *App) refreshWebPay(ctx context.Context, w *WebOrder, force bool) error 
 	var done bool
 	var err error
 	if w.Pay.Gateway != "" {
-		order, paid, done, err = a.siteFirstPaid(ctx, *w) // the business's own gateway (sites.go)
-	} else {
-		order, paid, done, err = a.firstPaid(ctx, w.Pay.Orders)
+		// Paid on the business's own gateway through a site of the old site builder, which AnnexOne no longer asks.
+		return nil
 	}
+	order, paid, done, err = a.firstPaid(ctx, w.Pay.Orders)
 	if err != nil {
 		return err
 	}
@@ -1704,7 +1680,7 @@ func (a *App) refundWebPay(ctx context.Context, w *WebOrder) error {
 	}
 	refund := func() error { return a.refund(ctx, w.Pay.Order, id, w.Pay.AmountPaise) }
 	if w.Pay.Gateway != "" {
-		refund = func() error { return a.siteRefund(ctx, *w, id) }
+		return businessError("This order was paid on your own " + w.Pay.Gateway + " account: refund it there, then turn the order down")
 	}
 	if err := refund(); err != nil {
 		_, _ = a.db.Collection("web_orders").UpdateOne(ctx, bson.M{"_id": w.ID}, bson.M{"$set": bson.M{"pay.rf": id}})
@@ -1747,7 +1723,7 @@ func (a *App) payWebOrder(c *gin.Context) {
 		return
 	}
 	if w.Pay.Gateway != "" {
-		a.paySiteOrderAgain(c, w, co)
+		fail(c, 409, "Online payment is not available for this order now. Contact "+co.Name+".")
 		return
 	}
 	if w.Pay.State == "pending" && w.Pay.URL != "" && time.Since(w.Pay.TriedAt) < 15*time.Minute {
@@ -1880,12 +1856,7 @@ func (a *App) trackWebOrder(c *gin.Context) {
 			pay["at"], pay["mode"] = w.Pay.Paid.At, w.Pay.Paid.Mode
 		}
 		page["pay"] = pay
-		online := a.onlineFor(ctx, company)
-		if w.Pay.Gateway != "" {
-			s, e := a.companySite(ctx, w.TenantID, w.Pay.Site)
-			online = e == nil && a.siteOnline(&s)
-			pay["gateway"] = w.Pay.Gateway
-		}
+		online := a.onlineFor(ctx, company) && w.Pay.Gateway == ""
 		page["canPay"] = w.Status == "unpaid" && time.Since(w.CreatedAt) < unpaidLife && online
 	}
 	// Payment links the business made for this order: paid or open, each to pay on its own page.

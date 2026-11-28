@@ -3,27 +3,32 @@
 @import "shadcn-svelte/tailwind.css";
 @import "@fontsource-variable/inter";
 
-/* One plain theme: white background, black text, Inter. */
+/* One calm theme (v1.33): white cards on a soft grey canvas, near-black text and buttons, Inter, hairline borders and
+   shadows so faint they only lift a card off the page. Colour stays for meaning: metals, states, money in and out. */
 :root {
 	--background: #ffffff;
-	--foreground: #000000;
+	--foreground: #09090b;
 	--card: #ffffff;
-	--card-foreground: #000000;
+	--card-foreground: #09090b;
 	--popover: #ffffff;
-	--popover-foreground: #000000;
-	--primary: #000000;
-	--primary-foreground: #ffffff;
+	--popover-foreground: #09090b;
+	--primary: #09090b;
+	--primary-foreground: #fafafa;
 	--secondary: #f4f4f5;
-	--secondary-foreground: #000000;
+	--secondary-foreground: #09090b;
 	--muted: #f4f4f5;
-	--muted-foreground: #52525b;
+	--muted-foreground: #5b5b66;
 	--accent: #f4f4f5;
-	--accent-foreground: #000000;
-	--destructive: #b91c1c;
-	--border: #e4e4e7;
-	--input: #d4d4d8;
-	--ring: #000000;
-	--radius: 0.5rem;
+	--accent-foreground: #09090b;
+	--destructive: #c81e1e;
+	--border: #e6e6ea;
+	--input: #d9d9df;
+	--ring: #18181b;
+	--radius: 0.625rem;
+	/* The workspace behind its cards, and the shadow every card and table box has. */
+	--canvas: #f6f6f7;
+	--shadow-card: 0 1px 2px rgb(16 16 24 / 0.04), 0 1px 1px rgb(16 16 24 / 0.02);
+	--shadow-float: 0 12px 32px -12px rgb(16 16 24 / 0.18), 0 2px 6px -2px rgb(16 16 24 / 0.06);
 	/* The only colour: a dot that tells the two metals apart. */
 	--gold: #c99a2e;
 	--silver: #a1a1aa;
@@ -81,6 +86,9 @@ html.desktop-frame {
 	/* Light controls and scrollbars even when the computer is in dark mode. */
 	html {
 		@apply font-sans antialiased;
+		/* Inter's straight-sided digits and single-storey a read like a product typeface, not a document. */
+		font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+		text-rendering: optimizeLegibility;
 		color-scheme: light;
 		scrollbar-color: var(--input) transparent;
 		/* Touch: no grey flash on tap, no double-tap zoom delay, and the text size a phone chose stays as it is. */
@@ -113,6 +121,23 @@ html.desktop-frame {
 	}
 	body {
 		@apply bg-background text-foreground min-w-[320px] text-sm;
+	}
+	::selection {
+		background: #18181b;
+		color: #fafafa;
+	}
+	h1,
+	h2,
+	h3 {
+		letter-spacing: -0.011em;
+	}
+	/* Inside the workspace every bordered box without a colour of its own (a table's frame, a group of fields, a list) is a
+	   white card on the grey canvas, with the faint card shadow. :where() keeps it below any bg-* or shadow-* utility. */
+	:where(.workspace main) :where(.border):where(.rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl, .rounded-3xl):not([class^='bg-'], [class*=' bg-'], [class*='border-dashed']) {
+		background-color: var(--card);
+	}
+	:where(.workspace main) :where(.border.rounded-lg, .border.rounded-xl):not([class*='shadow'], [class*='border-dashed']) {
+		box-shadow: var(--shadow-card);
 	}
 	/* Phones (2026-11-16): a grid given columns only from sm: or md: up (or none) has one auto column below that, and an
 	   auto column grows to its widest line: a truncated name, a nowrap button row, a code. That made pages wider than
@@ -183,10 +208,22 @@ html.desktop-frame {
 		@apply font-medium break-words;
 	}
 	.data-table th {
-		@apply text-muted-foreground border-b px-2 py-2 text-left text-xs font-medium whitespace-nowrap;
+		@apply text-muted-foreground border-b px-2 py-2.5 text-left text-xs font-medium whitespace-nowrap;
 	}
 	.data-table td {
-		@apply border-b px-2 py-2 align-top;
+		@apply border-b border-zinc-100 px-2 py-2.5 align-top;
+	}
+	.data-table tbody tr:last-child > td {
+		@apply border-b-0;
+	}
+	/* The row under the pointer, faintly, so the eye keeps its line across a wide table. */
+	.data-table tbody tr > td {
+		transition: background-color 120ms ease;
+	}
+	@media (hover: hover) {
+		.data-table tbody tr:hover > td {
+			background-color: rgb(244 244 245 / 0.6);
+		}
 	}
 	/* A wide table on a phone scrolls sideways inside its box; the swipe stays in the table, not the page. */
 	.overflow-x-auto:has(> .data-table),
@@ -199,7 +236,7 @@ html.desktop-frame {
 	}
 	/* Forms: a titled card per group of fields, and a save bar that stays in view. */
 	.form-card {
-		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-lg border bg-white p-4 md:p-5;
+		@apply grid min-w-0 grid-cols-1 content-start gap-4 rounded-xl border bg-white p-4 shadow-(--shadow-card) md:p-5;
 	}
 	.form-card-head {
 		@apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1;
@@ -275,7 +312,16 @@ html.desktop-frame {
 	}
 	/* Records on a phone: a card per row in place of the wide table. */
 	.record-card {
-		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-lg border bg-white p-3 active:bg-muted/60;
+		@apply relative grid min-w-0 grid-cols-1 gap-2 rounded-xl border bg-white p-3.5 shadow-(--shadow-card) transition active:scale-[0.995] active:bg-muted/60;
+	}
+	/* A page fades up a little as it opens; nothing moves for people who ask for less motion. */
+	.workspace main > * {
+		animation: page-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.workspace main > * {
+			animation: none;
+		}
 	}
 	/* A row that scrolls sideways (tabs, chips) without showing a scrollbar. */
 	.no-scrollbar {
@@ -343,7 +389,7 @@ html.desktop-frame {
 	line-height: 1.4;
 	box-shadow:
 		inset 3px 0 0 var(--accent-bar),
-		0 10px 30px -12px rgb(0 0 0 / 0.25);
+		var(--shadow-float);
 }
 [data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-type='success'] {
 	--accent-bar: #15803d;
@@ -402,6 +448,16 @@ html.desktop-frame {
 	}
 }
 
+@keyframes page-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
 @keyframes shop-zoom {
 	from {
 		transform: scale(1.08);

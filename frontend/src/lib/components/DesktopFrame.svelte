@@ -4,6 +4,8 @@
  // minimize and maximize buttons on the left. The strip drags the window and a double click on it maximizes or restores it
  // (CSS -webkit-app-region, which WebView2 treats as the window's caption); the buttons ask the app through window.annexoneDesktop.
  // It sits over the room every layout keeps at the top for it (--titlebar-h through --safe-top, app.css), with a line below.
+ // In the middle, a rounded address bar as Safari has: a lock while the page came over HTTPS (an open lock and Not secure else),
+ // the page's own title and the host beside it. A click copies the page's address.
  let focused = $state(document.hasFocus());
  let title = $state(document.title);
  $effect(() => {
@@ -14,6 +16,11 @@
   return () => watch.disconnect();
  });
  const controls = desktop?.window;
+ const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname);
+ let copied = $state(false);
+ async function copyAddress() {
+  try { await navigator.clipboard.writeText(location.href); copied = true; setTimeout(() => copied = false, 1400); } catch { /* the clipboard is not open to this page */ }
+ }
 </script>
 <svelte:window onfocus={()=>focused=true} onblur={()=>focused=false}/>
 {#if desktopFrame && controls}
@@ -23,7 +30,15 @@
    <button type="button" class="light min" aria-label="Minimize" title="Minimize" onclick={()=>controls.minimize()}><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.2 5h5.6"/></svg></button>
    <button type="button" class="light max" aria-label="Maximize or restore" title="Maximize" onclick={()=>controls.maximize()}><svg viewBox="0 0 10 10" aria-hidden="true"><path class="fill" d="M2.4 6.8V2.4h4.4zM7.6 3.2v4.4H3.2z"/></svg></button>
   </div>
-  <span class="caption">{title}</span>
+  <button type="button" class={['address', copied && 'copied']} title={copied ? 'Address copied' : `${location.href} · click to copy`} onclick={copyAddress}>
+   {#if secure}
+    <svg class="lock" viewBox="0 0 16 16" aria-label="Secure connection"><rect x="3.25" y="7" width="9.5" height="7" rx="1.75"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+   {:else}
+    <svg class="lock open" viewBox="0 0 16 16" aria-label="Not secure"><rect x="3.25" y="7" width="9.5" height="7" rx="1.75"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7"/></svg><span class="warn">Not secure</span>
+   {/if}
+   <span class="title">{copied ? 'Address copied' : title.replace(/ · AnnexOne$/, '')}</span>
+   <span class="host">{location.host}</span>
+  </button>
  </div>
 {/if}
 
@@ -52,9 +67,26 @@
  .traffic.idle:hover .max { background: #28c840; border-color: #14ae2b; }
  .light:active { filter: brightness(0.85); }
  .light:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
- .caption {
-  position: absolute; left: 50%; transform: translateX(-50%); max-width: 50%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground); pointer-events: none;
+ /* Safari's address bar: a soft rounded field in the middle of the bar, wider when there is room. */
+ .address {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+  width: min(36rem, 46vw); height: 1.5rem; padding: 0 0.75rem; border-radius: 9999px;
+  border: 1px solid rgb(0 0 0 / 0.06); background: rgb(0 0 0 / 0.045);
+  box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.04);
+  font-size: 0.75rem; line-height: 1; color: #3f3f46; cursor: default; -webkit-app-region: no-drag;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
  }
+ .address:hover { background: rgb(0 0 0 / 0.07); }
+ .address:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+ .address.copied { background: rgb(16 185 129 / 0.12); color: #065f46; }
+ .lock { width: 0.75rem; height: 0.75rem; flex-shrink: 0; fill: none; stroke: #71717a; stroke-width: 1.5; stroke-linecap: round; }
+ .lock rect { fill: #a1a1aa; stroke: none; }
+ .lock.open rect { fill: #d97706; }
+ .lock.open { stroke: #d97706; }
+ .warn { color: #b45309; font-weight: 500; flex-shrink: 0; }
+ .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+ .host { flex-shrink: 0; color: #a1a1aa; }
+ .host::before { content: '·'; margin-right: 0.4rem; }
+ @media (max-width: 760px) { .host { display: none; } }
 </style>

@@ -669,8 +669,6 @@ func cleanPlan(p *Plan) string {
 		return "Team members are 0 (any number) to 1,000"
 	case p.MaxFirms < 0 || p.MaxFirms > maxFirms:
 		return fmt.Sprintf("Companies are 0 (up to %d) to %d", maxFirms, maxFirms)
-	case p.MaxSites < 0 || p.MaxSites > 100:
-		return fmt.Sprintf("Sites are 0 (%d) to 100", defaultSites)
 	case p.Default && !p.Active:
 		return "The default plan must be on"
 	}

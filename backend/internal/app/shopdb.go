@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS site_meta(
 	updated_at INTEGER NOT NULL
 );
 PRAGMA user_version = 2;`
-	// v3 (2026-11-27): what visitors send through a site's forms (sitedata.go).
+	// v3 (2026-11-27): what visitors sent through a site's forms (the old site builder, before AnnexOne Cloud).
 	shopSchemaV3 = `
 CREATE TABLE IF NOT EXISTS site_entries(
 	id TEXT PRIMARY KEY,

@@ -1042,17 +1042,14 @@ type Link struct {
 	// The link's About us page, and whether its Contact us page shows the business address.
 	About       string `bson:"abt,omitempty" json:"about"`
 	ShowAddress bool   `bson:"s_addr,omitempty" json:"showAddress"`
-	// What search engines and shared links show of a shopping link (shopseo.go): its description (up to 300
+	// What search engines and shared links showed of a shopping link (before AnnexOne Cloud): its description (up to 300
 	// characters), search words, and NoIndex to keep it out of search altogether.
 	Description string   `bson:"desc,omitempty" json:"description"`
 	Keywords    []string `bson:"kw,omitempty" json:"keywords"`
 	NoIndex     bool     `bson:"no_idx,omitempty" json:"noIndex"`
-	// A shopping link's own web address, <Slug>.<DOMAIN>, unique across companies; blank: only /w/<token>/.
+	// A shopping link's web address from before AnnexOne Cloud, unique across companies. Its address opens nothing now:
+	// <slug>.<CLOUD_DOMAIN> is a cloud site's (cloud.go).
 	Slug string `bson:"site,omitempty" json:"slug"`
-	// Site: the template, a site built in AnnexOne Desktop (sites.go) that the link's address shows. Vars: the link's
-	// values of the site's local variables (the site's own defaults fill the rest).
-	Site string            `bson:"tpl,omitempty" json:"siteId"`
-	Vars map[string]string `bson:"vars,omitempty" json:"vars"`
 	// Kind is what a shopping link sells: retail (a price a piece, no wastage or touch, paid at checkout) or wholesale
 	// (by weight and touch, variants and quantity prices; the business confirms the price). Blank, links saved before
 	// kinds, is wholesale. Pay is how a retail order is paid: online (on PhonePe at checkout, through AnnexOne's
@@ -1124,10 +1121,9 @@ type WebPay struct {
 	Order       string    `bson:"ord,omitempty" json:"-"` // the try that was paid
 	CheckedAt   time.Time `bson:"chk,omitempty" json:"-"`
 	RefundID    string    `bson:"rf,omitempty" json:"-"`
-	// Gateway: razorpay or phonepe when it is paid on the business's own account through its site (Site), blank on
-	// AnnexOne's PhonePe.
+	// Gateway: razorpay or phonepe when it was paid on the business's own account through a site of the old site builder
+	// (before AnnexOne Cloud); blank on AnnexOne's PhonePe. AnnexOne no longer checks or refunds those.
 	Gateway string `bson:"gw,omitempty" json:"gateway,omitempty"`
-	Site    string `bson:"site,omitempty" json:"-"`
 }
 
 // WebOrder is an order placed on a shopping link. It waits here, outside the books, until the team

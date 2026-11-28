@@ -117,8 +117,8 @@ func (a *App) requestGuard(c *gin.Context) {
 		timeout = 30 * time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-	case strings.HasPrefix(asDesktop(p), "/api/desktop/sites") && c.Request.Method != "GET":
-		limit, timeout = maxSiteUpload, 10*time.Minute // a built site, its images as base64 (sites.go)
+	case (strings.HasPrefix(asDesktop(p), "/api/desktop/cloud/sites/") || strings.HasPrefix(p, "/api/cloud/sites/")) && strings.HasSuffix(p, "/upload"):
+		limit, timeout = cloudPart+1<<20, 10*time.Minute // a part of a project's zip (cloud.go)
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))

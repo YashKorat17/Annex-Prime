@@ -41,6 +41,7 @@
  import Notices from '$lib/components/Notices.svelte';
  import Aes from '$lib/components/Aes.svelte';
  import Links from '$lib/components/Links.svelte';
+ import CloudPage from '$lib/components/CloudPage.svelte';
  import CareDesk from '$lib/components/CareDesk.svelte';
  import Scanner from '$lib/components/Scanner.svelte';
  import MarginerPage from '$lib/components/MarginerPage.svelte';
@@ -206,11 +207,11 @@
 {:else}
 <Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} collapsed={narrowSide} open={menu} close={()=>menu=false} {logout}/>
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
-<div class={['flex min-h-dvh flex-col transition-[padding] duration-200',narrowSide?'lg:pl-16':'lg:pl-64']}>
- <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
+<div class={['workspace flex min-h-dvh flex-col bg-(--canvas) transition-[padding] duration-200',narrowSide?'lg:pl-16':'lg:pl-64']}>
+ <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b border-zinc-200/70 bg-white/75 px-2 pt-(--safe-top) backdrop-blur-xl backdrop-saturate-150 sm:gap-2 sm:px-4 lg:px-6">
   <Button variant="ghost" size="icon" class="lg:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
   <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={narrowSide?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
-  <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
+  <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-[15px] font-semibold tracking-tight">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
    {#if store.settings.oneMetal}<span class="flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold sm:text-sm" title={`This business works in ${store.metal.toLowerCase()} (Settings)`}><span class={['metal-dot',store.metal.toLowerCase()]}></span>{store.metal}</span>
@@ -222,8 +223,8 @@
    <RackAlerts records={store.view} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>
    <Notices {store}/>
    <details class="relative hidden sm:block" use:outside={()=>{if(account)account.open=false}} bind:this={account} onfocusout={closeOnTabOut}>
-    <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
-    <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
+    <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full bg-gradient-to-br from-zinc-700 to-zinc-950 text-xs font-semibold text-white shadow-sm ring-2 ring-white transition hover:shadow-md [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
+    <div class="absolute right-0 mt-2 w-64 rounded-xl border bg-white p-1.5 shadow-(--shadow-float)">
      <div class="border-b px-2.5 py-2"><div class="truncate font-medium">{user.name}</div><div class="label truncate">{user.email}</div><div class="label capitalize">{user.role} · {store.company.name}</div>{#if store.access}<div class="label truncate">Plan: {accessLabel(store.access)}</div>{/if}</div>
      <a href="/settings" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><SettingsIcon class="size-4"/>Settings</a>
      {#if desktop}<a href="/desktop" class="flex items-center gap-2 rounded px-2.5 py-2 hover:bg-muted" onclick={e=>(e.currentTarget.closest('details') as HTMLDetailsElement).open=false}><MonitorCog class="size-4"/>Desktop settings<kbd class="label ml-auto">Ctrl ,</kbd></a>{/if}
@@ -262,6 +263,7 @@
   {:else if view.page==='chat'}{#key store.company.id}<ChatPage with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
   {:else if view.page==='links'}<Links {store} role={user.role}/>
+  {:else if view.page==='cloud'}{#key store.company.id}<CloudPage {store} role={user.role}/>{/key}
   {:else if view.page==='care'}<CareDesk {store}/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
@@ -280,10 +282,10 @@
   {:else if view.page==='changelog'}<ChangelogPage/>
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="text-4xl font-semibold">404</p><p>This page does not exist.</p><Button href="/">Go to overview</Button></div>{/if}
  </main>{/key}
- <footer class="no-print hidden border-t bg-white px-4 py-3 md:px-6 lg:block">
+ <footer class="no-print hidden border-t border-zinc-200/70 bg-transparent px-4 py-3 md:px-6 lg:block">
   <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
    <span>© {new Date().getFullYear()} {store.company.name} · Powered by AnnexOne</span>
-   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-black"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/changelog" class="hover:text-black" title="What changed in each version">Version {appVersion} · Changelog</a><a href="/settings" class="hover:text-black">Settings</a>{#if gates.plans}<a href="/plans" class="hover:text-black">Plans</a>{/if}<a href="/downloads" class="hover:text-black">AnnexOne Desktop</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
+   <span class="flex flex-wrap items-center gap-x-3"><span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgb(16_185_129/0.15)]"></span>Connected</span><span>Company ID {store.company.slug}</span><a href="/changelog" class="hover:text-black" title="What changed in each version">Version {appVersion} · Changelog</a><a href="/settings" class="hover:text-black">Settings</a>{#if gates.plans}<a href="/plans" class="hover:text-black">Plans</a>{/if}<a href="/downloads" class="hover:text-black">AnnexOne Desktop</a><a href="/privacy" class="hover:text-black">Privacy</a><a href="/terms" class="hover:text-black">Terms</a>{#if user.root}<a href={masterUrl} class="hover:text-black">Master console</a>{/if}</span>
   </div>
  </footer>
 </div>

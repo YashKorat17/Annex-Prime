@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 )
@@ -216,17 +214,5 @@ func TestAICustomerReportDedupAndSegmentation(t *testing.T) {
 	}
 	if rep.TotalValue12["amount"] <= 0 {
 		t.Fatalf("expected positive totalValue12 amount, got %v", rep.TotalValue12["amount"])
-	}
-}
-
-func TestWithShopHeadFullSEO(t *testing.T) {
-	src := `<!doctype html><html><head><meta charset="utf-8"><title>Old</title></head><body><h1>Shop</h1></body></html>`
-	head := `<title>Gold | Heritage</title><meta name="description" content="Hallmarked gold">`
-	out := string(withShopHead([]byte(src), head, false))
-	if strings.Contains(out, "<title>Old</title>") || !strings.Contains(out, `<title>Gold | Heritage</title>`) {
-		t.Fatalf("unexpected head replacement output: %s", out)
-	}
-	if !json.Valid([]byte(`{"ok":true}`)) {
-		t.Fatal("sanity json")
 	}
 }

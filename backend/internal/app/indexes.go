@@ -27,6 +27,7 @@ import (
 var retiredIndexes = map[string][]string{
 	"audit":    {"tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"}, // now with _id, the list's whole sort
 	"invoices": {"tid_1_lines.pro_id_1"},                         // now with date, for a shop's top sellers
+	"links":    {"tid_1_tpl_1"},                                  // a link's site template, gone with the site builder (cloud.go)
 }
 
 // retiredCollections belonged to features that are gone (calls, removed 2026-11-08); each is dropped at start-up.
@@ -120,10 +121,10 @@ func indexModels() map[string][]mongo.IndexModel {
 		// Buyers' comments (linkcomments.go): a product's, and the team's list.
 		"link_comments": {{Keys: key("pro", 1, "at", -1)}, {Keys: key("at", -1)}},
 		"plan_orders":   {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
-		// Sites built in AnnexOne Desktop (sites.go): a company's, and an account's count of them.
-		"sites": {{Keys: key("name", 1)}, {Keys: bson.D{{Key: "own", Value: 1}}}},
+		// AnnexOne Cloud (cloud.go): a company's sites, an account's count of them, and a site by its address (unique).
+		"cloud_sites": {{Keys: key("c_at", 1)}, {Keys: bson.D{{Key: "own", Value: 1}}}, {Keys: one("slug"), Options: unique()}, {Keys: bson.D{{Key: "c_at", Value: -1}}}},
 		"links": {
-			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)}, {Keys: key("tpl", 1), Options: filled("tpl")},
+			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
 			{Keys: key("login", 1), Options: unique().SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})},
 		},
 		// Every shop page reads the stock its products' waiting web orders hold.

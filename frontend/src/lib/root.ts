@@ -22,7 +22,7 @@ export const rootPlans = async () => (await api<Reply<PlanList>>('/root/plans'))
 // The public site's switches (site.go): plansPage shows the Plans page and its links to everyone.
 export const siteFlags = async () => (await api<Reply<{ plansPage: boolean }>>('/public/site')).data;
 export const saveSiteFlags = (flags: { plansPage: boolean }) => api<Reply<{ plansPage: boolean }>>('/root/site', 'PUT', flags);
-export type PlanInput = Pick<Plan, 'name' | 'about' | 'pricePaise' | 'days' | 'features' | 'maxUsers' | 'maxCompanies' | 'maxSites' | 'default' | 'active'>;
+export type PlanInput = Pick<Plan, 'name' | 'about' | 'pricePaise' | 'days' | 'features' | 'maxUsers' | 'maxCompanies' | 'default' | 'active'>;
 export const savePlan = (id: string, p: PlanInput) => id ? api<Reply<Plan>>(`/root/plans/${id}`, 'PATCH', p) : api<Reply<Plan>>('/root/plans', 'POST', p);
 export const deletePlan = (id: string) => api<Reply>(`/root/plans/${id}`, 'DELETE');
 // status: '' every report, waiting (not resolved), open, working or resolved.

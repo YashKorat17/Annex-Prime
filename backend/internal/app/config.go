@@ -3,10 +3,12 @@ package app
 import (
 	"bufio"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -38,8 +40,15 @@ type Config struct {
 	// company owner signed up with it becomes root for good (see claimRoot). Root alone uses backups, which hold the
 	// whole database.
 	RootEmail string
-	// Domain (DOMAIN) is the site's domain; a shopping link with its own web address opens at <slug>.<Domain>.
+	// Domain (DOMAIN) is the site's domain; the app answers at it and the root console at master.<Domain>.
 	Domain string
+	// AnnexOne Cloud (cloud.go): CloudURL (CLOUD_URL) is the runner on the private network and CloudKey (CLOUD_KEY) the key
+	// both share; blank turns hosting off. Sites open at <slug>.<CloudDomain> (CLOUD_DOMAIN, else DOMAIN). The rest are a
+	// new site's limits: disk, memory, CPU in thousandths of a core, bandwidth a month, upload size, build minutes and a
+	// visitor's requests a minute.
+	CloudURL, CloudKey, CloudDomain                                         string
+	CloudDiskMB, CloudMemoryMB, CloudCPUMilli, CloudBandwidthGB, CloudUploadMB int
+	CloudBuildMinutes, CloudRPM                                             int
 	// PinSecret (MPIN_KEY, 64 hex characters) is the server key M-Pins are hashed under, kept out of the database
 	// (mpin.go); blank: the API keeps one in mpin.key next to the backups folder.
 	PinSecret string
@@ -87,6 +96,24 @@ func LoadConfig() (Config, error) {
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
+	c.CloudURL, c.CloudKey = strings.TrimRight(strings.TrimSpace(os.Getenv("CLOUD_URL")), "/"), os.Getenv("CLOUD_KEY")
+	c.CloudDomain = strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("CLOUD_DOMAIN")), "."))
+	for _, n := range []struct {
+		to       *int
+		key      string
+		fallback int
+	}{{&c.CloudDiskMB, "CLOUD_DISK_MB", 1024}, {&c.CloudMemoryMB, "CLOUD_MEMORY_MB", 512}, {&c.CloudCPUMilli, "CLOUD_CPU_MILLI", 500}, {&c.CloudBandwidthGB, "CLOUD_BANDWIDTH_GB", 50}, {&c.CloudUploadMB, "CLOUD_UPLOAD_MB", 200}, {&c.CloudBuildMinutes, "CLOUD_BUILD_MINUTES", 15}, {&c.CloudRPM, "CLOUD_RPM", 600}} {
+		if v, err := strconv.Atoi(os.Getenv(n.key)); err == nil && v > 0 {
+			*n.to = v
+		} else {
+			*n.to = n.fallback
+		}
+	}
+	// Without a long key the runner refuses every call, so hosting stays off rather than the API refusing to start.
+	if c.CloudURL != "" && len(c.CloudKey) < 24 {
+		log.Printf("AnnexOne Cloud is off: CLOUD_URL is set but CLOUD_KEY is blank or shorter than 24 characters")
+		c.CloudURL = ""
+	}
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
 		c.SMTPUser += "@gmail.com"

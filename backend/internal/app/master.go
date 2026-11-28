@@ -72,6 +72,11 @@ func masterOnly(p string) bool {
 // hostGate splits the two services before anything else runs. Asking master for the app's API, or the app's address
 // for the root API, hears Not found, as a path that does not exist would.
 func (a *App) hostGate(c *gin.Context) {
+	// A site's own address (AnnexOne Cloud, cloud.go) is the site's alone: every path, /api/* too, goes to it.
+	if slug := a.cloudSlug(c.Request.Host); slug != "" && a.cloudOn() {
+		a.serveCloud(c, slug)
+		return
+	}
 	p := c.Request.URL.Path
 	if !strings.HasPrefix(p, "/api/") && p != "/api" {
 		c.Next()

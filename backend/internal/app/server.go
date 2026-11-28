@@ -72,6 +72,8 @@ type App struct {
 	dfltAt time.Time
 	// phoneKeysReady: every customer and product has its phone keys, so phone lookups use their index (phonekeys.go).
 	phoneKeysReady atomic.Bool
+	// cloud holds AnnexOne Cloud's visitor traffic: sites by address, bytes not yet counted (cloud.go).
+	cloud *cloudHub
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -157,7 +159,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats), cloud: newCloudHub()}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -198,6 +200,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoExpireStories()
 	go safely("shop databases", a.shopLoop)
 	go safely("phone keys", a.fillPhoneKeys)
+	go safely("cloud usage", a.cloudMeterLoop)
 	return a, nil
 }
 func (a *App) Close() {
@@ -248,7 +251,7 @@ func logSlow(c *gin.Context) {
 
 // static serves the built frontend (STATIC_DIR, frontend/dist) in production, so one HTTPS address
 // serves the app and its API. Paths that are not files get index.html; the app's router takes them.
-// A shop's own address, <slug>.<DOMAIN>, serves the site its link shows (sites.go), not the app.
+// A site's own address, <slug>.<DOMAIN>, is AnnexOne Cloud's (hostGate, cloud.go): with Cloud off it has no site.
 func (a *App) static(c *gin.Context) {
 	p := c.Request.URL.Path
 	if strings.HasPrefix(p, "/api/") || (c.Request.Method != "GET" && c.Request.Method != "HEAD") {
@@ -256,7 +259,7 @@ func (a *App) static(c *gin.Context) {
 		return
 	}
 	if slug := a.hostSlug(c.Request.Host); slug != "" {
-		a.serveSite(c, slug, p)
+		cloudPage(c, 404, "No site here", "No site has this address. Check it for typing mistakes.")
 		return
 	}
 	if a.cfg.StaticDir == "" {

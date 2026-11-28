@@ -429,13 +429,9 @@ export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
 // noIndex: what search engines and shared links show of a shop (the API's shopseo.go); a shop's banner title and image are its
 // title and picture there.
 export interface Link { id: string; type: 'shop'|'customer'; token: string; name: string; active: boolean; expiresAt?: string; bannerImage: string; bannerTitle: string; bannerText: string; about: string; showAddress: boolean; description?: string; keywords?: string[] | null; noIndex?: boolean; slug: string; metal: string; group: string; productIds: string[]|null; categories?: string[]|null; show: string[]|null; kind?: LinkKind; pay?: LinkPay; noComments?: boolean; customerId: string; customerName: string; login: string; views: number; orders: number; createdAt: string }
-// A shopping link is a site built in AnnexOne Desktop (siteId, its template) at its own address (slug), with its values of the site's
-// local variables (vars); its products are the company's public products.
-export interface Link { siteId?: string; vars?: Record<string, string> | null }
-export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'customerId'|'login'|'slug'|'description'|'keywords'|'noIndex'> & { password: string; siteId: string; vars: Record<string, string> };
-// A site built and uploaded in AnnexOne Desktop's site builder (the API's sites.go): its env variables (names only: their values are
-// secret and stay on the server), its local variables' defaults, its pricing rules and its payment gateway.
-export interface Site { id: string; name: string; version: number; files: number; bytes: number; env: string[] | null; vars: Record<string, string> | null; rules: { name: string; expr: string }[] | null; gateway: '' | 'razorpay' | 'phonepe'; pay: LinkPay; updatedAt: string }
+// Since v1.33 a shop is a site on AnnexOne Cloud (lib/cloud.ts): no new shopping link is made, and those made before keep their
+// orders and settings. A customer link is unchanged.
+export type LinkInput = Pick<Link,'type'|'name'|'expiresAt'|'bannerImage'|'bannerTitle'|'bannerText'|'customerId'|'login'|'slug'|'description'|'keywords'|'noIndex'> & { password: string };
 // A shopping link sells retail (a price a piece, paid online at checkout or later) or wholesale (weight, touch, wastage, variants;
 // the business confirms the price). How a retail order is paid: online only, online or later (the buyer chooses), or later.
 export type LinkKind = 'retail'|'wholesale';
@@ -481,13 +477,13 @@ export const hasFeature = (f: string): boolean => {
 // The feature each kind of record (or module) needs; customers, products and metal stock are in every plan. Mirrors the API's kindFeatures.
 export const kindFeatures: Record<string,string> = { planner:'reminders', invoices:'invoices', retail:'retail', estimates:'estimates', payments:'payments', orders:'orders', racks:'racks', expenses:'expenses', employees:'work', works:'work', wages:'work', links:'links' };
 // The feature each page needs, by its address.
-export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/ai':'ai', '/scanner':'scanner' };
+export const pageFeatures: Record<string,string> = { '/planner':'reminders', '/invoices':'invoices', '/retail':'retail', '/estimates':'estimates', '/payments':'payments', '/orders':'orders', '/racks':'racks', '/processes':'processes', '/marginer':'marginer', '/expenses':'expenses', '/reminders':'reminders', '/employees':'work', '/works':'work', '/wages':'work', '/aes':'aes', '/links':'links', '/cloud':'links', '/ai':'ai', '/scanner':'scanner' };
 export const pageOpens = (href: string) => hasFeature(pageFeatures[href] ?? '');
 // The features' names, as the root console lists them (the API's featureList).
 export const featureLabels: Record<string,string> = { invoices:'Invoices', retail:'Retail invoices', estimates:'Estimates', payments:'Payments', orders:'Orders', racks:'Racks', processes:'Processes', marginer:'Cost marginer', expenses:'Expenses & Incomes', reminders:'Annex Reminder', work:'Employees and works', aes:'Annex Ecosystem', links:'Links', care:'Customer care', ai:'AI insights', scanner:'Phone scanner', printing:'AnnexOne Desktop', instant:'Instant Print', layouts:'Print layouts', scale:'Weighing scale', barcode:'Barcode scanner', team:'Team members', firms:'More companies' };
 export const accessLabel = (x: Access) => `${x.plan}${x.free ? ' · free' : ''}${x.endsAt ? ` · until ${dateLabel(new Date(new Date(x.endsAt).getTime() - 1000).toISOString())}` : ''}`;
 export interface Feature { key: string; label: string; group: string; about: string }
-export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; maxSites?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
+export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
 export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string ; verified?: boolean }
 export interface RootMember { id: string; aiFull?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }

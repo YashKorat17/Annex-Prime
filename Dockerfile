@@ -16,10 +16,12 @@ WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups /out/data/logs
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexone-cloud ./cmd/cloud && mkdir -p /out/data/uploads /out/data/backups /out/data/logs
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=api /out/annexprime /app/annexprime
+# AnnexOne Cloud's runner (backend/cmd/cloud): compose runs this same image a second time with it as the entry point.
+COPY --from=api /out/annexone-cloud /app/annexone-cloud
 # Uploaded files and backups live in the /data volume, owned by the image's non-root user.
 COPY --from=api --chown=65532:65532 /out/data /data
 COPY --from=web /src/frontend/dist /app/dist
