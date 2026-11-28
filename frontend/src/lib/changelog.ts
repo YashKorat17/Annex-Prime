@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.40', date: '2026-11-28',
+  changes: [
+   'Optimized MongoDB queries, missing indexes, name lookups, prediction checks and usage totals for faster pages (MongoDB branch kept in sync with main).',
+  ],
+ },
+ {
   version: '1.39', date: '2026-11-28',
   changes: [
    'AnnexMart (profiles, posts, reels, stories, follows, likes, blocks and messages) has a database of its own, and so do the records of uploaded files (product, logo and signature images, post and chat media, Storage and print files). Everything already there moved across on its own; nothing was removed.',

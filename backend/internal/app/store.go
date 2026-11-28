@@ -369,15 +369,25 @@ func (a *App) withNames(ctx context.Context, rows []Record) {
 		ask("companies", "", r.AESTo)
 	}
 	for kind, refs := range want {
-		ids, tids := []string{}, []string{}
+		ids, tids := make([]string, 0, len(refs)), make([]string, 0, len(refs))
+		seenIDs := make(map[string]bool, len(refs))
 		for k := range refs {
-			ids, tids = append(ids, k.id), append(tids, k.tid)
+			if !seenIDs[k.id] {
+				seenIDs[k.id] = true
+				ids = append(ids, k.id)
+			}
+			tids = append(tids, k.tid)
 		}
 		filter := bson.M{"_id": bson.M{"$in": ids}}
 		if kind != "companies" {
-			filter["tid"] = bson.M{"$in": slices.Compact(slices.Sorted(slices.Values(tids)))}
+			tids = slices.Compact(slices.Sorted(slices.Values(tids)))
+			if len(tids) == 1 {
+				filter["tid"] = tids[0]
+			} else {
+				filter["tid"] = bson.M{"$in": tids}
+			}
 		}
-		cur, err := a.db.Collection(kind).Find(ctx, filter, options.Find().SetProjection(bson.M{"name": 1, "tid": 1}))
+		cur, err := a.col(kind).Find(ctx, filter, options.Find().SetProjection(bson.M{"name": 1, "tid": 1}))
 		var found []struct {
 			ID   string `bson:"_id"`
 			TID  string `bson:"tid"`
@@ -440,7 +450,7 @@ func (a *App) lookup(ctx context.Context, collection, field string, where bson.M
 	if len(ids) == 0 {
 		return out
 	}
-	cur, err := a.db.Collection(collection).Find(ctx, merge(where, bson.M{"_id": bson.M{"$in": ids}}), options.Find().SetProjection(bson.M{field: 1}))
+	cur, err := a.col(collection).Find(ctx, merge(where, bson.M{"_id": bson.M{"$in": ids}}), options.Find().SetProjection(bson.M{field: 1}))
 	var found []bson.M
 	if err == nil {
 		err = cur.All(ctx, &found)

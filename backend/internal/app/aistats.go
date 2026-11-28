@@ -117,6 +117,7 @@ func (a *App) ensureStatsIndexes(ctx context.Context) error {
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "status", Value: 1}, {Key: "target_day", Value: 1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "eval_at", Value: -1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "kind", Value: 1}, {Key: "made_day", Value: -1}}},
+		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "c_at", Value: -1}}},
 	}); err != nil {
 		return err
 	}
@@ -174,12 +175,13 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		if cur.All(ctx, &pending) == nil && len(pending) > 0 {
 			actuals := buildBookActualLookup(b)
 			now := time.Now().UTC()
+			evalModels := make([]mongo.WriteModel, 0, len(pending))
 			for _, p := range pending {
 				actual, note, ok := actuals.measureOutcome(p)
 				if !ok {
 					// One that can never be checked (a kind or a day it cannot read) is set aside, not left pending
 					// in front of the rest: only the oldest 400 are read each time.
-					_, _ = col.UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}})
+					evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}}))
 					continue
 				}
 				absErr := actual - p.Predicted
@@ -209,16 +211,19 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 						note = "Actual below prediction"
 					}
 				}
-				_, _ = col.UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$set": bson.M{
-					"status":  "evaluated",
-					"actual":  roundTo(actual, 2),
-					"abs_err": roundTo(absErr, 2),
-					"pct_err": roundTo(pctErr, 2),
-					"in_rng":  within,
+				evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{
+					"status":   "evaluated",
+					"actual":   roundTo(actual, 2),
+					"abs_err":  roundTo(absErr, 2),
+					"pct_err":  roundTo(pctErr, 2),
+					"in_rng":   within,
 					"achieved": achieved,
-					"note":    note,
-					"eval_at": now,
-				}})
+					"note":     note,
+					"eval_at":  now,
+				}}))
+			}
+			if len(evalModels) > 0 {
+				_, _ = col.BulkWrite(ctx, evalModels, options.BulkWrite().SetOrdered(false))
 			}
 		}
 	}
