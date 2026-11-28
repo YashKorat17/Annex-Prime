@@ -462,6 +462,12 @@ func sharedCopy(r Record) Record {
 		DiscountPaise: r.DiscountPaise, AmountPaise: r.AmountPaise, PaidPaise: r.PaidPaise, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Lines: lines, Balance: r.Balance, AESAt: r.AESAt, AESAccept: r.AESAccept, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 
+// sharedPayment keeps what a payment receipt shows.
+func sharedPayment(r Record) Record {
+	return Record{ID: r.ID, Kind: r.Kind, Code: r.Code, Metal: r.Metal, Status: r.Status, Direction: r.Direction, Date: r.Date, Method: r.Method, Notes: r.Notes, Parts: r.Parts, AmountPaise: r.AmountPaise, FineMg: r.FineMg, CutFineMg: r.CutFineMg, CutPaise: r.CutPaise, RatePaise: r.RatePaise,
+		InvoiceID: r.InvoiceID, CustomerID: r.CustomerID, CustomerName: r.CustomerName, Balance: r.Balance, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+}
+
 // sharedCompany is the seller as its bills show it, with its logo (any signed-in business may read a logo, see
 // getImage). Its signature image is readable only inside its company, so a received copy prints the line to sign on instead.
 func sharedCompany(c Company) Company {

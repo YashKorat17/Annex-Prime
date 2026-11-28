@@ -87,7 +87,7 @@ func (a *App) storageQuota(ctx context.Context, tid string) (int64, int64, bool,
 	case owner.StorageMB > 0:
 		limitMB = owner.StorageMB
 	default:
-		acc, err := a.accessOf(ctx, owner)
+		acc, err := a.accessFor(ctx, tid)
 		if err == nil && acc.StorageMB != 0 {
 			limitMB = acc.StorageMB
 		} else {

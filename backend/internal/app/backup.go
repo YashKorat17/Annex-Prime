@@ -14,7 +14,6 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -48,9 +47,6 @@ var notBackedUp = []string{"backups", "mpins"}
 // can be downloaded, and a hash in it could be cracked offline to take over an account, a firm or a customer link. A
 // restore keeps the hashes each account, firm and link has now.
 var keptHashes = []string{"users", "companies"}
-
-// shopFileID is a shop database's name in a backup: a link's ID, never a path.
-var shopFileID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // secretKeys are the fields that hold them: a password's hash, a firm M-Pin's hash and its length.
 var secretKeys = []string{"pwd_h", "pin_h", "pin_n"}
@@ -617,53 +613,7 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 			return counts, companies, err
 		}
 	}
-	if n, e := a.unzipShops(z); e != nil {
-		return counts, companies, fmt.Errorf("shop databases: %w", e)
-	} else if n > 0 {
-		counts["shopDatabases"] = int(n)
-	}
 	return counts, companies, nil
-}
-
-// zipShops adds a copy of each shop's database to a backup, as shopdata/<link ID>.db.
-func (a *App) zipShops(ctx context.Context, z *zip.Writer) (int64, error) {
-	dir, err := os.MkdirTemp(a.cfg.BackupDir, ".shops-*")
-	if err != nil {
-		return 0, err
-	}
-	defer os.RemoveAll(dir)
-	files, err := a.snapshotShops(ctx, dir)
-	for _, f := range files {
-		if err != nil {
-			break
-		}
-		err = func() error {
-			in, e := os.Open(f)
-			if e != nil {
-				return e
-			}
-			defer in.Close()
-			w, e := z.Create("shopdata/" + filepath.Base(f))
-			if e == nil {
-				_, e = io.Copy(w, in)
-			}
-			return e
-		}()
-	}
-	return int64(len(files)), err
-}
-
-// unzipShops puts back the shop databases a backup holds, each in place of the shop's own.
-func (a *App) unzipShops(z *zip.ReadCloser) (int64, error) {
-	var n int64
-	for _, f := range z.File {
-		id, found := strings.CutSuffix(strings.TrimPrefix(f.Name, "shopdata/"), ".db")
-		if !found || !strings.HasPrefix(f.Name, "shopdata/") || !shopFileID.MatchString(id) {
-			continue
-		}
-		n++
-	}
-	return n, nil
 }
 
 // validCollection: a collection name from an uploaded backup is plain letters, digits and _ only.

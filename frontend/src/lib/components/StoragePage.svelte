@@ -303,7 +303,7 @@
     {#if isImage(p.mime)}
      <img src={fileUrl(p.id, true)} alt={p.name} class="max-h-[70vh] w-full rounded-md object-contain bg-muted/40"/>
     {:else if isVideo(p.mime)}
-     <video src={fileUrl(p.id, true)} controls class="max-h-[70vh] w-full rounded-md bg-black"></video>
+     <video src={fileUrl(p.id, true)} controls class="max-h-[70vh] w-full rounded-md bg-black"><track kind="captions"/></video>
     {:else if isAudio(p.mime)}
      <audio src={fileUrl(p.id, true)} controls class="w-full"></audio>
     {:else if isPdf(p.mime)}

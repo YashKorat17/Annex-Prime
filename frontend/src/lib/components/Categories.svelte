@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { untrack } from 'svelte';
  import { ArrowDown, ArrowUp, Plus, Save, Trash2, Undo2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -8,7 +9,7 @@
  // itself; here they are renamed, ordered, added and removed (write access to products; the API checks). A category taken off stays on
  // the products that have it until they are edited.
  let {store,canEdit=true}:{store:WorkspaceStore;canEdit?:boolean}=$props();
- let rows=$state<string[]>([...store.categories]);let fresh=$state('');let busy=$state(false);
+ let rows=$state<string[]>(untrack(()=>[...store.categories]));let fresh=$state('');let busy=$state(false);
  let changed=$derived(rows.join('\n')!==store.categories.join('\n'));
  function add(e?:SubmitEvent){e?.preventDefault();const name=fresh.trim().replace(/\s+/g,' ');if(!name)return;if(rows.some(r=>r.toLowerCase()===name.toLowerCase())){toast.error(`${name} is already on the list`);return}rows.push(name);fresh=''}
  function move(i:number,by:number){const j=i+by;if(j<0||j>=rows.length)return;[rows[i],rows[j]]=[rows[j],rows[i]]}

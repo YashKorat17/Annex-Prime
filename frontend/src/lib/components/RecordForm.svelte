@@ -97,7 +97,7 @@
  // The GST setup (industry.ts): a business under the composition scheme or not registered charges no GST on what it sells (the API
  // saves those bills without tax whatever is sent); products taxed by price take the setup's slab by one piece's value on each line.
  let gstSet=$derived(gstOf(company));let gstInd=$derived(industryOf(company));
- let invType=$state(startType);let noTax=$state(!start.id&&kind==='retail'?!!settingsOf(company).retailNoTax:start.noTax);
+ let invType=$state(startType);let noTax=$state(untrack(()=>!start.id&&kind==='retail'?!!settingsOf(company).retailNoTax:start.noTax));
  let gstFree=$derived(taxFree(gstSet)&&(kind==='retail'||kind==='estimates'||(kind==='invoices'&&(invType==='sales'||invType==='sales_return'))));
  $effect(()=>{if(gstFree&&!noTax)noTax=true});
  let gstNote=$derived(gstSet.scheme==='composition'?'Composition scheme: no GST is charged (a bill of supply). Settings → Business → GST setup.':'Not registered for GST: no GST is charged. Settings → Business → GST setup.');let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');

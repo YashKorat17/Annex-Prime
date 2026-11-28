@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,11 @@ import (
 // may be what it is about, and the business should not be the only one to read it.
 
 var careTopics = []string{"bill", "order", "payment", "account", "fraud", "privacy", "other"}
+
+// tokenPattern is a tracking or share token: 128 random bits.
+var tokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func newToken() string { return randomToken()[:32] }
 
 // safetyTopics are the reports CARE_EMAIL gets a copy of.
 var safetyTopics = []string{"fraud", "privacy"}
@@ -174,7 +180,6 @@ func (a *App) answerTicket(c *gin.Context) {
 		return
 	}
 	t.Messages, t.Status = append(t.Messages, m), "open"
-	a.syncShopCareTicket(c.Request.Context(), t)
 	a.spawn("care notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -235,7 +240,6 @@ func (a *App) replyTicket(c *gin.Context) {
 		return
 	}
 	t.Messages, t.Status = append(t.Messages, m), "working"
-	a.syncShopCareTicket(ctx, t)
 	if err = a.auditChange(ctx, c, "replied to report", "tickets", t.ID, t.Code, nil, map[string]any{"text": m.Text}); err != nil {
 		log.Printf("activity log for %s failed: %v", t.Code, err)
 	}
@@ -268,7 +272,6 @@ func (a *App) setTicketStatus(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.syncShopCareTicket(c.Request.Context(), t)
 	ok(c, 200, t.Code+" updated", t)
 }
 

@@ -229,6 +229,13 @@ func (a *App) rootProblems(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("%d problem reports", len(rows)), rows)
 }
 
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // answerProblem: PATCH /root/problems/:id {text}, root's answer; the company hears of it and the reporter gets it by email.
 func (a *App) answerProblem(c *gin.Context) {
 	var in struct {

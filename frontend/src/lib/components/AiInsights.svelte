@@ -38,7 +38,7 @@
  async function load(fresh=false){loading=true;failed='';try{ai=await loadInsights(store.metal,fresh)}catch(e){failed=(e as Error).message}finally{loading=false}}
  onMount(()=>{void load()});
  // The server works the page out again a little after the books change and says so (live area "intel"): reload, from its cache.
- let seenIntel=store.changes.intel??0;
+ let seenIntel=untrack(()=>store.changes.intel??0);
  $effect(()=>{const n=store.changes.intel??0;if(n!==seenIntel){seenIntel=n;untrack(()=>void load())}});
 
  // The forecast in the measure and series (sales or profit) chosen; fine only for a metal with touch.

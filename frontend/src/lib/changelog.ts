@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.36', date: '2026-11-28',
+  changes: [
+   'Fixed server build errors and frontend accessibility/state warnings left after removing Links and AnnexOne Cloud.',
+  ],
+ },
+ {
   version: '1.35', date: '2026-11-28',
   changes: [
    'Links and AnnexOne Cloud have been removed across the API, web app and desktop shell.',

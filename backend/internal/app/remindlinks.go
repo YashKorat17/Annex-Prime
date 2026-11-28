@@ -140,11 +140,7 @@ func orderLink(r Record) reminderLink {
 
 // companyHasReminders checks whether company tid's plan/privilege opens Annex Reminder ("reminders").
 func (a *App) companyHasReminders(ctx context.Context, tid string) bool {
-	owner, err := a.storageOwner(ctx, tid)
-	if err != nil {
-		return false
-	}
-	acc, err := a.accessOf(ctx, owner)
+	acc, err := a.accessFor(ctx, tid)
 	return err == nil && acc.has("reminders")
 }
 

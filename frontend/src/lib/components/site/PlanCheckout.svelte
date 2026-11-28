@@ -3,6 +3,7 @@
  export type PayInfo = { phonepe: boolean; sandbox: boolean; bank?: { name?: string; holder?: string; account: string; ifsc: string; branch?: string }; upi?: string; owner: boolean; orders: PlanOrder[] };
 </script>
 <script lang="ts">
+ import { untrack } from 'svelte';
  import QRCode from 'qrcode';
  import { CalendarRange, Check, CircleAlert, Copy, Landmark, LoaderCircle, Lock, ShieldCheck, Smartphone, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -17,7 +18,7 @@
  // banking) opens PhonePe's own payment page and comes back to /plans?order=…, where the page asks how it went (PlanOrderStatus);
  // a bank transfer or UPI payment to AnnexOne's account takes the transfer's reference, and AnnexOne starts the plan once it has it.
  let { plan, info, features, close, renewing = false, endsAt }: { plan: SitePlan; info: PayInfo; features: number; close: () => void; renewing?: boolean; endsAt?: string } = $props();
- let method = $state<'phonepe' | 'bank'>(info.phonepe ? 'phonepe' : 'bank');
+ let method = $state<'phonepe' | 'bank'>(untrack(() => info.phonepe ? 'phonepe' : 'bank'));
  let ref = $state(''); let busy = $state(false); let qr = $state('');
  let direct = $derived(!!info.bank?.account || !!info.upi);
  // A renewal starts where the plan ends now; a new plan starts today.

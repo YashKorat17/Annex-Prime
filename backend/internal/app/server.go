@@ -178,7 +178,6 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.pinsV2(ctx)
 	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
-	a.linkOrdersOnce(ctx)
 	if err = a.startKafka(); err != nil {
 		a.Close()
 		return nil, err
@@ -311,7 +310,7 @@ func (a *App) allowedOrigin(c *gin.Context) bool {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Host != c.Request.Host {
 		return false
 	}
-	return !a.cfg.Production || (u.Scheme == "https" && (a.hostSlug(u.Host) != "" || bareHost(u.Host) == a.masterHost()))
+	return !a.cfg.Production || (u.Scheme == "https" && ((a.cfg.Domain != "" && bareHost(u.Host) == a.cfg.Domain) || bareHost(u.Host) == a.masterHost()))
 }
 
 // defaultLimit is how many rows every list API sends when the request names no limit. A page that shows a whole list
