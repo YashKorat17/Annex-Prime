@@ -120,6 +120,9 @@ func (a *App) deleteAccount(c *gin.Context) {
 		if e := a.endSessions(ctx, id, ""); e != nil {
 			log.Printf("account deletion: could not sign out %s: %v", id, e)
 		}
+		if e := a.dropPins(ctx, id, ""); e != nil {
+			log.Printf("account deletion: could not remove M-Pins of %s: %v", id, e)
+		}
 	}
 	a.changed(tenant(c), "devices", "")
 	when := dayLabel(at)

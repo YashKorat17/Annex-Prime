@@ -137,6 +137,10 @@ func (a *App) printerLogin(c *gin.Context) {
 		fail(c, 423, "This account is locked while it is being deleted. Sign in on the web to keep it.")
 		return
 	}
+	if mode, _ := deviceMode(company); company.Private && mode != "any" {
+		fail(c, 403, company.Name+" opens only on the devices selected for it under Settings → Companies")
+		return
+	}
 	// The plan (plans.go) must open AnnexOne Desktop; entitled checks it again on every call after this.
 	access, err := a.accessFor(ctx, company.ID)
 	if err != nil {
@@ -324,6 +328,10 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 		fail(c, 423, "This company is locked while it is being deleted")
 		return
 	}
+	if targetCompany.Private {
+		fail(c, 423, targetCompany.Name+" is private: sign in to it directly with its own password")
+		return
+	}
 	targetAccess, err := a.accessFor(ctx, targetCompany.ID)
 	if err != nil {
 		fail(c, 503, "Could not check your plan; try again in a moment")
@@ -341,13 +349,20 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 	}
 	// Verify a live, non-aged M-Pin for this user+company OR that company's own password.
 	matched := false
+	var matchedPinID string
+	var livePins []MPin
 	cur, err := a.db.Collection("mpins").Find(ctx, bson.M{"uid": u.ID, "tid": in.CompanyID})
 	if err == nil {
 		var pins []MPin
 		if err = cur.All(ctx, &pins); err == nil {
 			for _, p := range pins {
-				if a.pinLive(p) && subtle.ConstantTimeCompare(a.pinHash(p.Device, p.TenantID, in.MPin, p.Salt), p.Hash) == 1 {
+				if !a.pinLive(p) {
+					continue
+				}
+				livePins = append(livePins, p)
+				if subtle.ConstantTimeCompare(a.pinHash(p.Device, p.TenantID, in.MPin, p.Salt), p.Hash) == 1 {
 					matched = true
+					matchedPinID = p.ID
 					break
 				}
 			}
@@ -364,9 +379,20 @@ func (a *App) printerSwitchCompany(c *gin.Context) {
 		}
 	}
 	if !matched {
+		if pinPattern.MatchString(in.MPin) && len(livePins) > 0 {
+			for _, p := range livePins {
+				var updated MPin
+				if e := a.db.Collection("mpins").FindOneAndUpdate(ctx, bson.M{"_id": p.ID, "ref": p.Ref}, bson.M{"$inc": bson.M{"fails": 1}}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&updated); e == nil && updated.Fails >= maxPinTries {
+					a.dropPin(c, updated, fmt.Sprintf("The M-Pin on %s was removed after %d wrong tries", deviceName(updated.Agent), maxPinTries))
+				}
+			}
+		}
 		a.countFail(ctx, fails)
 		fail(c, 422, "Incorrect M-PIN or password for "+targetCompany.Name)
 		return
+	}
+	if matchedPinID != "" {
+		_, _ = a.db.Collection("mpins").UpdateOne(ctx, bson.M{"_id": matchedPinID}, bson.M{"$set": bson.M{"fails": 0, "used": time.Now().UTC()}})
 	}
 	_ = a.redis.Del(ctx, fails).Err()
 

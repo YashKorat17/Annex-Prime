@@ -309,6 +309,9 @@ func (a *App) noticeLate(ctx context.Context, company Company) error {
 			link = "/works"
 		}
 		lines = append(lines, lateLine(r, d, b.templates))
+		if e := a.syncWorkReminder(ctx, r, d, b.templates); e != nil {
+			log.Printf("work reminder %s: %v", r.ID, e)
+		}
 	}
 	if len(lines) > 3 {
 		a.notice(ctx, tid, Notice{Kind: noticeWorkDue, Text: fmt.Sprintf("%d works are past their due dates and not finished: %s…", len(lines), strings.Join(lines[:3], "; ")), Link: "/works"}, false)

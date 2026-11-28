@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Reminders another record keeps in step (Reminder.SrcKind, SrcID): an order with a due date that asks to be reminded
@@ -136,16 +138,146 @@ func orderLink(r Record) reminderLink {
 	return reminderLink{Kind: "orders", ID: r.ID, Want: r.Remind && r.DueDate != "" && !r.IsDelete, Open: orderOpen(r), Title: title, Type: "order", Due: r.DueDate, Notes: notes, PartyKind: "customers", PartyID: r.CustomerID, RemindDays: 1}
 }
 
-// syncOrderReminder keeps an order's reminder in step with it; a change is announced to Annex Reminder.
+// companyHasReminders checks whether company tid's plan/privilege opens Annex Reminder ("reminders").
+func (a *App) companyHasReminders(ctx context.Context, tid string) bool {
+	owner, err := a.storageOwner(ctx, tid)
+	if err != nil {
+		return false
+	}
+	acc, err := a.accessOf(ctx, owner)
+	return err == nil && acc.has("reminders")
+}
+
+// syncOrderReminder keeps an order's reminder in step with it; when an open order's due date is reached and the
+// company has the reminders privilege, it automatically enables reminding and generates a reminder.
 func (a *App) syncOrderReminder(ctx context.Context, r Record) error {
 	if r.Kind != "orders" {
 		return nil
+	}
+	today := time.Now().In(ist).Format(time.DateOnly)
+	if !r.Remind && orderOpen(r) && r.DueDate != "" && r.DueDate <= today && a.companyHasReminders(ctx, r.TenantID) {
+		r.Remind = true
+		_, _ = a.col("orders").UpdateOne(ctx, bson.M{"_id": r.ID, "tid": r.TenantID}, bson.M{"$set": bson.M{"remind": true}})
 	}
 	changed, err := a.syncReminder(ctx, r.TenantID, orderLink(r))
 	if err == nil && changed {
 		a.changed(r.TenantID, "reminders", "")
 	}
 	return err
+}
+
+// syncWorkReminder creates or updates a reminder when an unfinished work passes its predicted due date.
+func (a *App) syncWorkReminder(ctx context.Context, r Record, d WorkDue, templates []WorkTemplate) error {
+	if r.Kind != "works" || !a.companyHasReminders(ctx, r.TenantID) {
+		return nil
+	}
+	what := r.Name
+	if i := slices.IndexFunc(templates, func(t WorkTemplate) bool { return t.ID == r.TemplateID }); i >= 0 {
+		what = templates[i].Name
+	}
+	title := strings.TrimSpace(r.Code + " " + what)
+	if r.CustomerName != "" {
+		title += " · " + r.CustomerName
+	}
+	notes := lateLine(r, d, templates)
+	changed, err := a.syncReminder(ctx, r.TenantID, reminderLink{
+		Kind:       "works",
+		ID:         r.ID,
+		Want:       !r.IsDelete && (r.Open && d.Late >= 1),
+		Open:       r.Open && !r.IsDelete,
+		Title:      title,
+		Type:       "work",
+		Due:        d.DueDate,
+		Notes:      notes,
+		PartyKind:  "employees",
+		PartyID:    r.CustomerID,
+		RemindDays: 0,
+	})
+	if err == nil && changed {
+		a.changed(r.TenantID, "reminders", "")
+	}
+	return err
+}
+
+// closeWorkReminder closes or removes a work's reminder when the work is finished or deleted.
+func (a *App) closeWorkReminder(ctx context.Context, r Record) error {
+	if r.Kind != "works" {
+		return nil
+	}
+	changed, err := a.syncReminder(ctx, r.TenantID, reminderLink{Kind: "works", ID: r.ID, Want: false})
+	if err == nil && changed {
+		a.changed(r.TenantID, "reminders", "")
+	}
+	return err
+}
+
+// autoDueReminders runs hourly to coordinate open orders and planner milestones whose due dates have been reached
+// with Annex Reminder, using the company's reminders privilege.
+func (a *App) autoDueReminders() {
+	time.Sleep(4 * time.Minute)
+	for {
+		safely("due reminders", a.checkDueReminders)
+		time.Sleep(time.Hour)
+	}
+}
+
+func (a *App) checkDueReminders() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	today := time.Now().In(ist).Format(time.DateOnly)
+	// 1. Open orders whose due date is reached and Remind is not yet set.
+	cur, err := a.col("orders").Find(ctx, bson.M{
+		"due":       bson.M{"$gt": "", "$lte": today},
+		"remind":    bson.M{"$ne": true},
+		"is_delete": bson.M{"$ne": true},
+		"conv":      bson.M{"$in": []any{"", nil}},
+		"status":    bson.M{"$in": []string{"open", "in_progress", "ready"}},
+	}, options.Find().SetLimit(2000))
+	if err != nil {
+		log.Printf("due reminders orders: %v", err)
+	} else {
+		var orders []Record
+		_ = cur.All(ctx, &orders)
+		a.withNames(ctx, orders)
+		for _, o := range orders {
+			if err := a.syncOrderReminder(ctx, o); err != nil {
+				log.Printf("due order reminder %s: %v", o.ID, err)
+			}
+		}
+	}
+	// 2. Planners with open milestones whose due date is reached and Remind is not yet set.
+	pcur, err := a.db.Collection("planners").Find(ctx, bson.M{
+		"ms": bson.M{"$elemMatch": bson.M{
+			"done":   bson.M{"$ne": true},
+			"remind": bson.M{"$ne": true},
+			"due":    bson.M{"$gt": "", "$lte": today},
+		}},
+	}, options.Find().SetLimit(2000))
+	if err != nil {
+		log.Printf("due reminders planners: %v", err)
+		return
+	}
+	var planners []Planner
+	_ = pcur.All(ctx, &planners)
+	for _, p := range planners {
+		if !a.companyHasReminders(ctx, p.TenantID) {
+			continue
+		}
+		updated := false
+		for i := range p.Milestones {
+			m := &p.Milestones[i]
+			if !m.Done && !m.Remind && m.DueDate != "" && m.DueDate <= today {
+				m.Remind = true
+				updated = true
+			}
+		}
+		if updated {
+			_, _ = a.db.Collection("planners").UpdateOne(ctx, bson.M{"_id": p.ID, "tid": p.TenantID}, bson.M{"$set": bson.M{"ms": p.Milestones}})
+			if changed, err := a.syncPlannerReminders(ctx, p, nil); err == nil && changed {
+				a.changed(p.TenantID, "reminders", "")
+			}
+		}
+	}
 }
 
 // unlinkReminder turns reminding off on the record a deleted reminder followed: the order's Remind, the milestone's.

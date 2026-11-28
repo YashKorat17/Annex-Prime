@@ -22,10 +22,6 @@ import (
 
 func (a *App) liveKey(tid string) string { return "annexprime:" + a.cfg.Database + ":live:" + tid }
 
-// shopKey is where a company's shopping links hear that what they show may have changed: stock, an order
-// placed or answered, a link edited. Visitors get only {"area":"shop"} and read the page again.
-func (a *App) shopKey(tid string) string { return "annexprime:" + a.cfg.Database + ":shop:" + tid }
-
 // liveHub shares one Redis subscription among every live, shop and scan stream this API serves: a channel is
 // subscribed while at least one page listens on it, and each message goes to that channel's pages. Before it,
 // each open tab held a Redis connection (and its reader) of its own, so connections grew with the tabs.
@@ -96,26 +92,6 @@ func (h *liveHub) leave(key string, page chan string) {
 
 func (h *liveHub) close() { _ = h.sub.Close() }
 
-// shopChanged tells every open shop page of a company to read its products again.
-func (a *App) shopChanged(tid string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := a.redis.Publish(ctx, a.shopKey(tid), `{"area":"shop"}`).Err(); err != nil {
-		log.Printf("shop update for %s failed: %v", tid, err)
-	}
-}
-
-// shopLive streams a shopping link's changes to a visitor's page, so an order placed anywhere shows at once
-// as less stock on every open page. Counted per address, as visitors have no account.
-func (a *App) shopLive(c *gin.Context) {
-	link := c.MustGet("link").(Link)
-	if link.Type != "shop" {
-		fail(c, 404, "This link has no shop")
-		return
-	}
-	a.stream(c, "ip:"+c.ClientIP(), a.shopKey(link.TenantID), "Live stock is unavailable", nil)
-}
-
 // changed tells a company's open pages that a list changed. tab is the page that made the change; it
 // shows the change already. A missed announcement costs a stale list until the next reload, so it is only logged.
 func (a *App) changed(tid, area, tab string) {
@@ -154,10 +130,6 @@ func (a *App) announce(c *gin.Context) {
 		return // a view changes nothing the viewer's company lists, nor does a part of an upload
 	case area == "chat":
 		return // messages reach both businesses' pages through their events (chat.go)
-	}
-	// Stock, web orders and links are what a shop shows.
-	if area == "all" || area == "links" || area == "web-orders" || (area == "records" && slices.Contains([]string{"products", "invoices", "retail", "racks"}, c.Param("kind"))) {
-		a.shopChanged(tenant(c))
 	}
 	tab := c.GetHeader("X-Tab")
 	if len(tab) > 32 {

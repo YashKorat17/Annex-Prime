@@ -141,6 +141,7 @@ type RootAccount struct {
 	Username     string        `json:"username"`
 	Root         bool          `json:"root,omitempty"`
 	AIFull       bool          `json:"aiFull,omitempty"` // root let the owner use every model of AI insights (aiAccess)
+	StorageMB    int           `json:"storageMb,omitempty"`
 	Active       bool          `json:"active"`
 	CreatedAt    time.Time     `json:"createdAt"`
 	DeleteAt     *time.Time    `json:"deleteAt,omitempty"`
@@ -297,7 +298,7 @@ func (a *App) readAccounts(ctx context.Context) ([]RootAccount, error) {
 		if o.Role != "owner" {
 			continue
 		}
-		x := RootAccount{ID: o.ID, Name: o.Name, Email: o.Email, Username: o.Username, Root: o.Root, AIFull: o.AIFull, Active: o.Active, CreatedAt: o.CreatedAt, DeleteAt: o.DeleteAt, Companies: []RootCompany{}, Team: []RootMember{}, Subscription: bySub[o.ID]}
+		x := RootAccount{ID: o.ID, Name: o.Name, Email: o.Email, Username: o.Username, Root: o.Root, AIFull: o.AIFull, StorageMB: o.StorageMB, Active: o.Active, CreatedAt: o.CreatedAt, DeleteAt: o.DeleteAt, Companies: []RootCompany{}, Team: []RootMember{}, Subscription: bySub[o.ID]}
 		for _, tid := range firmIDs(o) {
 			co, found := byCompany[tid]
 			if !found {
@@ -595,6 +596,58 @@ func (a *App) aiAccess(c *gin.Context) {
 		return
 	}
 	ok(c, 200, u.Name+" sees Statistics, Demand and Customers", nil)
+}
+
+// setStorageLimit: PATCH /root/accounts/:id/storage {storageMb} sets an account's storage limit in MB
+// (-1: unlimited, 0: use plan or default 200 MB). Root accounts always have unlimited storage.
+func (a *App) setStorageLimit(c *gin.Context) {
+	var in struct {
+		StorageMB int `json:"storageMb"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Invalid storage limit", err)
+		return
+	}
+	if in.StorageMB < -1 || in.StorageMB > 1048576 {
+		fail(c, 400, "Storage limit must be -1 (unlimited), 0 (plan default), or 1–1048576 MB")
+		return
+	}
+	ctx := c.Request.Context()
+	u, found := a.rootAccount(c)
+	if !found {
+		return
+	}
+	if u.Root {
+		fail(c, 409, "The root account has unlimited storage always")
+		return
+	}
+	var upd bson.M
+	if in.StorageMB == 0 {
+		upd = bson.M{"$unset": bson.M{"st_mb": ""}}
+	} else {
+		upd = bson.M{"$set": bson.M{"st_mb": in.StorageMB}}
+	}
+	err := a.tx(ctx, func(ctx context.Context) error {
+		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID}, upd); e != nil {
+			return e
+		}
+		return a.auditChange(ctx, c, "set storage limit", "users", u.ID, u.Name, map[string]any{"storageMb": u.StorageMB}, map[string]any{"storageMb": in.StorageMB})
+	})
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	a.forgetUser(ctx, u.ID)
+	for _, tid := range firmIDs(u) {
+		a.changed(tid, "access", "")
+	}
+	msg := fmt.Sprintf("%s storage limit set to plan/default (200 MB)", u.Name)
+	if in.StorageMB < 0 {
+		msg = u.Name + " given unlimited storage"
+	} else if in.StorageMB > 0 {
+		msg = fmt.Sprintf("%s storage limit set to %d MB", u.Name, in.StorageMB)
+	}
+	ok(c, 200, msg, gin.H{"storageMb": in.StorageMB})
 }
 
 // ----- plans -----

@@ -47,7 +47,7 @@ var notBackedUp = []string{"backups", "mpins"}
 // keptHashes are the collections whose password and M-Pin hashes stay on the server (accounts, firms, links): a backup
 // can be downloaded, and a hash in it could be cracked offline to take over an account, a firm or a customer link. A
 // restore keeps the hashes each account, firm and link has now.
-var keptHashes = []string{"users", "companies", "links"}
+var keptHashes = []string{"users", "companies"}
 
 // shopFileID is a shop database's name in a backup: a link's ID, never a path.
 var shopFileID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -182,12 +182,6 @@ func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, i
 				counts["missingFiles"]++
 			}
 		}
-	}
-	// Each shop's own database (shopdb.go), as a consistent copy.
-	if n, err := a.zipShops(ctx, z); err != nil {
-		return counts, 0, fmt.Errorf("shop databases: %w", err)
-	} else if n > 0 {
-		counts["shopDatabases"] = n
 	}
 	manifest, _ := json.MarshalIndent(backupManifest{Version: backupVersion, Database: a.cfg.Database, Collections: names, CreatedAt: time.Now().UTC(), Counts: counts}, "", "  ")
 	w, err := z.Create("manifest.json")
@@ -666,19 +660,6 @@ func (a *App) unzipShops(z *zip.ReadCloser) (int64, error) {
 		id, found := strings.CutSuffix(strings.TrimPrefix(f.Name, "shopdata/"), ".db")
 		if !found || !strings.HasPrefix(f.Name, "shopdata/") || !shopFileID.MatchString(id) {
 			continue
-		}
-		in, err := f.Open()
-		if err != nil {
-			return n, err
-		}
-		a.closeShop(id)
-		for _, suffix := range []string{"-wal", "-shm"} {
-			_ = os.Remove(a.shopDBPath(id) + suffix)
-		}
-		err = writeFile(a.shopDBPath(id), in)
-		in.Close()
-		if err != nil {
-			return n, err
 		}
 		n++
 	}

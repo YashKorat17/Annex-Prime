@@ -36,6 +36,7 @@ type sitePlan struct {
 	Features     []string `json:"features"`
 	MaxUsers     int      `json:"maxUsers"`
 	MaxCompanies int      `json:"maxCompanies"`
+	StorageMB    int      `json:"storageMb"`
 	Default      bool     `json:"default"`
 }
 
@@ -101,7 +102,7 @@ func (a *App) sitePlans(c *gin.Context) {
 		if features == nil {
 			features = []string{}
 		}
-		out = append(out, sitePlan{p.ID, p.Name, p.About, p.PricePaise, p.Days, features, p.MaxUsers, p.MaxFirms, p.Default})
+		out = append(out, sitePlan{p.ID, p.Name, p.About, p.PricePaise, p.Days, features, p.MaxUsers, p.MaxFirms, p.StorageMB, p.Default})
 	}
 	c.Header("Cache-Control", "no-cache")
 	ok(c, 200, fmt.Sprintf("%d plans", len(out)), gin.H{"plans": out, "features": featureList, "maxCompanies": maxFirms, "open": open})

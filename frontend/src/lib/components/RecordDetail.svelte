@@ -31,7 +31,6 @@
  import ProcessJobs from './ProcessJobs.svelte';
  import OrderConvert from './OrderConvert.svelte';
  import OrderSteps from './OrderSteps.svelte';
- import LinkOrderPanel from './LinkOrderPanel.svelte';
  import Owed from './Owed.svelte';
  import CustomerPosts from './posts/CustomerPosts.svelte';
  import * as Dialog from '$lib/components/ui/dialog';
@@ -377,8 +376,8 @@
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
-  <!-- An order shows its steps; one a shopping link brought, its buyer, address and payment (Link order). -->
-  {#if r.kind==='orders'}<OrderSteps status={r.status} invoiced={!!r.convertedId}/>{#if r.webOrderId}<LinkOrderPanel id={r.id}/>{/if}{/if}
+  <!-- An order shows its steps. -->
+  {#if r.kind==='orders'}<OrderSteps status={r.status} invoiced={!!r.convertedId}/>{/if}
   <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
    {#if r.kind==='orders'&&r.remind&&r.dueDate}<div><dt>Reminder</dt><dd><a class="hover:underline" href="/reminders">Annex Reminder, due {dateLabel(r.dueDate)}</a></dd></div>{/if}

@@ -49,7 +49,6 @@ var featureList = []Feature{
 	{"reminders", "Annex Reminder", "Finance", "Salaries, vendor bills and payments due"},
 	{"work", "Employees and works", "Work", "Workers, work given out and work payments"},
 	{"aes", "Annex Ecosystem", "Online", "Invoices between companies on AnnexOne"},
-	{"links", "Links", "Online", "Shopping and customer links, and the web orders they bring"},
 	{"care", "Customer care", "Online", "Reports from customers and the safety report"},
 	{"ai", "AI insights", "Insights", "Forecasts, reorders and customer scores"},
 	{"scanner", "Phone scanner", "Insights", "Scanning products with a phone"},
@@ -84,6 +83,7 @@ type Plan struct {
 	Features   []string `bson:"feat" json:"features"`
 	MaxUsers   int      `bson:"m_usr,omitempty" json:"maxUsers"`      // active team members besides the owner; 0: any
 	MaxFirms   int      `bson:"m_firm,omitempty" json:"maxCompanies"` // companies, the registered one too; 0: up to maxFirms
+	StorageMB  int      `bson:"st_mb,omitempty" json:"storageMb"`     // storage limit in MB (0: default 200 MB, -1: unlimited)
 	// Default: accounts without a live subscription (new sign-ups, ended subscriptions) are on it. One plan at most.
 	Default bool `bson:"dflt,omitempty" json:"default"`
 	// Active: it can be given. A plan turned off stays on the accounts that have it until their subscription ends.
@@ -121,7 +121,7 @@ type Access struct {
 	Features  []string   `json:"features"`         // what it opens when not full
 	MaxUsers  int        `json:"maxUsers,omitempty"`
 	MaxFirms  int        `json:"maxCompanies,omitempty"`
-	MaxSites  int        `json:"maxSites,omitempty"` // AnnexOne Cloud sites (cloud.go): cloudSites, or -1 for any number (root)
+	StorageMB int        `json:"storageMb,omitempty"`
 	EndsAt    *time.Time `json:"endsAt,omitempty"`
 	Free      bool       `json:"free,omitempty"`
 	Source    string     `json:"source"`              // root, subscription, default or open (no default plan)
@@ -155,8 +155,6 @@ func desktopPlan(x Access) gin.H {
 	for _, f := range desktopParts {
 		out[f] = x.has(f)
 	}
-	// AnnexOne Cloud (cloud.go) hosts the account's site for Links: maxSites of them (-1: any number, root).
-	out["sites"], out["maxSites"] = x.has("links"), x.MaxSites
 	return out
 }
 
@@ -181,7 +179,7 @@ func (a *App) desktopPartsOnce(ctx context.Context) {
 }
 
 func planAccess(p Plan) Access {
-	return Access{Plan: p.Name, PlanID: p.ID, Features: p.Features, MaxUsers: p.MaxUsers, MaxFirms: p.MaxFirms}
+	return Access{Plan: p.Name, PlanID: p.ID, Features: p.Features, MaxUsers: p.MaxUsers, MaxFirms: p.MaxFirms, StorageMB: p.StorageMB}
 }
 
 // accessFrom works out an account's access from its owner, its subscription and that subscription's plan (nil when
@@ -190,7 +188,7 @@ func accessFrom(owner User, sub *Subscription, plan, dflt *Plan, now time.Time) 
 	var x Access
 	switch {
 	case owner.Root:
-		return Access{Plan: "Root", Full: true, Source: "root", MaxSites: -1}
+		return Access{Plan: "Root", Full: true, Source: "root", StorageMB: -1}
 	case sub != nil && (sub.EndsAt == nil || sub.EndsAt.After(now)) && (sub.Full || plan != nil):
 		x = Access{Plan: "Full access", Full: true}
 		if !sub.Full {
@@ -203,8 +201,6 @@ func accessFrom(owner User, sub *Subscription, plan, dflt *Plan, now time.Time) 
 	default:
 		x = Access{Plan: "Every feature", Full: true, Source: "open"}
 	}
-	// Every account hosts one site on AnnexOne Cloud, whatever its plan; only root hosts more.
-	x.MaxSites = cloudSites
 	if x.Source != "subscription" && sub != nil && sub.EndsAt != nil && !sub.EndsAt.After(now) {
 		x.Ended = sub.EndsAt
 	}

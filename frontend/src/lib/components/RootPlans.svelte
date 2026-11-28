@@ -26,14 +26,14 @@
  const label=(key:string)=>list?.features.find(f=>f.key===key)?.label??key;
  // The form keeps the price in rupees as typed; the API stores paise.
  type Form=Omit<PlanInput,'pricePaise'|'features'>&{rupees:string;features:string[]};
- const blank=():Form=>({name:'',about:'',rupees:'0',days:30,features:[],maxUsers:0,maxCompanies:0,default:false,active:true});
+ const blank=():Form=>({name:'',about:'',rupees:'0',days:30,features:[],maxUsers:0,maxCompanies:0,storageMb:200,default:false,active:true});
  let editing=$state<string|null>(null);let form=$state<Form>(blank());
- function edit(p?:Plan){editing=p?.id??'';form=p?{name:p.name,about:p.about,rupees:String(p.pricePaise/100),days:p.days,features:[...(p.features??[])],maxUsers:p.maxUsers,maxCompanies:p.maxCompanies,default:p.default,active:p.active}:blank()}
+ function edit(p?:Plan){editing=p?.id??'';form=p?{name:p.name,about:p.about,rupees:String(p.pricePaise/100),days:p.days,features:[...(p.features??[])],maxUsers:p.maxUsers,maxCompanies:p.maxCompanies,storageMb:p.storageMb??200,default:p.default,active:p.active}:blank()}
  const has=(key:string)=>form.features.includes(key);
  function tick(key:string,on:boolean){form.features=on?[...form.features.filter(k=>k!==key),key]:form.features.filter(k=>k!==key)}
  function tickAll(keys:string[],on:boolean){form.features=on?[...new Set([...form.features,...keys])]:form.features.filter(k=>!keys.includes(k))}
  async function save(e:SubmitEvent){e.preventDefault();if(editing===null)return;const rupees=Number(form.rupees);if(!Number.isFinite(rupees)||rupees<0){toast.error('Enter a price of ₹0 or more');return}
-  busy=true;try{const {rupees:_,...rest}=form;toast.success((await savePlan(editing,{...rest,name:form.name.trim(),about:form.about.trim(),pricePaise:Math.round(rupees*100),days:Number(form.days)||0,maxUsers:Number(form.maxUsers)||0,maxCompanies:Number(form.maxCompanies)||0})).message);editing=null;await load()}catch(err){if(!locked(err))toast.error((err as Error).message)}finally{busy=false}}
+  busy=true;try{const {rupees:_,...rest}=form;toast.success((await savePlan(editing,{...rest,name:form.name.trim(),about:form.about.trim(),pricePaise:Math.round(rupees*100),days:Number(form.days)||0,maxUsers:Number(form.maxUsers)||0,maxCompanies:Number(form.maxCompanies)||0,storageMb:Number(form.storageMb)||0})).message);editing=null;await load()}catch(err){if(!locked(err))toast.error((err as Error).message)}finally{busy=false}}
  let removing=$state<Plan|null>(null);
  async function remove(p:Plan){busy=true;try{toast.success((await deletePlan(p.id)).message);removing=null;await load()}catch(e){if(!locked(e))toast.error((e as Error).message)}finally{busy=false}}
 </script>
@@ -53,7 +53,7 @@
    <div class="flex items-start justify-between gap-2"><div><h3 class="font-semibold">{p.name}</h3><div use:fit class="text-lg font-semibold tabular-nums">{p.pricePaise?money(p.pricePaise):'Free'}<span class="label font-normal">{p.days?` · ${p.days} days`:' · no end'}</span></div></div><div class="flex flex-wrap justify-end gap-1">{#if p.default}<Badge>Default</Badge>{/if}<Badge variant="outline">{p.active?'On':'Off'}</Badge></div></div>
    {#if p.about}<p class="label">{p.about}</p>{/if}
    <p class="text-sm">{(p.features??[]).length} of {list.features.length} features{#if (p.features??[]).length}: {(p.features??[]).map(label).join(', ')}{/if}</p>
-   <p class="label">{p.maxUsers?`Up to ${p.maxUsers} team members`:'Any number of team members'} · {p.maxCompanies?`up to ${p.maxCompanies} compan${p.maxCompanies===1?'y':'ies'}`:`up to ${list.maxCompanies} companies`} · {list.accounts[p.id]??0} account{(list.accounts[p.id]??0)===1?'':'s'} on it</p>
+   <p class="label">{p.maxUsers?`Up to ${p.maxUsers} team members`:'Any number of team members'} · {p.maxCompanies?`up to ${p.maxCompanies} compan${p.maxCompanies===1?'y':'ies'}`:`up to ${list.maxCompanies} companies`} · {p.storageMb&&p.storageMb<0?'Unlimited storage':`${p.storageMb||200} MB storage`} · {list.accounts[p.id]??0} account{(list.accounts[p.id]??0)===1?'':'s'} on it</p>
    <div class="flex gap-2"><Button size="sm" variant="outline" onclick={()=>edit(p)}><Pencil data-icon="inline-start"/>Edit</Button><Button size="sm" variant="ghost" disabled={busy} onclick={()=>removing=p}><Trash2 data-icon="inline-start"/>Delete</Button></div>
   </section>{/each}
  </div>
@@ -70,6 +70,7 @@
    <label class="field"><span class="label">Runs for (days; 0: no end)</span><Input type="number" min={0} max={3660} bind:value={form.days} required/></label>
    <label class="field"><span class="label">Team members besides the owner (0: any)</span><Input type="number" min={0} max={1000} bind:value={form.maxUsers} required/></label>
    <label class="field"><span class="label">Companies (0: up to {list?.maxCompanies??5})</span><Input type="number" min={0} max={list?.maxCompanies??5} bind:value={form.maxCompanies} required/></label>
+   <label class="field sm:col-span-2"><span class="label">Storage limit (MB; 0: 200 MB default, -1: unlimited)</span><Input type="number" min={-1} max={1048576} bind:value={form.storageMb} required/></label>
   </div>
   <fieldset class="grid gap-3"><legend class="label mb-1 font-medium uppercase">Features</legend>
    {#each groups as g (g.name)}<div class="grid gap-1.5 rounded-lg border p-3">

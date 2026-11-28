@@ -12,7 +12,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import { onSignedOut, type Reply } from '$lib/api';
- import { route, go } from '$lib/router.svelte';
+ import { route, go, goBack, canGoBack } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
@@ -40,9 +40,8 @@
  import ImageViewer from '$lib/components/ImageViewer.svelte';
  import Notices from '$lib/components/Notices.svelte';
  import Aes from '$lib/components/Aes.svelte';
- import Links from '$lib/components/Links.svelte';
- import CloudPage from '$lib/components/CloudPage.svelte';
  import CareDesk from '$lib/components/CareDesk.svelte';
+ import StoragePage from '$lib/components/StoragePage.svelte';
  import Scanner from '$lib/components/Scanner.svelte';
  import MarginerPage from '$lib/components/MarginerPage.svelte';
  import ProcessesPage from '$lib/components/ProcessesPage.svelte';
@@ -211,6 +210,7 @@
  <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
   <Button variant="ghost" size="icon" class="lg:hidden" aria-label="Open menu" onclick={()=>menu=true}><Menu/></Button>
   <Button variant="ghost" size="icon" class="hidden lg:inline-flex" aria-label={narrowSide?'Expand sidebar':'Collapse sidebar'} onclick={toggleSidebar}><PanelLeft/></Button>
+  {#if canGoBack()}<Button variant="ghost" size="icon-sm" aria-label="Back to previous page" title="Back" onclick={()=>goBack('/')}><ArrowLeft/></Button>{/if}
   <nav aria-label="Breadcrumb" class="min-w-0"><ol class="flex min-w-0 items-center gap-1">{#each crumbs as c,i}<li class={['flex min-w-0 items-center gap-1',i<crumbs.length-1&&'hidden sm:flex']}>{#if i>0}<ChevronRight class="text-muted-foreground size-4 shrink-0"/>{/if}{#if c.href&&i<crumbs.length-1}<a href={c.href} class="label truncate text-sm hover:text-black">{c.label}</a>{:else}<h1 class="truncate text-base font-semibold">{c.label}</h1>{/if}</li>{/each}</ol></nav>
   <div class="ml-auto flex items-center gap-2">
    <!-- A company that works in one metal (Settings) has no switch, only its metal. -->
@@ -248,13 +248,13 @@
   {:else if view.page==='form'}
    {@const v=view}
    <div class={['mx-auto grid gap-3',['invoices','retail','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
-    <Button variant="ghost" size="sm" class="no-print justify-self-start" href={v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href}><ArrowLeft data-icon="inline-start"/>Back</Button>
+    <Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
     {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
-   {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" href={listHome.href}><ArrowLeft data-icon="inline-start"/>{listHome.label}</Button>
+   {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}</section></div>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
   {:else if view.page==='profile'}{#key view.tid}<ProfilePage {store} tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}
@@ -262,9 +262,8 @@
   {:else if view.page==='reels'}<ReelsPage canFollow={canWrite(user.role,'posts')}/>
   {:else if view.page==='chat'}{#key store.company.id}<ChatPage with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}
   {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
-  {:else if view.page==='links'}<Links {store} role={user.role}/>
-  {:else if view.page==='cloud'}{#key store.company.id}<CloudPage {store} role={user.role}/>{/key}
   {:else if view.page==='care'}<CareDesk {store}/>
+  {:else if view.page==='storage'}<StoragePage/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>

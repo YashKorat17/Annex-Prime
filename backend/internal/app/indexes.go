@@ -118,20 +118,13 @@ func indexModels() map[string][]mongo.IndexModel {
 		// of all, and the settlements.
 		"pay_splits":      {{Keys: key("at", -1)}, {Keys: key("st", 1, "at", 1)}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "at", Value: 1}}}, {Keys: bson.D{{Key: "at", Value: -1}}}},
 		"pay_settlements": {{Keys: key("at", -1)}, {Keys: bson.D{{Key: "at", Value: -1}}}},
-		// Buyers' comments (linkcomments.go): a product's, and the team's list.
-		"link_comments": {{Keys: key("pro", 1, "at", -1)}, {Keys: key("at", -1)}},
 		"plan_orders":   {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
-		// AnnexOne Cloud (cloud.go): a company's sites, an account's count of them, and a site by its address (unique).
-		"cloud_sites": {{Keys: key("c_at", 1)}, {Keys: bson.D{{Key: "own", Value: 1}}}, {Keys: one("slug"), Options: unique()}, {Keys: bson.D{{Key: "c_at", Value: -1}}}},
-		"links": {
-			{Keys: one("tok"), Options: unique()}, once("site"), {Keys: key("c_at", -1)},
-			{Keys: key("login", 1), Options: unique().SetPartialFilterExpression(bson.M{"login": bson.M{"$gt": ""}})},
-		},
-		// Every shop page reads the stock its products' waiting web orders hold.
-		// An online order's tries are found by PhonePe's order ID; My orders reads a signed-in customer's.
-		"web_orders": {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}, {Keys: key("lines.pro_id", 1, "status", 1)}, {Keys: one("pay.ords")}, {Keys: key("cus_id", 1, "c_at", -1)},
-			{Keys: key("shp", 1, "c_at", -1), Options: filled("shp")}, {Keys: key("ord_id", 1), Options: filled("ord_id")}, {Keys: bson.D{{Key: "by_tid", Value: 1}, {Key: "c_at", Value: -1}}, Options: filled("by_tid")}},
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
+		"storage_items": {
+			{Keys: key("parent", 1, "name", 1)},
+			{Keys: key("u_at", -1)},
+			{Keys: one("share_tok"), Options: unique().SetPartialFilterExpression(bson.M{"share_tok": bson.M{"$gt": ""}})},
+		},
 		// Annex Reminder lists a company's reminders soonest first; the reminder mailer reads, across companies, the
 		// reminders that email (mail) due within the next days.
 		// An order or a plan's milestone finds the one reminder it keeps (remindlinks.go).

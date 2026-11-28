@@ -109,7 +109,6 @@ type aiBook struct {
 	phoneCustomer map[string]string // normalized 10-digit phone -> customer ID
 	orders        []Record
 	invoiceOn map[string]int // invoice ID → its day, for purchase orders' lead times
-	webOrders []WebOrder
 	aesBills  []Record          // invoices other companies on AnnexOne sent this one (TenantID: the seller)
 	fineRate  int64             // the latest fine rate a gram, from retail bills or fine cuts; 0 when unknown
 	groupOf   map[string]string // product ID → the first range group it is in (Products → Range groups)
@@ -213,13 +212,6 @@ func (a *App) aiLoad(ctx context.Context, tid string, metal Metal, imitation boo
 		"type": 1, "status": 1, "date": 1, "cus_id": 1, "conv_id": 1, "aes_to": 1, "lines": 1,
 	})
 	if b.orders, err = a.findRecords(ctx, "orders", live(bson.M{"c": m}), orderProj); err != nil {
-		return nil, err
-	}
-	cur, err := a.db.Collection("web_orders").Find(ctx, bson.M{"tid": tid, "c": m, "status": "new"})
-	if err == nil {
-		err = cur.All(ctx, &b.webOrders)
-	}
-	if err != nil {
 		return nil, err
 	}
 	b.aesBills, err = a.findRecords(ctx, "invoices", bson.M{"aes_to": tid, "c": m, "is_delete": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"tid": 1, "date": 1, "type": 1}))
@@ -788,11 +780,6 @@ func (b *aiBook) demand(season float64) []productDemand {
 			} else {
 				committed[l.ProductID] += lineNet(l)
 			}
-		}
-	}
-	for _, w := range b.webOrders {
-		for _, l := range w.Lines {
-			waiting[l.ProductID] += l.WeightMg
 		}
 	}
 	out := make([]productDemand, 0, len(b.products))

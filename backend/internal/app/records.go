@@ -1087,6 +1087,11 @@ func (a *App) createRecord(c *gin.Context) {
 			if e := a.workStock(ctx, c, r, 1); e != nil {
 				return e
 			}
+			if !r.Open {
+				if e := a.closeWorkReminder(ctx, r); e != nil {
+					return e
+				}
+			}
 		}
 		if kind == "works" || kind == "wages" {
 			balance, e := a.postWork(ctx, c, r, 1)
@@ -1301,6 +1306,11 @@ func (a *App) updateRecord(c *gin.Context) {
 				}
 				if e = a.workStock(ctx, c, r, 1); e != nil {
 					return e
+				}
+				if !r.Open {
+					if e = a.closeWorkReminder(ctx, r); e != nil {
+						return e
+					}
 				}
 			} else {
 				r.AmountPaise, r.Method = in.AmountPaise, in.Method
@@ -1918,6 +1928,11 @@ func (a *App) invoiceOrder(ctx context.Context, c *gin.Context, inv Record) erro
 	// Invoiced, the order is done: its reminder closes.
 	if err = a.syncOrderReminder(ctx, after); err != nil {
 		return err
+	}
+	if after.Kind == "works" && after.IsDelete {
+		if err = a.closeWorkReminder(ctx, after); err != nil {
+			return err
+		}
 	}
 	return a.auditChange(ctx, c, "converted order", "orders", o.ID, inv.Code, o, after)
 }

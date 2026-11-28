@@ -195,15 +195,17 @@ func (a *App) countFail(ctx context.Context, key string) {
 	}
 }
 
-// sessionToken is the session a request carries: its cookie, else a bearer token (header, or ?token= for a stream).
+// sessionToken is the session a request carries: its cookie, else a bearer token (header, or ?token= for a GET stream).
 func sessionToken(c *gin.Context) (token string, bearer bool) {
 	token, err := c.Cookie("annexprime_session")
 	if err != nil || len(token) != 64 {
 		auth := c.GetHeader("Authorization")
 		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 			token, bearer = strings.TrimSpace(auth[7:]), true
-		} else if q := c.Query("token"); len(q) == 64 {
-			token, bearer = q, true
+		} else if c.Request.Method == "GET" && streaming(c.Request.URL.Path) {
+			if q := c.Query("token"); len(q) == 64 {
+				token = q
+			}
 		}
 	}
 	return token, bearer
@@ -741,7 +743,8 @@ func (a *App) resetPassword(c *gin.Context) {
 	}
 	u, company, targetCompanyID, err := a.findLoginTarget(c.Request.Context(), login)
 	if err != nil {
-		fail(c, 404, "We could not find an active account for that email or username")
+		// Preserve non-enumeration: answer the same as an expired/missing OTP for an existing account.
+		fail(c, 400, "The code has expired; ask for a new one")
 		return
 	}
 	if err := a.checkOTP(c.Request.Context(), "reset", u.Email, in.OTP); err != nil {
@@ -1463,10 +1466,12 @@ func (a *App) me(c *gin.Context) {
 	c.JSON(200, gin.H{"message": "Signed in", "user": actor(c), "company": company, "csrfToken": c.MustGet("session").(Session).CSRF, "root": a.isRoot(actor(c)), "firms": a.firmList(c.Request.Context(), actor(c), c.MustGet("session").(Session)), "access": c.MustGet("access")})
 }
 func (a *App) logout(c *gin.Context) {
-	token, _ := c.Cookie("annexprime_session")
-	if err := a.redis.Del(c.Request.Context(), sessionKey(token)).Err(); err != nil {
-		fail(c, 503, "Could not end session; please retry")
-		return
+	token, _ := sessionToken(c)
+	if len(token) == 64 {
+		if err := a.redis.Del(c.Request.Context(), sessionKey(token)).Err(); err != nil {
+			fail(c, 503, "Could not end session; please retry")
+			return
+		}
 	}
 	u := actor(c)
 	if err := a.auditChange(c.Request.Context(), c, "signed out", "users", u.ID, u.Name+" signed out", map[string]any{"signedIn": true}, map[string]any{"signedIn": false}); err != nil {

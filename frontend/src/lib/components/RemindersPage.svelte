@@ -1,7 +1,7 @@
 <script lang="ts">
  import { fit } from '$lib/fit';
  import { onMount } from 'svelte';
- import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink, Mail, Send, Wallet, ShoppingBag, Flag, Link2 } from '@lucide/svelte';
+ import { BellRing, Plus, Pencil, Trash2, CircleCheck, RotateCcw, Search, ChevronDown, ChevronRight, HardHat, Receipt, ShoppingCart, House, Landmark, FileText, Zap, CalendarClock, Repeat, ExternalLink, Mail, Send, Wallet, ShoppingBag, Flag, Hammer, Link2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Tabs from '$lib/components/ui/tabs';
@@ -25,7 +25,7 @@
  let { store, writable }: { store: WorkspaceStore; writable: boolean } = $props();
  onMount(() => { store.loadReminders().catch(e => toast.error((e as Error).message)); });
  const day = today();
- const icons: Record<ReminderType, typeof Receipt> = { salary: HardHat, bill: Receipt, purchase: ShoppingCart, rent: House, loan: Landmark, tax: FileText, utility: Zap, other: CalendarClock, order: ShoppingBag, milestone: Flag };
+ const icons: Record<ReminderType, typeof Receipt> = { salary: HardHat, bill: Receipt, purchase: ShoppingCart, rent: House, loan: Landmark, tax: FileText, utility: Zap, other: CalendarClock, order: ShoppingBag, milestone: Flag, work: Hammer };
  const pill: Record<ReminderState, string> = { overdue: 'bg-red-500/15 text-red-700', today: 'bg-amber-500/20 text-amber-800', soon: 'bg-amber-500/10 text-amber-700', later: 'bg-muted text-muted-foreground', done: 'bg-emerald-500/15 text-emerald-700' };
  type Tab = 'due' | 'upcoming' | 'closed' | 'all';
  const tabs: [Tab, string][] = [['due', 'Due'], ['upcoming', 'Upcoming'], ['closed', 'Closed'], ['all', 'All']];
@@ -49,7 +49,7 @@
  ]);
  // Where the payment itself is entered: a salary under Work payments for that employee, anything else under Payments.
  const payHref = (r: Reminder) => r.type === 'salary' && r.partyKind === 'employees' && r.partyId ? `/wages/new?employee=${r.partyId}` : r.partyKind === 'employees' ? '/wages/new' : '/payments/new';
- const sourceName = (r: Reminder) => r.sourceKind === 'orders' ? 'order' : 'planner';
+ const sourceName = (r: Reminder) => r.sourceKind === 'orders' ? 'order' : r.sourceKind === 'works' ? 'work' : 'planner';
  // Mark done on a reminder an order or a milestone keeps: no amount, nothing into Expenses.
  async function markDone(r: Reminder) { busy = true; try { toast.success((await store.payReminder(r, { date: today(), amountPaise: 0, note: '', expense: false, method: '' })).message); } catch (err) { toast.error((err as Error).message); } finally { busy = false; } }
  const toggle = (r: Reminder) => opened = opened.includes(r.id) ? opened.filter(x => x !== r.id) : [...opened, r.id];

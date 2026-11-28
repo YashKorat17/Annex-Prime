@@ -5,6 +5,21 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.35', date: '2026-11-28',
+  changes: [
+   'Links and AnnexOne Cloud have been removed across the API, web app and desktop shell.',
+   'Storage is now available under More apps → Files → Storage to store files, videos and folders and share them by link, with a 200 MB default limit, per-plan and per-account limits set by root, and unlimited space for root.',
+   'Orders reaching their due date, Planner milestones and overdue Works past their predicted completion time now coordinate with Annex Reminder to generate and close reminders.',
+   'Clicking Back now navigates to your last visited page.',
+  ],
+  desktop: {
+   version: '1.0.1',
+   changes: [
+    'Added an Image, Picture & Video Editor in the desktop hub with studio assets, micro-level color/crop/draw tools, video trimming, frame capture and export.',
+   ],
+  },
+ },
+ {
   version: '1.34', date: '2026-11-28',
   changes: [
    'Plain white background and black text are back across the app.',

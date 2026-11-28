@@ -12,7 +12,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Textarea } from '$lib/components/ui/textarea';
  import * as Dialog from '$lib/components/ui/dialog';
- import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, setAiAccess, suspendAccount, setVerified, type GiveInput } from '$lib/root';
+ import { endSubscription, giveSubscription, rootAccounts, rootOverview, rootPlans, setAiAccess, setStorageLimit, suspendAccount, setVerified, type GiveInput } from '$lib/root';
  import { accessLabel, dateLabel, money, type Plan, type RootAccount, type RootOverview } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Users and accounts: every account on the server (its owner, companies and team) with its plan. Give a plan or full access, free of
@@ -43,6 +43,9 @@
  let ending=$state<RootAccount|null>(null);
  let suspending=$state<RootAccount|null>(null);let reason=$state('');
  async function saveSuspend(e:SubmitEvent){e.preventDefault();const x=suspending;if(!x)return;if(await run(()=>suspendAccount(x.id,true,reason.trim())))suspending=null}
+ let storageTarget=$state<RootAccount|null>(null);let storageMb=$state(0);
+ function openStorage(x:RootAccount){storageTarget=x;storageMb=x.storageMb??0}
+ async function saveStorage(e:SubmitEvent){e.preventDefault();const x=storageTarget;if(!x)return;if(await run(()=>setStorageLimit(x.id,Number(storageMb)||0)))storageTarget=null}
  const sourceNote=(x:RootAccount)=>x.root?'The root account':x.access.source==='subscription'?(x.subscription?.full?'Full access':'Subscription'):x.access.source==='default'?'Default plan':'No default plan: every feature';
 </script>
 
@@ -79,6 +82,7 @@
      <td class="whitespace-nowrap">{dateLabel(x.createdAt)}</td>
      <td><div class="flex justify-end gap-1">{#if !x.root}
       <Button size="sm" variant="outline" disabled={busy} onclick={()=>openGive(x)}><Gift data-icon="inline-start"/>Plan</Button>
+      <Button size="sm" variant="outline" disabled={busy} onclick={()=>openStorage(x)}>Storage</Button>
       {#if x.subscription}<Button size="icon-sm" variant="ghost" disabled={busy} title="End the subscription now" aria-label={`End ${x.name}'s subscription`} onclick={()=>ending=x}><XCircle/></Button>{/if}
       {#if x.access.suspended}<Button size="sm" variant="outline" disabled={busy} onclick={()=>run(()=>suspendAccount(x.id,false))}><UserCheck data-icon="inline-start"/>Resume</Button>
       {:else}<Button size="icon-sm" variant="ghost" disabled={busy} title="Suspend the account" aria-label={`Suspend ${x.name}'s account`} onclick={()=>{suspending=x;reason=''}}><Ban/></Button>{/if}

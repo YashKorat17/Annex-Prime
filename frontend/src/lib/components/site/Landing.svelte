@@ -126,11 +126,10 @@
  ];
  const more: [typeof Coins, string, string][] = [
   [Network, 'Annex Ecosystem', 'Invoices travel between companies on AnnexOne by username or GSTIN, and land in the buyer’s books.'],
-  [Link2, 'Online links', 'A shopping link per customer or a whole shop on its own address, with live stock and web orders.'],
   [Sparkles, 'Insights', 'Forecasts of what will sell, what to reorder and from whom, and how each customer pays.'],
   [Building2, 'Companies', 'Up to five companies on one account, each with its own GSTIN and books, switched from the sidebar.'],
   [Users, 'Team', 'Roles for owners, admins, managers, accountants, staff and viewers, with every change in the activity log.'],
-  [LifeBuoy, 'Customer care', 'Your customers report problems from a link; you answer them in one place.'],
+  [LifeBuoy, 'Customer care', 'Your customers report problems and you answer them in one place.'],
  ];
  const safety: [typeof Coins, string, string][] = [
   [KeyRound, 'An M-Pin for each device', 'Set in Settings → Devices and safety, tied to a key that never leaves that browser, so a copied M-Pin is no use elsewhere.'],

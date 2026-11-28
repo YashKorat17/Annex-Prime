@@ -34,7 +34,7 @@ import (
 // and at once with Email now. They are finance, so they follow the expenses permission: staff and viewers see none.
 
 var (
-	reminderTypes   = []string{"salary", "bill", "purchase", "rent", "loan", "tax", "utility", "other", "order", "milestone"}
+	reminderTypes   = []string{"salary", "bill", "purchase", "rent", "loan", "tax", "utility", "other", "order", "milestone", "work"}
 	reminderRepeats = []string{"once", "daily", "weekly", "biweekly", "monthly", "bimonthly", "quarterly", "halfyearly", "yearly", "custom"}
 	reminderUnits   = []string{"day", "week", "month", "year"}
 )
@@ -104,7 +104,7 @@ type ReminderPaid struct {
 }
 
 // reminderTypeNames name a reminder's type, as the expense of its payment is filed.
-var reminderTypeNames = map[string]string{"salary": "Salary", "bill": "Vendor Bill", "purchase": "Purchase Payment", "rent": "Rent", "loan": "Loan / EMI", "tax": "Tax / GST", "utility": "Electricity & Utilities", "other": "Other", "order": "Order", "milestone": "Milestone"}
+var reminderTypeNames = map[string]string{"salary": "Salary", "bill": "Vendor Bill", "purchase": "Purchase Payment", "rent": "Rent", "loan": "Loan / EMI", "tax": "Tax / GST", "utility": "Electricity & Utilities", "other": "Other", "order": "Order", "milestone": "Milestone", "work": "Work"}
 
 type reminderInput struct {
 	Title       string   `json:"title"`

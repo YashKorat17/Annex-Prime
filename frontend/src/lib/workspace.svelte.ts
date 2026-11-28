@@ -62,8 +62,6 @@ export class WorkspaceStore {
  aesJobs = $state<AesJob[]>([]);
  notices = $state<Notice[]>([]);
  archivedNotices = $state<Notice[]>([]);
- links = $state<Link[]>([]);
- webOrders = $state<WebOrder[]>([]);
  tickets = $state<Ticket[]>([]);
  // Annex Reminder: payments to remember, soonest first; loaded at sign-in for those who see finance (Overview shows the due ones).
  reminders = $state<Reminder[]>([]);
@@ -164,10 +162,8 @@ export class WorkspaceStore {
   // A restore replaced everything, records with older stamps among them: the lists load whole.
   if (whole) this.whole = true;
   const opened = (name: string, load: () => Promise<unknown>) => { if (this.opened.has(name)) quiet(load()); };
-  if (is('records', 'settlements', 'company', 'team', 'web-orders', 'aes')) quiet(this.refresh());
+  if (is('records', 'settlements', 'company', 'team', 'aes')) quiet(this.refresh());
   if (is('backups')) opened('backups', () => this.loadBackups());
-  if (is('links')) opened('links', () => this.loadLinks());
-  if (is('web-orders', 'notices')) opened('webOrders', () => this.loadWebOrders());
   if (is('care', 'notices')) opened('tickets', () => this.loadTickets());
   if (is('aes', 'notices')) opened('aes', () => this.loadAes());
   if (is('devices')) opened('devices', () => this.loadDevices());
@@ -234,7 +230,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.links = []; this.webOrders = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls
@@ -386,17 +382,6 @@ export class WorkspaceStore {
  async readNotices(id = '') { await api('/notices/read', 'POST', { id }); await this.loadNotices(); }
  // Archive notifications (or move them back to the inbox); with no ids, archive every read one in the inbox.
  async archiveNotices(ids: string[], archived = true) { const reply = await api<Reply<{ count: number }>>('/notices/archive', 'POST', ids.length ? { ids, archived } : { read: true, archived: true }); await Promise.all([this.loadNotices(), archived && !this.archivedNotices.length ? Promise.resolve() : this.loadArchivedNotices()]); return reply; }
- // Links shared outside the company, and the orders that came in on them.
- async loadLinks() { this.opened.add('links'); this.links = (await api<Reply<Link[]>>('/links?limit=1000')).data; }
- async loadWebOrders() { this.opened.add('webOrders'); this.webOrders = (await api<Reply<WebOrder[]>>('/web-orders?limit=500')).data; }
- async createLink(input: LinkInput) { const reply = await api<Reply<Link>>('/links', 'POST', input); await this.loadLinks(); return reply; }
- async updateLink(id: string, input: LinkInput) { const reply = await api<Reply<Link>>(`/links/${id}`, 'PATCH', input); await this.loadLinks(); return reply; }
- // Pausing, resuming or moving a link is a change to it like any other: { active } or { newAddress: true }.
- async setLink(id: string, change: { active?: boolean; newAddress?: boolean }) { const reply = await api<Reply<Link>>(`/links/${id}`, 'PATCH', change); await this.loadLinks(); return reply; }
- async deleteLink(id: string) { const reply = await api(`/links/${id}`, 'DELETE'); await this.loadLinks(); return reply; }
- // Accepting makes an order, and a customer when none was chosen, so the workspace reloads with it.
- async acceptWebOrder(id: string, customerId: string, touches: number[], weights: number[] = []) { const reply = await this.after(api<Reply<ERPRecord>>(`/web-orders/${id}`, 'POST', { accept: { customerId, touches, weights } })); await this.loadWebOrders(); return reply; }
- async rejectWebOrder(id: string, reason: string) { const reply = await api(`/web-orders/${id}`, 'POST', { reject: { reason } }); await this.loadWebOrders(); return reply; }
  async loadTickets() { this.opened.add('tickets'); this.tickets = (await api<Reply<Ticket[]>>('/care?limit=500')).data; }
  // A report's status ({ status }) and an answer ({ text }) go to one address.
  async replyTicket(id: string, text: string) { const reply = await api(`/care/${id}`, 'PATCH', { text }); await this.loadTickets(); return reply; }

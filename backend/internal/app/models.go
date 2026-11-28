@@ -358,6 +358,8 @@ type User struct {
 	// AIFull: root let this person use every model of AI insights (root.go aiAccess); without it, and not root, the
 	// page is Statistics with Demand and Customers (fullAI).
 	AIFull bool `bson:"ai_full,omitempty" json:"aiFull,omitempty"`
+	// StorageMB: custom storage limit in MB set by root (-1: unlimited, 0: use plan or default 200 MB).
+	StorageMB int `bson:"st_mb,omitempty" json:"storageMb,omitempty"`
 	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).
 	Firms []string `bson:"firms,omitempty" json:"-"`
 	// LastFirm: the company the account worked in last; signing in again starts there when it opens (see firms.go).

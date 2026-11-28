@@ -16,13 +16,14 @@ export const giveSubscription = (id: string, input: GiveInput) => api<Reply<Subs
 export const endSubscription = (id: string) => api<Reply>(`/root/accounts/${id}/subscription`, 'DELETE');
 /** Every model of AI insights for one person (owner or team member), or Statistics, Demand and Customers only. */
 export const setAiAccess = (personId: string, on: boolean) => api<Reply>(`/root/people/${personId}/ai`, 'POST', { on });
+export const setStorageLimit = (id: string, storageMb: number) => api<Reply<{ storageMb: number }>>(`/root/accounts/${id}/storage`, 'PATCH', { storageMb });
 export const suspendAccount = (id: string, suspend: boolean, reason = '') => api<Reply>(`/root/accounts/${id}/suspend`, 'POST', { suspend, reason });
 export interface PlanList { plans: Plan[]; accounts: Record<string, number>; features: Feature[]; maxCompanies: number }
 export const rootPlans = async () => (await api<Reply<PlanList>>('/root/plans')).data;
 // The public site's switches (site.go): plansPage shows the Plans page and its links to everyone.
 export const siteFlags = async () => (await api<Reply<{ plansPage: boolean }>>('/public/site')).data;
 export const saveSiteFlags = (flags: { plansPage: boolean }) => api<Reply<{ plansPage: boolean }>>('/root/site', 'PUT', flags);
-export type PlanInput = Pick<Plan, 'name' | 'about' | 'pricePaise' | 'days' | 'features' | 'maxUsers' | 'maxCompanies' | 'default' | 'active'>;
+export type PlanInput = Pick<Plan, 'name' | 'about' | 'pricePaise' | 'days' | 'features' | 'maxUsers' | 'maxCompanies' | 'storageMb' | 'default' | 'active'>;
 export const savePlan = (id: string, p: PlanInput) => id ? api<Reply<Plan>>(`/root/plans/${id}`, 'PATCH', p) : api<Reply<Plan>>('/root/plans', 'POST', p);
 export const deletePlan = (id: string) => api<Reply>(`/root/plans/${id}`, 'DELETE');
 // status: '' every report, waiting (not resolved), open, working or resolved.

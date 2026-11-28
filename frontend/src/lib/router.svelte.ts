@@ -3,7 +3,20 @@
 import { desktop } from './desktop';
 import { shopSlug } from './site';
 export const route = $state({ path: location.pathname, query: new URLSearchParams(location.search), hash: location.hash });
+export const navHistory = $state<string[]>([location.pathname + location.search + location.hash]);
 function sync() { route.path = location.pathname; route.query = new URLSearchParams(location.search); route.hash = location.hash; }
+export const canGoBack = () => navHistory.length > 1;
+export function goBack(fallback = '/') {
+ if (navHistory.length > 1) {
+  navHistory.pop();
+  const prev = navHistory[navHistory.length - 1];
+  history.replaceState(null, '', prev);
+  sync();
+  scrollTo(0, 0);
+  return;
+ }
+ go(fallback);
+}
 // Scrolls to the element the hash names, after the page under it has drawn (a frame, then one more for slow pages).
 function toHash(hash: string, smooth: boolean) {
  const find = () => hash.length > 1 ? document.getElementById(decodeURIComponent(hash.slice(1))) : null;
@@ -15,15 +28,26 @@ export function go(to: string, replace = false) {
  // In AnnexOne Desktop, /desktop opens the app's own Settings window (desktop.ts); this page stays as it is.
  if (desktop && /^\/desktop(\/|$)/.test(url.pathname)) { desktop.settings(url.pathname.slice(9)); return; }
  const samePage = url.pathname === location.pathname && url.search === location.search;
- if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', url.pathname + url.search + url.hash);
+ if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) {
+  const next = url.pathname + url.search + url.hash;
+  history[replace ? 'replaceState' : 'pushState'](null, '', next);
+  if (replace) navHistory[navHistory.length - 1] = next;
+  else navHistory.push(next);
+ }
  sync();
  if (url.hash) toHash(url.hash, samePage);
  else if (!replace) scrollTo(0, 0);
 }
-addEventListener('popstate', () => { sync(); if (location.hash) toHash(location.hash, false); });
+addEventListener('popstate', () => {
+ const cur = location.pathname + location.search + location.hash;
+ if (navHistory.length > 1 && navHistory[navHistory.length - 2] === cur) navHistory.pop();
+ else if (navHistory[navHistory.length - 1] !== cur) navHistory.push(cur);
+ sync();
+ if (location.hash) toHash(location.hash, false);
+});
 // Customers' pages are another app (main.ts): a link from one app to the other loads it whole; a link inside the app it is in
 // stays in it. A shop's own web address is the public app alone.
-const publicPath = /^\/(s|c|t|help|pay)(\/|$)/;
+const publicPath = /^\/(help|pay|share)(\/|$)/;
 const startedPublic = !!shopSlug || publicPath.test(location.pathname);
 const otherApp = { test: (path: string) => !shopSlug && publicPath.test(path) !== startedPublic };
 // Same-origin links change the page without reloading; new tabs, downloads, /api links and customers' pages behave normally.
@@ -37,6 +61,6 @@ document.addEventListener('click', e => {
 });
 // Links saved before path routing used the hash: #invoices/new. Only those (a module or page after the #) move; /#features is a
 // place on the home page.
-const oldHash = /^#(customers|products|racks|invoices|retail|estimates|payments|orders|expenses|commodities|metal-stock|employees|works|wages|settings|team|activity|backups|statistics|scanner|aes|links|care|processes|reminders|ai|apps|marginer)(\/|$)/;
+const oldHash = /^#(customers|products|racks|invoices|retail|estimates|payments|orders|expenses|commodities|metal-stock|employees|works|wages|settings|team|activity|backups|statistics|scanner|aes|storage|care|processes|reminders|ai|apps|marginer)(\/|$)/;
 if (location.pathname === '/' && oldHash.test(location.hash)) go('/' + location.hash.slice(1).replace(/^commodities/, 'metal-stock').replace(/^statistics(?=$|\/)/, 'ai?tab=statistics'), true);
 else if (location.hash) toHash(location.hash, false);

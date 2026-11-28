@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,10 +25,6 @@ var careTopics = []string{"bill", "order", "payment", "account", "fraud", "priva
 
 // safetyTopics are the reports CARE_EMAIL gets a copy of.
 var safetyTopics = []string{"fraud", "privacy"}
-
-// linkInText finds a link's token (/s/, /c/ or a site's /w/), or a shop's own web address name, in what someone pasted;
-// linkFilter checks it.
-var linkInText = regexp.MustCompile(`/[scw]/([0-9a-z-]+)`)
 
 const maxTicketMessages = 100
 
@@ -81,18 +75,11 @@ func (a *App) openTicket(c *gin.Context) {
 	t.Messages = []TicketMessage{{ID: uuid.NewString(), From: "customer", By: in.Name, Text: in.Text, At: now}}
 	var company Company
 	err := mongo.ErrNoDocuments
-	if filter := linkFilter(in.Link); filter != nil {
-		var link Link
-		if err = a.db.Collection("links").FindOne(ctx, filter).Decode(&link); err == nil {
-			t.LinkID = link.ID
-			t.LinkName = link.Name
-			err = a.readCompany(ctx, link.TenantID, &company)
-		}
-	} else if slug := strings.ToLower(strings.TrimSpace(in.Company)); slug != "" {
+	if slug := strings.ToLower(strings.TrimSpace(in.Company)); slug != "" {
 		err = a.db.Collection("companies").FindOne(ctx, bson.M{"slug": slug}).Decode(&company)
 	}
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		fail(c, 404, "We could not find this business. Open this page from your link, or check its company ID.")
+		fail(c, 404, "We could not find this business. Check its company ID.")
 		return
 	}
 	if err != nil {
@@ -103,10 +90,6 @@ func (a *App) openTicket(c *gin.Context) {
 	if _, err = a.db.Collection("tickets").InsertOne(ctx, t); err != nil {
 		dbError(c, err)
 		return
-	}
-	a.syncShopCareTicket(ctx, t)
-	if slices.Contains(safetyTopics, t.Topic) {
-		a.recordShopSafety(ctx, t.LinkID, t.TenantID, "safety_report", "high", t.Name, c.ClientIP(), t.Code+" ("+t.Topic+"): "+shortText(t.Messages[0].Text, 120))
 	}
 	a.spawn("care notice", func() {
 		noticeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -200,72 +183,6 @@ func (a *App) answerTicket(c *gin.Context) {
 	ok(c, 200, "Message sent", a.publicTicket(c.Request.Context(), t))
 }
 
-// checkLink says whether a pasted address is a genuine link of this app, and whose. Someone sent a look-alike
-// site or a fake seller's message can check before typing a password or paying.
-func (a *App) checkLink(c *gin.Context) {
-	var in struct {
-		Link string `json:"link"`
-	}
-	if c.ShouldBindJSON(&in) != nil || strings.TrimSpace(in.Link) == "" || len(in.Link) > 500 {
-		fail(c, 400, "Paste the link you were sent")
-		return
-	}
-	pasted := strings.TrimSpace(in.Link)
-	// A real token on a look-alike site is the trap this is here to catch.
-	host := ""
-	if u, err := url.Parse(pasted); err == nil && u.Host != "" {
-		if !a.ownHost(c, u.Host) {
-			ok(c, 200, "Not our address", gin.H{"state": "other-site", "host": u.Host})
-			return
-		}
-		host = u.Host
-	}
-	// /s/<token> opens on any of our addresses; a shop's own web address opens at its root.
-	var filter bson.M
-	if match := linkInText.FindStringSubmatch(pasted); match != nil {
-		filter = linkFilter(match[1])
-	} else if slug := a.hostSlug(host); slug != "" {
-		filter = bson.M{"site": slug}
-	}
-	if filter == nil {
-		ok(c, 200, "Unknown link", gin.H{"state": "unknown"})
-		return
-	}
-	ctx := c.Request.Context()
-	var link Link
-	err := a.db.Collection("links").FindOne(ctx, filter).Decode(&link)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		ok(c, 200, "Unknown link", gin.H{"state": "unknown"})
-		return
-	}
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	var company Company
-	if err = a.readCompany(ctx, link.TenantID, &company); err != nil {
-		dbError(c, err)
-		return
-	}
-	// The GSTIN is cut short: enough to compare with a bill, not enough to copy.
-	gstin := ""
-	if len(company.GSTIN) == 15 {
-		gstin = company.GSTIN[:2] + "•••••••••" + company.GSTIN[11:]
-	}
-	ok(c, 200, "Link checked", gin.H{"state": link.state(time.Now()), "type": link.Type, "expiresAt": link.ExpiresAt, "seller": gin.H{"name": company.Name, "city": company.City, "state": company.State, "gstin": gstin}})
-}
-
-// ownHost: an address this app answers on, a shop's own web address among them.
-func (a *App) ownHost(c *gin.Context, host string) bool {
-	if strings.EqualFold(host, c.Request.Host) || a.hostSlug(host) != "" {
-		return true
-	}
-	return slices.ContainsFunc(a.cfg.Origins, func(origin string) bool {
-		u, err := url.Parse(origin)
-		return err == nil && strings.EqualFold(u.Host, host)
-	})
-}
-
 // listTickets is the team's list, newest first.
 // listTickets: GET /care?limit=, newest first (15 unless asked, up to 500).
 func (a *App) listTickets(c *gin.Context) {
@@ -355,40 +272,12 @@ func (a *App) setTicketStatus(c *gin.Context) {
 	ok(c, 200, t.Code+" updated", t)
 }
 
-// safetyReport is the company's view of what is open to the outside: links that never end or end soon,
-// reports waiting, and wrong sign-ins on its links in the last 30 days.
+// safetyReport is the company's view of customer care reports waiting.
 func (a *App) safetyReport(c *gin.Context) {
 	if !requireWrite(c, "customers") {
 		return
 	}
-	ctx, now := c.Request.Context(), time.Now().UTC()
-	cur, err := a.db.Collection("links").Find(ctx, bson.M{"tid": tenant(c)}, options.Find().SetLimit(2000))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	links := []Link{}
-	if err = cur.All(ctx, &links); err != nil {
-		dbError(c, err)
-		return
-	}
-	var shops, accounts, stopped, noEnd, endingSoon int64
-	for _, l := range links {
-		if l.state(now) != "active" {
-			stopped++
-			continue
-		}
-		if l.Type == "shop" {
-			shops++
-		} else {
-			accounts++
-		}
-		if l.ExpiresAt == nil {
-			noEnd++
-		} else if l.ExpiresAt.Before(now.Add(7 * 24 * time.Hour)) {
-			endingSoon++
-		}
-	}
+	ctx := c.Request.Context()
 	tickets := a.db.Collection("tickets")
 	waiting, err := tickets.CountDocuments(ctx, bson.M{"tid": tenant(c), "status": bson.M{"$ne": "resolved"}})
 	if err != nil {
@@ -400,25 +289,5 @@ func (a *App) safetyReport(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	refused := bson.M{"tid": tenant(c), "entity": "links", "action": "link sign-in refused", "at": bson.M{"$gte": now.AddDate(0, 0, -30)}}
-	tries, err := a.db.Collection("audit").CountDocuments(ctx, refused)
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	cur, err = a.db.Collection("audit").Find(ctx, refused, options.Find().SetProjection(bson.M{"at": 1, "ip": 1, "detail": 1}).SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(20))
-	if err != nil {
-		dbError(c, err)
-		return
-	}
-	var recent []struct {
-		At     time.Time `bson:"at" json:"at"`
-		IP     string    `bson:"ip" json:"ip"`
-		Detail string    `bson:"detail" json:"detail"`
-	}
-	if err = cur.All(ctx, &recent); err != nil {
-		dbError(c, err)
-		return
-	}
-	ok(c, 200, "Safety report", gin.H{"shopLinks": shops, "customerLinks": accounts, "stopped": stopped, "noEnd": noEnd, "endingSoon": endingSoon, "waiting": waiting, "safety": safety, "refused": tries, "recent": recent})
+	ok(c, 200, "Safety report", gin.H{"waiting": waiting, "safety": safety})
 }

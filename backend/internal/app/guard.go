@@ -61,7 +61,7 @@ const (
 
 // streams are the routes that stay open while their page or app does (each reconnects if one drops).
 func streaming(p string) bool {
-	return (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || (strings.HasPrefix(p, "/api/public/links/") && strings.HasSuffix(p, "/live")) || asDesktop(p) == "/api/desktop/events" || p == "/api/printing/input/stream"
+	return (strings.HasPrefix(p, "/api/scan/") && strings.HasSuffix(p, "/events")) || p == "/api/live" || asDesktop(p) == "/api/desktop/events" || p == "/api/printing/input/stream"
 }
 
 // requestGuard sets the security headers of every reply, caps the body and the time a request may take, and refuses
@@ -117,8 +117,8 @@ func (a *App) requestGuard(c *gin.Context) {
 		timeout = 30 * time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
-	case (strings.HasPrefix(asDesktop(p), "/api/desktop/cloud/sites/") || strings.HasPrefix(p, "/api/cloud/sites/")) && strings.HasSuffix(p, "/upload"):
-		limit, timeout = cloudPart+1<<20, 10*time.Minute // a part of a project's zip (cloud.go)
+	case p == "/api/storage/files" && c.Request.Method == "POST":
+		limit, timeout = maxStorageUploadSize+1<<20, 10*time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
@@ -170,50 +170,50 @@ func ownBody(c *gin.Context) {
 	c.Next()
 }
 
-// stripOwners is raw without ownerKeys; changed says whether there were any.
+// stripOwners is raw without ownerKeys at any JSON depth (objects or arrays); changed says whether there were any.
 func stripOwners(raw []byte) ([]byte, bool) {
 	body := bytes.TrimSpace(raw)
-	if len(body) == 0 || body[0] != '{' {
+	if len(body) == 0 || (body[0] != '{' && body[0] != '[') {
 		return raw, false
 	}
-	var top map[string]json.RawMessage
-	if json.Unmarshal(body, &top) != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var parsed any
+	if dec.Decode(&parsed) != nil {
 		return raw, false
 	}
-	changed := false
-	for key, value := range top {
-		if slices.Contains(ownerKeys, key) {
-			delete(top, key)
-			changed = true
-			continue
-		}
-		if v := bytes.TrimSpace(value); len(v) > 0 && v[0] == '{' {
-			var inner map[string]json.RawMessage
-			if json.Unmarshal(v, &inner) != nil {
-				continue
-			}
-			cut := false
-			for _, k := range ownerKeys {
-				if _, found := inner[k]; found {
-					delete(inner, k)
-					cut = true
-				}
-			}
-			if cut {
-				if out, e := json.Marshal(inner); e == nil {
-					top[key], changed = out, true
-				}
-			}
-		}
-	}
-	if !changed {
+	if !stripOwnerValue(parsed) {
 		return raw, false
 	}
-	out, err := json.Marshal(top)
+	out, err := json.Marshal(parsed)
 	if err != nil {
 		return raw, false
 	}
 	return out, true
+}
+
+func stripOwnerValue(v any) bool {
+	changed := false
+	switch x := v.(type) {
+	case map[string]any:
+		for key, val := range x {
+			if slices.Contains(ownerKeys, key) {
+				delete(x, key)
+				changed = true
+				continue
+			}
+			if stripOwnerValue(val) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if stripOwnerValue(item) {
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 // owner says where the ID in a route parameter lives and whose it must be (see ownData).
@@ -231,8 +231,6 @@ var (
 	ownSettle    = owner{param: "id", coll: "settlements"}
 	ownReminder  = owner{param: "id", coll: "reminders"}
 	ownPlanner   = owner{param: "id", coll: "planners"}
-	ownLink      = owner{param: "id", coll: "links"}
-	ownWebOrder  = owner{param: "id", coll: "web_orders"}
 	ownTicket    = owner{param: "id", coll: "tickets"}
 	ownImage     = owner{param: "id", coll: "images"}
 	ownAudit     = owner{param: "id", coll: "audit"}

@@ -497,6 +497,10 @@ func (a *App) pinLogin(c *gin.Context) {
 		fail(c, 423, company.Name+" is private: sign in with its own password")
 		return
 	}
+	if in.Keep && (u.DeleteAt != nil || company.DeleteAt != nil) {
+		fail(c, 423, "Sign in with your password to keep your account.")
+		return
+	}
 	if !a.lockIn(c, &u, &company, in.Keep) {
 		return
 	}

@@ -44,8 +44,6 @@ func (a *App) Router() *gin.Engine {
 	r.GET("/api/status", a.status)
 	r.GET("/robots.txt", a.robots)
 	r.GET("/sitemap.xml", a.sitemap)
-	// A cloud site's server reading its company's public products and details, through the runner (cloud.go cloudFeed).
-	r.GET("/api/cloud/feed/:site/*path", a.cloudFeed)
 	a.authRoutes(r)
 	a.desktopRoutes(r)
 	a.publicRoutes(r)
@@ -60,7 +58,8 @@ func (a *App) Router() *gin.Engine {
 	a.reminderRoutes(api)
 	a.adminRoutes(api)
 	a.aesRoutes(api)
-	a.linkRoutes(api)
+	a.careRoutes(api)
+	a.storageRoutes(api)
 	a.paymentRoutes(api)
 	a.problemRoutes(api)
 	a.postRoutes(api)
@@ -122,32 +121,12 @@ func (a *App) desktopRoutes(r *gin.Engine) {
 		// 6. Scales, scanners and COM ports: a reading, and this computer's ports.
 		p.POST("/input", a.printerDeviceInput)
 		p.POST("/ports", a.printerUpdatePorts)
-		// 7. AnnexOne Cloud (cloud.go): the company's site, uploaded from this computer in parts, checked, built and run.
-		// An account has one site (root any number).
-		cloudSiteRoutes(p, a)
 		if base == legacyDesktopAPI {
 			// The company's print settings, read by AnnexOne Desktop 1.6 alone.
 			p.GET("/print-settings", a.printerPrintSettings)
 			p.PUT("/print-settings", a.printerSavePrintSettings)
 		}
 	}
-}
-
-// cloudSiteRoutes: the company's AnnexOne Cloud site (cloud.go), the same for the web app (/api/cloud) and AnnexOne Desktop
-// (/api/desktop/cloud). Each handler finds the site among the company's own (cloudSiteOf); changes need the owner or an admin.
-func cloudSiteRoutes(g *gin.RouterGroup, a *App) {
-	g.GET("/cloud", a.cloudList)
-	g.POST("/cloud/sites", a.rateLimit("cloud-new", 10, time.Hour), a.cloudCreate)
-	one := g.Group("/cloud/sites/:id")
-	one.GET("", a.cloudGet)
-	one.PATCH("", a.cloudUpdate)
-	one.DELETE("", a.cloudDelete)
-	// A project's zip, 8 MB a part, in order; the last part hands it to the runner's check.
-	one.PUT("/upload", a.rateLimit("cloud-upload", 600, time.Hour), a.cloudUpload)
-	one.POST("/build", a.rateLimit("cloud-build", 30, time.Hour), a.cloudBuild)
-	one.POST("/start", a.rateLimit("cloud-run", 60, time.Hour), a.cloudStart)
-	one.POST("/stop", a.rateLimit("cloud-run", 60, time.Hour), a.cloudStop)
-	one.GET("/logs", a.cloudLogs)
 }
 
 // desktopAPI is where AnnexOne Desktop's API answers; legacyDesktopAPI its old address, kept for the apps installed
@@ -165,40 +144,19 @@ func asDesktop(p string) string {
 // isDesktop: a path or route of AnnexOne Desktop's API, at either address.
 func isDesktop(p string) bool { return strings.HasPrefix(asDesktop(p), desktopAPI+"/") }
 
-// publicRoutes: pages people outside the company open: links, customer care and the public site. Nothing here reads a
+// publicRoutes: pages people outside the company open: customer care, payment links and the public site. Nothing here reads a
 // team session.
-// Each page limits by address before it loads anything, so one visitor cannot use up a company's budget. The general
-// limit is wide: every product photo is a request, and a mobile network shares one address among many people.
 func (a *App) publicRoutes(r *gin.Engine) {
 	open := r.Group("/api/public", a.rateLimit("public", 600, time.Minute))
-	open.GET("/links/:token", a.publicLink, a.linkPage)
-	open.GET("/links/:token/images/:id", a.publicLink, a.linkImage)
-	open.GET("/links/:token/live", a.publicLink, a.shopLive)
-	open.POST("/links/:token/sign-in", a.rateLimit("link-sign-in", 10, time.Minute), a.publicLink, a.linkSignIn)
-	open.POST("/links/:token/sign-out", a.linkSignOut)
-	// Shop accounts (shoppers.go): a buyer signs up on a shop, and signs in with way "shop".
-	open.POST("/links/:token/sign-up", a.rateLimit("link-sign-up", 5, 10*time.Minute), a.publicLink, a.shopperSignUp)
-	open.GET("/links/:token/account", a.publicLink, a.linkAccount)
-	open.POST("/links/:token/orders", a.rateLimit("link-order", 10, time.Minute), a.publicLink, a.placeWebOrder)
-	// My orders: the orders this browser placed (their tracking codes) and, signed in, the visitor's own (links.go).
-	open.POST("/links/:token/my-orders", a.rateLimit("link-my-orders", 30, time.Minute), a.publicLink, a.myWebOrders)
-	// Buyers' comments on a link's products (linkcomments.go).
-	open.GET("/links/:token/comments/:product", a.publicLink, a.productComments)
-	open.POST("/links/:token/comments/:product", a.rateLimit("link-comment", 5, 10*time.Minute), a.publicLink, a.addLinkComment)
-	open.GET("/orders/:track", a.trackWebOrder)
-	// Paying a web order online again, after a try failed or was left (links.go).
-	open.POST("/orders/:track/pay", a.rateLimit("web-pay", 20, time.Hour), a.payWebOrder)
-	// The buyer calls off an order not yet answered (links.go).
-	open.POST("/orders/:track/cancel", a.rateLimit("web-cancel", 10, time.Hour), a.cancelWebOrder)
-	open.GET("/shop-host", a.shopHost)
 	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
 	open.GET("/plans", a.sitePlans)
 	open.GET("/site", a.siteInfo)
 	open.GET("/downloads", a.siteDownloads)
 	open.GET("/downloads/:file", a.siteDownload)
 	open.POST("/care", a.rateLimit("care-new", 5, time.Minute), a.openTicket)
-	open.POST("/care/check", a.rateLimit("care-check", 30, time.Minute), a.checkLink)
 	open.GET("/care/:track", a.showTicket)
+	open.GET("/storage/:token", a.publicStorage)
+	open.GET("/storage/:token/file", a.publicStorageFile)
 	// Payment links' own page, /pay/<token>, and PhonePe's word of an order (payments.go), which only makes the API ask PhonePe.
 	open.GET("/pay/:token", a.rateLimit("pay-page", 120, time.Minute), a.publicPayLink)
 	open.POST("/pay/:token/claim", a.rateLimit("pay-claim", 10, time.Hour), a.claimPayLink)
@@ -382,29 +340,8 @@ func (a *App) aesRoutes(api *gin.RouterGroup) {
 	api.POST("/notices/archive", a.archiveNotices)
 }
 
-// linkRoutes: shopping and customer links, the web orders they bring and customer care (links.go, care.go).
-func (a *App) linkRoutes(api *gin.RouterGroup) {
-	links := api.Group("/links")
-	links.GET("", a.listLinks)
-	links.POST("", a.createLink)
-	// {active} pauses or resumes a link and {newAddress: true} moves it; any other body edits it.
-	links.PATCH("/:id", a.ownData(ownLink), byPart(a.updateLink, part{key: "active", handle: a.setLinkState}, part{key: "newAddress", handle: a.setLinkState}))
-	links.DELETE("/:id", a.ownData(ownLink), a.deleteLink)
-	// The shop accounts buyers made on a shop's site, kept in the shop's own database (shopdb.go).
-	links.GET("/:id/customers", a.ownData(ownLink), a.shopCustomers)
-	links.GET("/:id/data", a.ownData(ownLink), a.shopSiteData)
-	// The company's AnnexOne Cloud site, from the web app (cloud.go).
-	cloudSiteRoutes(api, a)
-	api.GET("/web-orders", a.listWebOrders)
-	// Orders → Received: a link order's buyer, address and payment; Orders → Sent: orders placed on other shops (weborders.go).
-	api.GET("/web-orders/of/:order", a.webOrderOf)
-	api.GET("/web-orders/sent", a.sentWebOrders)
-	// {accept: {customerId, touches}} makes an order of it; {reject: {reason}} turns it down.
-	api.POST("/web-orders/:id", a.ownData(ownWebOrder), byPart(nil, part{key: "accept", inner: true, handle: a.acceptWebOrder}, part{key: "reject", inner: true, handle: a.rejectWebOrder}))
-	// Buyers' comments on shopping links: list, reply, hide, delete (linkcomments.go).
-	api.GET("/link-comments", a.listComments)
-	api.PATCH("/link-comments/:id", a.answerComment)
-	api.DELETE("/link-comments/:id", a.deleteComment)
+// careRoutes: customer care tickets and safety reports (care.go).
+func (a *App) careRoutes(api *gin.RouterGroup) {
 	api.GET("/care", a.listTickets)
 	api.GET("/care/safety", a.safetyReport)
 	// {status} moves a report along; {text} answers it.
@@ -437,6 +374,7 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.POST("/accounts/:id/suspend", a.suspendAccount)
 	// Every model of AI insights for one person, an owner or a team member (aiAccess).
 	root.POST("/people/:id/ai", a.aiAccess)
+	root.PATCH("/accounts/:id/storage", a.setStorageLimit)
 	// Subscription plans (root.go), not the companies' own Planner (planner.go).
 	root.GET("/plans", a.listPlans)
 	// Root's PhonePe gateway and bank account for plans, and the plan payments (payments.go).
@@ -449,12 +387,6 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.POST("/plans", a.savePlan)
 	root.PATCH("/plans/:id", a.savePlan)
 	root.DELETE("/plans/:id", a.deletePlan)
-	// AnnexOne Cloud (cloud.go): every company's site, its limits, stopping, starting and deleting it.
-	root.GET("/cloud", a.rootCloud)
-	root.PATCH("/cloud/:id", a.rootCloudLimits)
-	root.POST("/cloud/:id/stop", a.rootCloudStop)
-	root.POST("/cloud/:id/start", a.rootCloudStart)
-	root.DELETE("/cloud/:id", a.rootCloudDelete)
 	// Whether the public Plans page shows (site.go).
 	root.PUT("/site", a.saveSiteFlags)
 	root.GET("/problems", a.rootProblems)

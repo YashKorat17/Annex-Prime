@@ -29,11 +29,6 @@ func hostOrigin(c *gin.Context) string {
 
 // robots: GET /robots.txt. The workspace, customers' pages and the API stay out of search; the site is in.
 func (a *App) robots(c *gin.Context) {
-	// A cloud site's address answers its own robots.txt (hostGate, cloud.go); with AnnexOne Cloud off it has nothing.
-	if slug := a.hostSlug(c.Request.Host); slug != "" {
-		cloudPage(c, 404, "No site here", "No site has this address.")
-		return
-	}
 	c.Header("Content-Type", "text/plain; charset=utf-8")
 	if a.onMaster(c) {
 		c.String(200, "User-agent: *\nDisallow: /\n")
@@ -44,10 +39,6 @@ func (a *App) robots(c *gin.Context) {
 
 // sitemap: GET /sitemap.xml, the site's own pages.
 func (a *App) sitemap(c *gin.Context) {
-	if slug := a.hostSlug(c.Request.Host); slug != "" {
-		cloudPage(c, 404, "No site here", "No site has this address.")
-		return
-	}
 	if a.onMaster(c) {
 		fail(c, 404, "Not found")
 		return

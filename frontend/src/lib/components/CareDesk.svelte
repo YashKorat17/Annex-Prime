@@ -56,16 +56,9 @@
   <Tabs.Content value="safety" class="grid gap-3">
    {#if report}
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-     {@render tile('Shopping links open',report.shopLinks,'Open to anyone with the address')}
-     {@render tile('Customer links open',report.customerLinks,'Each behind an ID and password')}
-     {@render tile('Open links with no end',report.noEnd,'Set an end time unless they should stay open',true)}
-     {@render tile('Ending within 7 days',report.endingSoon,'Renew any still in use')}
      {@render tile('Reports waiting',report.waiting,'Not yet resolved',true)}
      {@render tile('Safety reports waiting',report.safety,'Fraud or personal data',true)}
-     {@render tile('Wrong sign-ins, 30 days',report.refused,'On your customer links',true)}
-     {@render tile('Paused or ended links',report.stopped,'Not opening now')}
     </div>
-    <div class="overflow-x-auto rounded-lg border px-2">{#if report.recent?.length}<Table.Root class="data-table w-full"><thead><tr><th>When</th><th>What</th><th>Address</th></tr></thead><tbody>{#each report.recent as r}<tr><td class="whitespace-nowrap">{whenLabel(r.at)}</td><td>{r.detail}</td><td class="tabular-nums">{r.ip}</td></tr>{/each}</tbody></Table.Root>{:else}<p class="label px-2 py-8 text-center">No wrong sign-ins in the last 30 days.</p>{/if}</div>
    {:else}<p class="label py-8 text-center">{loading?'Loading…':'The safety report is unavailable.'}</p>{/if}
   </Tabs.Content>
   <Tabs.Content value="problems"><TableMenu rows={store.problems} menu={problemMenu} class="overflow-x-auto rounded-lg border px-2">{#if store.problems.length}<Table.Root class="data-table w-full"><thead><tr><th>Report</th><th>About</th><th>By</th><th>Date</th><th>Status</th></tr></thead><tbody>

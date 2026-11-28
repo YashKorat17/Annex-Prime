@@ -54,8 +54,6 @@ type App struct {
 	statusLast statusCache
 	// kafka carries events (kafka.go); nil when USE_KAFKA is off, and the API handles them itself.
 	kafka *kafkaBus
-	// shops are the shops' own SQLite databases open now (shopdb.go).
-	shops shopStore
 	// hotUsers and hotAccess keep the signed-in person and the company's plan for a moment (hot.go).
 	hotUsers, hotAccess *hotCache
 	// lists holds the first page of whole lists as sent, while they stay as they were (listcache.go).
@@ -72,8 +70,6 @@ type App struct {
 	dfltAt time.Time
 	// phoneKeysReady: every customer and product has its phone keys, so phone lookups use their index (phonekeys.go).
 	phoneKeysReady atomic.Bool
-	// cloud holds AnnexOne Cloud's visitor traffic: sites by address, bytes not yet counted (cloud.go).
-	cloud *cloudHub
 }
 
 // safely runs fn and logs a panic instead of letting it end the API: gin's recovery guards requests only,
@@ -159,7 +155,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats), cloud: newCloudHub()}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -196,11 +192,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoRemindAES()
 	go a.autoMailReminders()
 	go a.autoWorkDue()
+	go a.autoDueReminders()
 	go a.autoCustomerDues()
 	go a.autoExpireStories()
-	go safely("shop databases", a.shopLoop)
 	go safely("phone keys", a.fillPhoneKeys)
-	go safely("cloud usage", a.cloudMeterLoop)
 	return a, nil
 }
 func (a *App) Close() {
@@ -258,10 +253,6 @@ func (a *App) static(c *gin.Context) {
 		fail(c, 404, "Not found")
 		return
 	}
-	if slug := a.hostSlug(c.Request.Host); slug != "" {
-		cloudPage(c, 404, "No site here", "No site has this address. Check it for typing mistakes.")
-		return
-	}
 	if a.cfg.StaticDir == "" {
 		fail(c, 404, "Not found")
 		return
@@ -311,7 +302,7 @@ func (a *App) static(c *gin.Context) {
 func (a *App) allowedOrigin(c *gin.Context) bool {
 	origin := c.GetHeader("Origin")
 	if origin == "" {
-		return true
+		return c.GetHeader("Sec-Fetch-Site") != "cross-site"
 	}
 	if slices.Contains(a.cfg.Origins, origin) {
 		return true

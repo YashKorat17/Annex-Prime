@@ -565,22 +565,6 @@ func (a *App) createPayLink(c *gin.Context) {
 		fail(c, 409, "First add the bank account or UPI ID payments go to, in Settings → Business")
 		return
 	}
-	if in.WebOrderID != "" {
-		var w WebOrder
-		if err := a.db.Collection("web_orders").FindOne(ctx, bson.M{"_id": in.WebOrderID, "tid": tenant(c)}).Decode(&w); err != nil {
-			fail(c, 400, "Choose a web order of this company")
-			return
-		}
-		if w.Status == "rejected" || w.Status == "unpaid" {
-			fail(c, 409, "Order "+w.Code+" is "+w.Status)
-			return
-		}
-		in.CustomerID = cmpOr(in.CustomerID, w.CustomerID)
-		in.Name, in.Email, in.Purpose = cmpOr(in.Name, w.Buyer.Name), cmpOr(in.Email, w.Buyer.Email), cmpOr(in.Purpose, "Order "+w.Code)
-		if in.Phone == "" {
-			in.Phone = phoneDigits(w.Buyer.Phone)
-		}
-	}
 	if in.CustomerID != "" {
 		cus, err := a.getRecord(ctx, tenant(c), "customers", in.CustomerID)
 		if err != nil {
@@ -602,7 +586,6 @@ func (a *App) createPayLink(c *gin.Context) {
 		ExpiresAt: now.AddDate(0, 0, in.Days), Status: "open", By: u.ID, ByName: u.Name, CreatedAt: now, UpdatedAt: now}
 	// PhonePe through AnnexOne's gateway, when it is on: the payer opens a checkout from the link's page (payLinkCheckout).
 	l.Gateway = a.onlineFor(ctx, co)
-	l.WebOrderID = in.WebOrderID
 	if _, err := a.db.Collection("pay_links").InsertOne(ctx, l); err != nil {
 		dbError(c, err)
 		return
@@ -913,13 +896,6 @@ func (a *App) phonePeWebhook(c *gin.Context) {
 		if a.db.Collection("pay_links").FindOne(ctx, bson.M{"ords": order}).Decode(&l) == nil {
 			if err := a.refreshPayLink(ctx, &l, true); err != nil {
 				log.Printf("payments: webhook for link %s: %v", l.Code, err)
-			}
-		}
-	case strings.HasPrefix(order, "AOW"):
-		var w WebOrder
-		if a.db.Collection("web_orders").FindOne(ctx, bson.M{"pay.ords": order}).Decode(&w) == nil {
-			if err := a.refreshWebPay(ctx, &w, true); err != nil {
-				log.Printf("payments: webhook for web order %s: %v", w.Code, err)
 			}
 		}
 	}

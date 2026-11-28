@@ -2,7 +2,7 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
- import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Link2, Globe } from '@lucide/svelte';
+ import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
  import { recordMenu } from '$lib/rowmenu';
@@ -30,7 +30,6 @@
  import WorksBoard from './WorksBoard.svelte';
  import PaySlips from './PaySlips.svelte';
  import OrderConvert from './OrderConvert.svelte';
- import SentWebOrders from './SentWebOrders.svelte';
  import Owed from './Owed.svelte';
  import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
@@ -127,7 +126,6 @@
  const convertible=(r:ERPRecord)=>r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId;
  const rowMenu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable,remove:x=>deleting=x},convertible(r)?[{label:'Convert to invoice',icon:ArrowRight,run:()=>convertOrder(r),disabled:!canWrite(store.user?.role??'','invoices')?'Your role cannot make invoices':r.lines.length?false:'Add product lines first'}]:r.kind==='products'&&writable?[{label:'Change catalog',icon:Globe,run:()=>catalogRows=[r]}]:[]);
 </script>
-{#snippet linkTag()}<span class="ml-1.5 inline-flex items-center gap-1 rounded bg-black px-1.5 py-0.5 align-middle text-[11px] font-medium text-white" title="Placed on one of your shopping links"><Link2 class="size-3"/>Link order</span>{/snippet}
 {#snippet card(r:ERPRecord,i:number)}
  <article class="record-card" data-menu={i}>
   <div class="flex items-start gap-3">
@@ -135,7 +133,7 @@
    {#if kind==='products'&&r.images[0]}<button type="button" class="relative z-10 shrink-0 cursor-zoom-in rounded-md" aria-label={`See the photos of ${r.name}`} onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-12 rounded-md border object-cover"/></button>{/if}
    {#if kind==='customers'}{@const ring=ringOf(r.id)}{#if ring}<button type="button" class="relative z-10 shrink-0 rounded-full" aria-label={`Play the story of ${ring.name}`} onclick={()=>playRing(r.id)}><Avatar name={ring.name} logo={ring.logo} size={40} ring={ring.seen?'seen':'new'}/></button>{/if}{/if}
    <div class="min-w-0 flex-1">
-    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}{#if kind==='orders'&&r.webOrderId}{@render linkTag()}{/if}</a>
+    <a class="block truncate font-semibold after:absolute after:inset-0 after:rounded-lg" href={view(r)}>{titleOf(r)}{#if kind==='racks'&&r.box}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Box</span>{/if}{#if isAffiliate(r)}<span class="ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium">Affiliate</span>{/if}</a>
     {#if sub(r)}<div class="label truncate">{sub(r)}</div>{/if}
    </div>
    {#if kind==='customers'||kind==='employees'}<div class="flex shrink-0 gap-3 text-right"><Owed value={balance(r)} format={money}/>{#if kind==='customers'&&!imit}<Owed value={fineOf(r,metal)} format={grams}/>{/if}</div>
@@ -215,7 +213,7 @@
  </tr></thead><tbody>
  {#each rows as r,i (r.id)}<tr data-menu={i}>
   {#if ticks}<td class="no-print"><Checkbox aria-label={`Select ${r.name}`} checked={chosen.includes(r.id)} onCheckedChange={v=>tick([r.id],!!v)}/></td>{/if}
-  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}{#if kind==='customers'}{@const ring=ringOf(r.id)}{#if ring}<button type="button" class="shrink-0 rounded-full" title={`${ring.name} has a story`} aria-label={`Play the story of ${ring.name}`} onclick={()=>playRing(r.id)}><Avatar name={ring.name} logo={ring.logo} size={34} ring={ring.seen?'seen':'new'}/></button>{/if}{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if kind==='orders'&&r.webOrderId}{@render linkTag()}{/if}<div class="label">{sub(r)}</div></div></div></td>
+  <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}{#if kind==='customers'}{@const ring=ringOf(r.id)}{#if ring}<button type="button" class="shrink-0 rounded-full" title={`${ring.name} has a story`} aria-label={`Play the story of ${ring.name}`} onclick={()=>playRing(r.id)}><Avatar name={ring.name} logo={ring.logo} size={34} ring={ring.seen?'seen':'new'}/></button>{/if}{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>
   {:else if kind==='products'}<td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
@@ -235,7 +233,7 @@
  </tbody></Table.Root></TableMenu>
  {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
 </div>
-{#if kind==='orders'&&orderSide==='sent'}<SentWebOrders/>{/if}
+{#if kind==='orders'&&orderSide==='sent'}{/if}
 <div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{filtered.length?`${(shown-1)*size+1}–${Math.min(shown*size,filtered.length)} of ${filtered.length}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=filtered.length} onclick={()=>page=shown+1}>Next</Button></div></div>
 {/if}
 {/if}
