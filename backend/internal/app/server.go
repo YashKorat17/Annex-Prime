@@ -194,6 +194,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	go a.autoDueReminders()
 	go a.autoCustomerDues()
 	go a.autoExpireStories()
+	go safely("mcx prices", a.autoMCX)
 	go safely("phone keys", a.fillPhoneKeys)
 	return a, nil
 }

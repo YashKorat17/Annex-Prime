@@ -253,6 +253,9 @@ func (a *App) ensureIndexes(ctx context.Context) error {
 	if err := a.ensureStatsIndexes(ctx); err != nil {
 		log.Printf("statistics indexes: %v", err)
 	}
+	if err := a.ensureForecastIndexes(ctx); err != nil {
+		log.Printf("prediction indexes: %v", err)
+	}
 	go safely("indexes", func() { a.buildIndexes(later) })
 	return nil
 }

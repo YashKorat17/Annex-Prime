@@ -6,6 +6,8 @@
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { Toaster } from '$lib/components/ui/sonner';
+ import SuccessBurst from '$lib/components/SuccessBurst.svelte';
+ import { celebrate } from '$lib/success.svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Alert from '$lib/components/ui/alert';
@@ -51,6 +53,7 @@
  import PlannerPage from '$lib/components/PlannerPage.svelte';
  import RetailPage from '$lib/components/RetailPage.svelte';
  import AiInsights from '$lib/components/AiInsights.svelte';
+ import Predictions from '$lib/components/Predictions.svelte';
  import ChangelogPage from '$lib/components/ChangelogPage.svelte';
  import { appVersion } from '$lib/api';
  import { masterUrl } from '$lib/site';
@@ -173,11 +176,14 @@
   // A saved invoice or retail bill that hands goods over offers its delivery slip (Settings → Printing → Delivery slip).
   const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true})}};
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply},'Saved',slip);
+  // The success animation plays over the page while it moves on (run threw, and this never ran, if the save failed).
+  celebrate(editing?'Saved':'Created');
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
   go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
   const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
+  if(name==='issue'||name==='convert')celebrate(name==='issue'?'Issued':'Converted');
   if(name==='archive'&&!target)go(`/${kindPath(r.kind)}`);if(name==='convert'){const inv=reply.data as ERPRecord|undefined;go(inv?.id?`/invoices/${inv.id}`:'/invoices')}}
  async function logout(){try{await store.logout();toast.success('Logged out')}catch(e){toast.error((e as Error).message)}go('/login')}
  let username=$state('');let usernameError=$state('');
@@ -193,6 +199,8 @@
 </script>
 
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
+<!-- The success animation after a save (celebrate in lib/success.svelte.ts). -->
+<SuccessBurst/>
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
 <PrintOptionsDialog/>
 <!-- A product's photos full screen, from any thumbnail (viewImages). -->
@@ -265,6 +273,7 @@
   {:else if view.page==='care'}<CareDesk {store}/>
   {:else if view.page==='storage'}<StoragePage/>
   {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
+  {:else if view.page==='predictions'}{#if fullAi(user)}{#key `${store.company.id}/${store.metal}`}<Predictions {store}/>{/key}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are for the root account and the people it lets in.</p>{/if}
   {:else if view.page==='scanner'}<Scanner records={store.records}/>
   {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
   {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>

@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.37', date: '2026-11-28',
+  changes: [
+   'A success animation plays when you save a record or issue an invoice, and every success message shows a tick that draws itself.',
+   'New Predictions page (More apps → Insights): your sales and the MCX price predicted for tomorrow, the next 15 days, next month and the next 30 days, each with a likely range. Each span blends several models, weighted by how right each has been for that span.',
+   'Every prediction is saved and checked once its days pass: achievements, errors and accuracy by span, and what each result shows corrects the next predictions.',
+   'Predictions show what the MCX price does to your sales: how much less you sell when metal is dearer, sales on days the price rises or falls, sales by price band, and which purity, wastage, labour rate and products sell more when the price is high or low.',
+   'The server stores the MCX Gold and Silver price every trading hour, with the last two years filled in, all in rupees a kilogram.',
+   'The dashboard shows live MCX Silver and Gold nearest-expiry futures prices, both a kilogram, with expiry dates that refresh by themselves when contracts roll over.',
+  ],
+ },
+ {
   version: '1.36', date: '2026-11-28',
   changes: [
    'Fixed server build errors and frontend accessibility/state warnings left after removing Links and AnnexOne Cloud.',

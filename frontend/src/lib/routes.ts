@@ -32,9 +32,9 @@ const aliases: Record<string, string> = {
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'root', 'changelog'] as const;
+export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'root', 'changelog'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', root: 'Root console', changelog: 'Changelog' };
+export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', root: 'Root console', changelog: 'Changelog' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

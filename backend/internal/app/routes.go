@@ -274,11 +274,20 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	ai.POST("/reorder", a.rateLimit("ai-send", 20, 10*time.Minute), a.aiSendReorder)
 	// Unfinished works' expected days, learned from the company's finished works (workdue.go).
 	ai.GET("/works", a.aiWorks)
+	// Predictions (forecast.go): sales and the MCX price day by day, 15 days, next month and 30 days, related to the price.
+	ai.GET("/forecast", a.aiForecast)
 	api.POST("/images", a.uploadImage)
 	api.GET("/images/:id", a.getImage)
 	// The company's own product categories (categories.go).
 	api.GET("/categories", a.listCategories)
 	api.PUT("/categories", a.saveCategories)
+	// MCX Silver and Gold nearest-expiry live quotes and cached expiry dates (mcx.go).
+	// Prices are rupees a kilogram for both metals; history is what the hourly store keeps (mcxstore.go).
+	mcx := api.Group("/mcx")
+	mcx.GET("/prices", a.mcxPrices)
+	mcx.GET("/history", a.mcxHistory)
+	mcx.GET("/expiries", a.mcxExpiries)
+	mcx.POST("/expiries/refresh", a.rateLimit("mcx-refresh", 6, 10*time.Minute), a.mcxRefreshExpiries)
 }
 
 // reminderRoutes: Annex Reminder (reminders.go) and the Planner (planner.go), whose milestones keep reminders.

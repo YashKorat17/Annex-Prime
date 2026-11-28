@@ -2,9 +2,10 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { payState } from '$lib/algorithms';
- import { ArrowRight, FileDown, BellRing } from '@lucide/svelte';
+ import { ArrowRight, FileDown, BellRing, RefreshCw } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
+ import { getMCXPrices, refreshMCXExpiries, type MCXPrices } from '$lib/api';
  import Status from './Status.svelte';
  import PriorityBadge from './PriorityBadge.svelte';
  import TableMenu from './TableMenu.svelte';
@@ -35,6 +36,12 @@
  let fineDue=$derived((records ?? []).filter(x=>x.kind==='customers').reduce((s,c)=>s+Math.max(fineOf(c,metal),0),0));
  // A General business (no gold or silver) reads plain words: Sales, Stock, Customers owe.
  let general=$derived(imit&&metal.toLowerCase()==='general');
+ // MCX Silver and Gold nearest-expiry live futures rates for jewellery and bullion businesses.
+ let mcx=$state<MCXPrices|null>(null);let mcxBusy=$state(false);let mcxExpBusy=$state(false);let mcxError=$state('');
+ async function loadMCX(){mcxBusy=true;mcxError='';try{mcx=(await getMCXPrices()).data}catch(e){mcxError=(e as Error).message}finally{mcxBusy=false}}
+ async function reloadMCXExpiries(){mcxExpBusy=true;mcxError='';try{await refreshMCXExpiries();await loadMCX();toast.success('MCX expiries refreshed')}catch(e){mcxError=(e as Error).message;toast.error(mcxError)}finally{mcxExpBusy=false}}
+ $effect(()=>{if(!general&&!mcx&&!mcxBusy&&!mcxError)void loadMCX()});
+ const mcxInr=(v:string)=>{const n=Number(v);return Number.isFinite(n)?`₹${n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}`:'--'};
  let stats=$derived([
   {label:general?'Sales':`${metal} sales`,value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0),0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
   {label:'Outstanding',value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0)-(x.paidPaise ?? 0),0)),sub:`${sales.filter(x=>(x.paidPaise ?? 0)<(x.amountPaise ?? 0)).length} invoices awaiting payment`,href:'/invoices'},
@@ -52,6 +59,33 @@
 <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
  {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}
 </div>
+{#if !general}
+<section class="mt-6 rounded-lg border p-4">
+ <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+  <div><h2 class="font-semibold">MCX Futures — Nearest Expiry</h2><p class="label">Live Silver and Gold futures from Moneycontrol, both a kilogram; expiry dates refresh automatically when contracts roll over.</p></div>
+  <div class="flex shrink-0 gap-2">
+   <Button variant="outline" size="sm" disabled={mcxBusy||mcxExpBusy} onclick={reloadMCXExpiries}>{mcxExpBusy?'Refreshing expiries…':'Re-fetch Expiries'}</Button>
+   <Button variant="outline" size="sm" disabled={mcxBusy||mcxExpBusy} onclick={loadMCX}><RefreshCw data-icon="inline-start" class={mcxBusy?'animate-spin':''}/>Refresh</Button>
+  </div>
+ </div>
+ {#if mcxError}<p class="mt-3 text-sm text-red-700">{mcxError}</p>
+ {:else if !mcx}<p class="label mt-3">Loading MCX live prices…</p>
+ {:else}<div class="mt-3 grid gap-4 sm:grid-cols-2">
+  {#each [{name:'Silver',q:mcx.silver,dot:'silver'},{name:'Gold',q:mcx.gold,dot:'gold'}] as {name,q,dot} (name)}
+   {@const chg=Number(q.change)}
+   <div class="min-w-0 rounded-lg border p-3.5">
+    <div class="flex items-center justify-between gap-2"><span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide"><span class={['metal-dot',dot]}></span>{name} (MCX)</span><span class="label text-xs">Expiry: <strong class="text-black">{q.expiry}</strong></span></div>
+    <div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{mcxInr(q.lastPrice)}</div>
+    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
+     <span class={chg>0?'text-green-700':chg<0?'text-red-700':'label'}>{chg>0?'+':''}{q.change} ({q.perChange}%)</span>
+     <span class="label">{q.quoteUnit&&q.quoteUnit!=='1 kg'?`a kg (MCX quotes ${q.quoteUnit})`:'a kg'}</span>
+     {#if q.lastupdTime}<span class="label">Updated: {q.lastupdTime}</span>{/if}
+    </div>
+   </div>
+  {/each}
+ </div>{/if}
+</section>
+{/if}
 <div class="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
  <div class="grid content-start gap-6">
   <section class="min-w-0 rounded-lg border">

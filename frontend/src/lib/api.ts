@@ -180,6 +180,15 @@ export const submitPrintJob = (job: PrintJobPayload) => api<Reply<PrintJobPayloa
 // The built-in layouts and those AnnexOne Desktop made for the company (Settings → Printing picks one for a page).
 export const getPrintLayouts = () => api<Reply<PrintLayout[]>>('/printing/layouts');
 
+// MCX Silver and Gold nearest-expiry live quotes and cached expiry dates (mcx.go). Prices are rupees a kilogram for both metals
+// (priceUnit "KG"); quoteUnit is the unit MCX itself quotes in (Gold "10 g", Silver "1 kg").
+export interface MCXQuote { symbol: string; expiry: string; lastPrice: string; change: string; perChange: string; prevClose: string; priceUnit: string; quoteUnit: string; lastupdTime: string }
+export interface MCXPrices { silver: MCXQuote; gold: MCXQuote; fetchedAt: string }
+export interface MCXExpiryItem { commodity: string; expiryDate: string; fetchedAt: string }
+export const getMCXPrices = () => api<Reply<MCXPrices>>('/mcx/prices');
+export const getMCXExpiries = () => api<Reply<{ silver: MCXExpiryItem[]; gold: MCXExpiryItem[] }>>('/mcx/expiries');
+export const refreshMCXExpiries = () => api<Reply<{ silver: MCXExpiryItem[]; gold: MCXExpiryItem[] }>>('/mcx/expiries/refresh', 'POST');
+
 // Hardware Device & COM Port Input (Weighing Scale, Scanners)
 export const controlDevicePort = (id: string, action: 'open' | 'close', config?: Partial<DevicePortConfig>) =>
   api<Reply<DevicePortConfig>>(`/printing/devices/${id}/port`, 'POST', { action, ...config });
