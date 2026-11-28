@@ -14,12 +14,13 @@
  import RootPrinting from './RootPrinting.svelte';
  import RootProblems from './RootProblems.svelte';
  import RootBlocks from './RootBlocks.svelte';
+ import RootMcx from './RootMcx.svelte';
  // /root: the root account's console. The API decides who opens it (root.go), never this page: the root account, in the company it
  // registered, signed in on the master console (password and emailed code), with its password confirmed on this session lately (signing
 // in counts). Anyone else is told Not found, and asking
  // counts against their device. The console locks itself after 15 minutes unused, and 2 hours after the password whatever.
  let {store,devices='/settings?tab=devices'}:{store:WorkspaceStore;devices?:string}=$props();
- const tabs=[['accounts','Users and accounts'],['usage','Usage and logs'],['plans','Plans'],['printing','Printing app'],['problems','Problem reports'],['blocks','Blocked devices']] as const;
+ const tabs=[['accounts','Users and accounts'],['usage','Usage and logs'],['plans','Plans'],['printing','Printing app'],['problems','Problem reports'],['blocks','Blocked devices'],['mcx','MCX expiries']] as const;
  let tab=$derived(tabs.some(([v])=>v===route.query.get('tab'))?route.query.get('tab')!:'accounts');
  // checking: asking the API whether this session has it open; refused: why the API will not open it here (another company…).
  let checking=$state(true);let open=$state(false);let until=$state('');let refused=$state('');let password=$state('');let busy=$state(false);
@@ -34,7 +35,7 @@
 
 <div class="grid gap-4">
  <div class="flex flex-wrap items-center justify-between gap-3">
-  <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><Crown class="size-5"/></span><div><h2 class="text-xl font-semibold">Root console</h2><p class="label">Every user of AnnexOne and their usage, kept activity logs, plans and subscriptions, cloud sites and their limits, problem reports and blocked devices.</p></div></div>
+  <div class="flex items-center gap-3"><span class="grid size-10 place-items-center rounded-lg bg-black text-white"><Crown class="size-5"/></span><div><h2 class="text-xl font-semibold">Root console</h2><p class="label">Every user of AnnexOne and their usage, kept activity logs, plans and subscriptions, cloud sites and their limits, problem reports, blocked devices and the MCX expiries every company reads.</p></div></div>
   {#if open}<div class="flex items-center gap-2"><span class="label inline-flex items-center gap-1.5"><LockKeyholeOpen class="size-4"/>Open{untilLabel?` · locks by ${untilLabel} if unused`:''}</span><Button variant="outline" size="sm" onclick={lock}><LockKeyhole data-icon="inline-start"/>Lock</Button></div>{/if}
  </div>
  {#if checking}<p class="label py-10 text-center">Checking…</p>
@@ -58,6 +59,7 @@
    <Tabs.Content value="printing">{#if tab==='printing'}<RootPrinting {store} {locked}/>{/if}</Tabs.Content>
    <Tabs.Content value="problems">{#if tab==='problems'}<RootProblems {store} {locked}/>{/if}</Tabs.Content>
    <Tabs.Content value="blocks">{#if tab==='blocks'}<RootBlocks {store} {locked}/>{/if}</Tabs.Content>
+   <Tabs.Content value="mcx">{#if tab==='mcx'}<RootMcx {store} {locked}/>{/if}</Tabs.Content>
   </Tabs.Root>
  {/if}
 </div>

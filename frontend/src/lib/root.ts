@@ -1,4 +1,4 @@
-import { api, type Reply } from './api';
+import { api, type MCXExpiryItem, type Reply } from './api';
 import type { Audit, Block, Company, Feature, Plan, Problem, RootAccount, RootOverview, Subscription } from './types';
 // The root console's calls (root.go). The API decides who opens it, never this page: only the root account, in the company it
 // registered, signed in on the master console, with its password confirmed on this session lately. A 428 asks for the password again.
@@ -50,5 +50,16 @@ export interface RootCompanyData { company: Company; counts: Record<string, numb
 export const rootCompanyData = async (tid: string) => (await api<Reply<RootCompanyData>>(`/root/companies/${encodeURIComponent(tid)}/data`)).data;
 export const rootCompanyRows = <T = Record<string, unknown>>(tid: string, kind: string, q: string, page: number, limit: number) =>
  api<Omit<Reply<T[]>, 'total'> & { total: number; page: number; limit: number }>(`/root/companies/${encodeURIComponent(tid)}/data/${encodeURIComponent(kind)}?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
+// MCX expiry dates for every company (backend mcx.go): each metal's active ones (fetched or root's own, the default marked), the
+// ones root removed, and each contract's last kept quote (rupees a kilogram). minimum: how many each metal keeps at least.
+export interface McxKept { lastPrice: string; change: string; perChange: string; updated: string; at: string }
+export interface McxMetal { commodity: 'GOLD' | 'SILVER'; expiries: MCXExpiryItem[]; removed: string[]; default: string; shown: string; fetchedAt?: string; changedAt?: string; quotes: Record<string, McxKept>; kept: number }
+export interface McxState { gold: McxMetal; silver: McxMetal; minimum: number }
+export const rootMcx = async () => (await api<Reply<McxState>>('/root/mcx')).data;
+export const refreshMcx = () => api<Reply<McxState>>('/root/mcx/refresh', 'POST');
+export const addMcxExpiry = (commodity: string, date: string) => api<Reply<McxState>>('/root/mcx/expiries', 'POST', { commodity, date });
+export const removeMcxExpiry = (commodity: string, date: string) => api<Reply<McxState>>(`/root/mcx/expiries/${commodity}/${date}`, 'DELETE');
+// A blank date follows the nearest contract.
+export const setMcxDefault = (commodity: string, date: string) => api<Reply<McxState>>('/root/mcx/default', 'PUT', { commodity, date });
 // The AnnexMart verified badge of a company (backend annexmart.go).
 export const setVerified = (tid: string, verified: boolean) => api<Reply<{ verified: boolean }>>(`/root/companies/${tid}/verified`, 'PUT', { verified });

@@ -5,6 +5,23 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.38', date: '2026-11-28',
+  changes: [
+   'Press Alt+R on any page to see today\'s MCX Gold and Silver rates: Gold a 10 grams and Silver a kilogram, as MCX quotes them, with the other units, the day\'s change, open, high, low and previous close.',
+   'Alt+Shift+G puts the MCX Gold rate, and Alt+Shift+S the Silver rate, into the field you are typing in: a gram or a kilogram, as each metal\'s weight unit is set. Save PDF stays on Ctrl+Shift+S.',
+   'Payments and metal stock switch between received and paid, or add and remove, with Alt+Shift+R now (Alt+R opens the MCX rates).',
+   'The dashboard\'s MCX card shows Gold a 10 grams first. Its Re-fetch Expiries button is gone: expiry dates are the same for every business and AnnexOne looks after them.',
+   'AnnexOne keeps at least three MCX expiry dates of each metal. When one passes it fetches fresh ones by itself, and it checks for new contracts once a day.',
+   'The master console has an MCX expiries tab: re-fetch the dates from Moneycontrol, add a date (checked with Moneycontrol first), remove one (it stays away even when Moneycontrol lists it again) and set the default contract every business\'s price follows.',
+   'Every MCX quote Moneycontrol sends is stored whole in the database: bid and ask, open interest and its build-up, lot size, traded value and the rest, one record per trade.',
+   'F10 (scale settings) shows whether the COM port is really open or closed: it reads the port again when it opens, and again a moment after you open or close the port.',
+  ],
+  desktop: { version: '1.12.1', changes: [
+   'The COM port\'s Open or Closed in the web app (F10) now follows the port itself: AnnexOne Desktop tells AnnexOne once the port has really opened or closed, not before.',
+   'Opening the port again right after closing it, or with other settings, no longer shows it closed for 5 seconds.',
+  ] },
+ },
+ {
   version: '1.37', date: '2026-11-28',
   changes: [
    'A success animation plays when you save a record or issue an invoice, and every success message shows a tick that draws itself.',

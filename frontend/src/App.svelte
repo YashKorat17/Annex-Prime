@@ -18,7 +18,7 @@
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, featureLabels, fullAi, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, fullAi, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase, patterns } from '$lib/validate';
  import { afterSave, deliveryRow, type AfterSave } from '$lib/rowmenu';
@@ -37,6 +37,8 @@
  import Team from '$lib/components/Team.svelte';
  import SettingsPage from '$lib/components/SettingsPage.svelte';
  import GlobalSearch from '$lib/components/GlobalSearch.svelte';
+ import McxRates from '$lib/components/McxRates.svelte';
+ import { fillMcxRate } from '$lib/mcx';
  import RackAlerts from '$lib/components/RackAlerts.svelte';
  import PrintOptionsDialog from '$lib/components/PrintOptionsDialog.svelte';
  import ImageViewer from '$lib/components/ImageViewer.svelte';
@@ -80,7 +82,7 @@
  // Phones: toasts drop from the top, clear of the tab bar and the thumb.
  const phone=new MediaQuery('(max-width: 639.98px)');
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
- let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);
+ let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
  // Every address and what it shows is in routes.ts: the public site, signing in, and the workspace's pages.
@@ -146,6 +148,13 @@
     return;
    }
    if(!e.altKey||e.ctrlKey||e.metaKey)return;
+   // Alt+R on any page, typing or not: today's MCX Gold and Silver rates (McxRates). Payments and metal stock switch their
+   // direction with Alt+Shift+R instead.
+   if(e.code==='KeyR'&&!e.shiftKey){e.preventDefault();ratesOpen=!ratesOpen;return}
+   // Alt+Shift+G and Alt+Shift+S: the MCX Gold or Silver rate into the field being typed in, a gram or a kilogram as the
+   // metal's weight unit is set (fillMcxRate). Save PDF keeps Ctrl+Shift+S.
+   if(e.shiftKey&&(e.code==='KeyG'||e.code==='KeyS')){e.preventDefault();e.stopImmediatePropagation();const m=e.code==='KeyG'?'Gold':'Silver',u=unitOf(settingsOf(store.company),m);
+    void fillMcxRate(m,u,e.target).then(r=>toast.success(`MCX ${m.toLowerCase()} ₹${Number(r.value).toLocaleString('en-IN',{minimumFractionDigits:2})} / ${u}${r.put?' put in the field':''} · expiry ${dateLabel(r.expiry)}`,{duration:r.put?1800:5000})).catch(err=>toast.error((err as Error).message));return}
    // Alt+N: a new record of this module; Alt+I, P, O, M: invoices, payments, orders, metal stock.
    const to=({KeyI:'/invoices',KeyP:'/payments',KeyO:'/orders',KeyM:gates.metalStock?'/metal-stock':''} as Record<string,string>)[e.code];
    const fresh='kind' in view&&canWrite(store.user.role,view.kind)?view.kind:newKind;
@@ -190,10 +199,10 @@
  async function saveUsername(e:SubmitEvent){e.preventDefault();usernameError='';busy=true;try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){usernameError=(err as Error).message}finally{busy=false}}
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),username:String(f.get('username')).trim().toLowerCase(),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  const shortcuts:[string,[string,string][]][]=[
-  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
+  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Alt+R','MCX Gold and Silver rates'],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
-  ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+R','Received or paid'],['Alt+S','Record payment']]],
-  ['Metal stock',[['Alt+R','Add or remove'],['Alt+S','Save']]],
+  ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
+  ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
  ];
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
 </script>
@@ -313,6 +322,7 @@
 <!-- Stories play full screen over any page: the overview's row, the customer list's rings and profiles open them. -->
 <StoryViewer/>
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
+<McxRates bind:open={ratesOpen}/>
 <FirmUnlock {store}/>
 <!-- Every account has a username: one made before it was asked for sets it here before going on (it cannot change later). -->
 <Dialog.Root open={!user.username&&!store.access?.suspended} onOpenChange={()=>{/* stays open until a username is saved */}}><Dialog.Content class="sm:max-w-md" showCloseButton={false} interactOutsideBehavior="ignore" escapeKeydownBehavior="ignore"><Dialog.Header><Dialog.Title>Choose your username</Dialog.Title><Dialog.Description>Every account needs one: you sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.</Dialog.Description></Dialog.Header>

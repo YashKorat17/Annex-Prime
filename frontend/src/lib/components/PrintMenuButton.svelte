@@ -93,11 +93,8 @@
 			return;
 		}
 
-		// Ctrl+Shift+S or Alt+Shift+S -> Save PDF
-		if (
-			(isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyS' || e.key === 'S' || e.key === 's')) ||
-			(e.altKey && e.shiftKey && !isCtrlOrMeta && (e.code === 'KeyS' || e.key === 'S' || e.key === 's'))
-		) {
+		// Ctrl+Shift+S -> Save PDF (Alt+Shift+S puts the MCX Silver rate in a field, App.svelte)
+		if (isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyS' || e.key === 'S' || e.key === 's')) {
 			e.preventDefault();
 			e.stopPropagation();
 			handlePdf();

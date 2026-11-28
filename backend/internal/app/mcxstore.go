@@ -103,9 +103,13 @@ type mcxDay struct {
 	Src   string `bson:"src" json:"source"`
 }
 
-// ensureMCXIndexes: the hourly and daily prices are read by symbol and time, newest first.
+// ensureMCXIndexes: the hourly and daily prices are read by symbol and time, newest first; the kept quotes (mcx.go) by
+// symbol, contract and time, newest first.
 func (a *App) ensureMCXIndexes(ctx context.Context) error {
 	if _, err := a.db.Collection("mcx_ticks").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "at", Value: -1}}}); err != nil {
+		return err
+	}
+	if _, err := a.db.Collection("mcx_quotes").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "exp", Value: 1}, {Key: "at", Value: -1}}}); err != nil {
 		return err
 	}
 	_, err := a.db.Collection("mcx_days").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "day", Value: -1}}})
@@ -141,6 +145,8 @@ func (a *App) autoMCX() {
 		now := time.Now()
 		if today := dayString(todayNumber()); today != lastFill && now.In(istZone).Hour() >= 1 {
 			lastFill = today
+			// The expiries are fetched again every day too, so a new contract shows before one is needed.
+			safely("mcx expiries", a.refreshMCXDaily)
 			safely("mcx history", a.fillMCXHistory)
 		}
 		hour := now.UTC().Format("2006-01-02T15")
@@ -162,11 +168,19 @@ func (a *App) recordMCXHour() bool {
 	defer cancel()
 	done := true
 	for _, sym := range mcxSymbols {
-		q, err := a.fetchMCXQuote(ctx, sym)
+		q, err := a.fetchMCXQuote(ctx, sym, true)
 		if err != nil {
 			log.Printf("mcx hour %s: %v", sym, err)
 			done = false
 			continue
+		}
+		// The other active contracts' whole quotes are kept too (mcx_quotes), so every contract has its hours.
+		if items, err := a.ensureActiveMCXExpiries(ctx, sym); err == nil {
+			for _, e := range items {
+				if e.ExpiryDate != q.Expiry {
+					_, _, _ = a.mcxQuoteFor(ctx, sym, e.ExpiryDate)
+				}
+			}
 		}
 		if q.updated.IsZero() || time.Since(q.updated) > 2*time.Hour {
 			continue

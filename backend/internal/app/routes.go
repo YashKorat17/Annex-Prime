@@ -281,13 +281,13 @@ func (a *App) toolRoutes(api *gin.RouterGroup) {
 	// The company's own product categories (categories.go).
 	api.GET("/categories", a.listCategories)
 	api.PUT("/categories", a.saveCategories)
-	// MCX Silver and Gold nearest-expiry live quotes and cached expiry dates (mcx.go).
-	// Prices are rupees a kilogram for both metals; history is what the hourly store keeps (mcxstore.go).
+	// MCX Silver and Gold live quotes of the default contract and the stored expiry dates (mcx.go), read only: the dates are
+	// the same for every company and only root changes them (/api/root/mcx). Prices are rupees a kilogram for both metals;
+	// history is what the hourly store keeps (mcxstore.go).
 	mcx := api.Group("/mcx")
 	mcx.GET("/prices", a.mcxPrices)
 	mcx.GET("/history", a.mcxHistory)
 	mcx.GET("/expiries", a.mcxExpiries)
-	mcx.POST("/expiries/refresh", a.rateLimit("mcx-refresh", 6, 10*time.Minute), a.mcxRefreshExpiries)
 }
 
 // reminderRoutes: Annex Reminder (reminders.go) and the Planner (planner.go), whose milestones keep reminders.
@@ -417,6 +417,13 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.GET("/companies/:tid/data/:kind", a.rootCompanyRecords)
 	// The AnnexMart verified badge (annexmart.go).
 	root.PUT("/companies/:tid/verified", a.setVerified)
+	// MCX expiry dates for every company (mcx.go): fetch them again from Moneycontrol, add or remove a date, and set the
+	// default contract every company's price follows. Nobody else changes them.
+	root.GET("/mcx", a.rootMCX)
+	root.POST("/mcx/refresh", a.rateLimit("mcx-refresh", 6, 10*time.Minute), a.rootMCXRefresh)
+	root.POST("/mcx/expiries", a.rootMCXAdd)
+	root.DELETE("/mcx/expiries/:commodity/:date", a.rootMCXRemove)
+	root.PUT("/mcx/default", a.rootMCXDefault)
 }
 
 // postRoutes: business profiles (posts.go): photo posts, reels and stories with captions and hashtags. A post is read by

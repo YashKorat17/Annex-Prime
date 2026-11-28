@@ -640,7 +640,7 @@
  const focusField=(selector:string)=>{const el=formEl?.querySelector<HTMLElement>(selector);el?.focus();if(el instanceof HTMLInputElement)el.select()};
  // Shortcuts: Alt+S or Ctrl+Enter saves; F2 product, F4 party, F8 phone scanning; Alt+L or Alt+A adds the line, Alt+D removes the
  // line being edited (else the last), Alt+N clears the line entry for a new line, Alt+C (retail) turns a price at touch + wastage into the fine rate; work: Alt+A adds a row, Alt+D removes the last;
- // payments: Alt+1, 2, 3 add a cash, fine or fine cut row; payments and metal stock: Alt+R switches direction.
+ // payments: Alt+1, 2, 3 add a cash, fine or fine cut row; payments and metal stock: Alt+Shift+R switches direction (Alt+R alone opens the MCX rates, App.svelte).
  function keys(e:KeyboardEvent){
   if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();formEl?.requestSubmit();return}
   const hit=(test:boolean,run:()=>void)=>{if(!test)return false;e.preventDefault();run();return true};
@@ -650,7 +650,7 @@
   if(e.key==='F9'&&hit(hasScaleBar,applyScaleWeight))return;
   if(!e.altKey||e.ctrlKey||e.metaKey)return;
   if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(hasScaleBar,applyScaleWeight))return;
-  if(e.code==='KeyS'&&hit(true,()=>formEl?.requestSubmit()))return;
+  if(e.code==='KeyS'&&!e.shiftKey&&hit(true,()=>formEl?.requestSubmit()))return;
   if((e.code==='KeyL'||e.code==='KeyA')&&hit(isDocument,addLine))return;
   if(e.code==='KeyD'&&!e.shiftKey&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
@@ -663,8 +663,8 @@
   }
   const mode=({Digit1:'cash',Digit2:'fine',Digit3:'cut'} as Record<string,PayPart['mode']>)[e.code];
   if(mode&&hit(kind==='payments'&&(!imit||mode==='cash'),()=>void addRow(mode)))return;
-  if(e.code==='KeyR'&&hit(kind==='payments',()=>{direction=direction==='paid'?'received':'paid';invoiceId='';linkChosen=false}))return;
-  if(e.code==='KeyR')hit(kind==='commodities'&&!start.paymentId,()=>formEl?.querySelector<HTMLInputElement>('input[name="direction"]:not(:checked)')?.click());
+  if(e.code==='KeyR'&&e.shiftKey&&hit(kind==='payments',()=>{direction=direction==='paid'?'received':'paid';invoiceId='';linkChosen=false}))return;
+  if(e.code==='KeyR'&&e.shiftKey)hit(kind==='commodities'&&!start.paymentId,()=>formEl?.querySelector<HTMLInputElement>('input[name="direction"]:not(:checked)')?.click());
  }
  // Alt+C on a retail line: the price typed in Fine rate is for the line's touch + wastage; it becomes the 100% fine rate.
  // 72 + 5 = 77% at ₹100 / g is ₹129.87 / g fine, so the line's rate fine comes back to ₹100.
@@ -854,7 +854,7 @@
  <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
-  <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt R direction · ':''}Alt S saves</span>
+  <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?'F4 party · F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · Alt R MCX rates · ':''}Alt S saves</span>
   <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton

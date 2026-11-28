@@ -1,5 +1,5 @@
 <script lang="ts">
- import { onDestroy, onMount } from 'svelte';
+ import { onDestroy, onMount, untrack } from 'svelte';
  import { Scale, Settings2, Plug, Unplug } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
@@ -56,6 +56,8 @@
  export function openSettings() {
   settingsOpen = true;
  }
+ // F10 (or its button) reads the ports again as it opens: the Open / Closed it shows is what AnnexOne Desktop reported last.
+ $effect(() => { if (settingsOpen) untrack(() => void scale.refreshDevices()); });
 </script>
 
 <svelte:window onkeydown={onKey} />

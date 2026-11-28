@@ -162,6 +162,11 @@ class ScaleController {
     };
   }
 
+  // The computers and whether each one's port is open, as the API has them now (F10 asks on opening, so it never shows an old state).
+  async refreshDevices() {
+    try { printing.devices = (await getPrintingDevices()).data ?? []; } catch { /* the list stays as it was */ }
+  }
+
   async setPort(device: PrintingDevice, action: 'open' | 'close') {
     this.portBusy = true;
     try {
@@ -173,8 +178,10 @@ class ScaleController {
       };
       const res = await controlDevicePort(device.id, action, cfg);
       toast.success(res.message || `Port ${action === 'open' ? 'opened' : 'closed'}`);
-      const fresh = await getPrintingDevices();
-      printing.devices = fresh.data ?? [];
+      await this.refreshDevices();
+      // AnnexOne Desktop opens or closes the port a moment after the command, then tells the API what it really is (live
+      // area "printing" reloads the list too); asking again then shows that, should the live stream be down.
+      setTimeout(() => void this.refreshDevices(), 2000);
     } catch (e) {
       toast.error((e as Error).message || 'Could not change COM port state');
     } finally {
