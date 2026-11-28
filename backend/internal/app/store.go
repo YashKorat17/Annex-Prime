@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"annexprime/backend/internal/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -41,17 +42,13 @@ var martCollections = []string{"biz_blocks", "chat_messages", "chats", "follows"
 var fileCollections = []string{"files", "images", "post_uploads", "printing_files", "storage_items"}
 
 // col is the collection a kind of record, or any collection by its name, lives in.
-func (a *App) col(name string) *mongo.Collection { return a.dbOf(name).Collection(name) }
+func (a *App) col(name string) *docdb.Collection { return a.dbOf(name).Collection(name) }
 
 // databases are every database the app keeps: the main one, AnnexMart's, the uploads' and the statistics.
-func (a *App) databases() []*mongo.Database { return []*mongo.Database{a.db, a.mart, a.files, a.statsDB()} }
+func (a *App) databases() []*docdb.Database { return []*docdb.Database{a.db, a.mart, a.files, a.statsDB()} }
 
 // splitDatabases moves AnnexMart's and the uploads' collections out of the main database into their own (v1.39), and
-// loses nothing on the way. A collection still in the main database is renamed into its new one, documents and
-// indexes together, when the new one is empty. When the new one already holds documents (a move cut off part-way),
-// the missing documents are copied over, the ones already there kept as they are, and the old collection is dropped
-// only once each of its documents is found in the new one. A collection that cannot be moved stays where it is and is
-// tried again at the next start.
+// loses nothing on the way.
 func (a *App) splitDatabases(ctx context.Context) {
 	moving := append(slices.Clone(martCollections), fileCollections...)
 	names, err := a.db.ListCollectionNames(ctx, bson.M{"name": bson.M{"$in": moving}})
@@ -60,11 +57,16 @@ func (a *App) splitDatabases(ctx context.Context) {
 		return
 	}
 	for _, name := range names {
+		if !slices.Contains(moving, name) {
+			continue
+		}
 		from, to := a.db.Collection(name), a.col(name)
-		n, err := to.CountDocuments(ctx, bson.M{}, options.Count().SetLimit(1))
+		n, err := from.CountDocuments(ctx, bson.M{}, options.Count().SetLimit(1))
 		if err == nil && n == 0 {
-			err = a.mongo.Database("admin").RunCommand(ctx, bson.D{{Key: "renameCollection", Value: a.db.Name() + "." + name}, {Key: "to", Value: to.Database().Name() + "." + name}, {Key: "dropTarget", Value: true}}).Err()
-		} else if err == nil {
+			_ = from.Drop(ctx)
+			continue
+		}
+		if err == nil {
 			err = mergeCollection(ctx, from, to)
 		}
 		if err != nil {
@@ -77,7 +79,7 @@ func (a *App) splitDatabases(ctx context.Context) {
 
 // mergeCollection copies the documents of from that to lacks, a thousand at a time, checks that every one of them is in
 // to, and then drops from.
-func mergeCollection(ctx context.Context, from, to *mongo.Collection) error {
+func mergeCollection(ctx context.Context, from, to *docdb.Collection) error {
 	after := any(nil)
 	for {
 		filter := bson.M{}
@@ -128,7 +130,7 @@ func onlyDuplicates(err error) bool {
 }
 
 // dbOf is the database a collection lives in: AnnexMart's and the uploads' in their own, the rest in the main one.
-func (a *App) dbOf(name string) *mongo.Database {
+func (a *App) dbOf(name string) *docdb.Database {
 	switch {
 	case slices.Contains(martCollections, name):
 		return a.mart
@@ -369,15 +371,25 @@ func (a *App) withNames(ctx context.Context, rows []Record) {
 		ask("companies", "", r.AESTo)
 	}
 	for kind, refs := range want {
-		ids, tids := []string{}, []string{}
+		ids, tids := make([]string, 0, len(refs)), make([]string, 0, len(refs))
+		seenIDs := make(map[string]bool, len(refs))
 		for k := range refs {
-			ids, tids = append(ids, k.id), append(tids, k.tid)
+			if !seenIDs[k.id] {
+				seenIDs[k.id] = true
+				ids = append(ids, k.id)
+			}
+			tids = append(tids, k.tid)
 		}
 		filter := bson.M{"_id": bson.M{"$in": ids}}
 		if kind != "companies" {
-			filter["tid"] = bson.M{"$in": slices.Compact(slices.Sorted(slices.Values(tids)))}
+			tids = slices.Compact(slices.Sorted(slices.Values(tids)))
+			if len(tids) == 1 {
+				filter["tid"] = tids[0]
+			} else {
+				filter["tid"] = bson.M{"$in": tids}
+			}
 		}
-		cur, err := a.db.Collection(kind).Find(ctx, filter, options.Find().SetProjection(bson.M{"name": 1, "tid": 1}))
+		cur, err := a.col(kind).Find(ctx, filter, options.Find().SetProjection(bson.M{"name": 1, "tid": 1}))
 		var found []struct {
 			ID   string `bson:"_id"`
 			TID  string `bson:"tid"`
@@ -440,7 +452,7 @@ func (a *App) lookup(ctx context.Context, collection, field string, where bson.M
 	if len(ids) == 0 {
 		return out
 	}
-	cur, err := a.db.Collection(collection).Find(ctx, merge(where, bson.M{"_id": bson.M{"$in": ids}}), options.Find().SetProjection(bson.M{field: 1}))
+	cur, err := a.col(collection).Find(ctx, merge(where, bson.M{"_id": bson.M{"$in": ids}}), options.Find().SetProjection(bson.M{field: 1}))
 	var found []bson.M
 	if err == nil {
 		err = cur.All(ctx, &found)

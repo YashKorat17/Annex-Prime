@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"annexprime/backend/internal/docdb"
 	"annexprime/backend/internal/patterns"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -72,7 +73,7 @@ func (a *App) patternBook(ctx context.Context, tid string, metal Metal, today st
 		}
 		out[series] = rows
 	}
-	if a.mongo == nil {
+	if a.scylla == nil {
 		return out
 	}
 	db := a.statsDB()
@@ -152,7 +153,7 @@ func (a *App) patternBook(ctx context.Context, tid string, metal Metal, today st
 }
 
 // ensurePatternIndexes is called with the statistics indexes (aistats.go).
-func ensurePatternIndexes(ctx context.Context, db *mongo.Database) error {
+func ensurePatternIndexes(ctx context.Context, db *docdb.Database) error {
 	if _, err := db.Collection("ai_patterns").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}}}); err != nil {
 		return err
 	}

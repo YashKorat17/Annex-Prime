@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"annexprime/backend/internal/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -70,6 +71,7 @@ func indexModels() map[string][]mongo.IndexModel {
 			// A business's logo shows to any signed-in business (a bill received on AES prints with it): the image API finds
 			// the company holding a logo by it, not by a walk through every company (images.go).
 			{Keys: one("logo_img"), Options: filled("logo_img")},
+			{Keys: one("del_at"), Options: options.Index().SetPartialFilterExpression(bson.M{"del_at": bson.M{"$exists": true}})},
 		},
 		// One user at most carries root (see claimRoot). firms: the team of a firm includes the owner who runs it.
 		// del_at: the hourly account deletion reads the accounts whose lock-in is over.
@@ -85,6 +87,7 @@ func indexModels() map[string][]mongo.IndexModel {
 		// post's, and the story row reads which of its stories a person opened.
 		"posts":      {{Keys: key("kind", 1, "at", -1)}, {Keys: key("tags", 1, "at", -1)}, {Keys: key("kind", 1, "exp", 1)}, {Keys: bson.D{{Key: "kind", Value: 1}, {Key: "exp", Value: 1}}}, {Keys: bson.D{{Key: "kind", Value: 1}, {Key: "hot", Value: -1}, {Key: "at", Value: -1}}}, {Keys: key("media.path", 1)}, {Keys: bson.D{{Key: "tags", Value: 1}, {Key: "at", Value: -1}}}},
 		"post_views": {{Keys: key("pid", 1, "at", -1)}, {Keys: bson.D{{Key: "vu", Value: 1}, {Key: "pid", Value: 1}}}},
+		"post_likes": {{Keys: one("pid")}},
 		"post_tags":  {{Keys: key("n", -1, "tag", 1)}},
 		// Follows (follows.go): who a business follows (a) and who follows it (b), newest first.
 		"follows":  {{Keys: bson.D{{Key: "a", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "b", Value: 1}, {Key: "at", Value: -1}}}},
@@ -121,7 +124,9 @@ func indexModels() map[string][]mongo.IndexModel {
 		"plan_orders":   {{Keys: bson.D{{Key: "own", Value: 1}, {Key: "c_at", Value: -1}}}, {Keys: bson.D{{Key: "st", Value: 1}, {Key: "c_at", Value: -1}}}},
 		"tickets":    {{Keys: one("trk"), Options: unique()}, {Keys: key("c_at", -1)}},
 		"storage_items": {
+			{Keys: key("parent", 1, "type", -1, "name", 1)},
 			{Keys: key("parent", 1, "name", 1)},
+			{Keys: key("type", 1)},
 			{Keys: key("u_at", -1)},
 			{Keys: one("share_tok"), Options: unique().SetPartialFilterExpression(bson.M{"share_tok": bson.M{"$gt": ""}})},
 		},
@@ -130,8 +135,8 @@ func indexModels() map[string][]mongo.IndexModel {
 		// An order or a plan's milestone finds the one reminder it keeps (remindlinks.go).
 		"reminders": {{Keys: key("due", 1, "_id", 1)}, {Keys: one("due"), Options: options.Index().SetPartialFilterExpression(bson.M{"mail": true})},
 			{Keys: key("src_k", 1, "src_id", 1), Options: unique().SetPartialFilterExpression(bson.M{"src_k": bson.M{"$gt": ""}})}},
-		// The planner lists a company's planners, the latest changed first.
-		"planners": {{Keys: key("u_at", -1)}},
+		// The planner lists a company's planners, the latest changed first, and hourly due-milestone checks read ms.due.
+		"planners": {{Keys: key("u_at", -1)}, {Keys: one("ms.due"), Options: filled("ms.due")}},
 		// AnnexOne Desktop (printer.go): a printer token opens its computer by the token's hash; signing in again on
 		// a computer finds it by the app's install ID; a password reset finds a person's computers by uid. Settings lists
 		// a company's computers by name; a job goes to the default one, else the one seen last.
@@ -195,7 +200,7 @@ func indexModels() map[string][]mongo.IndexModel {
 		"retail":      {partyIfAny, {Keys: key("lines.pro_id", 1, "date", 1)}, {Keys: key("date", 1)}, partner},
 		"estimates":   {party, lines, converted},
 		// Purchase orders reach the business they are placed with (AES) as bills do: its AES page reads them by aes_to.
-		"orders":      {party, lines, converted, reached, signed},
+		"orders":      {party, lines, converted, reached, signed, {Keys: one("due"), Options: filled("due")}},
 		"payments":    {party, settled, reached, signed},
 		"expenses":    {partyIfAny},
 		"commodities": {partyIfAny, {Keys: key("pay_id", 1), Options: filled("pay_id")}, {Keys: key("c", 1, "date", 1)}},
@@ -242,8 +247,7 @@ func (a *App) ensureIndexes(ctx context.Context) error {
 				continue
 			}
 			if _, err := a.col(name).Indexes().CreateOne(ctx, m); err != nil {
-				var answered mongo.ServerError
-				if !errors.As(err, &answered) || mongo.IsTimeout(err) || mongo.IsNetworkError(err) {
+				if docdb.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) {
 					return fmt.Errorf("index on %s: %w", name, err)
 				}
 				log.Printf("index on %s %v was not built: %v", name, m.Keys, err)
@@ -291,9 +295,7 @@ func (a *App) buildIndexes(later map[string][]mongo.IndexModel) {
 			continue // its replacement may be missing, so the old one stays
 		}
 		for _, index := range old {
-			var answered mongo.ServerError
-			// 26: no such collection yet, 27: no such index (dropped before).
-			if err := a.col(name).Indexes().DropOne(ctx, index); err != nil && !(errors.As(err, &answered) && (answered.HasErrorCode(26) || answered.HasErrorCode(27))) {
+			if err := a.col(name).Indexes().DropOne(ctx, index); err != nil {
 				log.Printf("dropping the old index %s on %s failed: %v", index, name, err)
 			}
 		}

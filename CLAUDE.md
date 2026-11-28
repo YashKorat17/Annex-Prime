@@ -6,13 +6,14 @@ businesses), posts, reels and chat. Live at https://one.anxme.in; the root conso
 
 ## Stack
 
-- `backend/` — Go 1.27, Gin, MongoDB driver v2 (`go.mongodb.org/mongo-driver/v2`). One package, `backend/internal/app`
+- `backend/` — Go 1.27, Gin, ScyllaDB (`internal/docdb` over `scylladb/gocql`, with `mongo-driver/v2/bson` for document
+  encoding; the `mongo-db` branch keeps direct MongoDB v2 for local PCs). One package, `backend/internal/app`
   (one file per module: `retail.go`, `images.go`, `records.go`…), entry point `backend/cmd/server`. Redis (sessions,
   rate limits), Qdrant (vector search), Kafka (events) are optional (`USE_REDIS`, `USE_QDRANT`, `USE_KAFKA`).
 - `frontend/` — Svelte 5 (runes) + Vite 8 + Tailwind CSS 4 + shadcn-svelte (bits-ui 2). Not SvelteKit: a single-page
   app with its own router (`src/lib/router.svelte.ts`, `src/lib/routes.ts`). `master.html` / `src/master.ts` is the
   root console. Components in `src/lib/components`, shadcn kit in `src/lib/components/ui`.
-- `Dockerfile` builds one distroless image (API + built app). `compose.production.yaml` runs app, mongo, redis,
+- `Dockerfile` builds one distroless image (API + built app). `compose.production.yaml` runs app, scylla, redis,
   qdrant, kafka and caddy (HTTPS, `Caddyfile`).
 
 ## Skills in this repo

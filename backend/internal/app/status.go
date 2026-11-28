@@ -45,11 +45,11 @@ func (a *App) statusOK(ctx context.Context) bool {
 	// A request that gave up still leaves a whole answer for the next one.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	var mongoErr, redisErr error
+	var dbErr, redisErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { mongoErr = a.mongo.Ping(ctx, nil) })
+	wg.Go(func() { dbErr = a.scylla.Ping(ctx) })
 	wg.Go(func() { redisErr = a.redis.Ping(ctx).Err() })
 	wg.Wait()
-	a.statusLast.at, a.statusLast.ok = time.Now(), mongoErr == nil && redisErr == nil
+	a.statusLast.at, a.statusLast.ok = time.Now(), dbErr == nil && redisErr == nil
 	return a.statusLast.ok
 }

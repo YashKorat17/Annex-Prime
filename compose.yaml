@@ -1,15 +1,16 @@
 name: annexprime
 services:
-  mongo:
-    image: mongo:9.0
-    command: [mongod, --replSet, rs0, --bind_ip_all]
-    ports: ["127.0.0.1:27018:27017"]
-    volumes: ["mongo_data:/data/db"]
+  scylla:
+    image: scylladb/scylla:2026.4.0
+    command: [--smp, "1", --memory, 1G, --overprovisioned, "1", --developer-mode, "1"]
+    ports: ["127.0.0.1:9042:9042"]
+    volumes: ["scylla_data:/var/lib/scylla"]
     healthcheck:
-      test: [CMD, mongosh, --quiet, --eval, "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}).ok }"]
-      interval: 5s
+      test: [CMD-SHELL, "cqlsh -e 'SELECT now() FROM system.local' >/dev/null 2>&1"]
+      interval: 10s
       timeout: 5s
-      retries: 20
+      retries: 15
+      start_period: 30s
     restart: unless-stopped
   redis:
     image: redis:8.10-alpine
@@ -26,5 +27,5 @@ services:
       retries: 10
     restart: unless-stopped
 volumes:
-  mongo_data:
+  scylla_data:
   redis_data:

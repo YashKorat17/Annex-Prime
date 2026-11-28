@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.40', date: '2026-11-28',
+  changes: [
+   'Switched the production database to ScyllaDB with every record, upload, AnnexMart post and prediction kept intact.',
+   'Optimized list counts, name lookups, prediction checks, usage totals and missing database indexes for faster pages.',
+  ],
+ },
+ {
   version: '1.39', date: '2026-11-28',
   changes: [
    'AnnexMart (profiles, posts, reels, stories, follows, likes, blocks and messages) has a database of its own, and so do the records of uploaded files (product, logo and signature images, post and chat media, Storage and print files). Everything already there moved across on its own; nothing was removed.',

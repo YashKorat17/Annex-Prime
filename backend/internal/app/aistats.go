@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"annexprime/backend/internal/docdb"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -106,9 +107,9 @@ func calibrationFor(cal map[string]aiCalibration, kind, measure string) aiCalibr
 	return aiCalibration{bias: 1, scale: 1}
 }
 
-func (a *App) statsDB() *mongo.Database {
+func (a *App) statsDB() *docdb.Database {
 	name := cmp.Or(a.cfg.StatsDatabase, "statistics")
-	return a.mongo.Database(name)
+	return a.scylla.Database(name)
 }
 
 func (a *App) ensureStatsIndexes(ctx context.Context) error {
@@ -117,6 +118,7 @@ func (a *App) ensureStatsIndexes(ctx context.Context) error {
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "status", Value: 1}, {Key: "target_day", Value: 1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "eval_at", Value: -1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "kind", Value: 1}, {Key: "made_day", Value: -1}}},
+		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "c_at", Value: -1}}},
 	}); err != nil {
 		return err
 	}
@@ -154,7 +156,7 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		Recent:       []aiPredictionDoc{},
 		ErrorHistory: []aiErrorPoint{},
 	}
-	if a.mongo == nil || b == nil {
+	if a.scylla == nil || b == nil {
 		return cal, report
 	}
 
@@ -174,12 +176,13 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		if cur.All(ctx, &pending) == nil && len(pending) > 0 {
 			actuals := buildBookActualLookup(b)
 			now := time.Now().UTC()
+			evalModels := make([]mongo.WriteModel, 0, len(pending))
 			for _, p := range pending {
 				actual, note, ok := actuals.measureOutcome(p)
 				if !ok {
 					// One that can never be checked (a kind or a day it cannot read) is set aside, not left pending
 					// in front of the rest: only the oldest 400 are read each time.
-					_, _ = col.UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}})
+					evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}}))
 					continue
 				}
 				absErr := actual - p.Predicted
@@ -209,16 +212,19 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 						note = "Actual below prediction"
 					}
 				}
-				_, _ = col.UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$set": bson.M{
-					"status":  "evaluated",
-					"actual":  roundTo(actual, 2),
-					"abs_err": roundTo(absErr, 2),
-					"pct_err": roundTo(pctErr, 2),
-					"in_rng":  within,
+				evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{
+					"status":   "evaluated",
+					"actual":   roundTo(actual, 2),
+					"abs_err":  roundTo(absErr, 2),
+					"pct_err":  roundTo(pctErr, 2),
+					"in_rng":   within,
 					"achieved": achieved,
-					"note":    note,
-					"eval_at": now,
-				}})
+					"note":     note,
+					"eval_at":  now,
+				}}))
+			}
+			if len(evalModels) > 0 {
+				_, _ = col.BulkWrite(ctx, evalModels, options.BulkWrite().SetOrdered(false))
 			}
 		}
 	}
@@ -576,7 +582,7 @@ func applyForecastCalibration(f *salesForecast, c aiCalibration, raw *salesForec
 
 // persistAIInsights saves a full insights snapshot plus individual prediction records into the statistics DB.
 func (a *App) persistAIInsights(ctx context.Context, tid string, metal Metal, todayStr string, forecast, rawForecast, profitForecast, rawProfitForecast map[string]salesForecast, demand []productDemand, rawDemand []productDemand, customers customerReport, payload any) {
-	if a.mongo == nil {
+	if a.scylla == nil {
 		return
 	}
 	db := a.statsDB()
@@ -736,7 +742,7 @@ func (a *App) persistAIInsights(ctx context.Context, tid string, metal Metal, to
 
 // persistReorderPredictions saves reorder demand expectations in the statistics database.
 func (a *App) persistReorderPredictions(ctx context.Context, tid string, metal Metal, todayStr string, coverDays int, items []reorderItem) {
-	if a.mongo == nil || len(items) == 0 {
+	if a.scylla == nil || len(items) == 0 {
 		return
 	}
 	db := a.statsDB()

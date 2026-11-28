@@ -7,11 +7,16 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 type Config struct {
 	Addr, MongoURI, Database, StatsDatabase, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	// ScyllaHosts, ScyllaPort, ScyllaUser, ScyllaPassword, ScyllaRF configure the ScyllaDB cluster.
+	ScyllaHosts              []string
+	ScyllaPort, ScyllaRF     int
+	ScyllaUser, ScyllaPassword string
 	// MartDatabase holds AnnexMart (MART_DATABASE) and FilesDatabase the uploads' records (FILES_DATABASE).
 	MartDatabase, FilesDatabase string
 	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
@@ -58,6 +63,15 @@ func env(key, fallback string) string {
 	return fallback
 }
 
+func envInt(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
+}
+
 // envYes reads a yes/no setting; anything but yes (or true) is no.
 func envYes(key string) bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
@@ -85,7 +99,9 @@ func LoadConfig() (Config, error) {
 			return Config{}, err
 		}
 	}
-	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), StatsDatabase: env("STATISTICS_DATABASE", "statistics"), MartDatabase: env("MART_DATABASE", "annexmart"), FilesDatabase: env("FILES_DATABASE", "annexfiles"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
+	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("SCYLLA_KEYSPACE", env("MONGODB_DATABASE", "annexprime")), StatsDatabase: env("SCYLLA_STATS_KEYSPACE", env("STATISTICS_DATABASE", "statistics")), MartDatabase: env("SCYLLA_MART_KEYSPACE", env("MART_DATABASE", "annexmart")), FilesDatabase: env("SCYLLA_FILES_KEYSPACE", env("FILES_DATABASE", "annexfiles")),
+		ScyllaHosts: cleanList(strings.Split(env("SCYLLA_HOSTS", "127.0.0.1"), ",")), ScyllaPort: envInt("SCYLLA_PORT", 9042), ScyllaUser: os.Getenv("SCYLLA_USER"), ScyllaPassword: os.Getenv("SCYLLA_PASSWORD"), ScyllaRF: envInt("SCYLLA_RF", 1),
+		RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
@@ -107,9 +123,9 @@ func LoadConfig() (Config, error) {
 	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
 	// once), with its own search collection and backups, so trying things never touches the business's records.
 	if !production {
-		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_MONGODB_DATABASE", "annexprime_dev"), env("DEV_STATISTICS_DATABASE", "statistics_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
+		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_SCYLLA_KEYSPACE", env("DEV_MONGODB_DATABASE", "annexprime_dev")), env("DEV_SCYLLA_STATS_KEYSPACE", env("DEV_STATISTICS_DATABASE", "statistics_dev")), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
 		c.LogDir = env("DEV_LOG_DIR", "data/logs-dev")
-		c.MartDatabase, c.FilesDatabase = env("DEV_MART_DATABASE", "annexmart_dev"), env("DEV_FILES_DATABASE", "annexfiles_dev")
+		c.MartDatabase, c.FilesDatabase = env("DEV_SCYLLA_MART_KEYSPACE", env("DEV_MART_DATABASE", "annexmart_dev")), env("DEV_SCYLLA_FILES_KEYSPACE", env("DEV_FILES_DATABASE", "annexfiles_dev"))
 	}
 	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.
 	for _, origin := range strings.Split(env("APP_ORIGIN", "http://localhost:5173"), ",") {
@@ -126,9 +142,8 @@ func LoadConfig() (Config, error) {
 			c.Origins = append(c.Origins, strings.Replace(origin, "//localhost", "//127.0.0.1", 1))
 		}
 	}
-	// MongoDB reachable only on this machine (a Windows service other apps share) may run without a password.
-	if production && (!c.SecureCookies || (!strings.Contains(c.MongoURI, "@") && !loopbackURI(c.MongoURI)) || (c.Redis && c.RedisPassword == "")) {
-		return c, fmt.Errorf("production requires HTTPS, secure cookies, authenticated MongoDB (or one on 127.0.0.1) and a Redis password")
+	if production && (!c.SecureCookies || len(c.ScyllaHosts) == 0 || (c.Redis && c.RedisPassword == "")) {
+		return c, fmt.Errorf("production requires HTTPS, secure cookies, SCYLLA_HOSTS and a Redis password")
 	}
 	// The collection's name is part of every Qdrant address the API calls, so it must be a plain name.
 	if c.Qdrant && (!collectionName.MatchString(c.QdrantCollection) || strings.Contains(c.QdrantCollection, "..")) {

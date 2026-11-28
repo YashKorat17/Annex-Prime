@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"annexprime/backend/internal/algorithms"
+	"annexprime/backend/internal/docdb"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -299,13 +301,14 @@ type fcPredDoc struct {
 	MadeAt   time.Time          `bson:"c_at" json:"-"`
 }
 
-func (a *App) fcCol() *mongo.Collection { return a.statsDB().Collection("fc_predictions") }
+func (a *App) fcCol() *docdb.Collection { return a.statsDB().Collection("fc_predictions") }
 
 // ensureForecastIndexes: pending predictions are found by their last day, checked ones newest first.
 func (a *App) ensureForecastIndexes(ctx context.Context) error {
 	_, err := a.fcCol().Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "st", Value: 1}, {Key: "to", Value: 1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "st", Value: 1}, {Key: "e_at", Value: -1}}},
+		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "st", Value: 1}, {Key: "hit", Value: 1}}},
 	})
 	return err
 }
@@ -1797,6 +1800,7 @@ func (a *App) fcEvaluate(ctx context.Context, tid string, metal Metal, today int
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
+	var evalModels []mongo.WriteModel
 	for _, d := range docs {
 		from, ok1 := dayNumber(d.From)
 		to, ok2 := dayNumber(d.To)
@@ -1832,14 +1836,17 @@ func (a *App) fcEvaluate(ctx context.Context, tid string, metal Metal, today int
 		if !known {
 			// No close was stored for those days (the price feed was down): such a prediction cannot be judged.
 			if to < today-14 {
-				_, _ = a.fcCol().UpdateOne(ctx, bson.M{"_id": d.ID, "tid": tid}, bson.M{"$set": bson.M{"st": "void", "e_at": now}})
+				evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID, "tid": tid}).SetUpdate(bson.M{"$set": bson.M{"st": "void", "e_at": now}}))
 			}
 			continue
 		}
 		e := math.Abs(d.Pred-act) / max(math.Abs(act), 1)
 		hit := act >= d.Low && act <= d.High
-		if _, err := a.fcCol().UpdateOne(ctx, bson.M{"_id": d.ID, "tid": tid, "st": "pending"}, bson.M{"$set": bson.M{"st": "done", "act": act, "err": e, "hit": hit, "e_at": now}}); err != nil {
-			log.Printf("prediction %s: %v", d.ID, err)
+		evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID, "tid": tid, "st": "pending"}).SetUpdate(bson.M{"$set": bson.M{"st": "done", "act": act, "err": e, "hit": hit, "e_at": now}}))
+	}
+	if len(evalModels) > 0 {
+		if _, err := a.fcCol().BulkWrite(ctx, evalModels, options.BulkWrite().SetOrdered(false)); err != nil {
+			log.Printf("predictions of %s: %v", tid, err)
 		}
 	}
 }
@@ -1849,10 +1856,12 @@ func (a *App) fcLiveStats(ctx context.Context, tid string, metal Metal) (map[str
 	live := map[string]*fcLive{}
 	rec := fcRecord{Rows: []fcRecordRow{}, Recent: []fcPredDoc{}}
 	col := a.fcCol()
-	rec.Saved, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal})
-	rec.Pending, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "pending"})
-	rec.Judged, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "done"})
-	rec.Hits, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "done", "hit": true})
+	var wg sync.WaitGroup
+	wg.Go(func() { rec.Saved, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal}) })
+	wg.Go(func() { rec.Pending, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "pending"}) })
+	wg.Go(func() { rec.Judged, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "done"}) })
+	wg.Go(func() { rec.Hits, _ = col.CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "done", "hit": true}) })
+	wg.Wait()
 	if rec.Judged > 0 {
 		rec.Accuracy = float64(rec.Hits) / float64(rec.Judged)
 	}
@@ -2120,8 +2129,10 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 	}
 	a.fcSave(ctx, tid, metal, dayString(today), rep.Sales, rep.Price)
 	// Today's predictions are among those saved and waiting now.
-	rep.Record.Saved, _ = a.fcCol().CountDocuments(ctx, bson.M{"tid": tid, "c": metal})
-	rep.Record.Pending, _ = a.fcCol().CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "pending"})
+	var wg2 sync.WaitGroup
+	wg2.Go(func() { rep.Record.Saved, _ = a.fcCol().CountDocuments(ctx, bson.M{"tid": tid, "c": metal}) })
+	wg2.Go(func() { rep.Record.Pending, _ = a.fcCol().CountDocuments(ctx, bson.M{"tid": tid, "c": metal, "st": "pending"}) })
+	wg2.Wait()
 	rep.Data.Saved = rep.Record.Saved
 	rep.ComputedAt = time.Now().UTC()
 	rep.Ms = time.Since(began).Milliseconds()

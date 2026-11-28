@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"annexprime/backend/internal/docdb"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"io"
 
 	"log"
@@ -32,10 +32,10 @@ import (
 
 type App struct {
 	cfg      Config
-	mongo    *mongo.Client
-	db       *mongo.Database
+	scylla   *docdb.Client
+	db       *docdb.Database
 	// mart holds AnnexMart's collections and files the uploads' (martCollections, fileCollections in store.go).
-	mart, files *mongo.Database
+	mart, files *docdb.Database
 	redis    *redis.Client
 	memory   *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
 	live     *liveHub             // the one Redis subscription every live, shop and scan stream shares
@@ -105,13 +105,19 @@ const (
 )
 
 func New(ctx context.Context, cfg Config) (*App, error) {
-	// Idle connections close after a while instead of being held for good; AppName tells this API's connections
-	// apart in MongoDB's own logs and currentOp.
-	m, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, NilSliceAsEmpty: true}).SetServerSelectionTimeout(8 * time.Second).SetConnectTimeout(5 * time.Second).SetMinPoolSize(mongoMinPool).SetMaxPoolSize(mongoMaxPool).SetMaxConnecting(8).SetMaxConnIdleTime(5 * time.Minute).SetAppName("annexprime"))
+	m, err := docdb.Connect(ctx, docdb.Config{
+		Hosts:             cfg.ScyllaHosts,
+		Port:              cfg.ScyllaPort,
+		Username:          cfg.ScyllaUser,
+		Password:          cfg.ScyllaPassword,
+		DefaultKeyspace:   cfg.Database,
+		ReplicationFactor: cfg.ScyllaRF,
+		Keyspaces:         []string{cfg.Database, cfg.MartDatabase, cfg.FilesDatabase, cfg.StatsDatabase},
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err = m.Ping(ctx, nil); err != nil {
+	if err = m.Ping(ctx); err != nil {
 		_ = m.Disconnect(context.Background())
 		return nil, err
 	}
@@ -157,7 +163,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), mart: m.Database(cfg.MartDatabase), files: m.Database(cfg.FilesDatabase), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
+	a := &App{cfg: cfg, scylla: m, db: m.Database(cfg.Database), mart: m.Database(cfg.MartDatabase), files: m.Database(cfg.FilesDatabase), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -228,7 +234,7 @@ func (a *App) Close() {
 		a.closeKafka()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = a.mongo.Disconnect(ctx)
+		_ = a.scylla.Disconnect(ctx)
 		a.live.close()
 		_ = a.redis.Close()
 		if a.memory != nil {
@@ -526,7 +532,7 @@ func takenMessage(err error) string {
 func tenant(c *gin.Context) string { return c.MustGet("session").(Session).TenantID }
 func actor(c *gin.Context) User    { return c.MustGet("user").(User) }
 func (a *App) tx(ctx context.Context, fn func(context.Context) error) error {
-	s, err := a.mongo.StartSession()
+	s, err := a.scylla.StartSession()
 	if err != nil {
 		return err
 	}

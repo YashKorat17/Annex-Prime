@@ -20,10 +20,10 @@ import (
 	"strings"
 	"time"
 
+	"annexprime/backend/internal/docdb"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
@@ -113,8 +113,8 @@ func (a *App) runBackup(ctx context.Context, b Backup) Backup {
 }
 
 // backupParts are the databases a backup holds, by the part of the app each is (its name in the manifest).
-func (a *App) backupParts() map[string]*mongo.Database {
-	return map[string]*mongo.Database{"main": a.db, "mart": a.mart, "files": a.files, "statistics": a.statsDB()}
+func (a *App) backupParts() map[string]*docdb.Database {
+	return map[string]*docdb.Database{"main": a.db, "mart": a.mart, "files": a.files, "statistics": a.statsDB()}
 }
 
 // backedUp are the collections a backup holds, by part, each list sorted. A collection's file in the zip is named
@@ -209,7 +209,7 @@ func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, i
 }
 
 // backupCollection writes one collection to the zip as <name>.jsonl, a document a line.
-func backupCollection(ctx context.Context, z *zip.Writer, col *mongo.Collection, counts map[string]int64) error {
+func backupCollection(ctx context.Context, z *zip.Writer, col *docdb.Collection, counts map[string]int64) error {
 	w, err := z.Create(col.Name() + ".jsonl")
 	if err != nil {
 		return err
@@ -544,7 +544,7 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 	}
 	// A version 5 backup names each collection's database; one from before, the main database alone, goes where
 	// each collection lives now (col). A collection of a part this server does not know is left out.
-	dbs, home := a.backupParts(), map[string]*mongo.Database{}
+	dbs, home := a.backupParts(), map[string]*docdb.Database{}
 	for part, list := range m.Databases {
 		for _, name := range list {
 			if dbs[part] != nil {

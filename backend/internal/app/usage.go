@@ -219,25 +219,38 @@ func (a *App) rootUsage(c *gin.Context) {
 	}
 	// Records per company, every kind, deleted ones left out.
 	records := map[string]int64{}
+	var recMu sync.Mutex
+	var recWG sync.WaitGroup
+	var recErr error
 	for kind := range kinds {
-		var groups []struct {
-			ID string `bson:"_id"`
-			N  int64  `bson:"n"`
-		}
-		cur, err = a.col(kind).Aggregate(ctx, mongo.Pipeline{
-			{{Key: "$match", Value: bson.M{"is_delete": bson.M{"$ne": true}}}},
-			{{Key: "$group", Value: bson.M{"_id": "$tid", "n": bson.M{"$sum": 1}}}},
-		})
-		if err == nil {
-			err = cur.All(ctx, &groups)
-		}
-		if err != nil {
-			dbError(c, err)
-			return
-		}
-		for _, g := range groups {
-			records[g.ID] += g.N
-		}
+		recWG.Add(1)
+		go func(k string) {
+			defer recWG.Done()
+			var groups []struct {
+				ID string `bson:"_id"`
+				N  int64  `bson:"n"`
+			}
+			cur, e := a.col(k).Aggregate(ctx, mongo.Pipeline{
+				{{Key: "$match", Value: bson.M{"is_delete": bson.M{"$ne": true}}}},
+				{{Key: "$group", Value: bson.M{"_id": "$tid", "n": bson.M{"$sum": 1}}}},
+			})
+			if e == nil {
+				e = cur.All(ctx, &groups)
+			}
+			recMu.Lock()
+			if e != nil && recErr == nil {
+				recErr = e
+			}
+			for _, g := range groups {
+				records[g.ID] += g.N
+			}
+			recMu.Unlock()
+		}(kind)
+	}
+	recWG.Wait()
+	if recErr != nil {
+		dbError(c, recErr)
+		return
 	}
 	names, owners, team := map[string]string{}, map[string]string{}, map[string]int{}
 	for _, co := range companies {
