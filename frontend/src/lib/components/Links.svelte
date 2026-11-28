@@ -2,7 +2,7 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onMount } from 'svelte';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import QRCode from 'qrcode';
  import { BadgeCheck, Cloud, Copy, ExternalLink, FolderOpen, Pause, Pencil, Play, Plus, QrCode, RefreshCw, Trash2, TriangleAlert, Users, Wallet } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -99,8 +99,8 @@
  {#if localOnly}<Alert.Root><TriangleAlert/><Alert.Title>Customers cannot reach this address</Alert.Title><Alert.Description>This app is open at {location.host}, which works only on your own network. Links copied here will not open for customers elsewhere until the app has a public web address.</Alert.Description></Alert.Root>{/if}
  {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
  <Tabs.Root value={tab} onValueChange={v=>go(`/links?tab=${v}`,true)} class="grid gap-3">
-  <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Links">
-   {#each [['shop',`Shopping links (${shops.length})`],['customer',`Customer links (${accounts.length})`],['pay','Payment links'],['orders',`Web orders${waiting?` (${waiting} new)`:''}`],['comments','Comments']].filter(([value])=>tabs.includes(value)) as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+  <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Links">
+   {#each [['shop',`Shopping links (${shops.length})`],['customer',`Customer links (${accounts.length})`],['pay','Payment links'],['orders',`Web orders${waiting?` (${waiting} new)`:''}`],['comments','Comments']].filter(([value])=>tabs.includes(value)) as [value,label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
   <Tabs.Content value="shop" class="grid gap-3">
    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-gradient-to-br from-zinc-50 to-white p-4"><div class="flex items-start gap-3"><span class="grid size-9 shrink-0 place-items-center rounded-lg bg-zinc-950 text-white"><Cloud class="size-4"/></span><div><p class="font-medium">Your shop is now a website on AnnexOne Cloud</p><p class="label">Build it in Next.js, SvelteKit or AnnexOne Desktop's builder, with its own orders and payments; it reads your public products from AnnexOne. Shopping links made before keep their orders here.</p></div></div><Button href="/cloud"><Cloud data-icon="inline-start"/>Open Cloud</Button></div>

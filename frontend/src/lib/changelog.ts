@@ -5,6 +5,17 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.34', date: '2026-11-28',
+  changes: [
+   'Plain white background and black text are back across the app.',
+   'Save & Print button on invoices and other forms now renders cleanly as a single menu button, and every printable page (invoices, retail bills, estimates, orders, payments, expenses, metal stock, employees, works, wages and racks) offers Save & Print when saving new data.',
+   'Underline tabs (Annex Ecosystem, Retail, Records, Links, Care, Master, Settings) no longer show a grey pill background behind them.',
+   'Full-screen product photos in AnnexOne Desktop now sit below the title bar so the close and zoom buttons are never covered.',
+   'Take from rack camera scanner in invoices keeps scanning until a rack QR code or code matches (case-insensitive) and fills the rack field.',
+   'Retail buyer details now include both City and State in a cleaner two-column layout, remembered across retail bills and shown in lists and exports.',
+  ],
+ },
+ {
   version: '1.33', date: '2026-11-28',
   changes: [
    'AnnexOne Cloud: put your own website live on its own address, such as shreeram.one.anxme.in, with HTTPS. Build it your way (Next.js, SvelteKit, Nuxt, Astro, Vite, any Node.js server, or plain HTML) with its own backend and database, and upload it from AnnexOne Desktop.',

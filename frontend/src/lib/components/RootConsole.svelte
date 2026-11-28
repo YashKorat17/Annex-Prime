@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Crown, LockKeyhole, LockKeyholeOpen } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
@@ -49,8 +49,8 @@
   </form>
  {:else}
   <Tabs.Root value={tab} onValueChange={v=>go(`/root?tab=${v}`,true)} class="grid gap-3">
-   <Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Root console">
-    {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Root console">
+    {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <!-- Each tab loads when it opens, and again when the API says something changed (store.changes.root). -->
    <Tabs.Content value="accounts">{#if tab==='accounts'}<RootAccounts {store} {locked}/>{/if}</Tabs.Content>

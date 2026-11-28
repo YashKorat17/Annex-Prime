@@ -2,7 +2,7 @@
  import StatePicker from './StatePicker.svelte';
  import { tick, untrack, onMount, onDestroy } from 'svelte';
  import { toast } from 'svelte-sonner';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -102,16 +102,16 @@
  $effect(()=>{if(gstFree&&!noTax)noTax=true});
  let gstNote=$derived(gstSet.scheme==='composition'?'Composition scheme: no GST is charged (a bill of supply). Settings → Business → GST setup.':'Not registered for GST: no GST is charged. Settings → Business → GST setup.');let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
- const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??''});
+ const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??'',state:c?.state??''});
  const startCustomer=(()=>records.find(x=>x.id===start.customerId))();
- let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city}:fromCustomer(startCustomer))());
+ let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city,state:start.state??''}:fromCustomer(startCustomer))());
  // A retail bill remembers the counter's earlier buyers (lib/retailbuyers.ts): typing a name or number suggests them, picking one fills
- // the buyer, and a full number already billed fills the name and city still empty. The buyer's earlier bills show under the boxes.
+ // the buyer, and a full number already billed fills the name, city and state still empty. The buyer's earlier bills show under the boxes.
  let buyers=$derived(kind==='retail'?retailBuyers(records.filter(x=>x.id!==start.id)):[]);
  let cities=$derived([...new Set(buyers.map(b=>b.city).filter(Boolean))].sort().slice(0,200));
  let knownBuyer=$derived(kind==='retail'?buyerByPhone(buyers,shopper.phones):undefined);
- function pickBuyer(b:RetailBuyer){shopper={name:b.name,businessName:b.businessName,phones:b.phones.join(', '),city:b.city}}
- function phonesTyped(){const b=buyerByPhone(buyers,shopper.phones);if(b){if(!shopper.name.trim())shopper.name=b.name;if(!shopper.city.trim())shopper.city=b.city}}let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
+ function pickBuyer(b:RetailBuyer){shopper={name:b.name,businessName:b.businessName,phones:b.phones.join(', '),city:b.city,state:b.state}}
+ function phonesTyped(){const b=buyerByPhone(buyers,shopper.phones);if(b){if(!shopper.name.trim())shopper.name=b.name;if(!shopper.city.trim())shopper.city=b.city;if(!shopper.state.trim())shopper.state=b.state}}let discount=$state<number|undefined>(start.discountPaise?start.discountPaise/100:undefined);
  // A payment is rows of cash, fine and fine cut, any number of each. Inputs show rupees and the metal's unit, and a fine cut's
  // rate is per that unit: in kg it is kept a kg (rateKgPaise), exact to the paisa, else a gram (ratePaise).
  // Editing a payment starts from its rows (start.id is set only when a saved record is edited);
@@ -189,8 +189,8 @@
  let invoice=$derived(payable.find(x=>x.id===invoiceId));
  let product=$derived(metalProducts.find(x=>x.id===lineProduct));
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
- // Invoices (not retail bills, which go on to take their payment) and payments can print as soon as they are saved.
- let printable=$derived((kind==='invoices'&&!isRetail)||kind==='payments');
+ // Every record that prints (documents, expenses, metal stock, employees, works, wages, racks) offers Save & Print.
+ let printable=$derived(['invoices','retail','estimates','orders','payments','expenses','commodities','employees','works','wages','racks'].includes(kind)&&!(kind==='racks'&&rackMany&&!editing));
  let instantReason=$derived(instantOff(store?.printingDevices));
  let instantReady=$derived(!instantReason);
  let pendingAfterSave=$state<AfterSave|undefined>(undefined);
@@ -778,8 +778,9 @@
   // A retail bill's new customer is saved last, so a bill that cannot save leaves no customer behind.
   const phones=shopper.phones.split(',').map(x=>x.trim()).filter(Boolean);
   if(isRetail&&!customerId&&(titleWords(shopper.name).length<2||!phones.length||phones.some(p=>!validPhone(p)))){formError=`Enter the ${kind==='retail'?"buyer's":'customer'} name and at least one valid phone number (7–15 digits each; separate multiple numbers with commas).`;return}
+  if(isRetail&&shopper.state&&!stateOf(shopper.state)){formError='State: choose the state from the list, or leave it blank.';return}
   // A retail bill (its own table) keeps its buyer on the bill: no customer record is made or needed.
-  if(kind==='retail'){r.customerId='';r.name=titleWords(shopper.name);r.businessName=titleWords(shopper.businessName);r.phones=phones;r.city=titleWords(shopper.city)}
+  if(kind==='retail'){r.customerId='';r.name=titleWords(shopper.name);r.businessName=titleWords(shopper.businessName);r.phones=phones;r.city=titleWords(shopper.city);r.state=stateOf(shopper.state)||''}
   if(r.phones.some(p=>!validPhone(p))){formError='Each phone number needs 7–15 digits, using only digits, spaces, +, - and brackets. Separate numbers with commas.';return}
   if(r.email&&!validEmail(r.email)){formError='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in, etc.).';return}
   if(['invoices','estimates','payments','orders'].includes(kind)){if(!customerId&&!isRetail){formError=`Choose a ${isVendor?'vendor':'customer'} from the list.`;return}r.customerId=customerId}
@@ -821,7 +822,7 @@
    if(kind==='invoices'&&isRetail&&!customerId){
     // Someone who has bought before, same name and phone, is not a new customer.
     const name=titleWords(shopper.name),known=customers.find(c=>c.name===name&&c.phones.some(p=>phones.includes(p)));
-    customerId=known?.id??(await addCustomer({...blankRecord('customers'),name,businessName:titleWords(shopper.businessName),phones,city:titleWords(shopper.city),metals:[recordMetal]})).id;
+    customerId=known?.id??(await addCustomer({...blankRecord('customers'),name,businessName:titleWords(shopper.businessName),phones,city:titleWords(shopper.city),state:stateOf(shopper.state)||'',metals:[recordMetal]})).id;
     r.customerId=customerId;
    }
    await submit(r,after);
@@ -865,7 +866,7 @@
     instantEnabled={instantReady}
     instantDisabledReason={instantReason}
     busy={busy||uploading}
-    label="Print"
+    label="Save & Print"
    />
   {/if}
   {#if shortLines}<p class="flex w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-600/60 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900" role="alert"><TriangleAlert class="size-4 shrink-0"/>Not enough stock for {shortLines} line{shortLines===1?'':'s'}. <a class="underline" href="#stock-short" onclick={e=>{e.preventDefault();document.getElementById('stock-short')?.scrollIntoView({behavior:'smooth',block:'center'})}}>Add it under Lines</a> or change {shortLines===1?'that line':'those lines'}.</p>{/if}
@@ -1062,8 +1063,8 @@
     <fieldset class="grid gap-2"><legend class="label mb-1.5">Products kept on this rack: search by name, code or scan a barcode</legend>
      <!-- An imitation metal has no range groups, so its rack lines list one by one: product, weight and pieces. -->
      <Tabs.Root bind:value={rackView} class="grid gap-3">
-     {#if !imit&&counts.weight}<Tabs.List class="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack lines">
-      {#each [['single','Single'],['group','Group wise']] as [value,label] (value)}<Tabs.Trigger {value} type="button" class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+     {#if !imit&&counts.weight}<Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Rack lines">
+      {#each [['single','Single'],['group','Group wise']] as [value,label] (value)}<Tabs.Trigger {value} type="button" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
      </Tabs.List>{/if}
      <Tabs.Content value="single" class="grid gap-2">{#if rackView==='single'}
      {#each rackRows as row,i}{@const p=products.find(x=>x.id===row.productId)}<div class={['grid gap-2',[Number(!imit),Number(counts.weight),Number(counts.pieces)].reduce((a,b)=>a+b,0)===3?'sm:grid-cols-[1fr_7rem_7rem_7rem_auto]':'sm:grid-cols-[1fr_8rem_8rem_auto]']}>
@@ -1128,11 +1129,12 @@
      {#if kind==='orders'}<label class="field"><span class="label">Order title (optional)</span><Input name="name" minlength={2} maxlength={160} value={start.name} oninput={title} placeholder="e.g. Wedding Set For Priya"/></label>{/if}
      {#if kind!=='retail'}<div class="field"><span class="label">{isVendor?'Supplier':isRetail?'Saved customer (optional)':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Supplier':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>shopper=fromCustomer(customer)}/></div>{/if}
      {#if isRetail}
-      <div class="grid gap-3 @md:grid-cols-2 @3xl:grid-cols-4">
-       <label class="field"><span class="label">{kind==='retail'?'Buyer name':'Name'}</span>{#if kind==='retail'}<BuyerField maxlength={160} {buyers} onpick={pickBuyer} oninput={title} bind:value={shopper.name} placeholder={buyers.length?'Type to find an earlier buyer':undefined}/>{:else}<Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name}/>{/if}</label>
-       {#if kind!=='retail'}<label class="field"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName}/></label>{/if}
+      <div class="grid gap-3 @md:grid-cols-2">
+       <label class="field"><span class="label">{kind==='retail'?'Buyer name *':'Name *'}</span>{#if kind==='retail'}<BuyerField maxlength={160} {buyers} onpick={pickBuyer} oninput={title} bind:value={shopper.name} placeholder={buyers.length?'Type to find an earlier buyer':'e.g. Ramesh Patel'}/>{:else}<Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.name} placeholder="e.g. Ramesh Patel"/>{/if}</label>
        <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Mobile numbers *</span><span class="text-[11px] text-muted-foreground">Multiple supported</span></span>{#if kind==='retail'}<BuyerField type="tel" inputmode="tel" required maxlength={300} {buyers} onpick={pickBuyer} oninput={phonesTyped} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{:else}<Input type="tel" inputmode="tel" autocomplete="tel" required={!customer} maxlength={300} readonly={!!customer} placeholder="+91 98765 43210, +91 98765 43211" bind:value={shopper.phones}/>{/if}</label>
-       <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city} list={kind==='retail'&&cities.length?'retail-cities':undefined}/></label>
+       {#if kind!=='retail'}<label class="field @md:col-span-2"><span class="label">Business name</span><Input maxlength={160} readonly={!!customer} oninput={title} bind:value={shopper.businessName} placeholder="Optional"/></label>{/if}
+       <label class="field"><span class="label">City</span><Input maxlength={80} readonly={!!customer} oninput={title} bind:value={shopper.city} placeholder="e.g. Rajkot" list={kind==='retail'&&cities.length?'retail-cities':undefined}/></label>
+       <div class="field"><span class="label">State</span>{#if customer}<Input readonly value={shopper.state}/>{:else}<StatePicker bind:value={shopper.state}/>{/if}</div>
       </div>
       {#if kind==='retail'&&cities.length}<datalist id="retail-cities">{#each cities as c (c)}<option value={c}></option>{/each}</datalist>{/if}
       {#if knownBuyer}<p class="label rounded-md bg-muted px-3 py-2 text-sm" aria-live="polite"><span class="font-medium text-foreground">Returning buyer</span> · {knownBuyer.bills} earlier bill{knownBuyer.bills===1?'':'s'} · {money(knownBuyer.boughtPaise)} bought · last {dateLabel(knownBuyer.last)}{#if knownBuyer.owesPaise}{' · '}<span class="font-medium text-red-700">{money(knownBuyer.owesPaise)} still owed</span>{/if}</p>{/if}
@@ -1162,7 +1164,7 @@
       <div class="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
        {#if imit&&!byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={linePieces}/></label>
        {:else if !imit}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch}/></label>{/if}
-       {@render rackField()}
+       {@render rackField(true)}
       </div>
      {:else if entry==='retail'}
       <div class="grid grid-cols-2 gap-3 @lg:grid-cols-3 @3xl:grid-cols-4">

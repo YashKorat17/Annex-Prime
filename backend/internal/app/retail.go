@@ -62,7 +62,14 @@ type RetailPay struct {
 // with tax or without (NoTax, the bill's own choice; Settings.RetailNoTax is where a new one starts). The buyer's name
 // and at least one phone number are required; a business name and city are optional.
 func cleanRetail(r *Record) error {
-	r.Name, r.BusinessName, r.City = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.City)
+	r.Name, r.BusinessName, r.City, r.State = titleWords(r.Name), titleWords(r.BusinessName), titleWords(r.City), titleWords(r.State)
+	if r.State != "" {
+		st, known := stateOf(r.State)
+		if !known {
+			return businessError("State: choose the state from the list, or leave it blank")
+		}
+		r.State = st
+	}
 	r.Phones = cleanList(r.Phones)
 	r.CustomerID, r.Type, r.DueDate, r.InvoiceID = "", "retail", "", ""
 	if len(r.Name) < 2 || len(r.Name) > 160 {

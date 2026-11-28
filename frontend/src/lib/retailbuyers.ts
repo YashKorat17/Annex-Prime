@@ -5,7 +5,7 @@ import type { ERPRecord } from './types';
 // digits, so +91 98765 43210 and 9876543210 are the same person); a bill with no phone counts by its name. The
 // newest bill's name, business and city win, so a corrected spelling sticks. Every metal's bills count: the same
 // person buys gold and silver.
-export type RetailBuyer = { key: string; name: string; businessName: string; phones: string[]; city: string; bills: number; boughtPaise: number; owesPaise: number; last: string };
+export type RetailBuyer = { key: string; name: string; businessName: string; phones: string[]; city: string; state: string; bills: number; boughtPaise: number; owesPaise: number; last: string };
 
 const digits = (s: string) => s.replace(/\D/g, '');
 const phoneKey = (p: string) => digits(p).slice(-10);
@@ -19,11 +19,11 @@ export function retailBuyers(records: ERPRecord[]): RetailBuyer[] {
   const keys = phones.map(phoneKey).filter(k => k.length >= 7);
   const key = keys.map(k => alias.get(k)).find(Boolean) ?? keys[0] ?? `n:${r.name.trim().toLowerCase()}`;
   const at = `${r.date ?? ''}|${r.code ?? ''}`;
-  const b = byKey.get(key) ?? { key, name: '', businessName: '', phones: [], city: '', bills: 0, boughtPaise: 0, owesPaise: 0, last: '', at: '' };
+  const b = byKey.get(key) ?? { key, name: '', businessName: '', phones: [], city: '', state: '', bills: 0, boughtPaise: 0, owesPaise: 0, last: '', at: '' };
   b.bills++;
   b.boughtPaise += r.amountPaise || 0;
   b.owesPaise += Math.max(0, (r.amountPaise || 0) - (r.paidPaise || 0));
-  if (at >= b.at) { b.at = at; b.last = r.date ?? ''; b.name = r.name; b.businessName = r.businessName ?? ''; b.city = r.city ?? ''; }
+  if (at >= b.at) { b.at = at; b.last = r.date ?? ''; b.name = r.name; b.businessName = r.businessName ?? ''; b.city = r.city ?? ''; b.state = r.state ?? ''; }
   // The newest bill's numbers first, then any other number the buyer gave on an older bill.
   const known = new Set(b.phones.map(phoneKey));
   const fresh = phones.filter(p => !known.has(phoneKey(p)));

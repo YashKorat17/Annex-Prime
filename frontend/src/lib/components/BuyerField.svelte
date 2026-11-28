@@ -42,7 +42,7 @@
      <button type="button" tabindex="-1" class={['grid w-full gap-0.5 rounded-sm px-2 py-1.5 text-left', i === active ? 'bg-accent text-accent-foreground' : 'hover:bg-muted']}
       onmousedown={e => e.preventDefault()} onmouseenter={() => active = i} onclick={() => pick(b)}>
       <span class="flex items-baseline justify-between gap-2"><span class="truncate font-medium" translate="no">{b.name}</span>{#if b.owesPaise}<span class="shrink-0 text-xs font-medium text-red-700 tabular-nums">{money(b.owesPaise)} due</span>{/if}</span>
-      <span class="label truncate text-xs" translate="no">{[b.phones.join(', '), b.city].filter(Boolean).join(' · ')}</span>
+      <span class="label truncate text-xs" translate="no">{[b.phones.join(', '), [b.city, b.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}</span>
       <span class="label text-xs">{b.bills} bill{b.bills === 1 ? '' : 's'} · last {dateLabel(b.last)}</span>
      </button>
     </li>

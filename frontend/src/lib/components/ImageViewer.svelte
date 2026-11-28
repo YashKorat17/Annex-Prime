@@ -22,7 +22,7 @@
   <DialogPrimitive.Overlay class="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/95 duration-150"/>
   <DialogPrimitive.Content class="fixed inset-0 z-50 grid grid-rows-[auto_minmax(0,1fr)_auto] text-white outline-none" onkeydown={key}>
    {#if v}
-    <header class="flex items-center gap-2 px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 sm:px-4">
+    <header class="flex items-center gap-2 px-3 pt-[calc(0.5rem+var(--safe-top,0px))] pb-2 sm:px-4">
      <div class="min-w-0 flex-1">
       <DialogPrimitive.Title class="truncate font-semibold">{v.title||'Photo'}</DialogPrimitive.Title>
       <DialogPrimitive.Description class="text-xs text-white/70">{v.images.length>1?`Photo ${v.at+1} of ${v.images.length}`:'Photo'}{v.images.length>1?' · arrows or swipe for the others':''}</DialogPrimitive.Description>

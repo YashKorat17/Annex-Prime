@@ -1,7 +1,7 @@
 <script lang="ts">
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Link2, Globe } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
@@ -156,11 +156,11 @@
   </div>
  </article>
 {/snippet}
-{#if grouped||settles}<Tabs.Root bind:value={listView}><Tabs.List class="no-print mb-3 flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`List ${label}`}>
- {#each ranged?[['single','Single'],['range','Range groups'],['low','Low stock']]:grouped?[['single','Single'],['group','Group wise']]:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{tab}</Tabs.Trigger>{/each}
+{#if grouped||settles}<Tabs.Root bind:value={listView}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label={`List ${label}`}>
+ {#each ranged?[['single','Single'],['range','Range groups'],['low','Low stock']]:grouped?[['single','Single'],['group','Group wise']]:[['single',kindLabels[kind].many],['settled','Settled data']] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>{/if}
-{#if kind==='orders'}<Tabs.Root value={orderSide} onValueChange={v=>{orderSide=v;page=1;filter='all'}}><Tabs.List class="no-print mb-3 flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Orders">
- {#each [['received',`Received orders (${sideCounts[0]})`],['sent',`Sent orders (${sideCounts[1]})`]] as [value,tab] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{tab}</Tabs.Trigger>{/each}
+{#if kind==='orders'}<Tabs.Root value={orderSide} onValueChange={v=>{orderSide=v;page=1;filter='all'}}><Tabs.List variant="line" class="no-print no-scrollbar mb-3 h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Orders">
+ {#each [['received',`Received orders (${sideCounts[0]})`],['sent',`Sent orders (${sideCounts[1]})`]] as [value,tab] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{tab}</Tabs.Trigger>{/each}
 </Tabs.List></Tabs.Root>
 <p class="label no-print mb-3">{orderSide==='sent'?'Purchase orders you sent to suppliers, and orders you placed on other businesses’ shops.':'Orders your customers placed with you. Those from your shopping links carry the Link order tag, with the buyer’s address and payment.'}</p>{/if}
 {#if listView==='settled'}<Settlements {store} type={kind==='employees'?'employees':'customers'} writable={settleable}/>

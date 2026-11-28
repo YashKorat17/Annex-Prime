@@ -109,12 +109,14 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 <DropdownMenu.Root>
-	<DropdownMenu.Trigger class="inline-flex items-center gap-1.5 {className}">
-		<Button {variant} {size} disabled={busy} type="button" class="pointer-events-none gap-1.5">
-			<Printer class="size-4" />
-			<span>{label}</span>
-			<ChevronDown class="size-3.5 opacity-70" />
-		</Button>
+	<DropdownMenu.Trigger>
+		{#snippet child({ props })}
+			<Button {...props} {variant} {size} disabled={busy} type="button" class="gap-1.5 {className}">
+				<Printer class="size-4" />
+				<span>{label}</span>
+				<ChevronDown class="size-3.5 opacity-70" />
+			</Button>
+		{/snippet}
 	</DropdownMenu.Trigger>
 	<DropdownMenu.Content align="end" class="min-w-56 p-1.5 shadow-lg">
 		<DropdownMenu.Item onSelect={handlePrint} disabled={busy || pdfBusy} class="flex items-center justify-between gap-3 py-2">

@@ -52,7 +52,7 @@
  let bills = $derived(store.view.filter(r => r.kind === 'retail'));
  let periodBills = $derived(bills.filter(r => inRange(r.date)));
  const words = () => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
- const billText = (r: ERPRecord) => `${r.code ?? ''} ${r.name ?? ''} ${r.businessName ?? ''} ${(r.phones ?? []).join(' ')} ${r.city ?? ''} ${(r.lines ?? []).map(l => l?.description ?? '').join(' ')}`.toLowerCase();
+ const billText = (r: ERPRecord) => `${r.code ?? ''} ${r.name ?? ''} ${r.businessName ?? ''} ${(r.phones ?? []).join(' ')} ${r.city ?? ''} ${r.state ?? ''} ${(r.lines ?? []).map(l => l?.description ?? '').join(' ')}`.toLowerCase();
  const due = (r: ERPRecord) => Math.max(0, r.amountPaise - r.paidPaise);
  const netOf = (r: ERPRecord) => (r.lines ?? []).reduce((s, l) => s + (l?.netWeightMg || l?.weightMg || 0), 0);
  const sorters: Record<Sort, (a: ERPRecord, b: ERPRecord) => number> = { new: (a, b) => b.date.localeCompare(a.date) || b.code.localeCompare(a.code), old: (a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code), big: (a, b) => b.amountPaise - a.amountPaise, due: (a, b) => due(b) - due(a) };
@@ -98,24 +98,25 @@
  const items = (r: ERPRecord) => { const names = [...new Set((r.lines ?? []).map(l => l?.description ?? ''))]; return names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '); };
  const methods = (r: ERPRecord) => [...new Set((r?.pays ?? []).flatMap(p => (p?.parts ?? []).map(x => x.method || 'Cash')))];
  // Buyers: the people on the bills (every date), one per name and first phone, with their bills, what they bought and what those still owe.
- type Buyer = { key: string; name: string; phone: string; city: string; bills: ERPRecord[]; bought: number; owes: number; last: string };
+ type Buyer = { key: string; name: string; phone: string; city: string; state: string; bills: ERPRecord[]; bought: number; owes: number; last: string };
  let buyers = $derived.by(() => {
   const all = new Map<string, Buyer>();
   for (const r of (bills ?? [])) {
    const key = `${(r.name ?? '').toLowerCase()}|${(r.phones ?? []).join(',')}`;
-   const b = all.get(key) ?? { key, name: r.name ?? '', phone: (r.phones ?? []).join(', '), city: r.city ?? '', bills: [], bought: 0, owes: 0, last: r.date ?? '' };
+   const b = all.get(key) ?? { key, name: r.name ?? '', phone: (r.phones ?? []).join(', '), city: r.city ?? '', state: r.state ?? '', bills: [], bought: 0, owes: 0, last: r.date ?? '' };
    b.bills.push(r); b.bought += r.amountPaise; b.owes += due(r); if (r.date > b.last) b.last = r.date;
+   if (!b.state && r.state) b.state = r.state;
    all.set(key, b);
   }
   return [...all.values()].sort((a, b) => b.owes - a.owes || b.last.localeCompare(a.last));
  });
- let foundBuyers = $derived(buyers.filter(b => words().every(w => `${b.name} ${b.phone} ${b.city}`.toLowerCase().includes(w))));
+ let foundBuyers = $derived(buyers.filter(b => words().every(w => `${b.name} ${b.phone} ${b.city} ${b.state}`.toLowerCase().includes(w))));
  const findBuyer = (b: Buyer) => { view = 'bills'; tab = 'all'; period = 'all'; q = b.phone || b.name; limit = 50; };
  // The bills shown, as a spreadsheet (CSV) for the accountant.
  function exportCsv() {
   const cell = (v: string | number) => { const s = String(v); return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
-  const rows = [['Bill', 'Date', 'Buyer', 'Phone', 'City', 'Items', 'Net weight (g)', 'Discount (₹)', 'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Paid by', 'Status'],
-   ...shown.map(r => [r.code, r.date, r.name, r.phones.join(' / '), r.city, items(r), (netOf(r) / 1000).toFixed(3), (r.discountPaise / 100).toFixed(2), (r.amountPaise / 100).toFixed(2), (Math.min(r.paidPaise, r.amountPaise) / 100).toFixed(2), (due(r) / 100).toFixed(2), methods(r).join(' + '), pill[paidOf(r)][0]])];
+  const rows = [['Bill', 'Date', 'Buyer', 'Phone', 'City', 'State', 'Items', 'Net weight (g)', 'Discount (₹)', 'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Paid by', 'Status'],
+   ...shown.map(r => [r.code, r.date, r.name, r.phones.join(' / '), r.city, r.state, items(r), (netOf(r) / 1000).toFixed(3), (r.discountPaise / 100).toFixed(2), (r.amountPaise / 100).toFixed(2), (Math.min(r.paidPaise, r.amountPaise) / 100).toFixed(2), (due(r) / 100).toFixed(2), methods(r).join(' + '), pill[paidOf(r)][0]])];
   const url = URL.createObjectURL(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   const a = Object.assign(document.createElement('a'), { href: url, download: `Retail-bills-${store.metal}-${range.from || 'start'}-to-${range.to || today()}.csv` });
   a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -173,11 +174,11 @@
  {/if}
 
  <Tabs.Root bind:value={view} class="grid gap-3">
-  <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Retail">
-   {#each [['bills', `Bills (${periodBills.length})`], ['buyers', `Buyers (${buyers.length})`]] as [value, label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+  <Tabs.List variant="line" class="no-print no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Retail">
+   {#each [['bills', `Bills (${periodBills.length})`], ['buyers', `Buyers (${buyers.length})`]] as [value, label] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium">{label}</Tabs.Trigger>{/each}
   </Tabs.List>
   <div class="flex flex-wrap items-center gap-2">
-   <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search retail" placeholder={view === 'bills' ? 'Search bill, buyer, phone or product' : 'Search name, phone or city'} bind:value={q} oninput={() => limit = 50}/></div>
+   <div class="relative min-w-48 flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"/><Input class="pl-8" type="search" aria-label="Search retail" placeholder={view === 'bills' ? 'Search bill, buyer, phone or product' : 'Search name, phone, city or state'} bind:value={q} oninput={() => limit = 50}/></div>
    {#if view === 'bills'}<Tabs.Root value={tab} onValueChange={v => { tab = v as Paid; limit = 50; }}><Tabs.List aria-label="Paid or not">{#each tabs as [value, label] (value)}<Tabs.Trigger {value}>{label} ({count(value)})</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
     <NativeSelect class="w-auto" aria-label="Sort bills" bind:value={sort}><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="due">Most owed first</option></NativeSelect>{/if}
   </div>
@@ -189,7 +190,7 @@
     {#each shown.slice(0, limit) as r, i (r.id)}{@const p=paidOf(r)}
      <tr data-menu={i} class="hover:bg-muted/30">
       <td><a class="font-medium hover:underline" href={`/retail/${r.id}`}>{r.code}</a><span class="label block">{dateLabel(r.date)}</span></td>
-      <td>{r.name || '—'}{#if r.phones?.length || r.city}<span class="label block">{[r.phones.join(', '), r.city].filter(Boolean).join(' · ')}</span>{/if}</td>
+      <td>{r.name || '—'}{#if r.phones?.length || r.city || r.state}<span class="label block">{[r.phones.join(', '), [r.city, r.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}</span>{/if}</td>
       <td class="max-w-56"><span class="block truncate" title={r.lines.map(l => l.description).join(', ')}>{items(r) || '—'}</span><span class="label block">{r.lines.length} item{r.lines.length === 1 ? '' : 's'} · {grams(netOf(r))}</span></td>
       <td class="num">{money(r.amountPaise)}{#if r.discountPaise}<span class="label block">{money(r.discountPaise)} off</span>{/if}</td>
       <td class="num">{r.paidPaise ? money(Math.min(r.paidPaise, r.amountPaise)) : '—'}{#if methods(r).length}<span class="label block">{methods(r).join(' + ')}</span>{/if}</td>
@@ -227,7 +228,7 @@
    <div class="overflow-x-auto rounded-md border bg-white px-2"><Table.Root class="data-table w-full"><thead><tr><th>Buyer</th><th class="num">Bills</th><th class="num">Bought</th><th class="num">Owes</th><th>Last bill</th></tr></thead><tbody>
     {#each foundBuyers.slice(0, limit) as b (b.key)}
      <tr class="cursor-pointer hover:bg-muted/40" onclick={() => findBuyer(b)}>
-      <td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={e => { e.stopPropagation(); findBuyer(b); }}>{b.name}</Button><span class="label block">{[b.phone, b.city].filter(Boolean).join(' · ') || '—'}</span></td>
+      <td><Button variant="link" class="h-auto p-0 text-left font-medium text-foreground" onclick={e => { e.stopPropagation(); findBuyer(b); }}>{b.name}</Button><span class="label block">{[b.phone, [b.city, b.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '—'}</span></td>
       <td class="num">{b.bills.length}</td>
       <td class="num">{money(b.bought)}</td>
       <td class={['num', b.owes > 0 && 'font-semibold text-red-700']}>{b.owes ? money(b.owes) : 'Nil'}</td>

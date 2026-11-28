@@ -1,6 +1,6 @@
 <script lang="ts">
  import { onMount } from 'svelte';
- import { Tabs } from 'bits-ui';
+ import * as Tabs from '$lib/components/ui/tabs';
  import { ArrowLeft, Crown, Database, DatabaseBackup, LogOut, MailCheck, ShieldCheck } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Toaster } from '$lib/components/ui/sonner';
@@ -63,8 +63,8 @@
   </header>
   <main class="mx-auto grid max-w-7xl gap-4 p-4 sm:p-6">
    <Tabs.Root value={page} onValueChange={v=>go(v==='console'?'/':`/${v}`)} class="grid gap-4">
-    <Tabs.List class="no-scrollbar flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Master console">
-     {#each pages as [value,label,Icon] (value)}<Tabs.Trigger {value} class="-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
+    <Tabs.List variant="line" class="no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Master console">
+     {#each pages as [value,label,Icon] (value)}<Tabs.Trigger {value} class="flex-none shrink-0 px-3 py-2 text-sm font-medium"><Icon class="size-4"/>{label}</Tabs.Trigger>{/each}
     </Tabs.List>
     <Tabs.Content value="console">{#if page==='console'}<RootConsole {store} devices=""/>{/if}</Tabs.Content>
     <Tabs.Content value="data">{#if page==='data'}<RootData {store}/>{/if}</Tabs.Content>
