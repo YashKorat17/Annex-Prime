@@ -470,6 +470,12 @@ func (a *App) pinLogin(c *gin.Context) {
 		fail(c, 400, "Pick a company and enter its 6-digit M-Pin")
 		return
 	}
+	// The master console signs in with the password and its emailed code alone; hostGate keeps this route off it,
+	// and this holds should a route move.
+	if a.onMaster(c) {
+		fail(c, 404, "Not found")
+		return
+	}
 	ctx, device := c.Request.Context(), deviceOf(c)
 	p, opened := a.pinCheck(c, device, in.Company, "signin", in.PinTry, 401)
 	if !opened {
@@ -504,8 +510,9 @@ func (a *App) pinLogin(c *gin.Context) {
 	if !a.lockIn(c, &u, &company, in.Keep) {
 		return
 	}
-	if old, e := c.Cookie("annexprime_session"); e == nil {
+	if old, e := c.Cookie("annexprime_session"); e == nil && len(old) == 64 {
 		_ = a.redis.Del(ctx, sessionKey(old)).Err()
+		_ = a.redis.SRem(ctx, userSessionsKey(u.ID), sessionKey(old)).Err()
 	}
 	a.newSession(c, u, company, company.ID == u.TenantID)
 }

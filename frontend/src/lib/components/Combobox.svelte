@@ -10,15 +10,23 @@
  // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
  type Option = { value: string; label: string; hint?: string; text: string; exact?: string[] };
  // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
- let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string}=$props();
+ // `rank`: how much an option is wanted (a product: how often it was searched for and picked, then how often billed);
+ // among equally close matches, and in the list before anything is typed, the most wanted go first.
+ let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape, rank}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string;rank?:(value:string)=>number}=$props();
  const freeValue='free';
  let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);
  // Only the newest search's answer counts; an older, slower one is ignored.
  let asked=0;
  $effect(()=>{const q=query.trim(),ask=!!q&&!!search;ranked=[];pending=ask;if(!ask)return;const n=++asked;const t=setTimeout(()=>search!(q).then(ids=>{if(n===asked)ranked=ids}).catch(()=>{}).finally(()=>{if(n===asked)pending=false}),150);return()=>clearTimeout(t)});
- let shown=$derived.by(()=>{const q=query.trim().toLowerCase();if(!q)return options.slice(0,50);const words=q.split(/\s+/);const exact=options.filter(o=>o.exact?.some(x=>x.toLowerCase()===q));
-  const similar=ranked.map(id=>options.find(o=>o.value===id)).filter((o):o is Option=>!!o&&!exact.includes(o));
-  return [...exact,...similar,...options.filter(o=>!exact.includes(o)&&!similar.includes(o)&&words.every(w=>o.text.toLowerCase().includes(w)))].slice(0,50)});
+ // The closest match goes first: an exact code or QR, then the name itself, names that start with the text, names with
+ // a word starting with each typed word, then any holding every typed word; the API's spelling-tolerant finds follow,
+ // best first. Within each step the most wanted come first (rank), then the shorter name, which is the closer one.
+ let shown=$derived.by(()=>{const q=query.trim().toLowerCase();const want=(o:Option)=>rank?.(o.value)??0;
+  if(!q)return rank?options.toSorted((a,b)=>want(b)-want(a)).slice(0,50):options.slice(0,50);
+  const words=q.split(/\s+/),found=new Map(ranked.map((id,i)=>[id,i]));
+  const step=(o:Option)=>{if(o.exact?.some(x=>x.toLowerCase()===q))return 0;const name=o.label.toLowerCase();if(name===q)return 1;if(name.startsWith(q))return 2;
+   const parts=name.split(/[\s·,/-]+/);if(words.every(w=>parts.some(p=>p.startsWith(w))))return 3;if(words.every(w=>o.text.toLowerCase().includes(w)))return 4;return found.has(o.value)?5:-1};
+  return options.map(o=>({o,s:step(o)})).filter(x=>x.s>=0).sort((a,b)=>a.s-b.s||(a.s===5?found.get(a.o.value)!-found.get(b.o.value)!:want(b.o)-want(a.o)||a.o.label.length-b.o.label.length)).slice(0,50).map(x=>x.o)});
  let selected=$derived(options.find(o=>o.value===value));
  // Offered while the text is not exactly an option's name.
  let freeText=$derived(free&&query.trim()&&!options.some(o=>o.label.toLowerCase()===query.trim().toLowerCase())?(shape?.(query.trim())??query.trim()):'');

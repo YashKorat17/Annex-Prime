@@ -455,8 +455,8 @@
  .rest:global([data-seen]) .more { animation: enter .7s cubic-bezier(.2,.8,.2,1) calc(var(--i) * 70ms) both; }
  @keyframes draw { to { stroke-dashoffset: 0; } }
 
- .calc { height: 3rem; width: 100%; border-radius: 0.5rem; border: 1px solid var(--input); background: #fff; padding: 0 0.85rem; font-size: 1.125rem; font-variant-numeric: tabular-nums; }
- .calc:focus-visible { outline: 2px solid #000; outline-offset: 2px; }
+ .calc { height: 3rem; width: 100%; border-radius: 0.5rem; border: 1px solid var(--input); background: var(--color-white); padding: 0 0.85rem; font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+ .calc:focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
 
  @media (prefers-reduced-motion: reduce) {
   .orb, .streak, .floater .bob, .fx :global(svg), .fx, .fx::after, .dl, .intro > :global(*), .screen, .phone, .slip, .track, :global([data-seen]) .metal, .trade:hover .metal, .rest:global([data-seen]) .more { animation: none !important; }

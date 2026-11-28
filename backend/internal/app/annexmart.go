@@ -88,10 +88,10 @@ func cleanLink(raw string) (string, bool) {
 // blocksOf is who reader blocked and who blocked reader, each sorted.
 func (a *App) blocksOf(ctx context.Context, reader string) (blocking, blockedBy []string, err error) {
 	blocking, blockedBy = []string{}, []string{}
-	if err = a.db.Collection("biz_blocks").Distinct(ctx, "b", bson.M{"a": reader}).Decode(&blocking); err != nil {
+	if err = a.mart.Collection("biz_blocks").Distinct(ctx, "b", bson.M{"a": reader}).Decode(&blocking); err != nil {
 		return
 	}
-	err = a.db.Collection("biz_blocks").Distinct(ctx, "a", bson.M{"b": reader}).Decode(&blockedBy)
+	err = a.mart.Collection("biz_blocks").Distinct(ctx, "a", bson.M{"b": reader}).Decode(&blockedBy)
 	slices.Sort(blocking)
 	slices.Sort(blockedBy)
 	return
@@ -99,7 +99,7 @@ func (a *App) blocksOf(ctx context.Context, reader string) (blocking, blockedBy 
 
 // blockedEither says whether one of the two blocked the other.
 func (a *App) blockedEither(ctx context.Context, x, y string) bool {
-	n, err := a.db.Collection("biz_blocks").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": []string{x + "/" + y, y + "/" + x}}}, options.Count().SetLimit(1))
+	n, err := a.mart.Collection("biz_blocks").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": []string{x + "/" + y, y + "/" + x}}}, options.Count().SetLimit(1))
 	return err == nil && n > 0
 }
 
@@ -119,11 +119,11 @@ func (a *App) blockBusiness(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	if _, err = a.db.Collection("biz_blocks").UpdateOne(ctx, bson.M{"_id": me + "/" + other}, bson.M{"$setOnInsert": bson.M{"a": me, "b": other, "by": actor(c).ID, "at": now}}, options.UpdateOne().SetUpsert(true)); err != nil {
+	if _, err = a.mart.Collection("biz_blocks").UpdateOne(ctx, bson.M{"_id": me + "/" + other}, bson.M{"$setOnInsert": bson.M{"a": me, "b": other, "by": actor(c).ID, "at": now}}, options.UpdateOne().SetUpsert(true)); err != nil {
 		dbError(c, err)
 		return
 	}
-	if _, err = a.db.Collection("follows").DeleteMany(ctx, bson.M{"_id": bson.M{"$in": []string{followID(me, other), followID(other, me)}}}); err != nil {
+	if _, err = a.mart.Collection("follows").DeleteMany(ctx, bson.M{"_id": bson.M{"$in": []string{followID(me, other), followID(other, me)}}}); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -139,7 +139,7 @@ func (a *App) unblockBusiness(c *gin.Context) {
 		return
 	}
 	ctx, me, other := c.Request.Context(), tenant(c), c.Param("tid")
-	if _, err := a.db.Collection("biz_blocks").DeleteOne(ctx, bson.M{"_id": me + "/" + other}); err != nil {
+	if _, err := a.mart.Collection("biz_blocks").DeleteOne(ctx, bson.M{"_id": me + "/" + other}); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -152,7 +152,7 @@ func (a *App) unblockBusiness(c *gin.Context) {
 func (a *App) blockedList(c *gin.Context) {
 	ctx, me := c.Request.Context(), tenant(c)
 	ids := []string{}
-	if err := a.db.Collection("biz_blocks").Distinct(ctx, "b", bson.M{"a": me}).Decode(&ids); err != nil {
+	if err := a.mart.Collection("biz_blocks").Distinct(ctx, "b", bson.M{"a": me}).Decode(&ids); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -180,7 +180,7 @@ func (a *App) markLiked(ctx context.Context, me string, posts []Post) error {
 		ids = append(ids, p.ID+"/"+me)
 	}
 	liked := []string{}
-	if err := a.db.Collection("post_likes").Distinct(ctx, "pid", bson.M{"_id": bson.M{"$in": ids}}).Decode(&liked); err != nil {
+	if err := a.mart.Collection("post_likes").Distinct(ctx, "pid", bson.M{"_id": bson.M{"$in": ids}}).Decode(&liked); err != nil {
 		return err
 	}
 	for i := range posts {
@@ -205,7 +205,7 @@ func (a *App) likePost(c *gin.Context) {
 	key := p.ID + "/" + me
 	delta := 0
 	if on {
-		res, err := a.db.Collection("post_likes").UpdateOne(ctx, bson.M{"_id": key}, bson.M{"$setOnInsert": bson.M{"pid": p.ID, "tid": me, "owner": p.TenantID, "uid": actor(c).ID, "at": now}}, options.UpdateOne().SetUpsert(true))
+		res, err := a.mart.Collection("post_likes").UpdateOne(ctx, bson.M{"_id": key}, bson.M{"$setOnInsert": bson.M{"pid": p.ID, "tid": me, "owner": p.TenantID, "uid": actor(c).ID, "at": now}}, options.UpdateOne().SetUpsert(true))
 		if err != nil {
 			dbError(c, err)
 			return
@@ -214,7 +214,7 @@ func (a *App) likePost(c *gin.Context) {
 			delta = 1
 		}
 	} else {
-		res, err := a.db.Collection("post_likes").DeleteOne(ctx, bson.M{"_id": key})
+		res, err := a.mart.Collection("post_likes").DeleteOne(ctx, bson.M{"_id": key})
 		if err != nil {
 			dbError(c, err)
 			return
@@ -233,9 +233,9 @@ func (a *App) likePost(c *gin.Context) {
 					learn["tags."+t] = algorithms.Heat(algorithms.WeightShare, now)
 				}
 			}
-			_, _ = a.db.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": me}, bson.M{"$inc": learn}, options.UpdateOne().SetUpsert(true))
+			_, _ = a.mart.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": me}, bson.M{"$inc": learn}, options.UpdateOne().SetUpsert(true))
 		}
-		if _, err := a.db.Collection("posts").UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$inc": inc}); err != nil {
+		if _, err := a.mart.Collection("posts").UpdateOne(ctx, bson.M{"_id": p.ID}, bson.M{"$inc": inc}); err != nil {
 			dbError(c, err)
 			return
 		}
@@ -371,7 +371,7 @@ func (a *App) trendingTags(c *gin.Context) {
 
 func (a *App) trending(ctx context.Context, visible bson.M) ([]tagCount, error) {
 	match := bson.M{"$and": bson.A{visible, bson.M{"kind": bson.M{"$in": []string{"image", "reel"}}, "at": bson.M{"$gt": time.Now().UTC().AddDate(0, 0, -trendDays)}, "tags.0": bson.M{"$exists": true}}}}
-	cur, err := a.db.Collection("posts").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.mart.Collection("posts").Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: match}},
 		{{Key: "$unwind", Value: "$tags"}},
 		{{Key: "$group", Value: bson.M{"_id": "$tags", "n": bson.M{"$sum": 1}, "hot": bson.M{"$sum": "$hot"}}}},

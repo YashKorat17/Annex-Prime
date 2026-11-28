@@ -10,6 +10,7 @@
  import { route, go } from '$lib/router.svelte';
  import { WorkspaceStore } from '$lib/workspace.svelte';
  import RootConsole from '../RootConsole.svelte';
+ import ThemeSwitch from '../ThemeSwitch.svelte';
  import RootData from '../RootData.svelte';
  import Backups from '../Backups.svelte';
  // The master console, master.<DOMAIN>: the root account's own service. It signs in with the password and then a 10-digit code emailed to
@@ -59,6 +60,7 @@
   <header class="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-white/95 px-4 backdrop-blur dark:bg-background/95">
    <span class="grid size-8 place-items-center rounded-md bg-black text-white"><Crown class="size-4"/></span><span class="font-semibold">AnnexOne Master</span>
    <span class="label ml-auto hidden truncate text-sm sm:inline">{store.user.name} · {store.user.email}</span>
+   <ThemeSwitch class="ml-auto sm:ml-0"/>
    <Button variant="outline" size="sm" onclick={logout}><LogOut data-icon="inline-start"/>Sign out</Button>
   </header>
   <main class="mx-auto grid max-w-7xl gap-4 p-4 sm:p-6">

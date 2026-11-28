@@ -32,9 +32,11 @@ const (
 	sessionTTL = 8 * time.Hour
 	// A hash of no password: checking it takes as long as a real one, so a wrong name answers no faster.
 	dummyHash = "$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"
-	// Wrong passwords for one account, from any address, before it rests for failWindow.
-	maxFails   = 10
-	failWindow = 15 * time.Minute
+	// Wrong passwords for one login from one address before it rests for failWindow; maxAccountFails from every
+	// address together, so guessing from many addresses at once stops too (the emailed reset and M-Pins still work).
+	maxFails        = 10
+	maxAccountFails = 50
+	failWindow      = 15 * time.Minute
 )
 
 // limitScript counts one more in a window and gives the counter its end in the same step, so no counter can
@@ -185,6 +187,15 @@ func failKey(ip, login string) string {
 func (a *App) lockedOut(ctx context.Context, key string) bool {
 	n, err := a.redis.Get(ctx, key).Int64()
 	return err == nil && n >= maxFails
+}
+
+// accountFailKey counts wrong passwords for one account from every address.
+func accountFailKey(userID string) string { return "annexprime:login-fails-account:" + userID }
+
+// accountLocked: so many wrong passwords for the account lately, from all addresses, that it rests.
+func (a *App) accountLocked(ctx context.Context, userID string) bool {
+	n, err := a.redis.Get(ctx, accountFailKey(userID)).Int64()
+	return err == nil && n >= maxAccountFails
 }
 func (a *App) countFail(ctx context.Context, key string) {
 	pipe := a.redis.TxPipeline()
@@ -685,9 +696,15 @@ func (a *App) login(c *gin.Context) {
 	}
 	// The account's password opens the company it registered (firms.go); a firm opens with its own unique password
 	// or its own username + password (privacy.go), or with its M-Pin on a device. The master console takes the account's password alone.
+	if a.accountLocked(c.Request.Context(), u.ID) {
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(in.Password))
+		fail(c, 429, "Too many wrong passwords. Try again in 15 minutes, or reset your password.")
+		return
+	}
 	company, home, matched := a.authenticateLogin(c.Request.Context(), u, company, targetCompanyID, in.Password, !a.onMaster(c))
 	if !matched {
 		a.countFail(c.Request.Context(), fails)
+		a.countFail(c.Request.Context(), accountFailKey(u.ID))
 		fail(c, 401, "Email, username or password is incorrect")
 		return
 	}
@@ -801,7 +818,7 @@ func (a *App) resetPassword(c *gin.Context) {
 		log.Printf("password reset: could not remove the M-Pins of %s: %v", u.ID, err)
 	}
 	a.changed(targetCompanyID, "devices", "")
-	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username), failKey(c.ClientIP(), company.Username)).Err()
+	_ = a.redis.Del(c.Request.Context(), failKey(c.ClientIP(), u.Email), failKey(c.ClientIP(), u.Username), failKey(c.ClientIP(), company.Username), accountFailKey(u.ID)).Err()
 	ok(c, 200, "Password changed for "+company.Name+". Sign in with your new password.", nil)
 }
 
@@ -1467,13 +1484,16 @@ func (a *App) me(c *gin.Context) {
 }
 func (a *App) logout(c *gin.Context) {
 	token, _ := sessionToken(c)
+	u := actor(c)
 	if len(token) == 64 {
-		if err := a.redis.Del(c.Request.Context(), sessionKey(token)).Err(); err != nil {
+		// The session goes with what hangs on it: its place in the person's list and the root console's unlock.
+		key := sessionKey(token)
+		if err := a.redis.Del(c.Request.Context(), key, a.rootUnlockFor(key)).Err(); err != nil {
 			fail(c, 503, "Could not end session; please retry")
 			return
 		}
+		_ = a.redis.SRem(c.Request.Context(), userSessionsKey(u.ID), key).Err()
 	}
-	u := actor(c)
 	if err := a.auditChange(c.Request.Context(), c, "signed out", "users", u.ID, u.Name+" signed out", map[string]any{"signedIn": true}, map[string]any{"signedIn": false}); err != nil {
 		dbError(c, err)
 		return

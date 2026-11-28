@@ -56,7 +56,7 @@ func (a *App) startUpload(c *gin.Context) {
 		return
 	}
 	ctx, tid := c.Request.Context(), tenant(c)
-	if n, err := a.db.Collection("post_uploads").CountDocuments(ctx, bson.M{"tid": tid}); err != nil || n >= maxOpenUploads {
+	if n, err := a.files.Collection("post_uploads").CountDocuments(ctx, bson.M{"tid": tid}); err != nil || n >= maxOpenUploads {
 		if err != nil {
 			dbError(c, err)
 		} else {
@@ -78,7 +78,7 @@ func (a *App) startUpload(c *gin.Context) {
 		return
 	}
 	_ = f.Close()
-	if _, err = a.db.Collection("post_uploads").InsertOne(ctx, u); err != nil {
+	if _, err = a.files.Collection("post_uploads").InsertOne(ctx, u); err != nil {
 		_ = os.Remove(a.uploadPath(u.Path))
 		dbError(c, err)
 		return
@@ -88,7 +88,7 @@ func (a *App) startUpload(c *gin.Context) {
 
 func (a *App) ownUpload(c *gin.Context, id string) (PostUpload, bool) {
 	var u PostUpload
-	err := a.db.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}).Decode(&u)
+	err := a.files.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}).Decode(&u)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			fail(c, 404, "This upload has ended; send the file again")
@@ -139,7 +139,7 @@ func (a *App) putChunk(c *gin.Context) {
 		fail(c, 400, "Send each part whole: "+strconv.FormatInt(want, 10)+" bytes from this offset")
 		return
 	}
-	res, err := a.db.Collection("post_uploads").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID, "got": offset}, bson.M{"$set": bson.M{"got": offset + n}})
+	res, err := a.files.Collection("post_uploads").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID, "got": offset}, bson.M{"$set": bson.M{"got": offset + n}})
 	if err != nil {
 		dbError(c, err)
 		return
@@ -147,7 +147,7 @@ func (a *App) putChunk(c *gin.Context) {
 	got := offset + n
 	if res.MatchedCount == 0 {
 		var now PostUpload
-		_ = a.db.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": u.ID}).Decode(&now)
+		_ = a.files.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": u.ID}).Decode(&now)
 		got = now.Got
 	}
 	ok(c, 200, "Received", gin.H{"received": got, "size": u.Size})
@@ -167,14 +167,14 @@ func (a *App) dropUpload(ctx context.Context, u PostUpload) {
 	if validUpload(u.TenantID, u.Path) {
 		_ = os.Remove(a.uploadPath(u.Path))
 	}
-	_, _ = a.db.Collection("post_uploads").DeleteOne(ctx, bson.M{"_id": u.ID})
+	_, _ = a.files.Collection("post_uploads").DeleteOne(ctx, bson.M{"_id": u.ID})
 }
 
 // takeUpload checks a finished upload of the signed-in company as storeMedia checks a file, and moves it to its place
 // as a post's file; the upload is gone after, whether it was taken or not.
 func (a *App) takeUpload(c *gin.Context, id string, rel func(ext string) string, videoOK, imageOK bool) (m PostMedia, problem string, err error) {
 	u, found := PostUpload{}, false
-	if e := a.db.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}).Decode(&u); e == nil {
+	if e := a.files.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}).Decode(&u); e == nil {
 		found = true
 	}
 	if !found {
@@ -225,7 +225,7 @@ func (a *App) expireUploads() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var old []PostUpload
-	cur, err := a.db.Collection("post_uploads").Find(ctx, bson.M{"at": bson.M{"$lt": time.Now().Add(-uploadLife)}}, options.Find().SetLimit(500))
+	cur, err := a.files.Collection("post_uploads").Find(ctx, bson.M{"at": bson.M{"$lt": time.Now().Add(-uploadLife)}}, options.Find().SetLimit(500))
 	if err == nil {
 		err = cur.All(ctx, &old)
 	}

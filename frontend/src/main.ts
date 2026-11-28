@@ -2,6 +2,8 @@ import { mount, type Component } from 'svelte'
 import './app.css'
 import { shopSlug } from './lib/site'
 import { startLang } from './lib/i18n.svelte'
+// Night mode follows the device's own setting while the page is open, when it is set to.
+import './lib/theme.svelte'
 import { desktopFrame } from './lib/desktop'
 
 // A customer opening a link loads only its pages: /c a customer link, /t an order, /help customer care, /pay a payment link.

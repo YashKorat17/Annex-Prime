@@ -34,6 +34,8 @@ type App struct {
 	cfg      Config
 	mongo    *mongo.Client
 	db       *mongo.Database
+	// mart holds AnnexMart's collections and files the uploads' (martCollections, fileCollections in store.go).
+	mart, files *mongo.Database
 	redis    *redis.Client
 	memory   *miniredis.Miniredis // stands in for Redis when cfg.Redis is off
 	live     *liveHub             // the one Redis subscription every live, shop and scan stream shares
@@ -155,12 +157,15 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
+	a := &App{cfg: cfg, mongo: m, db: m.Database(cfg.Database), mart: m.Database(cfg.MartDatabase), files: m.Database(cfg.FilesDatabase), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
 		return nil, err
 	}
+	// Before the indexes, which would make the new databases' collections: a collection still in the main database is
+	// then moved whole, its indexes with it.
+	a.splitDatabases(ctx)
 	if err = a.ensureIndexes(ctx); err != nil {
 		a.Close()
 		return nil, err
@@ -246,7 +251,6 @@ func logSlow(c *gin.Context) {
 
 // static serves the built frontend (STATIC_DIR, frontend/dist) in production, so one HTTPS address
 // serves the app and its API. Paths that are not files get index.html; the app's router takes them.
-// A site's own address, <slug>.<DOMAIN>, is AnnexOne Cloud's (hostGate, cloud.go): with Cloud off it has no site.
 func (a *App) static(c *gin.Context) {
 	p := c.Request.URL.Path
 	if strings.HasPrefix(p, "/api/") || (c.Request.Method != "GET" && c.Request.Method != "HEAD") {

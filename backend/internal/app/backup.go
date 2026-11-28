@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
+	"maps"
 	"mime"
 	"os"
 	"path/filepath"
@@ -21,17 +23,22 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Backups are of the whole database, every company's, and only the root account sees them (see claimRoot). A backup
-// is a zip holding manifest.json, one <collection>.jsonl per collection (MongoDB canonical extended JSON, so dates
-// survive) and uploads/<path> for each image and file except videos. Version 4 is the whole database; version 3 is
-// one company's, as backups were made before (BACKUP_DIR/<company>/<id>.zip), and such a backup still restores that
-// company. Older ones do not restore.
+// Backups are of everything the app keeps, every company's, and only the root account sees them (see claimRoot). A
+// backup is a zip holding manifest.json, one <collection>.jsonl per collection of every database (MongoDB canonical
+// extended JSON, so dates survive): the main one, AnnexMart's, the uploads' and the statistics; and uploads/<path>
+// for every file in UPLOAD_DIR: product, logo and signature images, post, reel and chat media, Storage's files and
+// folders. Version 5 is all of that, the manifest naming each collection's database; version 4 is the main database
+// alone, from before AnnexMart and the uploads had databases of their own, and restores into the databases each
+// collection lives in now; version 3 is one company's, as backups were made before (BACKUP_DIR/<company>/<id>.zip),
+// and such a backup still restores that company. Older ones do not restore.
 const (
 	maxBackupUpload = 1 << 30
-	backupVersion   = 4
+	backupVersion   = 5
+	wholeBackup     = 4
 	companyBackup   = 3
 	keepAutoBackups = 7
 	// What a backup may unpack to. An uploaded zip is untrusted: a few MB of zip can claim terabytes.
@@ -71,6 +78,9 @@ type backupManifest struct {
 	Company     string           `json:"company,omitempty"`
 	Database    string           `json:"database,omitempty"` // a whole-database backup: the database it was taken of
 	Collections []string         `json:"collections,omitempty"`
+	// Databases names each collection's database by its part: main, mart, files or statistics (version 5).
+	Databases map[string][]string `json:"databases,omitempty"`
+	Uploads   int64               `json:"uploads,omitempty"` // the files in uploads/
 	CreatedAt   time.Time        `json:"createdAt"`
 	Counts      map[string]int64 `json:"counts"`
 }
@@ -102,24 +112,38 @@ func (a *App) runBackup(ctx context.Context, b Backup) Backup {
 	return b
 }
 
-// backedUp are the database's collections a backup holds, by name.
-func (a *App) backedUp(ctx context.Context) ([]string, error) {
-	names, err := a.db.ListCollectionNames(ctx, bson.M{})
-	if err != nil {
-		return nil, err
-	}
-	names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(notBackedUp, n) || strings.HasPrefix(n, "system.") })
-	slices.Sort(names)
-	return names, nil
+// backupParts are the databases a backup holds, by the part of the app each is (its name in the manifest).
+func (a *App) backupParts() map[string]*mongo.Database {
+	return map[string]*mongo.Database{"main": a.db, "mart": a.mart, "files": a.files, "statistics": a.statsDB()}
 }
 
-// writeBackup writes every collection of the database, and the uploads its images and files name, to one zip.
+// backedUp are the collections a backup holds, by part, each list sorted. A collection's file in the zip is named
+// after it alone, so a name found in two databases (none is, by design) is kept from the first part only.
+func (a *App) backedUp(ctx context.Context) (map[string][]string, error) {
+	out, seen, dbs := map[string][]string{}, map[string]bool{}, a.backupParts()
+	for _, part := range []string{"main", "mart", "files", "statistics"} {
+		names, err := dbs[part].ListCollectionNames(ctx, bson.M{})
+		if err != nil {
+			return nil, err
+		}
+		names = slices.DeleteFunc(names, func(n string) bool { return seen[n] || slices.Contains(notBackedUp, n) || strings.HasPrefix(n, "system.") })
+		slices.Sort(names)
+		for _, n := range names {
+			seen[n] = true
+		}
+		out[part] = names
+	}
+	return out, nil
+}
+
+// writeBackup writes every collection of every database, and every file in UPLOAD_DIR, to one zip.
 func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, int64, error) {
 	counts := map[string]int64{}
-	names, err := a.backedUp(ctx)
+	parts, err := a.backedUp(ctx)
 	if err != nil {
 		return counts, 0, err
 	}
+	dbs, names := a.backupParts(), []string{}
 	if err = os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return counts, 0, err
 	}
@@ -132,54 +156,37 @@ func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, i
 	// The fastest deflate: a whole database is tens of gigabytes of JSON, and the default level spends several times the
 	// time for a file only a little smaller, the database held busy all the while.
 	z.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.BestSpeed) })
-	for _, name := range names {
-		w, err := z.Create(name + ".jsonl")
-		if err != nil {
-			return counts, 0, err
-		}
-		cur, err := a.db.Collection(name).Find(ctx, bson.M{})
-		if err != nil {
-			return counts, 0, err
-		}
-		// Uploads go in after the collection's file: a new zip entry closes the one being written.
-		uploads := []string{}
-		for cur.Next(ctx) {
-			doc, err := backupDoc(cur.Current)
-			if err != nil {
-				cur.Close(ctx)
+	for _, part := range slices.Sorted(maps.Keys(parts)) {
+		for _, name := range parts[part] {
+			names = append(names, name)
+			if err := backupCollection(ctx, z, dbs[part].Collection(name), counts); err != nil {
 				return counts, 0, err
-			}
-			line, err := bson.MarshalExtJSON(doc, true, false)
-			if err != nil {
-				cur.Close(ctx)
-				return counts, 0, err
-			}
-			if _, err = w.Write(append(line, '\n')); err != nil {
-				cur.Close(ctx)
-				return counts, 0, err
-			}
-			if name == "files" || name == "images" {
-				rel, _ := cur.Current.Lookup("path").StringValueOK()
-				// ponytail: videos stay in UPLOAD_DIR only, or seven daily zips would each hold
-				// another copy of them; a move to a new server copies that folder by hand.
-				if kind, _ := cur.Current.Lookup("type").StringValueOK(); rel != "" && !strings.HasPrefix(kind, "video/") {
-					uploads = append(uploads, rel)
-				}
-			}
-			counts[name]++
-		}
-		if err = cur.Err(); err != nil {
-			cur.Close(ctx)
-			return counts, 0, err
-		}
-		cur.Close(ctx)
-		for _, rel := range uploads {
-			if a.zipUpload(z, rel) != nil {
-				counts["missingFiles"]++
 			}
 		}
 	}
-	manifest, _ := json.MarshalIndent(backupManifest{Version: backupVersion, Database: a.cfg.Database, Collections: names, CreatedAt: time.Now().UTC(), Counts: counts}, "", "  ")
+	// Every upload, videos too: the records point at them, and a backup without them restores broken pictures.
+	err = filepath.WalkDir(a.cfg.UploadDir, func(file string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && file == a.cfg.UploadDir {
+			return filepath.SkipDir // nothing uploaded yet
+		}
+		if err != nil || d.IsDir() || strings.HasPrefix(d.Name(), ".upload-") {
+			return err
+		}
+		rel, err := filepath.Rel(a.cfg.UploadDir, file)
+		if err != nil {
+			return err
+		}
+		if a.zipUpload(z, filepath.ToSlash(rel)) != nil {
+			counts["missingFiles"]++
+		} else {
+			counts["uploads"]++
+		}
+		return nil
+	})
+	if err != nil {
+		return counts, 0, err
+	}
+	manifest, _ := json.MarshalIndent(backupManifest{Version: backupVersion, Database: a.cfg.Database, Collections: names, Databases: parts, Uploads: counts["uploads"], CreatedAt: time.Now().UTC(), Counts: counts}, "", "  ")
 	w, err := z.Create("manifest.json")
 	if err == nil {
 		_, err = w.Write(manifest)
@@ -200,6 +207,36 @@ func (a *App) writeBackup(ctx context.Context, path string) (map[string]int64, i
 	}
 	return counts, info.Size(), os.Rename(tmp.Name(), path)
 }
+
+// backupCollection writes one collection to the zip as <name>.jsonl, a document a line.
+func backupCollection(ctx context.Context, z *zip.Writer, col *mongo.Collection, counts map[string]int64) error {
+	w, err := z.Create(col.Name() + ".jsonl")
+	if err != nil {
+		return err
+	}
+	cur, err := col.Find(ctx, bson.M{})
+	if err != nil {
+		return err
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		doc, err := backupDoc(cur.Current)
+		if err != nil {
+			return err
+		}
+		line, err := bson.MarshalExtJSON(doc, true, false)
+		if err != nil {
+			return err
+		}
+		if _, err = w.Write(append(line, '\n')); err != nil {
+			return err
+		}
+		counts[col.Name()]++
+	}
+	return cur.Err()
+}
+
+// zipUpload stores one file of UPLOAD_DIR in the zip as uploads/<rel>.
 func (a *App) zipUpload(z *zip.Writer, rel string) error {
 	f, err := a.openUpload(rel)
 	if err != nil {
@@ -384,7 +421,7 @@ func readManifest(path string) (backupManifest, error) {
 		return m, err
 	}
 	defer f.Close()
-	if err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m); err == nil && m.Version != backupVersion && m.Version != companyBackup {
+	if err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m); err == nil && m.Version != backupVersion && m.Version != wholeBackup && m.Version != companyBackup {
 		err = errors.New("unsupported backup version")
 	}
 	return m, err
@@ -487,10 +524,15 @@ func backupSize(z *zip.ReadCloser) error {
 	return nil
 }
 
-// restoreDatabase replaces every collection a whole-database backup holds with its documents, and writes back the
-// uploads it carries. Accounts and links keep the password hash they have now (a backup holds none); one the backup
-// brings back that is no longer here has none, and signs in after an emailed reset. It answers the companies in it.
+// restoreDatabase replaces every collection a whole backup holds with its documents, each in its own database, and
+// writes back the uploads it carries; uploads here that the backup lacks stay. Accounts and links keep the password
+// hash they have now (a backup holds none); one the backup brings back that is no longer here has none, and signs in
+// after an emailed reset. It answers the companies in it.
 func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int, []string, error) {
+	m, err := readManifest(path)
+	if err != nil {
+		return nil, nil, err
+	}
 	z, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, nil, err
@@ -500,18 +542,33 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 	if err = backupSize(z); err != nil {
 		return counts, nil, err
 	}
+	// A version 5 backup names each collection's database; one from before, the main database alone, goes where
+	// each collection lives now (col). A collection of a part this server does not know is left out.
+	dbs, home := a.backupParts(), map[string]*mongo.Database{}
+	for part, list := range m.Databases {
+		for _, name := range list {
+			if dbs[part] != nil {
+				home[name] = dbs[part]
+			}
+		}
+	}
 	names := []string{}
 	for _, f := range z.File {
 		if name, found := strings.CutSuffix(f.Name, ".jsonl"); found && !strings.Contains(name, "/") && validCollection(name) && !slices.Contains(notBackedUp, name) {
-			names = append(names, name)
+			if home[name] == nil && m.Databases == nil {
+				home[name] = a.dbOf(name)
+			}
+			if home[name] != nil {
+				names = append(names, name)
+			}
 		}
 	}
 	if !slices.Contains(names, "companies") || !slices.Contains(names, "users") {
 		return counts, nil, errors.New("the backup holds no companies or accounts")
 	}
-	// An uploaded zip is untrusted: every upload path must stay inside its own company's folder. Checked for
-	// every one before anything is replaced.
-	for _, name := range []string{"files", "images"} {
+	// An uploaded zip is untrusted: every upload path, in a record or of a file in it, must stay inside a company's
+	// folder. Checked for every one before anything is replaced.
+	for _, name := range fileCollections {
 		if err = eachDoc(z, name, func(d bson.D) error {
 			if rel, _ := docField(d, "path").(string); rel != "" {
 				if tid, _ := docField(d, "tid").(string); !validUpload(tid, rel) {
@@ -521,6 +578,15 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 			return nil
 		}); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return counts, nil, err
+		}
+	}
+	uploads := []*zip.File{}
+	for _, f := range z.File {
+		if rel, found := strings.CutPrefix(f.Name, "uploads/"); found && !strings.HasSuffix(rel, "/") {
+			if tid, _, _ := strings.Cut(rel, "/"); uuid.Validate(tid) != nil || !validUpload(tid, rel) {
+				return counts, nil, errors.New("the backup holds an upload outside its company's folder")
+			}
+			uploads = append(uploads, f)
 		}
 	}
 	hashes := map[string]map[string]bson.D{}
@@ -546,7 +612,7 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 	}
 	companies := []string{}
 	for _, name := range names {
-		col := a.db.Collection(name)
+		col := home[name].Collection(name)
 		if _, err = col.DeleteMany(ctx, bson.M{}); err != nil {
 			return counts, companies, err
 		}
@@ -567,17 +633,6 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 			if name == "companies" {
 				companies = append(companies, fmt.Sprint(docField(d, "_id")))
 			}
-			if rel, _ := docField(d, "path").(string); (name == "files" || name == "images") && rel != "" {
-				if f, e := z.Open("uploads/" + rel); e != nil {
-					counts["missingFiles"]++
-				} else {
-					e = writeFile(a.uploadPath(rel), f)
-					f.Close()
-					if e != nil {
-						return e
-					}
-				}
-			}
 			counts[name]++
 			if batch = append(batch, d); len(batch) == 500 {
 				return flush()
@@ -590,6 +645,19 @@ func (a *App) restoreDatabase(ctx context.Context, path string) (map[string]int,
 		if err != nil {
 			return counts, companies, fmt.Errorf("%s: %w", name, err)
 		}
+	}
+	for _, f := range uploads {
+		src, e := f.Open()
+		if e != nil {
+			counts["missingFiles"]++
+			continue
+		}
+		e = writeFile(a.uploadPath(strings.TrimPrefix(f.Name, "uploads/")), src)
+		src.Close()
+		if e != nil {
+			return counts, companies, e
+		}
+		counts["uploads"]++
 	}
 	for name, docs := range keep {
 		for _, doc := range docs {
@@ -696,7 +764,7 @@ func (a *App) restoreFrom(ctx context.Context, tid, path string) (map[string]int
 		}
 	}
 	for _, name := range names {
-		docs, col := all[name], a.db.Collection(name)
+		docs, col := all[name], a.col(name)
 		if _, err = col.DeleteMany(ctx, bson.M{"tid": tid}); err != nil {
 			return counts, err
 		}

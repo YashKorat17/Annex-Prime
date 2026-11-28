@@ -43,7 +43,6 @@ func dayNumber(d string) (int, bool) {
 func dayTime(n int) time.Time { return time.Unix(int64(n)*86400, 0).UTC() }
 func dayString(n int) string  { return dayTime(n).Format("2006-01-02") }
 func weekdayOfDay(n int) int  { return ((n+3)%7 + 7) % 7 } // Monday 0
-func monthOfDay(n int) int    { return int(dayTime(n).Month()) - 1 }
 func todayNumber() int        { n, _ := dayNumber(time.Now().In(istZone).Format("2006-01-02")); return n }
 func lineNet(l Line) int64    { return cmp.Or(l.NetWeightMg, l.WeightMg) }
 func roundTo(v float64, d int) float64 {

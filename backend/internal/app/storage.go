@@ -103,7 +103,7 @@ func (a *App) storageQuota(ctx context.Context, tid string) (int64, int64, bool,
 		{{Key: "$match", Value: bson.M{"tid": tid, "type": "file", "is_delete": bson.M{"$ne": true}}}},
 		{{Key: "$group", Value: bson.M{"_id": nil, "total": bson.M{"$sum": "$size"}}}},
 	}
-	cur, err := a.db.Collection("storage_items").Aggregate(ctx, pipe)
+	cur, err := a.files.Collection("storage_items").Aggregate(ctx, pipe)
 	if err != nil {
 		return 0, limitBytes, unlimited, err
 	}
@@ -131,7 +131,7 @@ func (a *App) storageBreadcrumbs(ctx context.Context, tid, parentID string) ([]S
 		}
 		seen[curID] = true
 		var folder StorageItem
-		err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"_id": curID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}}).Decode(&folder)
+		err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": curID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}}).Decode(&folder)
 		if err != nil {
 			if errors.Is(err, mongo.ErrNoDocuments) {
 				break
@@ -158,7 +158,7 @@ func (a *App) listStorage(c *gin.Context) {
 	} else {
 		filter["parent"] = parent
 	}
-	cur, err := a.db.Collection("storage_items").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "type", Value: -1}, {Key: "name", Value: 1}}).SetLimit(2000))
+	cur, err := a.files.Collection("storage_items").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "type", Value: -1}, {Key: "name", Value: 1}}).SetLimit(2000))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -216,7 +216,7 @@ func (a *App) createStorageFolder(c *gin.Context) {
 	ctx, tid := c.Request.Context(), tenant(c)
 	parentID := strings.TrimSpace(in.ParentID)
 	if parentID != "" {
-		n, err := a.db.Collection("storage_items").CountDocuments(ctx, bson.M{"_id": parentID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}})
+		n, err := a.files.Collection("storage_items").CountDocuments(ctx, bson.M{"_id": parentID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}})
 		if err != nil {
 			dbError(c, err)
 			return
@@ -226,7 +226,7 @@ func (a *App) createStorageFolder(c *gin.Context) {
 			return
 		}
 	}
-	if total, err := a.db.Collection("storage_items").CountDocuments(ctx, bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}); err != nil {
+	if total, err := a.files.Collection("storage_items").CountDocuments(ctx, bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}); err != nil {
 		dbError(c, err)
 		return
 	} else if total >= maxStorageItems {
@@ -246,7 +246,7 @@ func (a *App) createStorageFolder(c *gin.Context) {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if _, err := a.db.Collection("storage_items").InsertOne(ctx, item); err != nil {
+	if _, err := a.files.Collection("storage_items").InsertOne(ctx, item); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -281,7 +281,7 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 	}
 	parentID := strings.TrimSpace(c.PostForm("parentId"))
 	if parentID != "" {
-		n, err := a.db.Collection("storage_items").CountDocuments(ctx, bson.M{"_id": parentID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}})
+		n, err := a.files.Collection("storage_items").CountDocuments(ctx, bson.M{"_id": parentID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}})
 		if err != nil {
 			dbError(c, err)
 			return
@@ -335,7 +335,7 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if _, err := a.db.Collection("storage_items").InsertOne(ctx, item); err != nil {
+	if _, err := a.files.Collection("storage_items").InsertOne(ctx, item); err != nil {
 		_ = os.Remove(a.uploadPath(rel))
 		dbError(c, err)
 		return
@@ -356,7 +356,7 @@ func (a *App) updateStorageItem(c *gin.Context) {
 	}
 	ctx, tid, id := c.Request.Context(), tenant(c), c.Param("id")
 	var item StorageItem
-	if err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
+	if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -401,7 +401,7 @@ func (a *App) updateStorageItem(c *gin.Context) {
 	if len(unset) > 0 {
 		upd["$unset"] = unset
 	}
-	if _, err := a.db.Collection("storage_items").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, upd); err != nil {
+	if _, err := a.files.Collection("storage_items").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, upd); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -412,7 +412,7 @@ func (a *App) updateStorageItem(c *gin.Context) {
 func (a *App) deleteStorageItem(c *gin.Context) {
 	ctx, tid, id := c.Request.Context(), tenant(c), c.Param("id")
 	var root StorageItem
-	if err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&root); err != nil {
+	if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&root); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -424,7 +424,7 @@ func (a *App) deleteStorageItem(c *gin.Context) {
 	if root.Type == "folder" {
 		queue := []string{root.ID}
 		for len(queue) > 0 {
-			cur, err := a.db.Collection("storage_items").Find(ctx, bson.M{"tid": tid, "parent": bson.M{"$in": queue}, "is_delete": bson.M{"$ne": true}})
+			cur, err := a.files.Collection("storage_items").Find(ctx, bson.M{"tid": tid, "parent": bson.M{"$in": queue}, "is_delete": bson.M{"$ne": true}})
 			if err != nil {
 				dbError(c, err)
 				return
@@ -446,7 +446,7 @@ func (a *App) deleteStorageItem(c *gin.Context) {
 			}
 		}
 	}
-	if _, err := a.db.Collection("storage_items").DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid}); err != nil {
+	if _, err := a.files.Collection("storage_items").DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid}); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -490,7 +490,7 @@ func (a *App) serveStorageFile(c *gin.Context, item StorageItem, inline bool) {
 func (a *App) downloadStorageFile(c *gin.Context) {
 	ctx, tid, id := c.Request.Context(), tenant(c), c.Param("id")
 	var item StorageItem
-	if err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
+	if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -508,7 +508,7 @@ func (a *App) shareStorageItem(c *gin.Context) {
 	}
 	ctx, tid, id := c.Request.Context(), tenant(c), c.Param("id")
 	var item StorageItem
-	if err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
+	if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -523,7 +523,7 @@ func (a *App) shareStorageItem(c *gin.Context) {
 		item.ShareToken = ""
 		upd = bson.M{"$unset": bson.M{"share_tok": ""}, "$set": bson.M{"u_at": now}}
 	}
-	if _, err := a.db.Collection("storage_items").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, upd); err != nil {
+	if _, err := a.files.Collection("storage_items").UpdateOne(ctx, bson.M{"_id": id, "tid": tid}, upd); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -538,7 +538,7 @@ func (a *App) shareStorageItem(c *gin.Context) {
 func (a *App) publicStorage(c *gin.Context) {
 	ctx, tok := c.Request.Context(), strings.TrimSpace(c.Param("token"))
 	var item StorageItem
-	err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"share_tok": tok, "is_delete": bson.M{"$ne": true}}).Decode(&item)
+	err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"share_tok": tok, "is_delete": bson.M{"$ne": true}}).Decode(&item)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			fail(c, 404, "This shared item was not found or sharing was turned off")
@@ -549,7 +549,7 @@ func (a *App) publicStorage(c *gin.Context) {
 	}
 	var children []StorageItem
 	if item.Type == "folder" {
-		cur, err := a.db.Collection("storage_items").Find(ctx, bson.M{"tid": item.TenantID, "parent": item.ID, "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "type", Value: -1}, {Key: "name", Value: 1}}).SetLimit(500))
+		cur, err := a.files.Collection("storage_items").Find(ctx, bson.M{"tid": item.TenantID, "parent": item.ID, "is_delete": bson.M{"$ne": true}}, options.Find().SetSort(bson.D{{Key: "type", Value: -1}, {Key: "name", Value: 1}}).SetLimit(500))
 		if err != nil {
 			dbError(c, err)
 			return
@@ -569,7 +569,7 @@ func (a *App) publicStorage(c *gin.Context) {
 func (a *App) publicStorageFile(c *gin.Context) {
 	ctx, tok := c.Request.Context(), strings.TrimSpace(c.Param("token"))
 	var root StorageItem
-	if err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"share_tok": tok, "is_delete": bson.M{"$ne": true}}).Decode(&root); err != nil {
+	if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"share_tok": tok, "is_delete": bson.M{"$ne": true}}).Decode(&root); err != nil {
 		fail(c, 404, "Shared file not found")
 		return
 	}
@@ -580,7 +580,7 @@ func (a *App) publicStorageFile(c *gin.Context) {
 			return
 		}
 		var child StorageItem
-		if err := a.db.Collection("storage_items").FindOne(ctx, bson.M{"_id": sub, "tid": root.TenantID, "parent": root.ID, "type": "file", "is_delete": bson.M{"$ne": true}}).Decode(&child); err != nil {
+		if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": sub, "tid": root.TenantID, "parent": root.ID, "type": "file", "is_delete": bson.M{"$ne": true}}).Decode(&child); err != nil {
 			fail(c, 404, "File not found")
 			return
 		}

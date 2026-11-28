@@ -639,7 +639,7 @@ func (a *App) printerEvents(c *gin.Context) {
 func (a *App) printerJobFile(c *gin.Context) {
 	dev, ctx := printerOf(c), c.Request.Context()
 	var f printFileDoc
-	if err := a.db.Collection("printing_files").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": dev.TenantID, "dev": dev.ID}).Decode(&f); err != nil {
+	if err := a.files.Collection("printing_files").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": dev.TenantID, "dev": dev.ID}).Decode(&f); err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			fail(c, 404, "This job's file is gone (files are kept for two days); send the job again")
 			return

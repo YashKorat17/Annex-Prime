@@ -257,19 +257,22 @@ func (a *App) deleteCompany(ctx context.Context, tid string) error {
 	for _, id := range team {
 		_ = a.endSessions(ctx, id, "")
 	}
-	names, err := a.db.ListCollectionNames(ctx, bson.M{})
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		if name == "companies" {
-			continue
-		}
-		if _, err = a.db.Collection(name).DeleteMany(ctx, bson.M{"tid": tid}); err != nil {
+	// Every database holds some of the company: its books, its AnnexMart side, its uploads and its statistics.
+	for _, db := range a.databases() {
+		names, err := db.ListCollectionNames(ctx, bson.M{})
+		if err != nil {
 			return err
 		}
+		for _, name := range names {
+			if name == "companies" && db == a.db {
+				continue
+			}
+			if _, err = db.Collection(name).DeleteMany(ctx, bson.M{"tid": tid}); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err = a.db.Collection("companies").DeleteOne(ctx, bson.M{"_id": tid}); err != nil {
+	if _, err := a.db.Collection("companies").DeleteOne(ctx, bson.M{"_id": tid}); err != nil {
 		return err
 	}
 	for _, dir := range []string{filepath.Join(a.cfg.UploadDir, tid), filepath.Join(a.cfg.BackupDir, tid)} {

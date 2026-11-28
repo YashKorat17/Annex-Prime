@@ -27,7 +27,7 @@ import (
 var retiredIndexes = map[string][]string{
 	"audit":    {"tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"}, // now with _id, the list's whole sort
 	"invoices": {"tid_1_lines.pro_id_1"},                         // now with date, for a shop's top sellers
-	"links":    {"tid_1_tpl_1"},                                  // a link's site template, gone with the site builder (cloud.go)
+	"links":    {"tid_1_tpl_1"},                                  // a link's site template, gone with the site builder
 }
 
 // retiredCollections belonged to features that are gone (calls, removed 2026-11-08); each is dropped at start-up.
@@ -241,7 +241,7 @@ func (a *App) ensureIndexes(ctx context.Context) error {
 				later[name] = append(later[name], m)
 				continue
 			}
-			if _, err := a.db.Collection(name).Indexes().CreateOne(ctx, m); err != nil {
+			if _, err := a.col(name).Indexes().CreateOne(ctx, m); err != nil {
 				var answered mongo.ServerError
 				if !errors.As(err, &answered) || mongo.IsTimeout(err) || mongo.IsNetworkError(err) {
 					return fmt.Errorf("index on %s: %w", name, err)
@@ -278,7 +278,7 @@ func (a *App) buildIndexes(later map[string][]mongo.IndexModel) {
 				return // the API is stopping; the next start finishes the job
 			default:
 			}
-			if _, err := a.db.Collection(name).Indexes().CreateOne(ctx, m); err != nil {
+			if _, err := a.col(name).Indexes().CreateOne(ctx, m); err != nil {
 				log.Printf("index on %s %v was not built: %v", name, m.Keys, err)
 				refused[name] = true
 				continue
@@ -293,7 +293,7 @@ func (a *App) buildIndexes(later map[string][]mongo.IndexModel) {
 		for _, index := range old {
 			var answered mongo.ServerError
 			// 26: no such collection yet, 27: no such index (dropped before).
-			if err := a.db.Collection(name).Indexes().DropOne(ctx, index); err != nil && !(errors.As(err, &answered) && (answered.HasErrorCode(26) || answered.HasErrorCode(27))) {
+			if err := a.col(name).Indexes().DropOne(ctx, index); err != nil && !(errors.As(err, &answered) && (answered.HasErrorCode(26) || answered.HasErrorCode(27))) {
 				log.Printf("dropping the old index %s on %s failed: %v", index, name, err)
 			}
 		}

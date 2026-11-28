@@ -450,6 +450,10 @@ func (a *App) switchFirm(c *gin.Context) {
 	// A company this device has no M-Pin for yet opens with the account's password, so a company just registered (or
 	// a new device) is reached at once and adds its M-Pin from inside (setPin).
 	_, hasPin := a.devicePins(ctx, u.ID, s.Device)[id]
+	// proved: this switch proved the account, as the registered company's M-Pin or the account's own password does.
+	// A firm's M-Pin or its own password proves only that firm; a password sent beside an M-Pin is never read, so it
+	// proves nothing either (it used to: any text there gave the session the whole account).
+	proved := id == u.TenantID
 	switch {
 	case in.Pin != "":
 		if s.Device == "" || deviceOf(c) != s.Device {
@@ -477,10 +481,12 @@ func (a *App) switchFirm(c *gin.Context) {
 			validPass = accountPassword(a.withHash(ctx, u), in.Password)
 			wrongMsg = "That is not your account's password"
 		} else if company.FirmPassword != "" {
+			// The firm's own password opens the firm alone (privacy.go).
 			validPass = len(in.Password) <= 72 && bcrypt.CompareHashAndPassword([]byte(company.FirmPassword), []byte(in.Password)) == nil
 		} else {
 			// Legacy firm added before every firm held a mandatory password: still verify owner account password.
 			validPass = accountPassword(a.withHash(ctx, u), in.Password)
+			proved = validPass
 		}
 		if !validPass {
 			a.countFail(ctx, fails)
@@ -499,8 +505,8 @@ func (a *App) switchFirm(c *gin.Context) {
 		return
 	}
 	s.TenantID = id
-	// The account's password proves the account, as in the registered company.
-	if id == u.TenantID || in.Password != "" {
+	// The account's password proves the account, as in the registered company; a session that proved it before keeps that.
+	if proved {
 		s.Home = true
 	}
 	if err := a.saveSession(ctx, c, s); err != nil {

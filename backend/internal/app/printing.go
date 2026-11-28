@@ -684,7 +684,7 @@ func (a *App) submitPrintJob(c *gin.Context) {
 	if file != nil {
 		// The file first: the app asks for it as soon as the job reaches it.
 		file.DeviceID, file.CreatedAt = dev.ID, time.Now().UTC()
-		if _, err = a.db.Collection("printing_files").InsertOne(ctx, file); err != nil {
+		if _, err = a.files.Collection("printing_files").InsertOne(ctx, file); err != nil {
 			dbError(c, err)
 			return
 		}

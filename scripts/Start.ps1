@@ -60,6 +60,9 @@ try {
     else { $env:MONGODB_URI = $settings.MONGODB_DOCKER_URI }
     if ($backend) {
         Copy-DevDatabase $env:MONGODB_URI $settings.MONGODB_DATABASE $settings.DEV_MONGODB_DATABASE
+        # AnnexMart and the uploads' records have databases of their own since v1.39; each gets its copy too.
+        Copy-DevDatabase $env:MONGODB_URI $settings.MART_DATABASE $settings.DEV_MART_DATABASE
+        Copy-DevDatabase $env:MONGODB_URI $settings.FILES_DATABASE $settings.DEV_FILES_DATABASE
         $airExe = (Get-Command air -ErrorAction SilentlyContinue).Source
         if (-not $airExe -and (Test-Path -LiteralPath "$env:USERPROFILE\go\bin\air.exe")) { $airExe = "$env:USERPROFILE\go\bin\air.exe" }
         if ($air -and -not $airExe) { Write-Host 'air is not installed (go install github.com/air-verse/air@latest); using go run.' -ForegroundColor Yellow; $air = $false }

@@ -51,6 +51,8 @@
  // and Print label (ProductLabels: labels with weight from the scale, without it, or for a box of pieces); ?label=1 (a list's
  // Print label) opens that window. The barcode choices, Adjust stock and Call are under More.
  let labelsOpen=$state(false);
+ // The touch a stock row's Barcode button opened the labels at (0: the product's first touch).
+ let labelTouch=$state(0);
  $effect(()=>{if(r.kind==='products'&&route.query.get('label')){labelsOpen=true;go(route.path,true)}});
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let sending=$state(false);let commentText=$state('');
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
@@ -321,8 +323,8 @@
   {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
    {#each r.stocks as s}<tr><td>In stock</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
   </tbody></Table.Root></div>
-  {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th></tr></thead><tbody>
-   {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
+  {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Barcode</span></th></tr></thead><tbody>
+   {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print text-right"><Button type="button" size="sm" variant="ghost" class="h-7" aria-label={`Print barcode at ${percent(s.touchBps)}`} onclick={()=>{labelTouch=s.touchBps;labelsOpen=true}}><Barcode data-icon="inline-start"/>Barcode</Button></td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
   </tbody></Table.Root></div>{/if}
   <section class="grid gap-2"><h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
@@ -461,7 +463,7 @@
     {#if r.kind==='products'}
      <Button variant="outline" onclick={()=>downloadQr(r).catch(e=>error=(e as Error).message)}><QrCode data-icon="inline-start"/>Download QR code</Button>
      <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the QR label at once on the computer running AnnexOne Desktop (Settings → Printing → Products)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant print QR code'}</Button>
-     <Button variant="outline" onclick={()=>labelsOpen=true}><Tag data-icon="inline-start"/>Print label</Button>
+     <Button variant="outline" onclick={()=>{labelTouch=0;labelsOpen=true}}><Tag data-icon="inline-start"/>Print label</Button>
     {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
     {#if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
@@ -511,7 +513,7 @@
 
 </div>
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay} {company}/>{/if}
-{#if labelsOpen&&r.kind==='products'}<ProductLabels bind:open={labelsOpen} product={r} {store}/>{/if}
+{#if labelsOpen&&r.kind==='products'}<ProductLabels bind:open={labelsOpen} product={r} {store} touchAt={labelTouch}/>{/if}
 {#if convertOpen}<OrderConvert {store} order={r} bind:open={convertOpen}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}
 {#if slipOpen}<PaySlips bind:open={slipOpen} {store} employees={[r.id]}/>{/if}

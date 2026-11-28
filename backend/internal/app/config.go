@@ -3,17 +3,17 @@ package app
 import (
 	"bufio"
 	"fmt"
-	"log"
 	"net"
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
 type Config struct {
 	Addr, MongoURI, Database, StatsDatabase, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	// MartDatabase holds AnnexMart (MART_DATABASE) and FilesDatabase the uploads' records (FILES_DATABASE).
+	MartDatabase, FilesDatabase string
 	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
 	// UploadDir holds every upload (images and files).
 	UploadDir, BackupDir, QdrantCollection string
@@ -42,13 +42,6 @@ type Config struct {
 	RootEmail string
 	// Domain (DOMAIN) is the site's domain; the app answers at it and the root console at master.<Domain>.
 	Domain string
-	// AnnexOne Cloud (cloud.go): CloudURL (CLOUD_URL) is the runner on the private network and CloudKey (CLOUD_KEY) the key
-	// both share; blank turns hosting off. Sites open at <slug>.<CloudDomain> (CLOUD_DOMAIN, else DOMAIN). The rest are a
-	// new site's limits: disk, memory, CPU in thousandths of a core, bandwidth a month, upload size, build minutes and a
-	// visitor's requests a minute.
-	CloudURL, CloudKey, CloudDomain                                         string
-	CloudDiskMB, CloudMemoryMB, CloudCPUMilli, CloudBandwidthGB, CloudUploadMB int
-	CloudBuildMinutes, CloudRPM                                             int
 	// PinSecret (MPIN_KEY, 64 hex characters) is the server key M-Pins are hashed under, kept out of the database
 	// (mpin.go); blank: the API keeps one in mpin.key next to the backups folder.
 	PinSecret string
@@ -92,28 +85,10 @@ func LoadConfig() (Config, error) {
 			return Config{}, err
 		}
 	}
-	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), StatsDatabase: env("STATISTICS_DATABASE", "statistics"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
+	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("MONGODB_DATABASE", "annexprime"), StatsDatabase: env("STATISTICS_DATABASE", "statistics"), MartDatabase: env("MART_DATABASE", "annexmart"), FilesDatabase: env("FILES_DATABASE", "annexfiles"), RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
 		UploadDir: env("UPLOAD_DIR", "../uploads"), DownloadDir: env("DOWNLOAD_DIR", "../downloads"), QdrantCollection: env("QDRANT_COLLECTION", "annexprime_records"), BackupDir: env("BACKUP_DIR", "data/backups"), LogDir: env("LOG_DIR", "data/logs"), StaticDir: os.Getenv("STATIC_DIR"), TLSCert: os.Getenv("TLS_CERT"), TLSKey: os.Getenv("TLS_KEY"), TrustedProxies: cleanList(strings.Split(os.Getenv("TRUSTED_PROXIES"), ",")), CareEmail: strings.TrimSpace(os.Getenv("CARE_EMAIL")), RootEmail: strings.ToLower(strings.TrimSpace(env("ROOT_EMAIL", "yashkorat17@gmail.com"))), Domain: strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("DOMAIN")), ".")), PinSecret: os.Getenv("MPIN_KEY")}
 	c.Version = readVersion()
-	c.CloudURL, c.CloudKey = strings.TrimRight(strings.TrimSpace(os.Getenv("CLOUD_URL")), "/"), os.Getenv("CLOUD_KEY")
-	c.CloudDomain = strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("CLOUD_DOMAIN")), "."))
-	for _, n := range []struct {
-		to       *int
-		key      string
-		fallback int
-	}{{&c.CloudDiskMB, "CLOUD_DISK_MB", 1024}, {&c.CloudMemoryMB, "CLOUD_MEMORY_MB", 512}, {&c.CloudCPUMilli, "CLOUD_CPU_MILLI", 500}, {&c.CloudBandwidthGB, "CLOUD_BANDWIDTH_GB", 50}, {&c.CloudUploadMB, "CLOUD_UPLOAD_MB", 200}, {&c.CloudBuildMinutes, "CLOUD_BUILD_MINUTES", 15}, {&c.CloudRPM, "CLOUD_RPM", 600}} {
-		if v, err := strconv.Atoi(os.Getenv(n.key)); err == nil && v > 0 {
-			*n.to = v
-		} else {
-			*n.to = n.fallback
-		}
-	}
-	// Without a long key the runner refuses every call, so hosting stays off rather than the API refusing to start.
-	if c.CloudURL != "" && len(c.CloudKey) < 24 {
-		log.Printf("AnnexOne Cloud is off: CLOUD_URL is set but CLOUD_KEY is blank or shorter than 24 characters")
-		c.CloudURL = ""
-	}
 	// Gmail signs in with the whole address, not only the part before the @.
 	if c.SMTPHost == "smtp.gmail.com" && c.SMTPUser != "" && !strings.Contains(c.SMTPUser, "@") {
 		c.SMTPUser += "@gmail.com"
@@ -134,6 +109,7 @@ func LoadConfig() (Config, error) {
 	if !production {
 		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_MONGODB_DATABASE", "annexprime_dev"), env("DEV_STATISTICS_DATABASE", "statistics_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
 		c.LogDir = env("DEV_LOG_DIR", "data/logs-dev")
+		c.MartDatabase, c.FilesDatabase = env("DEV_MART_DATABASE", "annexmart_dev"), env("DEV_FILES_DATABASE", "annexfiles_dev")
 	}
 	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.
 	for _, origin := range strings.Split(env("APP_ORIGIN", "http://localhost:5173"), ",") {

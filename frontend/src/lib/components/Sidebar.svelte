@@ -8,6 +8,7 @@
  import { outside, closeOnTabOut } from '$lib/outside';
  import { appVersion } from '$lib/api';
  import LanguageSwitch from './LanguageSwitch.svelte';
+ import ThemeSwitch from './ThemeSwitch.svelte';
  // firms: the companies an owner's account runs (empty for team members); the company at the top switches between them. Every switch
  // asks for the M-Pin the company has on this device (the registered one also takes the password); one not on this device says so.
  // logout signs out.
@@ -68,6 +69,7 @@
     <span class={cn('min-w-0 leading-tight',collapsed&&'lg:hidden')}><span class="block truncate text-sm font-medium" translate="no">{user.name}</span><span class="label block truncate capitalize">{user.role}{user.root?' · root':''}</span></span>
    </a>
    <LanguageSwitch class="size-9 justify-center px-0 hover:bg-white pointer-coarse:size-11"/>
+   <ThemeSwitch class="size-9 justify-center px-0 hover:bg-white pointer-coarse:size-11"/>
    <button type="button" onclick={()=>{close();logout()}} title="Log out" aria-label="Log out" class="grid size-9 shrink-0 touch-manipulation place-items-center rounded-md text-muted-foreground hover:bg-white hover:text-destructive active:bg-white pointer-coarse:size-11"><LogOut class="size-4"/></button>
   </div>
  </div>

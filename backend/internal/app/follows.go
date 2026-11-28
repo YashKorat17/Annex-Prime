@@ -58,7 +58,7 @@ func followID(from, to string) string { return from + "/" + to }
 // following is the businesses tid follows, sorted.
 func (a *App) following(ctx context.Context, tid string) ([]string, error) {
 	out := []string{}
-	err := a.db.Collection("follows").Distinct(ctx, "b", bson.M{"a": tid}).Decode(&out)
+	err := a.mart.Collection("follows").Distinct(ctx, "b", bson.M{"a": tid}).Decode(&out)
 	slices.Sort(out)
 	return out, err
 }
@@ -66,7 +66,7 @@ func (a *App) following(ctx context.Context, tid string) ([]string, error) {
 // followers is the businesses that follow tid, sorted.
 func (a *App) followers(ctx context.Context, tid string) ([]string, error) {
 	out := []string{}
-	err := a.db.Collection("follows").Distinct(ctx, "a", bson.M{"b": tid}).Decode(&out)
+	err := a.mart.Collection("follows").Distinct(ctx, "a", bson.M{"b": tid}).Decode(&out)
 	slices.Sort(out)
 	return out, err
 }
@@ -80,7 +80,7 @@ func (a *App) privateProfiles(ctx context.Context) ([]string, error) {
 		return out, nil
 	}
 	out := []string{}
-	if err := a.db.Collection("profiles").Distinct(ctx, "_id", bson.M{"private": true}).Decode(&out); err != nil {
+	if err := a.mart.Collection("profiles").Distinct(ctx, "_id", bson.M{"private": true}).Decode(&out); err != nil {
 		return nil, err
 	}
 	slices.Sort(out)
@@ -209,17 +209,17 @@ func (a *App) businessCards(ctx context.Context, x audience, ids []string) ([]bu
 
 // followCounts is how many follow a business, and how many it follows.
 func (a *App) followCounts(ctx context.Context, tid string) (followers, following int64, err error) {
-	if followers, err = a.db.Collection("follows").CountDocuments(ctx, bson.M{"b": tid}); err != nil {
+	if followers, err = a.mart.Collection("follows").CountDocuments(ctx, bson.M{"b": tid}); err != nil {
 		return
 	}
-	following, err = a.db.Collection("follows").CountDocuments(ctx, bson.M{"a": tid})
+	following, err = a.mart.Collection("follows").CountDocuments(ctx, bson.M{"a": tid})
 	return
 }
 
 // profileSettings reads a business's settings; none is public, no bio.
 func (a *App) profileSettings(ctx context.Context, tid string) (ProfileSettings, error) {
 	p := ProfileSettings{ID: tid}
-	err := a.db.Collection("profiles").FindOne(ctx, bson.M{"_id": tid}).Decode(&p)
+	err := a.mart.Collection("profiles").FindOne(ctx, bson.M{"_id": tid}).Decode(&p)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		err = nil
 	}
@@ -258,7 +258,7 @@ func (a *App) saveProfileSettings(c *gin.Context) {
 	}
 	after := ProfileSettings{ID: tid, Private: in.Private, Bio: in.Bio, Link: link, At: time.Now().UTC().Truncate(time.Millisecond)}
 	err = a.tx(ctx, func(ctx context.Context) error {
-		if _, e := a.db.Collection("profiles").ReplaceOne(ctx, bson.M{"_id": tid}, after, options.Replace().SetUpsert(true)); e != nil {
+		if _, e := a.mart.Collection("profiles").ReplaceOne(ctx, bson.M{"_id": tid}, after, options.Replace().SetUpsert(true)); e != nil {
 			return e
 		}
 		detail := "Public profile"
@@ -296,7 +296,7 @@ func (a *App) follow(c *gin.Context) {
 		fail(c, 404, "Business not found")
 		return
 	}
-	if n, e := a.db.Collection("follows").CountDocuments(ctx, bson.M{"a": me}); e != nil || n >= 7500 {
+	if n, e := a.mart.Collection("follows").CountDocuments(ctx, bson.M{"a": me}); e != nil || n >= 7500 {
 		if e != nil {
 			dbError(c, e)
 		} else {
@@ -306,7 +306,7 @@ func (a *App) follow(c *gin.Context) {
 	}
 	u := actor(c)
 	f := Follow{ID: followID(me, to), From: me, To: to, By: u.ID, At: time.Now().UTC().Truncate(time.Millisecond)}
-	res, err := a.db.Collection("follows").UpdateOne(ctx, bson.M{"_id": f.ID}, bson.M{"$setOnInsert": f}, options.UpdateOne().SetUpsert(true))
+	res, err := a.mart.Collection("follows").UpdateOne(ctx, bson.M{"_id": f.ID}, bson.M{"$setOnInsert": f}, options.UpdateOne().SetUpsert(true))
 	if err != nil {
 		dbError(c, err)
 		return
@@ -315,7 +315,7 @@ func (a *App) follow(c *gin.Context) {
 		_ = a.auditChange(ctx, c, "followed", "posts", to, card.Name, nil, nil)
 		a.emit(topicSocial, Event{Type: "follow.created", TID: me, UID: u.ID, ID: to})
 	}
-	back, _ := a.db.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(to, me)})
+	back, _ := a.mart.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(to, me)})
 	ok(c, 200, "Following "+card.Name, relation{Following: true, FollowsMe: back > 0})
 }
 
@@ -325,7 +325,7 @@ func (a *App) unfollow(c *gin.Context) {
 		return
 	}
 	ctx, me, to := c.Request.Context(), tenant(c), c.Param("tid")
-	res, err := a.db.Collection("follows").DeleteOne(ctx, bson.M{"_id": followID(me, to)})
+	res, err := a.mart.Collection("follows").DeleteOne(ctx, bson.M{"_id": followID(me, to)})
 	if err != nil {
 		dbError(c, err)
 		return
@@ -334,7 +334,7 @@ func (a *App) unfollow(c *gin.Context) {
 		_ = a.auditChange(ctx, c, "unfollowed", "posts", to, "", nil, nil)
 		a.emit(topicSocial, Event{Type: "follow.removed", TID: me, UID: actor(c).ID, ID: to})
 	}
-	back, _ := a.db.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(to, me)})
+	back, _ := a.mart.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(to, me)})
 	ok(c, 200, "Unfollowed", relation{Following: false, FollowsMe: back > 0})
 }
 
@@ -344,7 +344,7 @@ func (a *App) removeFollower(c *gin.Context) {
 		return
 	}
 	ctx, me, from := c.Request.Context(), tenant(c), c.Param("tid")
-	res, err := a.db.Collection("follows").DeleteOne(ctx, bson.M{"_id": followID(from, me)})
+	res, err := a.mart.Collection("follows").DeleteOne(ctx, bson.M{"_id": followID(from, me)})
 	if err != nil {
 		dbError(c, err)
 		return
@@ -377,7 +377,7 @@ func (a *App) followList(c *gin.Context) {
 		mine, theirs = "b", "a"
 	}
 	var rows []Follow
-	cur, err := a.db.Collection("follows").Find(ctx, bson.M{mine: tid}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(1000))
+	cur, err := a.mart.Collection("follows").Find(ctx, bson.M{mine: tid}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(1000))
 	if err == nil {
 		err = cur.All(ctx, &rows)
 	}
@@ -506,7 +506,7 @@ func (a *App) mostFollowed(ctx context.Context) ([]string, error) {
 			return ids, nil
 		}
 	}
-	cur, err := a.db.Collection("follows").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.mart.Collection("follows").Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$group", Value: bson.M{"_id": "$b", "n": bson.M{"$sum": 1}}}},
 		{{Key: "$sort", Value: bson.D{{Key: "n", Value: -1}}}},
 		{{Key: "$limit", Value: 500}},
@@ -542,14 +542,14 @@ func (a *App) followChanged(ctx context.Context, e Event) error {
 		// One notice a day a follower, so following, unfollowing and following again does not flood the bell.
 		key := "annexprime:" + a.cfg.Database + ":follow-notice:" + e.TID + ":" + e.ID
 		if fresh, err := a.redis.SetNX(ctx, key, "1", 24*time.Hour).Result(); err == nil && fresh {
-			back, _ := a.db.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(e.ID, e.TID)})
+			back, _ := a.mart.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(e.ID, e.TID)})
 			text := from + " started following you"
 			if back > 0 {
 				text = from + " followed you back"
 			}
 			a.notice(ctx, e.ID, Notice{Kind: noticeSocial, Text: text, Link: "/profile/"+e.TID, From: from}, false)
 		}
-		if _, err := a.db.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": e.TID}, bson.M{"$inc": bson.M{"owners." + e.ID: algorithms.Heat(algorithms.WeightFollow, e.At)}}, options.UpdateOne().SetUpsert(true)); err != nil {
+		if _, err := a.mart.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": e.TID}, bson.M{"$inc": bson.M{"owners." + e.ID: algorithms.Heat(algorithms.WeightFollow, e.At)}}, options.UpdateOne().SetUpsert(true)); err != nil {
 			return err
 		}
 	}

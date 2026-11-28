@@ -5,6 +5,21 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.39', date: '2026-11-28',
+  changes: [
+   'AnnexMart (profiles, posts, reels, stories, follows, likes, blocks and messages) has a database of its own, and so do the records of uploaded files (product, logo and signature images, post and chat media, Storage and print files). Everything already there moved across on its own; nothing was removed.',
+   'Backups now hold everything: every database (the business books, AnnexMart, uploaded files\' records and statistics) and every uploaded file and folder, product photos and videos included. A backup from before still restores, each part into its own database.',
+   'When you search a product on an invoice, the closest match comes first: an exact code or QR, then the name itself, names that start with what you typed, then the rest. Among equally close ones, the products you search for and pick most come first, then the ones on the most bills.',
+   'Works suggest the rate for the employee you pick: a tap on their own last rates for that template, newest first, then what others are paid for it. A row of pieces fills in its rate once you type its name, from what that employee was last paid for it.',
+   'A product\'s stock table has a Barcode button on each touch: it opens Print label at that touch, and the label\'s code carries it, so scanning it on a bill picks the touch too.',
+   'Night mode: Settings → Night mode (or the moon button in the sidebar and on the sign-in page) turns the screen dark, or follows the device. Printed bills, labels and PDFs stay black on white.',
+   'The success animation after a save now blows out small ribbons around the tick.',
+   'Security: a company switch with an M-Pin no longer gives the whole account\'s rights when a password field is sent beside it; asking for a reset code by username no longer shows the account\'s email; and many wrong passwords from different addresses now rest the account for 15 minutes too.',
+   'Signing out ends the session everywhere it is kept, and the master console\'s address keeps its own certificate without the old shop check, which had stopped answering.',
+   'Removed what was no longer used: AnnexOne Cloud\'s runner (and its access to the server\'s Docker), its settings, unused pages, test files and leftover template files.',
+  ],
+ },
+ {
   version: '1.38', date: '2026-11-28',
   changes: [
    'Press Alt+R on any page to see today\'s MCX Gold and Silver rates: Gold a 10 grams and Silver a kilogram, as MCX quotes them, with the other units, the day\'s change, open, high, low and previous close.',

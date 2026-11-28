@@ -15,8 +15,6 @@ import (
 //	/api/desktop/*              AnnexOne Desktop: printerAuth, entitled, rateLimit, ownBody, ownData; also at
 //	                            /api/printer/*, its address before 1.11
 //	/api/public/*               links, shops, customer care, the site's plans and downloads (site.go): rateLimit, publicLink
-//	/api/cloud/feed/*           a cloud site's server reading its company's public data, through the runner (cloud.go)
-//	<slug>.<CLOUD_DOMAIN>       AnnexOne Cloud sites: every path goes to the site (hostGate, cloud.go)
 //	/api/root/*                 the root console (root.go): rootOnly, rootUnlocked, its own rateLimit
 //	/api/posts/*                profiles, posts, reels and stories (posts.go, reels.go, uploads.go) and follows
 //	                            (follows.go), seen by every business on AnnexOne unless a profile is private
@@ -86,7 +84,7 @@ func (a *App) authRoutes(r *gin.Engine) {
 	pub.DELETE("/mpin", a.forgetPin)
 }
 
-// desktopRoutes: AnnexOne Desktop's API (printer.go, printing.go, printvars.go, desktopdata.go, cloud.go). The app signs
+// desktopRoutes: AnnexOne Desktop's API (printer.go, printing.go, printvars.go, desktopdata.go). The app signs
 // in once and gets a printer token, which opens /api/desktop/* and no other API; browser sessions open nothing here. A
 // job or layout by ID must be the computer's own company's (a job: this computer's own).
 //

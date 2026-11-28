@@ -164,7 +164,7 @@ func (a *App) chatWith(c *gin.Context, start bool) (Chat, string, bool) {
 		return Chat{}, "", false
 	}
 	var ch Chat
-	err := a.db.Collection("chats").FindOne(ctx, bson.M{"_id": chatID(me, other)}).Decode(&ch)
+	err := a.mart.Collection("chats").FindOne(ctx, bson.M{"_id": chatID(me, other)}).Decode(&ch)
 	if err == nil {
 		return ch, other, true
 	}
@@ -190,7 +190,7 @@ func (a *App) chatWith(c *gin.Context, start bool) (Chat, string, bool) {
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	ch = Chat{ID: chatID(me, other), Members: []string{me, other}, At: now, By: me, Created: now}
-	if _, err = a.db.Collection("chats").UpdateOne(ctx, bson.M{"_id": ch.ID}, bson.M{"$setOnInsert": ch}, options.UpdateOne().SetUpsert(true)); err != nil {
+	if _, err = a.mart.Collection("chats").UpdateOne(ctx, bson.M{"_id": ch.ID}, bson.M{"$setOnInsert": ch}, options.UpdateOne().SetUpsert(true)); err != nil {
 		dbError(c, err)
 		return ch, "", false
 	}
@@ -221,7 +221,7 @@ func (a *App) shownMessages(ctx context.Context, me string, msgs []ChatMessage) 
 	replies := map[string]ChatMessage{}
 	if len(replyIDs) > 0 {
 		var found []ChatMessage
-		cur, err := a.db.Collection("chat_messages").Find(ctx, bson.M{"_id": bson.M{"$in": replyIDs}})
+		cur, err := a.mart.Collection("chat_messages").Find(ctx, bson.M{"_id": bson.M{"$in": replyIDs}})
 		if err == nil {
 			err = cur.All(ctx, &found)
 		}
@@ -313,14 +313,14 @@ func (a *App) unreadIn(ctx context.Context, ch Chat, me string) (int64, error) {
 	if at, read := ch.Read[me]; read {
 		filter["at"] = bson.M{"$gt": at}
 	}
-	return a.db.Collection("chat_messages").CountDocuments(ctx, filter, options.Count().SetLimit(99))
+	return a.mart.Collection("chat_messages").CountDocuments(ctx, filter, options.Count().SetLimit(99))
 }
 
 // listChats: GET /chat, the company's conversations, latest first, each with its last message and unread count.
 func (a *App) listChats(c *gin.Context) {
 	ctx, me := c.Request.Context(), tenant(c)
 	var chats []Chat
-	cur, err := a.db.Collection("chats").Find(ctx, bson.M{"m": me, "last": bson.M{"$gt": ""}}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(maxChats))
+	cur, err := a.mart.Collection("chats").Find(ctx, bson.M{"m": me, "last": bson.M{"$gt": ""}}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(maxChats))
 	if err == nil {
 		err = cur.All(ctx, &chats)
 	}
@@ -344,7 +344,7 @@ func (a *App) listChats(c *gin.Context) {
 		return
 	}
 	var lasts []ChatMessage
-	if cur, err = a.db.Collection("chat_messages").Find(ctx, bson.M{"_id": bson.M{"$in": lastIDs}}); err == nil {
+	if cur, err = a.mart.Collection("chat_messages").Find(ctx, bson.M{"_id": bson.M{"$in": lastIDs}}); err == nil {
 		err = cur.All(ctx, &lasts)
 	}
 	if err == nil {
@@ -388,7 +388,7 @@ func otherOf(ch Chat, me string) string {
 func (a *App) unreadChats(c *gin.Context) {
 	ctx, me := c.Request.Context(), tenant(c)
 	var chats []Chat
-	cur, err := a.db.Collection("chats").Find(ctx, bson.M{"m": me, "last": bson.M{"$gt": ""}, "$expr": bson.M{"$gt": bson.A{"$at", bson.M{"$ifNull": bson.A{"$read." + me, time.Time{}}}}}},
+	cur, err := a.mart.Collection("chats").Find(ctx, bson.M{"m": me, "last": bson.M{"$gt": ""}, "$expr": bson.M{"$gt": bson.A{"$at", bson.M{"$ifNull": bson.A{"$read." + me, time.Time{}}}}}},
 		options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(100))
 	if err == nil {
 		err = cur.All(ctx, &chats)
@@ -418,7 +418,7 @@ func (a *App) chatMessages(c *gin.Context) {
 		filter["at"] = bson.M{"$lt": before}
 	}
 	var msgs []ChatMessage
-	cur, err := a.db.Collection("chat_messages").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(pageOfMessages+1))
+	cur, err := a.mart.Collection("chat_messages").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(pageOfMessages+1))
 	if err == nil {
 		err = cur.All(ctx, &msgs)
 	}
@@ -460,10 +460,10 @@ func (a *App) newMessage(c *gin.Context, ch Chat, other string, m ChatMessage) b
 	ctx := c.Request.Context()
 	first := ch.Last == ""
 	err := a.tx(ctx, func(ctx context.Context) error {
-		if _, e := a.db.Collection("chat_messages").InsertOne(ctx, m); e != nil {
+		if _, e := a.mart.Collection("chat_messages").InsertOne(ctx, m); e != nil {
 			return e
 		}
-		_, e := a.db.Collection("chats").UpdateOne(ctx, bson.M{"_id": ch.ID}, bson.M{"$set": bson.M{"last": m.ID, "at": m.At, "read." + m.From: m.At}})
+		_, e := a.mart.Collection("chats").UpdateOne(ctx, bson.M{"_id": ch.ID}, bson.M{"$set": bson.M{"last": m.ID, "at": m.At, "read." + m.From: m.At}})
 		return e
 	})
 	if err != nil {
@@ -473,7 +473,7 @@ func (a *App) newMessage(c *gin.Context, ch Chat, other string, m ChatMessage) b
 	a.emit(topicChat, Event{Type: "chat.message", TID: m.From, UID: m.By, ID: m.ID, To: other, Chat: ch.ID, Kind: m.Kind, First: first})
 	if m.Post != "" {
 		var p Post
-		if a.db.Collection("posts").FindOne(ctx, bson.M{"_id": m.Post}, options.FindOne().SetProjection(bson.M{"tid": 1, "kind": 1, "tags": 1})).Decode(&p) == nil && p.Kind == "reel" && p.TenantID != m.From {
+		if a.mart.Collection("posts").FindOne(ctx, bson.M{"_id": m.Post}, options.FindOne().SetProjection(bson.M{"tid": 1, "kind": 1, "tags": 1})).Decode(&p) == nil && p.Kind == "reel" && p.TenantID != m.From {
 			a.emit(topicReels, Event{Type: "reel.shared", EventID: uuid.NewString(), TID: p.TenantID, ID: p.ID, Tags: p.Tags, ViewerTID: m.From, ViewerUID: m.By})
 		}
 	}
@@ -512,7 +512,7 @@ func (a *App) sendMessage(c *gin.Context) {
 	m := ChatMessage{ID: uuid.NewString(), Chat: ch.ID, From: me, By: u.ID, ByName: u.Name, Kind: "text", At: time.Now().UTC().Truncate(time.Millisecond)}
 	if in.Post != "" {
 		var p Post
-		if err := a.db.Collection("posts").FindOne(ctx, bson.M{"_id": in.Post}).Decode(&p); err != nil {
+		if err := a.mart.Collection("posts").FindOne(ctx, bson.M{"_id": in.Post}).Decode(&p); err != nil {
 			fail(c, 404, "Post not found")
 			return
 		}
@@ -548,7 +548,7 @@ func (a *App) replyOK(c *gin.Context, ch Chat, id string) bool {
 	if id == "" {
 		return true
 	}
-	n, err := a.db.Collection("chat_messages").CountDocuments(c.Request.Context(), bson.M{"_id": id, "cid": ch.ID})
+	n, err := a.mart.Collection("chat_messages").CountDocuments(c.Request.Context(), bson.M{"_id": id, "cid": ch.ID})
 	if err != nil {
 		dbError(c, err)
 		return false
@@ -649,7 +649,7 @@ func (a *App) readChat(c *gin.Context) {
 		}
 		return
 	}
-	if _, err := a.db.Collection("chats").UpdateOne(c.Request.Context(), bson.M{"_id": ch.ID}, bson.M{"$max": bson.M{"read." + me: time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
+	if _, err := a.mart.Collection("chats").UpdateOne(c.Request.Context(), bson.M{"_id": ch.ID}, bson.M{"$max": bson.M{"read." + me: time.Now().UTC().Truncate(time.Millisecond)}}); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -661,7 +661,7 @@ func (a *App) readChat(c *gin.Context) {
 func (a *App) chatMessage(c *gin.Context) (ChatMessage, string, bool) {
 	var m ChatMessage
 	ctx, me := c.Request.Context(), tenant(c)
-	err := a.db.Collection("chat_messages").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&m)
+	err := a.mart.Collection("chat_messages").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&m)
 	if err == nil && !strings.Contains("|"+m.Chat+"|", "|"+me+"|") {
 		err = mongo.ErrNoDocuments
 	}
@@ -707,7 +707,7 @@ func (a *App) reactMessage(c *gin.Context) {
 	if in.Emoji == "" {
 		update = bson.M{"$unset": bson.M{"react." + me: ""}}
 	}
-	if _, err := a.db.Collection("chat_messages").UpdateOne(c.Request.Context(), bson.M{"_id": m.ID}, update); err != nil {
+	if _, err := a.mart.Collection("chat_messages").UpdateOne(c.Request.Context(), bson.M{"_id": m.ID}, update); err != nil {
 		dbError(c, err)
 		return
 	}
@@ -729,7 +729,7 @@ func (a *App) unsendMessage(c *gin.Context) {
 		fail(c, 403, "Only your own messages can be unsent")
 		return
 	}
-	if _, err := a.db.Collection("chat_messages").UpdateOne(c.Request.Context(), bson.M{"_id": m.ID}, bson.M{"$set": bson.M{"del": true}, "$unset": bson.M{"enc": "", "media": "", "post": "", "react": ""}}); err != nil {
+	if _, err := a.mart.Collection("chat_messages").UpdateOne(c.Request.Context(), bson.M{"_id": m.ID}, bson.M{"$set": bson.M{"del": true}, "$unset": bson.M{"enc": "", "media": "", "post": "", "react": ""}}); err != nil {
 		dbError(c, err)
 		return
 	}

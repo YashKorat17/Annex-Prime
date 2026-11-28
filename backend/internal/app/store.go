@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"reflect"
@@ -29,8 +31,112 @@ import (
 // recordKinds are every record collection: the modules, and settlements.
 var recordKinds = append(slices.Sorted(maps.Keys(kinds)), "settlements")
 
-// col is the collection a kind of record lives in.
-func (a *App) col(kind string) *mongo.Collection { return a.db.Collection(kind) }
+// martCollections are AnnexMart's (profiles, posts, reels, stories, follows, likes, blocks and chat). They live in a
+// database of their own (MART_DATABASE), so the social side grows, is copied and is looked after apart from the books.
+var martCollections = []string{"biz_blocks", "chat_messages", "chats", "follows", "post_likes", "post_tags", "post_views", "post_watches", "posts", "profiles", "reel_taste"}
+
+// fileCollections describe the uploads: images, post and chat media, Storage's files and folders, files sent to a
+// printer, and the files list of before Storage. They live in a database of their own (FILES_DATABASE), apart from
+// the records that point at them; the bytes themselves stay in UPLOAD_DIR.
+var fileCollections = []string{"files", "images", "post_uploads", "printing_files", "storage_items"}
+
+// col is the collection a kind of record, or any collection by its name, lives in.
+func (a *App) col(name string) *mongo.Collection { return a.dbOf(name).Collection(name) }
+
+// databases are every database the app keeps: the main one, AnnexMart's, the uploads' and the statistics.
+func (a *App) databases() []*mongo.Database { return []*mongo.Database{a.db, a.mart, a.files, a.statsDB()} }
+
+// splitDatabases moves AnnexMart's and the uploads' collections out of the main database into their own (v1.39), and
+// loses nothing on the way. A collection still in the main database is renamed into its new one, documents and
+// indexes together, when the new one is empty. When the new one already holds documents (a move cut off part-way),
+// the missing documents are copied over, the ones already there kept as they are, and the old collection is dropped
+// only once each of its documents is found in the new one. A collection that cannot be moved stays where it is and is
+// tried again at the next start.
+func (a *App) splitDatabases(ctx context.Context) {
+	moving := append(slices.Clone(martCollections), fileCollections...)
+	names, err := a.db.ListCollectionNames(ctx, bson.M{"name": bson.M{"$in": moving}})
+	if err != nil {
+		log.Printf("moving collections to their own databases: %v", err)
+		return
+	}
+	for _, name := range names {
+		from, to := a.db.Collection(name), a.col(name)
+		n, err := to.CountDocuments(ctx, bson.M{}, options.Count().SetLimit(1))
+		if err == nil && n == 0 {
+			err = a.mongo.Database("admin").RunCommand(ctx, bson.D{{Key: "renameCollection", Value: a.db.Name() + "." + name}, {Key: "to", Value: to.Database().Name() + "." + name}, {Key: "dropTarget", Value: true}}).Err()
+		} else if err == nil {
+			err = mergeCollection(ctx, from, to)
+		}
+		if err != nil {
+			log.Printf("moving %s to the %s database failed; it stays in %s for now: %v", name, to.Database().Name(), a.db.Name(), err)
+			continue
+		}
+		log.Printf("moved %s to the %s database", name, to.Database().Name())
+	}
+}
+
+// mergeCollection copies the documents of from that to lacks, a thousand at a time, checks that every one of them is in
+// to, and then drops from.
+func mergeCollection(ctx context.Context, from, to *mongo.Collection) error {
+	after := any(nil)
+	for {
+		filter := bson.M{}
+		if after != nil {
+			filter["_id"] = bson.M{"$gt": after}
+		}
+		cur, err := from.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(1000))
+		if err != nil {
+			return err
+		}
+		var docs []bson.Raw
+		if err = cur.All(ctx, &docs); err != nil {
+			return err
+		}
+		if len(docs) == 0 {
+			break
+		}
+		ids, batch := bson.A{}, []any{}
+		for _, d := range docs {
+			ids, batch = append(ids, d.Lookup("_id")), append(batch, d)
+		}
+		after = ids[len(ids)-1]
+		// A document already in to was written there after the move began, so it is the newer and stays.
+		if _, err = to.InsertMany(ctx, batch, options.InsertMany().SetOrdered(false)); err != nil && !onlyDuplicates(err) {
+			return err
+		}
+		if n, err := to.CountDocuments(ctx, bson.M{"_id": bson.M{"$in": ids}}); err != nil {
+			return err
+		} else if n != int64(len(ids)) {
+			return fmt.Errorf("%d of %d documents did not arrive", int64(len(ids))-n, len(ids))
+		}
+	}
+	return from.Drop(ctx)
+}
+
+// onlyDuplicates says whether every write an insert refused was refused for a document already there.
+func onlyDuplicates(err error) bool {
+	var bulk mongo.BulkWriteException
+	if !errors.As(err, &bulk) || bulk.WriteConcernError != nil || len(bulk.WriteErrors) == 0 {
+		return false
+	}
+	for _, e := range bulk.WriteErrors {
+		if e.Code != 11000 {
+			return false
+		}
+	}
+	return true
+}
+
+// dbOf is the database a collection lives in: AnnexMart's and the uploads' in their own, the rest in the main one.
+func (a *App) dbOf(name string) *mongo.Database {
+	switch {
+	case slices.Contains(martCollections, name):
+		return a.mart
+	case slices.Contains(fileCollections, name):
+		return a.files
+	}
+	return a.db
+}
 
 // findRecords reads records of one kind; they carry their kind, which is their collection and not stored.
 func (a *App) findRecords(ctx context.Context, kind string, filter any, opts ...options.Lister[options.FindOptions]) ([]Record, error) {

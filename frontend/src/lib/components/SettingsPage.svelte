@@ -27,6 +27,7 @@
  import { labelPresets, marginFor, getLabelSize, setLabelSize, printLabels, printRackSheets, type LabelUse } from '$lib/labels';
  import Devices from './Devices.svelte';
  import LanguageSwitch from './LanguageSwitch.svelte';
+ import ThemeSwitch from './ThemeSwitch.svelte';
  import PrintingDevices from './PrintingDevices.svelte';
  import PrintRoutesCard from './PrintRoutesCard.svelte';
  import SignaturePad from './SignaturePad.svelte';
@@ -673,6 +674,11 @@
    <SettingsCard>
     {@render head('Language','The app on this device in English, Hindi or Gujarati. Printed bills, statements and PDFs stay in English.')}
     <LanguageSwitch variant="buttons"/>
+   </SettingsCard>
+   <!-- Night mode on this device (lib/theme.svelte.ts); printed bills and PDFs stay black on white. -->
+   <SettingsCard>
+    {@render head('Night mode','A dark screen for evenings and low light, on this device. Printed bills, labels and PDFs stay black on white.')}
+    <ThemeSwitch variant="buttons"/>
    </SettingsCard>
    <!-- The account's plan, given by AnnexOne (root console); every company of the account and its whole team share it. -->
    {#if store.access}{@const x=store.access}<SettingsCard>

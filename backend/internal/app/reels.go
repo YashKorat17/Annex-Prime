@@ -163,7 +163,7 @@ func (a *App) rankReels(ctx context.Context, x audience, uid, first string) ([]s
 		return nil, err
 	}
 	var t reelTaste
-	_ = a.db.Collection("reel_taste").FindOne(ctx, bson.M{"_id": x.me}).Decode(&t)
+	_ = a.mart.Collection("reel_taste").FindOne(ctx, bson.M{"_id": x.me}).Decode(&t)
 	taste := algorithms.Taste{Tags: t.Tags, Owners: t.Owners}
 	self := cards[x.me]
 	// The exploration draws are seeded by the viewer and the hour, so a ranking is the same within a visit.
@@ -222,7 +222,7 @@ func (a *App) reelWatched(ctx context.Context, e Event) error {
 	if e.EventID == "" {
 		return nil
 	}
-	res, err := a.db.Collection("post_watches").UpdateOne(ctx, bson.M{"_id": e.EventID},
+	res, err := a.mart.Collection("post_watches").UpdateOne(ctx, bson.M{"_id": e.EventID},
 		bson.M{"$setOnInsert": bson.M{"pid": e.ID, "tid": e.TID, "vt": e.ViewerTID, "vu": e.ViewerUID, "s": e.Seconds, "whole": e.Whole, "at": e.At}}, options.UpdateOne().SetUpsert(true))
 	if err != nil || res.UpsertedCount == 0 {
 		return err
@@ -239,12 +239,12 @@ func (a *App) reelWatched(ctx context.Context, e Event) error {
 	if e.Whole {
 		// A whole view counts once a person, on the view the story.seen event kept (a watch heard before its view
 		// counts no whole view).
-		r, err := a.db.Collection("post_views").UpdateOne(ctx, bson.M{"_id": e.ID + "/" + e.ViewerUID, "whole": bson.M{"$ne": true}}, bson.M{"$set": bson.M{"whole": true}})
+		r, err := a.mart.Collection("post_views").UpdateOne(ctx, bson.M{"_id": e.ID + "/" + e.ViewerUID, "whole": bson.M{"$ne": true}}, bson.M{"$set": bson.M{"whole": true}})
 		if err == nil && r.ModifiedCount > 0 {
 			inc["whole"] = 1
 		}
 	}
-	if _, err = a.db.Collection("posts").UpdateOne(ctx, bson.M{"_id": e.ID, "tid": e.TID}, bson.M{"$inc": inc}); err != nil {
+	if _, err = a.mart.Collection("posts").UpdateOne(ctx, bson.M{"_id": e.ID, "tid": e.TID}, bson.M{"$inc": inc}); err != nil {
 		return err
 	}
 	learn := bson.M{"owners." + e.TID: algorithms.Heat(w, e.At)}
@@ -253,6 +253,6 @@ func (a *App) reelWatched(ctx context.Context, e Event) error {
 			learn["tags."+t] = algorithms.Heat(w, e.At)
 		}
 	}
-	_, err = a.db.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": e.ViewerTID}, bson.M{"$inc": learn}, options.UpdateOne().SetUpsert(true))
+	_, err = a.mart.Collection("reel_taste").UpdateOne(ctx, bson.M{"_id": e.ViewerTID}, bson.M{"$inc": learn}, options.UpdateOne().SetUpsert(true))
 	return err
 }

@@ -95,12 +95,24 @@ func (a *App) sendOTP(c *gin.Context) {
 				return
 			}
 			// Username provided: resolve the owner's email silently if present; preserve non-enumerating reply otherwise.
-			if u, _, _, err := a.findLoginTarget(ctx, target); err == nil && u.Email != "" {
-				email = u.Email
-			} else {
-				ok(c, 200, "If an account uses "+target+", we sent a 6-digit code to its email. It expires in 10 minutes.", nil)
+			// The reply names the username, never the email behind it: anyone may type a username here, and the
+			// account's address is not theirs to learn.
+			// The wait between codes is counted on the username itself, before it is looked up, so asking twice answers
+			// alike whether or not an account has it; the email's own limits then answer nothing back.
+			if fresh, err := a.redis.SetNX(ctx, otpKey("reset-name", target)+":wait", 1, otpWait).Result(); err != nil {
+				fail(c, 503, "Verification service unavailable; try again")
+				return
+			} else if !fresh {
+				fail(c, 429, "Wait a minute before asking for another code")
 				return
 			}
+			if u, _, _, err := a.findLoginTarget(ctx, target); err == nil && u.Email != "" {
+				if _, err := a.newCode(ctx, in.Purpose, u.Email); err != nil {
+					log.Printf("reset code for a username: %v", err)
+				}
+			}
+			ok(c, 200, "If an account uses "+target+", we sent a 6-digit code to its email. It expires in 10 minutes.", nil)
+			return
 		} else {
 			email = target
 		}

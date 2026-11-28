@@ -1,7 +1,6 @@
-# HTTPS for compose.production.yaml: Caddy gets and renews a certificate for DOMAIN and passes requests to the app.
-# AnnexOne Cloud's sites open at <slug>.DOMAIN, or <slug>.CLOUD_DOMAIN (a wildcard DNS record points them all here).
-# Each gets its own certificate on its first visit, and only after the app's ask endpoint confirms a site has the name,
-# so a made-up name cannot make Caddy request certificates. The app passes their visitors on to the cloud runner.
+# HTTPS for compose.production.yaml: Caddy gets and renews a certificate for DOMAIN and for the master console's address
+# and passes requests to the app. Since shops and AnnexOne Cloud's sites are gone (v1.35) no other name has a site here,
+# so nothing is issued on demand (the ask endpoint went with them, and on-demand renewals would have failed).
 {
 	servers {
 		# DOMAIN may sit behind Cloudflare's proxy. Requests from Cloudflare's own addresses
@@ -9,9 +8,6 @@
 		# header is ignored, so nobody can make up an address. Sign-in rate limits then count each visitor on their own.
 		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
 		client_ip_headers CF-Connecting-IP
-	}
-	on_demand_tls {
-		ask http://app:8080/api/public/shop-host
 	}
 }
 
@@ -33,32 +29,8 @@
 	redir https://{$DOMAIN}/ permanent
 }
 
-# The master console: the root account's own service (backend master.go), the same app and port. Its certificate comes
-# on demand as the shops' do (a name under the wildcard site is not issued up front); the ask endpoint approves it.
+# The master console: the root account's own service (backend master.go), the same app and port, with its own certificate.
 master.{$DOMAIN} {
-	tls {
-		on_demand
-	}
 	header X-Robots-Tag "noindex, nofollow"
 	import app
-}
-
-*.{$DOMAIN} {
-	tls {
-		on_demand
-	}
-	import app
-}
-
-# AnnexOne Cloud's sites on a domain of their own (CLOUD_DOMAIN; compose sets cloud.localhost when it is blank, so this
-# block then matches nothing real). Never set CLOUD_DOMAIN to DOMAIN itself: *.DOMAIN above already serves sites there,
-# and two blocks for one address stop Caddy from starting.
-*.{$CLOUD_DOMAIN} {
-	tls {
-		on_demand
-	}
-	encode zstd gzip
-	reverse_proxy app:8080 {
-		header_up X-Forwarded-For {client_ip}
-	}
 }

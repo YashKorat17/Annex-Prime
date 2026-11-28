@@ -328,7 +328,7 @@ func (a *App) seenBy(ctx context.Context, uid string, ids []string) (map[string]
 	var views []struct {
 		Post string `bson:"pid"`
 	}
-	cur, err := a.db.Collection("post_views").Find(ctx, bson.M{"vu": uid, "pid": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"pid": 1}))
+	cur, err := a.mart.Collection("post_views").Find(ctx, bson.M{"vu": uid, "pid": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"pid": 1}))
 	if err == nil {
 		err = cur.All(ctx, &views)
 	}
@@ -340,7 +340,7 @@ func (a *App) seenBy(ctx context.Context, uid string, ids []string) (map[string]
 
 func (a *App) findPosts(ctx context.Context, filter bson.M, opts ...options.Lister[options.FindOptions]) ([]Post, error) {
 	posts := []Post{}
-	cur, err := a.db.Collection("posts").Find(ctx, filter, opts...)
+	cur, err := a.mart.Collection("posts").Find(ctx, filter, opts...)
 	if err == nil {
 		err = cur.All(ctx, &posts)
 	}
@@ -476,7 +476,7 @@ func (a *App) postProfile(c *gin.Context) {
 	if !x.sees(tid) {
 		head["locked"] = true
 		for _, k := range []string{"image", "reel"} {
-			n, e := a.db.Collection("posts").CountDocuments(ctx, bson.M{"tid": tid, "kind": k})
+			n, e := a.mart.Collection("posts").CountDocuments(ctx, bson.M{"tid": tid, "kind": k})
 			if e != nil {
 				dbError(c, e)
 				return
@@ -538,13 +538,13 @@ func (a *App) postProfile(c *gin.Context) {
 	}
 	counts := map[string]int64{}
 	for _, k := range []string{"image", "reel"} {
-		if counts[k], err = a.db.Collection("posts").CountDocuments(ctx, bson.M{"tid": tid, "kind": k}); err != nil {
+		if counts[k], err = a.mart.Collection("posts").CountDocuments(ctx, bson.M{"tid": tid, "kind": k}); err != nil {
 			dbError(c, err)
 			return
 		}
 	}
 	tags := []tagCount{}
-	cur, err := a.db.Collection("post_tags").Find(ctx, bson.M{"tid": tid}, options.Find().SetSort(bson.D{{Key: "n", Value: -1}, {Key: "tag", Value: 1}}).SetLimit(15))
+	cur, err := a.mart.Collection("post_tags").Find(ctx, bson.M{"tid": tid}, options.Find().SetSort(bson.D{{Key: "n", Value: -1}, {Key: "tag", Value: 1}}).SetLimit(15))
 	if err == nil {
 		err = cur.All(ctx, &tags)
 	}
@@ -709,7 +709,7 @@ func (a *App) createPost(c *gin.Context) {
 			removeFiles(p.Media)
 			for _, id := range uploads[min(i+1, len(uploads)):] {
 				var rest PostUpload
-				if a.db.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": p.TenantID}).Decode(&rest) == nil {
+				if a.files.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": p.TenantID}).Decode(&rest) == nil {
 					a.dropUpload(c.Request.Context(), rest)
 				}
 			}
@@ -763,7 +763,7 @@ func (a *App) createPost(c *gin.Context) {
 		for _, x := range posts {
 			docs = append(docs, x)
 		}
-		if _, e := a.db.Collection("posts").InsertMany(ctx, docs); e != nil {
+		if _, e := a.mart.Collection("posts").InsertMany(ctx, docs); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "published "+what, "posts", p.ID, fmt.Sprintf("%s · %d file(s)%s", what, len(p.Media), tagLine(p.Tags)), nil, posts[0])
@@ -791,7 +791,7 @@ func tagLine(tags []string) string {
 // ownPost reads a post of the signed-in company, for its changes; another company's is not found.
 func (a *App) ownPost(c *gin.Context) (Post, bool) {
 	var p Post
-	if err := a.db.Collection("posts").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&p); err != nil {
+	if err := a.mart.Collection("posts").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&p); err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			fail(c, 404, "Post not found")
 		} else {
@@ -828,7 +828,7 @@ func (a *App) editPost(c *gin.Context) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	p.Caption, p.Tags, p.Edited = in.Caption, postTags(in.Caption, in.Tags), &now
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
-		if _, e := a.db.Collection("posts").UpdateOne(ctx, bson.M{"_id": p.ID, "tid": p.TenantID}, bson.M{"$set": bson.M{"cap": p.Caption, "tags": p.Tags, "ed_at": now}}); e != nil {
+		if _, e := a.mart.Collection("posts").UpdateOne(ctx, bson.M{"_id": p.ID, "tid": p.TenantID}, bson.M{"$set": bson.M{"cap": p.Caption, "tags": p.Tags, "ed_at": now}}); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "edited post", "posts", p.ID, "Caption"+tagLine(p.Tags), gin.H{"caption": before.Caption, "tags": before.Tags}, gin.H{"caption": p.Caption, "tags": p.Tags})
@@ -843,18 +843,18 @@ func (a *App) editPost(c *gin.Context) {
 
 // removePost deletes a post with its files and views.
 func (a *App) removePost(ctx context.Context, p Post) error {
-	if _, err := a.db.Collection("posts").DeleteOne(ctx, bson.M{"_id": p.ID, "tid": p.TenantID}); err != nil {
+	if _, err := a.mart.Collection("posts").DeleteOne(ctx, bson.M{"_id": p.ID, "tid": p.TenantID}); err != nil {
 		return err
 	}
-	if _, err := a.db.Collection("post_views").DeleteMany(ctx, bson.M{"tid": p.TenantID, "pid": p.ID}); err != nil {
+	if _, err := a.mart.Collection("post_views").DeleteMany(ctx, bson.M{"tid": p.TenantID, "pid": p.ID}); err != nil {
 		return err
 	}
-	if _, err := a.db.Collection("post_likes").DeleteMany(ctx, bson.M{"pid": p.ID}); err != nil {
+	if _, err := a.mart.Collection("post_likes").DeleteMany(ctx, bson.M{"pid": p.ID}); err != nil {
 		return err
 	}
 	for _, m := range p.Media {
 		// A long story video's parts share its file: the last part removed takes it.
-		if n, err := a.db.Collection("posts").CountDocuments(ctx, bson.M{"tid": p.TenantID, "media.path": m.Path}); err != nil || n > 0 {
+		if n, err := a.mart.Collection("posts").CountDocuments(ctx, bson.M{"tid": p.TenantID, "media.path": m.Path}); err != nil || n > 0 {
 			if err != nil {
 				return err
 			}
@@ -897,7 +897,7 @@ func (a *App) deletePost(c *gin.Context) {
 func (a *App) visiblePost(c *gin.Context) (Post, bool) {
 	var p Post
 	ctx := c.Request.Context()
-	err := a.db.Collection("posts").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&p)
+	err := a.mart.Collection("posts").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&p)
 	if err == nil {
 		var see bool
 		if see, err = a.canSee(ctx, tenant(c), p.TenantID); err == nil && !see {
@@ -975,7 +975,7 @@ func (a *App) postViews(c *gin.Context) {
 		UID string    `bson:"vu"`
 		At  time.Time `bson:"at"`
 	}
-	cur, err := a.db.Collection("post_views").Find(ctx, bson.M{"tid": p.TenantID, "pid": p.ID}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(500))
+	cur, err := a.mart.Collection("post_views").Find(ctx, bson.M{"tid": p.TenantID, "pid": p.ID}, options.Find().SetSort(bson.D{{Key: "at", Value: -1}}).SetLimit(500))
 	if err == nil {
 		err = cur.All(ctx, &views)
 	}
@@ -1023,7 +1023,7 @@ func (a *App) postViews(c *gin.Context) {
 // and the open pages of every business in its network hear of it, so their story rings and feeds load it.
 func (a *App) postChanged(ctx context.Context, e Event) error {
 	var counts []tagCount
-	cur, err := a.db.Collection("posts").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.mart.Collection("posts").Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: bson.M{"tid": e.TID, "tags.0": bson.M{"$exists": true}}}},
 		{{Key: "$unwind", Value: "$tags"}},
 		{{Key: "$group", Value: bson.M{"_id": "$tags", "n": bson.M{"$sum": 1}}}},
@@ -1038,7 +1038,7 @@ func (a *App) postChanged(ctx context.Context, e Event) error {
 		return err
 	}
 	err = a.tx(ctx, func(ctx context.Context) error {
-		if _, e2 := a.db.Collection("post_tags").DeleteMany(ctx, bson.M{"tid": e.TID}); e2 != nil {
+		if _, e2 := a.mart.Collection("post_tags").DeleteMany(ctx, bson.M{"tid": e.TID}); e2 != nil {
 			return e2
 		}
 		if len(counts) == 0 {
@@ -1048,7 +1048,7 @@ func (a *App) postChanged(ctx context.Context, e Event) error {
 		for _, t := range counts {
 			docs = append(docs, bson.M{"_id": e.TID + "/" + t.Tag, "tid": e.TID, "tag": t.Tag, "n": t.N})
 		}
-		_, e2 := a.db.Collection("post_tags").InsertMany(ctx, docs)
+		_, e2 := a.mart.Collection("post_tags").InsertMany(ctx, docs)
 		return e2
 	})
 	if err != nil {
@@ -1066,12 +1066,12 @@ func (a *App) postChanged(ctx context.Context, e Event) error {
 
 // storySeen handles story.seen: the view is kept once a person a post, and its owner's count goes up by it.
 func (a *App) storySeen(ctx context.Context, e Event) error {
-	res, err := a.db.Collection("post_views").UpdateOne(ctx, bson.M{"_id": e.ID + "/" + e.ViewerUID},
+	res, err := a.mart.Collection("post_views").UpdateOne(ctx, bson.M{"_id": e.ID + "/" + e.ViewerUID},
 		bson.M{"$setOnInsert": bson.M{"pid": e.ID, "tid": e.TID, "vt": e.ViewerTID, "vu": e.ViewerUID, "at": e.At}}, options.UpdateOne().SetUpsert(true))
 	if err != nil || res.UpsertedCount == 0 {
 		return err
 	}
-	_, err = a.db.Collection("posts").UpdateOne(ctx, bson.M{"_id": e.ID, "tid": e.TID}, bson.M{"$inc": bson.M{"views": 1}})
+	_, err = a.mart.Collection("posts").UpdateOne(ctx, bson.M{"_id": e.ID, "tid": e.TID}, bson.M{"$inc": bson.M{"views": 1}})
 	return err
 }
 

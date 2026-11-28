@@ -29,7 +29,8 @@
  //    When the scale holds steady for ~1 s, the label can be added automatically.
  //  - Without weight: the code, name and QR code only (touch and size if chosen), as many copies as asked.
  // Print with: AnnexOne's own label (a PDF at the label size below), or any layout from AnnexOne Desktop.
- let { open = $bindable(false), product, store }: { open?: boolean; product: ERPRecord; store: WorkspaceStore } = $props();
+ // touchAt: opened from one touch of the product's stock (its Barcode button), the labels start at that touch and carry it in their code.
+ let { open = $bindable(false), product, store, touchAt = 0 }: { open?: boolean; product: ERPRecord; store: WorkspaceStore; touchAt?: number } = $props();
  type Mode = 'weight' | 'plain';
  type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
@@ -69,7 +70,7 @@
  let touches = $derived(imit ? [] : [...new Set(picked.stocks.map(s => s.touchBps).filter(Boolean))].sort((a, b) => b - a));
  let touch = $state<number | undefined>();
  let pickedId = $derived(picked.id);
- $effect(() => { void pickedId; untrack(() => { touch = touches[0] ? touches[0] / 100 : undefined; resetSteady(); }); });
+ $effect(() => { void pickedId; untrack(() => { const at = !imit && touchAt && pickedId === product.id ? touchAt : touches[0]; touch = at ? at / 100 : undefined; if (at && at === touchAt) prefs.showTouch = true; resetSteady(); }); });
  let gross = $state<number | undefined>();
  let bagFocused = $state(false);
  let size = $state('');

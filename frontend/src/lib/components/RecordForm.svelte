@@ -11,6 +11,7 @@
  import { Textarea } from '$lib/components/ui/textarea';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import Combobox from './Combobox.svelte';
+ import { countPick, productRank } from '$lib/picks';
  import BuyerField from './BuyerField.svelte';
  import { retailBuyers, buyerByPhone, type RetailBuyer } from '$lib/retailbuyers';
  import ScanPanel from './ScanPanel.svelte';
@@ -181,6 +182,8 @@
  const option=(p:ERPRecord)=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code}${p.category?` · ${p.category}`:''} · ${qtyLabel(stockTotal(p),piecesOf(p.stocks))} in stock`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.hsn} ${p.metal}`,exact:[p.qrCode,p.code]});
  // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products.
  const productSearch=(q:string)=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id));
+ // The closest match comes first in them, then the products searched for and picked most, then the most billed.
+ let wanted=$derived(productRank(company.id,records));
  // Bills and racks take products of their own metal only.
  let productOptions=$derived(metalProducts.map(option));
  let rackOptions=$derived(metalProducts.map(option));
@@ -549,6 +552,16 @@
  let earlierWorks=$derived(kind==='works'?recent(records.filter(x=>x.kind==='works'&&x.id!==start.id&&inMetal(x,recordMetal))):[]);
  let workRates=$derived(firstFew(earlierWorks.filter(x=>x.ratePaise&&(templateId?x.templateId===templateId:x.type===workType)).map(x=>x.ratePaise/100)));
  let pieceRates=$derived(firstFew((earlierWorks??[]).flatMap(x=>x.pieceRows??[]).filter(p=>p.ratePaise).map(p=>p.ratePaise/100)));
+ // The rates offered for this work, a tap each: the employee's own on this template (or type), newest first, then what others are paid
+ // on it, the most usual first.
+ let rateTips=$derived.by(()=>{if(kind!=='works')return [];const same=(x:ERPRecord)=>!!x.ratePaise&&x.type!=='commission'&&(templateId?x.templateId===templateId:x.type===workType),count=new Map<number,number>();
+  const mine=earlierWorks.filter(x=>!!customerId&&x.customerId===customerId&&same(x)).toSorted((a,b)=>b.date.localeCompare(a.date)).map(x=>({rate:x.ratePaise/100,own:true}));
+  for(const x of earlierWorks)if(x.customerId!==customerId&&same(x))count.set(x.ratePaise/100,(count.get(x.ratePaise/100)??0)+1);
+  const all=[...mine,...[...count].sort((a,b)=>b[1]-a[1]).map(([rate])=>({rate,own:false}))];
+  return all.filter((t,i)=>all.findIndex(u=>u.rate===t.rate)===i).slice(0,5)});
+ // A piece row's rate, filled in once its name is typed: what this employee was last paid for a piece of that name, else anyone.
+ const pieceRateFor=(name:string)=>{const n=name.trim().toLowerCase();if(!n)return undefined;const byDate=earlierWorks.toSorted((a,b)=>b.date.localeCompare(a.date));
+  const last=(w:ERPRecord[])=>w.flatMap(x=>x.pieceRows??[]).find(p=>p.ratePaise&&p.name.trim().toLowerCase()===n);const r=last(byDate.filter(x=>x.customerId===customerId))??last(byDate);return r?r.ratePaise/100:undefined};
  let workNames=$derived(kind==='works'?firstFew([...metalProducts.map(p=>p.name),...(earlierWorks??[]).flatMap(x=>[...(x.workItems??[]),...(x.pieceRows??[])].map(p=>p.name))].filter(Boolean),200):[]);
  let lineRates=$derived(isDocument&&lineProduct?firstFew(recent((records??[]).filter(x=>(x.kind==='invoices'||x.kind==='retail'||x.kind==='estimates'||x.kind==='orders')&&x.id!==start.id&&x.metal===recordMetal)).flatMap(x=>x.lines??[]).filter(l=>l.productId===lineProduct&&l.ratePaise&&l.rateType===(entry==='retail'?'retail':entry==='tax'?'qty':lineRateType)).map(l=>l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100)):[]);
  // Employees: the templates they work on; their work offers only these (none ticked: all).
@@ -622,7 +635,7 @@
   boxNote=`Box ${box.name}: ${added} line${added===1?'':'s'} added${waiting?`, ${waiting} waiting for a weight below`:''}. Check the rates, then save; the box goes once sold.`;
   if(waiting&&!lineProduct){const next=scanQueue.shift();if(next)loadScan(next)}
  }
- function pickLine(){if(lineProduct.startsWith('box:')){const box=boxes.find(b=>`box:${b.id}`===lineProduct);lineProduct='';if(box)addBox(box);return}pickProduct()}
+ function pickLine(){countPick(company.id,lineProduct);if(lineProduct.startsWith('box:')){const box=boxes.find(b=>`box:${b.id}`===lineProduct);lineProduct='';if(box)addBox(box);return}pickProduct()}
  function onscan(s:Scan){
   if(!s.productId&&sellsBox){const box=boxes.find(b=>b.id===s.rackId);if(box){addBox(box);return}}
   if(!s.productId){nextRack=s.rackId;lineRack=s.rackId;rackAuto=false;formError='';return}
@@ -837,7 +850,7 @@
 <!-- A work's product rows (WorkProducts), in the work's fields on every template. -->
 {#snippet workProducts()}<WorkProducts bind:rows={itemRows} bind:removeStock products={metalProducts} {records} metal={recordMetal} {imit} given={workGiven} label={`work${editing?' '+start.code:''} · ${recordMetal}`} onfocusrow={i => (scaleTarget = { kind: 'work-item', index: i })}/>{/snippet}
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
-{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
+{#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} rank={wanted} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
 {#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if kind==='invoices'&&!isRetail}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
@@ -1068,8 +1081,8 @@
      </Tabs.List>{/if}
      <Tabs.Content value="single" class="grid gap-2">{#if rackView==='single'}
      {#each rackRows as row,i}{@const p=products.find(x=>x.id===row.productId)}<div class={['grid gap-2',[Number(!imit),Number(counts.weight),Number(counts.pieces)].reduce((a,b)=>a+b,0)===3?'sm:grid-cols-[1fr_7rem_7rem_7rem_auto]':'sm:grid-cols-[1fr_8rem_8rem_auto]']}>
-      {#if imit}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} bind:value={row.productId}/>
-      {:else}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} bind:value={row.productId} onchange={id=>{const s=products.find(x=>x.id===id)?.stocks[0];if(!row.touch&&s)row.touch=s.touchBps/100}}/>
+      {#if imit}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} rank={wanted} bind:value={row.productId}/>
+      {:else}<Combobox label={`Rack product ${i+1}`} placeholder="Product name, code or barcode" options={rackOptions} search={productSearch} rank={wanted} bind:value={row.productId} onchange={id=>{const s=products.find(x=>x.id===id)?.stocks[0];if(!row.touch&&s)row.touch=s.touchBps/100}}/>
       <Input aria-label="Touch (%)" type="number" min="0.01" max="100" step="0.01" placeholder="Touch %" list={`rack-touch-${i}`} bind:value={row.touch}/>
       <datalist id={`rack-touch-${i}`}>{#each p?.stocks??[] as s}<option value={s.touchBps/100}>{grams(s.weightMg)} in stock</option>{/each}</datalist>{/if}
       {#if counts.weight}<Input aria-label={`Weight (${wUnit})`} type="number" min={counts.pieces?0:unitStep(wUnit)} step={unitStep(wUnit)} placeholder={imit&&p?.stocks[0]?`Weight ${wUnit} · ${grams(p.stocks[0].weightMg)} in stock`:`Weight ${wUnit}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'rack', index: i })}/>{/if}
@@ -1350,12 +1363,13 @@
      {:else if f.type==='text'}<label class="field col-span-2 sm:col-span-3"><span class="label">{f.label}</span><Input name={f.key} required minlength={2} maxlength={160} bind:value={workName} placeholder="e.g. Ring Polish"/></label>
      {:else if f.type==='comment'}<label class="field col-span-full"><span class="label">{f.label}</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes} placeholder="Anything to remember about this work"/></label>
      {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
-      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
+      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} onchange={()=>{if(p.rate===undefined)p.rate=pieceRateFor(p.name)}} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
      {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or touch, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
      {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}{@const max=f.key==='returnMg'||f.key==='netMg'?workLimit[f.key]:undefined}{@const over=!!workTooMuch&&(f.key==='returnMg'?(workNum.returnMg??0)>(workNum.weightMg??0):f.key==='netMg'&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0))}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}{#if max!==undefined}<span class="text-muted-foreground font-normal">&nbsp;· up to {max} g</span>{/if}</span><Input type="number" min={must?step:0} {max} {step} required={must} aria-invalid={over||undefined} class={over?'border-destructive':''} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }} oninput={()=>capWork(f.key)}/></label>{/if}
     {/each}
    </div>
+   {#if rateTips.length&&template?.fields.some(f=>f.key==='ratePaise')}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested rates"><span class="label">Suggested rate{customer?` for ${customer.name}`:''}:</span>{#each rateTips as t (t.rate)}<Button type="button" size="sm" variant={workIn.ratePaise===t.rate?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>workIn.ratePaise=t.rate}>₹{t.rate}{t.own?' · their own':''}</Button>{/each}</div>{/if}
    {#if workTooMuch}<p class="text-destructive text-sm" role="alert">{workTooMuch}</p>{/if}
    {#if openNow}<p class="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">Unfinished: {waitingOn(workType)} {workType==='both'?'are':'is'} not filled in yet, so it shows at the top of Works with the days it should take, and you get a notice if it is not back by then. Fill {waitingOn(workType)} in when it comes back.</p>
    {:else}<div class="grid gap-2 sm:grid-cols-[12rem_1fr] sm:items-end"><label class="field"><span class="label">Returned on{start.open?'':' (optional)'}</span><Input type="date" aria-label="Returned on" min={start.date||undefined} max={today()} bind:value={doneDate}/></label>

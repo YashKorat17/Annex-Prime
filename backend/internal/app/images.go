@@ -104,7 +104,7 @@ func (a *App) uploadImage(c *gin.Context) {
 		return
 	}
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
-		if _, e := a.db.Collection("images").InsertOne(ctx, img); e != nil {
+		if _, e := a.files.Collection("images").InsertOne(ctx, img); e != nil {
 			return e
 		}
 		return a.auditChange(ctx, c, "uploaded image", "images", img.ID, fmt.Sprintf("%s · %s · %d KB", use, kind, img.Size/1024), nil, img)
@@ -123,19 +123,19 @@ func (a *App) uploadImage(c *gin.Context) {
 func (a *App) getImage(c *gin.Context) {
 	var img Image
 	ctx := c.Request.Context()
-	err := a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&img)
+	err := a.files.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&img)
 	// A business's logo goes on every bill it gives, so any signed-in business may read it: a bill received on AES
 	// prints with its seller's logo. Every other image stays inside its company.
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		if n, e := a.db.Collection("companies").CountDocuments(ctx, bson.M{"logo_img": c.Param("id")}, options.Count().SetLimit(1)); e == nil && n > 0 {
-			err = a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
+			err = a.files.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
 		}
 	}
 	// The signature an AES acceptance was signed with shows to both businesses of that record (aesaccept.go).
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		for _, kind := range aesKinds {
 			if n, e := a.col(kind).CountDocuments(ctx, bson.M{"aes_accept.sign": c.Param("id"), "$or": bson.A{bson.M{"tid": tenant(c)}, bson.M{"aes_to": tenant(c)}}}, options.Count().SetLimit(1)); e == nil && n > 0 {
-				err = a.db.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
+				err = a.files.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
 				break
 			}
 		}

@@ -42,7 +42,7 @@ $EnvDefaults = [ordered]@{
     REDIS_PASSWORD = ''; API_ADDR = '127.0.0.1:8080'; APP_ENV = 'development'; APP_ORIGIN = 'http://localhost:5173'
     MONGODB_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'; MONGODB_DATABASE = 'annexprime'
     DEV_MONGODB_DATABASE = 'annexprime_dev'; DEV_QDRANT_COLLECTION = 'annexprime_dev_records'; DEV_BACKUP_DIR = 'data/backups-dev'; DEV_LOG_DIR = 'data/logs-dev'
-    SHOP_MONGODB_DATABASE = 'annexone_shop'; DEV_SHOP_MONGODB_DATABASE = 'annexone_shop_dev'; SHOP_UPLOAD_DIR = ''
+    MART_DATABASE = 'annexmart'; DEV_MART_DATABASE = 'annexmart_dev'; FILES_DATABASE = 'annexfiles'; DEV_FILES_DATABASE = 'annexfiles_dev'
     USE_REDIS = 'no'; USE_QDRANT = 'no'; USE_KAFKA = 'no'; KAFKA_BROKERS = '127.0.0.1:9092'; KAFKA_USER = 'annexprime'; KAFKA_PASSWORD = ''; REDIS_ADDR = '127.0.0.1:6379'; QDRANT_URL = 'http://127.0.0.1:6333'; QDRANT_API_KEY = ''
     QDRANT_COLLECTION = 'annexprime_records'; COOKIE_SECURE = 'false'
     SMTP_HOST = ''; SMTP_PORT = '587'; SMTP_USER = ''; SMTP_PASSWORD = ''; SMTP_FROM = ''; CARE_EMAIL = ''; ROOT_EMAIL = 'yashkorat17@gmail.com'
@@ -52,14 +52,13 @@ $EnvDefaults = [ordered]@{
     MONGODB_WINDOWS_URI = 'mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true'
     MONGODB_DOCKER_URI = 'mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true'
     DOMAIN = ''; MONGO_PASSWORD = ''; MONGO_KEY = ''; MPIN_KEY = ''
-    CLOUD_URL = ''; CLOUD_KEY = ''; CLOUD_DOMAIN = ''
 }
 # Settings that never stay blank: a new setup gets them like any missing one, and a .env that has the line with no
 # value gets the default written into it. ROOT_EMAIL is the root account of every new application (backups).
 $EnvRequired = @('ROOT_EMAIL')
 # Secrets made once when missing, as random bytes in base64 or hex (hex where the value goes into an address);
 # MONGO_KEY is a replica set key file, 1008 base64 characters; MPIN_KEY is the server key M-Pins are hashed under.
-$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); MPIN_KEY = @(32, 'hex'); KAFKA_PASSWORD = @(32, 'hex'); CLOUD_KEY = @(32, 'hex') }
+$EnvSecrets = @{ REDIS_PASSWORD = @(32, 'base64'); QDRANT_API_KEY = @(32, 'hex'); MONGO_PASSWORD = @(24, 'hex'); MONGO_KEY = @(756, 'base64'); MPIN_KEY = @(32, 'hex'); KAFKA_PASSWORD = @(32, 'hex') }
 function New-Secret([int]$size, [string]$format) {
     $bytes = New-Object byte[] $size
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()

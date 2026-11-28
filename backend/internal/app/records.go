@@ -699,7 +699,7 @@ func (a *App) validImages(ctx context.Context, tid string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	n, err := a.db.Collection("images").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid})
+	n, err := a.files.Collection("images").CountDocuments(ctx, bson.M{"_id": bson.M{"$in": ids}, "tid": tid})
 	if err != nil {
 		return err
 	}

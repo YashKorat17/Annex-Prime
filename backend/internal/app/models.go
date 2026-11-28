@@ -1049,8 +1049,7 @@ type Link struct {
 	Description string   `bson:"desc,omitempty" json:"description"`
 	Keywords    []string `bson:"kw,omitempty" json:"keywords"`
 	NoIndex     bool     `bson:"no_idx,omitempty" json:"noIndex"`
-	// A shopping link's web address from before AnnexOne Cloud, unique across companies. Its address opens nothing now:
-	// <slug>.<CLOUD_DOMAIN> is a cloud site's (cloud.go).
+	// A shopping link's web address from before AnnexOne Cloud, unique across companies. Its address opens nothing now.
 	Slug string `bson:"site,omitempty" json:"slug"`
 	// Kind is what a shopping link sells: retail (a price a piece, no wastage or touch, paid at checkout) or wholesale
 	// (by weight and touch, variants and quantity prices; the business confirms the price). Blank, links saved before

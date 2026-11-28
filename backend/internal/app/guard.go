@@ -282,7 +282,7 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 		default:
 			filter["tid"] = s.TenantID
 		}
-		err := a.db.Collection(coll).FindOne(c.Request.Context(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+		err := a.col(coll).FindOne(c.Request.Context(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			a.strike(c, strikeNotOwn, "an ID that is not the company's ("+coll+")")
 			fail(c, 404, words)
