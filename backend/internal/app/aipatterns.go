@@ -9,8 +9,7 @@ import (
 	"annexprime/backend/internal/patterns"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // The patterns the forecast found (internal/patterns) are kept in the statistics database: ai_patterns holds each one's
@@ -78,11 +77,11 @@ func (a *App) patternBook(ctx context.Context, tid string, metal Metal, today st
 	}
 	db := a.statsDB()
 	now := time.Now().UTC()
-	var latest, checks []mongo.WriteModel
+	var latest, checks []docdb.WriteModel
 	for series, list := range found {
 		for _, p := range list {
 			id := statPredID("pattern", tid, string(metal), series, p.ID)
-			latest = append(latest, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": id}).SetUpsert(true).SetUpdate(bson.M{
+			latest = append(latest, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": id}).SetUpsert(true).SetUpdate(bson.M{
 				"$set":         bson.M{"tid": tid, "c": metal, "series": series, "pid": p.ID, "day": today, "p": p, "u_at": now},
 				"$setOnInsert": bson.M{"first": today},
 			}))
@@ -90,7 +89,7 @@ func (a *App) patternBook(ctx context.Context, tid string, metal Metal, today st
 			if p.Check != nil {
 				gain = roundTo(p.Check.Gain, 4)
 			}
-			checks = append(checks, mongo.NewReplaceOneModel().SetFilter(bson.M{"_id": statPredID("pattern-check", tid, string(metal), series, p.ID, today)}).SetUpsert(true).SetReplacement(patternCheckDoc{
+			checks = append(checks, docdb.NewReplaceOneModel().SetFilter(bson.M{"_id": statPredID("pattern-check", tid, string(metal), series, p.ID, today)}).SetUpsert(true).SetReplacement(patternCheckDoc{
 				ID: statPredID("pattern-check", tid, string(metal), series, p.ID, today), TenantID: tid, Metal: metal, Series: series, PatternID: p.ID, Day: today, Status: string(p.Status), Gain: gain,
 			}))
 		}
@@ -154,9 +153,9 @@ func (a *App) patternBook(ctx context.Context, tid string, metal Metal, today st
 
 // ensurePatternIndexes is called with the statistics indexes (aistats.go).
 func ensurePatternIndexes(ctx context.Context, db *docdb.Database) error {
-	if _, err := db.Collection("ai_patterns").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}}}); err != nil {
+	if _, err := db.Collection("ai_patterns").Indexes().CreateOne(ctx, docdb.IndexModel{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}}}); err != nil {
 		return err
 	}
-	_, err := db.Collection("ai_pattern_checks").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "day", Value: 1}}})
+	_, err := db.Collection("ai_pattern_checks").Indexes().CreateOne(ctx, docdb.IndexModel{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "day", Value: 1}}})
 	return err
 }

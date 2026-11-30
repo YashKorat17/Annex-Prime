@@ -100,12 +100,19 @@ func (a *App) changed(tid, area, tab string) {
 	if area == "all" {
 		a.lists.clear() // a restore: records may come back as they were, with older stamps
 	}
-	if !intelQuiet[area] {
-		a.intelTouched(tid) // the analytics engine's reports are of the old books now (intel.go)
-	}
 	payload, _ := json.Marshal(map[string]string{"area": area, "tab": tab})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if !intelQuiet[area] {
+		pipe := a.redis.TxPipeline()
+		pipe.Incr(ctx, a.listVerKey(tid))
+		pipe.Expire(ctx, a.listVerKey(tid), 30*24*time.Hour)
+		pipe.Publish(ctx, a.liveKey(tid), payload)
+		if _, err := pipe.Exec(ctx); err != nil {
+			log.Printf("live update for %s failed: %v", tid, err)
+		}
+		return
+	}
 	if err := a.redis.Publish(ctx, a.liveKey(tid), payload).Err(); err != nil {
 		log.Printf("live update for %s failed: %v", tid, err)
 	}

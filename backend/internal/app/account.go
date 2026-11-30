@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
+	"annexprime/backend/internal/docdb"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -203,7 +203,7 @@ func (a *App) deleteDueAccounts() {
 		if u.Role == "owner" {
 			// The firms first (one already gone is skipped): the owner's own record goes with the registered company, last.
 			for _, id := range u.Firms {
-				if err = a.deleteCompany(ctx, id); errors.Is(err, mongo.ErrNoDocuments) {
+				if err = a.deleteCompany(ctx, id); errors.Is(err, docdb.ErrNoDocuments) {
 					err = nil
 				} else if err != nil {
 					break
@@ -235,7 +235,7 @@ func (a *App) deleteDueAccounts() {
 		if n, e := a.db.Collection("users").CountDocuments(ctx, bson.M{"firms": id}); e != nil || n > 0 {
 			continue // still on its owner's account: it goes with the account
 		}
-		if e := a.deleteCompany(ctx, id); e != nil && !errors.Is(e, mongo.ErrNoDocuments) {
+		if e := a.deleteCompany(ctx, id); e != nil && !errors.Is(e, docdb.ErrNoDocuments) {
 			log.Printf("firm deletion of %s failed: %v", id, e)
 		}
 	}
@@ -315,7 +315,7 @@ func (a *App) claimRoot(ctx context.Context) string {
 		return claim.User
 	}
 	email := strings.ToLower(strings.TrimSpace(a.cfg.RootEmail))
-	if !errors.Is(err, mongo.ErrNoDocuments) || email == "" {
+	if !errors.Is(err, docdb.ErrNoDocuments) || email == "" {
 		return ""
 	}
 	var u User
@@ -331,7 +331,7 @@ func (a *App) claimRoot(ctx context.Context) string {
 	})
 	if err != nil {
 		// Another start-up or sign-up claimed it at the same moment; that one stands.
-		if mongo.IsDuplicateKeyError(err) {
+		if docdb.IsDuplicateKeyError(err) {
 			return a.claimRoot(ctx)
 		}
 		log.Printf("root account: %v", err)

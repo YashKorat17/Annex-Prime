@@ -13,8 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"golang.org/x/crypto/bcrypt"
 	"log"
 	"maps"
@@ -272,7 +272,7 @@ func (a *App) authenticate(c *gin.Context) {
 	// The session works in the account's own company or one of its firms (see firms.go). The person comes from
 	// Redis for a few seconds after each read (activeUser), so most requests make no MongoDB read for it.
 	u, err := a.activeUser(c.Request.Context(), s.UserID, s.TenantID)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 401, "Account unavailable")
 		return
 	}
@@ -612,7 +612,7 @@ func (a *App) findLoginTarget(ctx context.Context, login string) (User, Company,
 			target = u.TenantID
 		}
 		return u, company, target, nil
-	} else if !errors.Is(err, mongo.ErrNoDocuments) {
+	} else if !errors.Is(err, docdb.ErrNoDocuments) {
 		return u, company, "", err
 	}
 	if !strings.Contains(login, "@") && login != "" {
@@ -628,7 +628,7 @@ func (a *App) findLoginTarget(ctx context.Context, login string) (User, Company,
 		}
 		return u, company, company.ID, nil
 	}
-	return u, company, "", mongo.ErrNoDocuments
+	return u, company, "", docdb.ErrNoDocuments
 }
 
 // findAccount finds an active user by email or username (including firm usernames).

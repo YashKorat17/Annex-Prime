@@ -11,8 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Print pages: Settings → Printing has a page for each kind of printout (printPages), as the web app's sidebar there
@@ -127,7 +127,7 @@ func (a *App) checkPages(ctx context.Context, tid string, pages map[string]*Page
 		if p.DeviceID != "" {
 			var dev PrintingDevice
 			if err := a.db.Collection("printing_devices").FindOne(ctx, bson.M{"_id": p.DeviceID, "tid": tid}).Decode(&dev); err != nil {
-				if errors.Is(err, mongo.ErrNoDocuments) {
+				if errors.Is(err, docdb.ErrNoDocuments) {
 					return businessError("A page names a printing computer that is no longer there; choose another")
 				}
 				return err
@@ -304,7 +304,7 @@ func (a *App) layoutsChanged(ctx context.Context, tid, id string) {
 
 // notFound turns a missing document into a business error with message; any other error stays.
 func notFound(err error, message string) error {
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return businessError(message)
 	}
 	return err

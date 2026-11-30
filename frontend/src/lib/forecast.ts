@@ -20,9 +20,9 @@ export interface FcMonth { month: string; amount: number; weight: number; bills:
 export interface FcTrend { tau: number; p: number; slope: number }
 export interface FcPatterns { weekday: number[]; weekdayWeight: number[]; monthPart: number[]; months: FcMonth[]; trend: FcTrend; trendShare: number; amountTrend?: FcTrend }
 export interface FcData { bills: number; lines: number; saleDays: number; historyDays: number; firstDay: string; products: number; customers: number; mcxDays: number; mcxHours: number; saved: number; statistics: number }
-export interface FcSaved { id: string; kind: 'sales' | 'price'; measure: string; horizon: HorizonKey; made: string; from: string; to: string; predicted: number; low: number; high: number; raw: number; status: string; actual: number; error: number; hit: boolean; judgedAt?: string }
-export interface FcRecordRow { kind: 'sales' | 'price'; measure: string; horizon: HorizonKey; judged: number; hits: number; error: number; bias: number }
+export interface FcSaved { id: string; kind: 'sales' | 'profit' | 'price'; measure: string; horizon: HorizonKey; made: string; from: string; to: string; predicted: number; low: number; high: number; raw: number; status: string; actual: number; error: number; hit: boolean; judgedAt?: string }
+export interface FcRecordRow { kind: 'sales' | 'profit' | 'price'; measure: string; horizon: HorizonKey; judged: number; hits: number; error: number; bias: number }
 export interface FcRecord { saved: number; pending: number; judged: number; hits: number; accuracy: number; streak: number; rows: FcRecordRow[]; recent: FcSaved[] }
-export interface Forecast { metal: Metal; imitation: boolean; today: string; symbol: string; mcxAt: string; computedAt: string; ms: number; data: FcData; sales: Record<string, FcSales>; price?: FcPrice; relations: FcRelations; patterns: FcPatterns; record: FcRecord }
+export interface Forecast { metal: Metal; imitation: boolean; today: string; symbol: string; mcxAt: string; computedAt: string; ms: number; data: FcData; sales: Record<string, FcSales>; profit?: Record<string, FcSales>; price?: FcPrice; relations: FcRelations; patterns: FcPatterns; record: FcRecord }
 
 export const loadForecast = async (metal: Metal, fresh = false) => (await api<Reply<Forecast>>(`/ai/forecast?metal=${encodeURIComponent(metal)}${fresh ? '&fresh=1' : ''}`)).data;

@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Uploads in parts, for posts' videos and photos of any length up to maxVideoBytes: a request through Cloudflare carries
@@ -90,7 +90,7 @@ func (a *App) ownUpload(c *gin.Context, id string) (PostUpload, bool) {
 	var u PostUpload
 	err := a.files.Collection("post_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}).Decode(&u)
 	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "This upload has ended; send the file again")
 		} else {
 			dbError(c, err)

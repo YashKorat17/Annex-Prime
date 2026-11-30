@@ -2,7 +2,7 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { onMount, untrack } from 'svelte';
- import { Activity, BrainCircuit, CalendarRange, CircleCheck, CircleX, Database, Gem, RefreshCw, Scale, TrendingUp } from '@lucide/svelte';
+ import { Activity, BrainCircuit, CalendarRange, CircleCheck, CircleX, Coins, Database, Gem, RefreshCw, Scale, TrendingUp } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import * as Collapsible from '$lib/components/ui/collapsible';
  import * as Tabs from '$lib/components/ui/tabs';
@@ -16,7 +16,7 @@
  // Predictions: the server (forecast.go) predicts sales and the MCX price by horizon and relates them; this page shows it.
  // It loads when the page opens and again when the books change (live area "intel"); the AI insights page stays as it is.
  let {store}:{store:WorkspaceStore}=$props();
- const tabs=[['sales','Sales',TrendingUp],['price','MCX price',Gem],['relations','Price & sales',Activity],['groups','Purity, wastage, rate',Scale],['patterns','Patterns',CalendarRange],['record','Achievements & errors',CircleCheck]] as const;
+ const tabs=[['sales','Sales',TrendingUp],['profit','Profit',Coins],['price','MCX price',Gem],['relations','Price & sales',Activity],['groups','Purity, wastage, rate',Scale],['patterns','Patterns',CalendarRange],['record','Achievements & errors',CircleCheck]] as const;
  type Tab=(typeof tabs)[number][0];
  let tab=$derived<Tab>((tabs.find(t=>t[0]===route.query.get('tab'))?.[0])??'sales');
  const open=(t:Tab)=>go(`/predictions${t==='sales'?'':`?tab=${t}`}`,true);
@@ -32,13 +32,20 @@
  let measures=$derived<[string,string][]>(fc?.sales.weight?[['amount','Amount'],['weight','Weight']]:[['amount','Amount']]);
  let activeMeasure=$derived<'amount'|'weight'>(fc?.sales.weight?measure:'amount');
  let sales=$derived(fc?.sales[activeMeasure]);
+ let profitMeasure=$state<'amount'|'fine'>('amount');
+ let profitMeasures=$derived<[string,string][]>(fc?.profit?.fine?[['amount','Amount'],['fine','Fine weight']]:[['amount','Amount']]);
+ let activeProfitMeasure=$derived<'amount'|'fine'>(fc?.profit?.fine?profitMeasure:'amount');
+ let profit=$derived(fc?.profit?.[activeProfitMeasure]);
  let price=$derived(fc?.price);
  let rel=$derived(fc?.relations);
  // Predictions are shown to the whole rupee: paise would claim a precision an estimate does not have.
- const show=(v:number,m:string=activeMeasure)=>m==='weight'?grams(Math.round(v)):money(Math.round(v/100)*100);
+ const show=(v:number,m:string=activeMeasure)=>(m==='weight'||m==='fine')?grams(Math.round(v)):money(Math.round(v/100)*100);
  // Axis labels stay short: lakh and crore of rupees, grams or kilograms.
  const compact=(paise:number)=>{const r=paise/100,a=Math.abs(r);return a>=1e7?`₹${(r/1e7).toFixed(2)} Cr`:a>=1e5?`₹${(r/1e5).toFixed(2)} L`:`₹${Math.round(r).toLocaleString('en-IN')}`};
- const axis=(v:number)=>activeMeasure==='weight'?(Math.abs(v)>=1e6?`${(v/1e6).toFixed(2)} kg`:`${Math.round(v/1000)} g`):compact(v);
+ const axisGrams=(v:number)=>Math.abs(v)>=1e6?`${(v/1e6).toFixed(2)} kg`:`${Math.round(v/1000)} g`;
+ const axis=(v:number)=>activeMeasure==='weight'?axisGrams(v):compact(v);
+ const axisProfit=(v:number)=>activeProfitMeasure==='fine'?axisGrams(v):compact(v);
+ const showProfit=(v:number)=>show(v,activeProfitMeasure);
  const axisKg=(p:number)=>`${compact(p)}/kg`;
  const kg=(p:number)=>`${money(Math.round(p/100)*100)}/kg`;
  const pct=(x:number,d=0)=>`${(x*100).toFixed(d)}%`;
@@ -54,10 +61,12 @@
  const againstLast=(h:FcHorizon,fmt:(v:number)=>string,forPrice:boolean)=>forPrice?`Now ${fmt(h.last)} (${signed(h.value/h.last-1)})`:`The same ${h.key==='day'?'day':'days'} just past: ${fmt(h.last)}${h.last>0?` (${signed(h.value/h.last-1)})`:''}`;
  const track=(h:FcHorizon)=>[errorWords(h.error),h.judged?`${h.hits} of ${h.judged} came true`:'',Math.abs(h.bias-1)>0.005?`corrected ${signed(h.bias-1)}`:''].filter(Boolean).join(' · ');
  const modelNote=(x:{error:number;live?:number})=>[x.error<0?'untested':`off ${pct(x.error)}`,x.live!==undefined?`live ${pct(x.live)}`:''].filter(Boolean).join(' · ');
+ const kindLabel=(kind:string,m:string)=>kind==='price'?'MCX price':kind==='profit'?(m==='fine'?'Real profit (fine)':'Real profit'):m==='weight'?'Weight sold':'Sales';
  const valueOf=(kind:string,m:string,v:number)=>kind==='price'?kg(v):show(v,m);
- const savedName=(s:FcSaved)=>`${s.kind==='price'?'MCX price':s.measure==='weight'?'Weight sold':'Sales'} · ${horizonName({key:s.horizon,from:s.from},s.kind==='price')}`;
+ const savedName=(s:FcSaved)=>`${kindLabel(s.kind,s.measure)} · ${horizonName({key:s.horizon,from:s.from},s.kind==='price')}`;
 
  let salesPoints=$derived(sales?.ready?[...sales.history.map(d=>({x:d.day,y:d.actual})),...sales.days.map(d=>({x:d.day,y:d.value,low:d.low,high:d.high,future:true}))]:[]);
+ let profitPoints=$derived(profit?.ready?[...profit.history.map(d=>({x:d.day,y:d.actual})),...profit.days.map(d=>({x:d.day,y:d.value,low:d.low,high:d.high,future:true}))]:[]);
  let pricePoints=$derived(price?[...price.past.slice(-120).map(p=>({x:p.at,y:p.p})),...price.days.map(d=>({x:d.day,y:d.value,low:d.low,high:d.high,future:true}))]:[]);
  let hourPoints=$derived((price?.hours??[]).map(p=>({x:p.at,y:p.p})));
  let dayTop=$derived(Math.max(1,...(fc?.patterns.weekday??[])));
@@ -151,6 +160,23 @@
    </section>
    {#if sales.priceEffect!==undefined}<p class="label rounded-lg border px-4 py-3">The price regression reads your past this way: with MCX 1% above its year's average, a day's {activeMeasure==='weight'?'weight sold':'sales'} run about {Math.abs(sales.priceEffect*100).toFixed(2)}% of a usual day {sales.priceEffect<0?'lower':'higher'}. The price-adjusted model applies your elasticity to the MCX price expected each day ahead.</p>{/if}
    {@render weights(sales.horizons,false)}
+  {/if}
+ {:else if tab==='profit'}
+  {#if !profit?.ready}<p class="label rounded-lg border px-4 py-10 text-center">{profit?.reason??'Add purchase cost or wastage in AI → Statistics so real profit can be tracked and predicted.'}</p>
+  {:else}
+   <div class="flex flex-wrap items-center justify-between gap-3">
+    <p class="text-sm">Today's real profit so far <span class="font-semibold tabular-nums">{showProfit(profit.todaySoFar)}</span> of about <span class="font-semibold tabular-nums">{showProfit(profit.todayValue)}</span> expected.</p>
+    {#if profitMeasures.length>1}{@render toggle(profitMeasures,activeProfitMeasure,v=>profitMeasure=v as 'amount'|'fine','Measure')}{/if}
+   </div>
+   <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">{#each profit.horizons as h (h.key)}{@render horizonTile(h,showProfit,false)}{/each}</div>
+   <section class="min-w-0 rounded-lg border">
+    {@render head(Coins,activeProfitMeasure==='fine'?'Real profit in fine weight a day':'Real profit a day','The last 60 days from Statistics (using actual billed invoice wastage and rate minus saved purchase cost), then the next 30 expected (dashed) inside their likely range.')}
+    <div class="p-4"><LineChart points={profitPoints} format={showProfit} tick={axisProfit} dateOf={shortDay} label={`Real profit (${activeProfitMeasure==='fine'?'fine weight':'rupees'}) a day, past 60 days and next 30`}/></div>
+    <Collapsible.Root class="border-t px-4 py-3"><Collapsible.Trigger class="label cursor-pointer hover:text-black">Show day by day</Collapsible.Trigger>
+     <Collapsible.Content><div class="overflow-x-auto"><Table.Root class="data-table mt-2 w-full"><thead><tr><th>Day</th><th class="num">Expected</th><th class="num">Likely range</th>{#if price}<th class="num">MCX expected</th>{/if}</tr></thead><tbody>{#each profit.days as d (d.day)}<tr><td>{dateLabel(d.day)}</td><td class="num">{showProfit(d.value??0)}</td><td class="num">{showProfit(d.low??0)} – {showProfit(d.high??0)}</td>{#if price}<td class="num">{d.price?kg(d.price):'—'}</td>{/if}</tr>{/each}</tbody></Table.Root></div></Collapsible.Content>
+    </Collapsible.Root>
+   </section>
+   {@render weights(profit.horizons,false)}
   {/if}
  {:else if tab==='price'}
   {#if !fc.symbol}<p class="label rounded-lg border px-4 py-10 text-center">{store.metal} follows no MCX contract, so there is no price to predict.</p>
@@ -248,7 +274,7 @@
   <section class="min-w-0 rounded-lg border">
    {@render head(CircleCheck,'By horizon','What each kind of prediction achieved; its lean becomes the correction applied to the next ones.')}
    {#if r.rows.length}<div class="overflow-x-auto"><Table.Root class="data-table w-full"><thead><tr><th class="pl-4">Prediction</th><th class="num">Checked</th><th class="num">Achieved</th><th class="num">Error</th><th class="num pr-4">Correction</th></tr></thead><tbody>
-    {#each r.rows as x (x.kind+x.measure+x.horizon)}<tr><td class="pl-4 font-medium">{x.kind==='price'?'MCX price':x.measure==='weight'?'Weight sold':'Sales'} · {horizonName({key:x.horizon,from:fc.today},x.kind==='price')}</td><td class="num">{x.judged}</td><td class="num">{x.hits} ({pct(x.hits/Math.max(x.judged,1))})</td><td class="num">{pct(x.error,1)}</td><td class="num pr-4">{signed(x.bias-1)}</td></tr>{/each}
+    {#each r.rows as x (x.kind+x.measure+x.horizon)}<tr><td class="pl-4 font-medium">{kindLabel(x.kind,x.measure)} · {horizonName({key:x.horizon,from:fc.today},x.kind==='price')}</td><td class="num">{x.judged}</td><td class="num">{x.hits} ({pct(x.hits/Math.max(x.judged,1))})</td><td class="num">{pct(x.error,1)}</td><td class="num pr-4">{signed(x.bias-1)}</td></tr>{/each}
    </tbody></Table.Root></div>{:else}{@render empty('Predictions are saved from today; the first are checked tomorrow.')}{/if}
   </section>
   <section class="min-w-0 rounded-lg border">

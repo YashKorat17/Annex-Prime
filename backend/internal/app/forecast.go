@@ -16,8 +16,7 @@ import (
 	"annexprime/backend/internal/docdb"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Predictions (GET /api/ai/forecast): the company's sales of one metal and the MCX price of that metal, predicted for
@@ -270,7 +269,8 @@ type fcReport struct {
 	ComputedAt time.Time           `json:"computedAt"`
 	Ms         int64               `json:"ms"`
 	Data       fcData              `json:"data"`
-	Sales      map[string]*fcSales `json:"sales"` // amount and weight
+	Sales      map[string]*fcSales `json:"sales"`            // amount and weight
+	Profit     map[string]*fcSales `json:"profit,omitempty"` // real statistics profit in amount and fine
 	Price      *fcPrice            `json:"price,omitempty"`
 	Relations  fcRelations         `json:"relations"`
 	Patterns   fcPatterns          `json:"patterns"`
@@ -282,8 +282,8 @@ type fcPredDoc struct {
 	ID       string             `bson:"_id" json:"id"`
 	TenantID string             `bson:"tid" json:"-"`
 	Metal    Metal              `bson:"c" json:"metal"`
-	Kind     string             `bson:"kind" json:"kind"`  // sales | price
-	Measure  string             `bson:"ms" json:"measure"` // amount | weight | kg
+	Kind     string             `bson:"kind" json:"kind"`  // sales | profit | price
+	Measure  string             `bson:"ms" json:"measure"` // amount | weight | fine | kg
 	Horizon  string             `bson:"hz" json:"horizon"`
 	Made     string             `bson:"made" json:"made"`
 	From     string             `bson:"from" json:"from"`
@@ -305,7 +305,7 @@ func (a *App) fcCol() *docdb.Collection { return a.statsDB().Collection("fc_pred
 
 // ensureForecastIndexes: pending predictions are found by their last day, checked ones newest first.
 func (a *App) ensureForecastIndexes(ctx context.Context) error {
-	_, err := a.fcCol().Indexes().CreateMany(ctx, []mongo.IndexModel{
+	_, err := a.fcCol().Indexes().CreateMany(ctx, []docdb.IndexModel{
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "st", Value: 1}, {Key: "to", Value: 1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "st", Value: 1}, {Key: "e_at", Value: -1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "st", Value: 1}, {Key: "hit", Value: 1}}},
@@ -845,14 +845,14 @@ func (l *fcLive) bias(kind string) float64 {
 
 // ---------- Sales forecast ----------
 
-// fcSalesFor backtests the sales models on the company's past, weighs them by horizon, and predicts.
-func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
+// fcSalesFor backtests the models on the company's past, weighs them by horizon, and predicts.
+func fcSalesFor(c *fcCtx, live map[string]*fcLive, kind, measure string) *fcSales {
 	y, start, ahead := c.y, c.start, c.ahead
 	T := len(y)
 	out := &fcSales{Horizons: []fcHorizon{}, Days: []fcDay{}, History: []fcDay{}}
 	saleDays := 0
 	for _, v := range y {
-		if v > 0 {
+		if (kind == "profit" && v != 0) || (kind != "profit" && v > 0) {
 			saleDays++
 		}
 	}
@@ -929,17 +929,17 @@ func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
 			}
 		}
 		errs[hz], weights[hz] = make([]float64, nM), make([]float64, nM)
-		l := live["sales:"+measure+":"+key]
+		l := live[kind+":"+measure+":"+key]
 		total := 0.0
 		for m, model := range fcSalesModels {
 			e := -1.0
-			if tests[hz] >= 4 && act > 0 {
-				e = abs[m] / act
+			if tests[hz] >= 4 && math.Abs(act) > 0 {
+				e = abs[m] / math.Abs(act)
 			}
 			errs[hz][m] = e
 			blended := e
 			if l != nil {
-				if le, n := l.modelErr("sales", model.key); n > 0 {
+				if le, n := l.modelErr(kind, model.key); n > 0 {
 					lam := float64(n) / float64(n+8)
 					if e < 0 {
 						blended = le
@@ -974,8 +974,8 @@ func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
 			}
 		}
 		ensErr[hz] = -1
-		if tests[hz] >= 4 && act > 0 {
-			ensErr[hz] = ensAbs / act
+		if tests[hz] >= 4 && math.Abs(act) > 0 {
+			ensErr[hz] = ensAbs / math.Abs(act)
 		}
 		if len(ratios) >= 8 {
 			q10[hz], q90[hz] = algorithms.Quantile(ratios, 0.1), algorithms.Quantile(ratios, 0.9)
@@ -1022,7 +1022,7 @@ func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
 		}
 		return v
 	}
-	biasOf := func(hz int) float64 { return live["sales:"+measure+":"+fcHorizonKeys[hz]].bias("sales") }
+	biasOf := func(hz int) float64 { return live[kind+":"+measure+":"+fcHorizonKeys[hz]].bias(kind) }
 	out.TodayValue = blend(0, 1) * biasOf(0)
 	for hz, key := range fcHorizonKeys {
 		from, to := fcWindow(key, start, o)
@@ -1035,8 +1035,8 @@ func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
 			}
 			raw += weights[hz][m] * v
 			fm := fcModel{Key: model.key, Name: model.name, Weight: weights[hz][m], Error: errs[hz][m], Value: v}
-			if l := live["sales:"+measure+":"+key]; l != nil {
-				if le, n := l.modelErr("sales", model.key); n > 0 {
+			if l := live[kind+":"+measure+":"+key]; l != nil {
+				if le, n := l.modelErr(kind, model.key); n > 0 {
 					fm.Live = &le
 				}
 			}
@@ -1048,8 +1048,8 @@ func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
 		for i := max(0, T-n); i < T; i++ {
 			h.Last += y[i]
 		}
-		if l := live["sales:"+measure+":"+key]; l != nil && l.judged > 0 {
-			e := l.err("sales")
+		if l := live[kind+":"+measure+":"+key]; l != nil && l.judged > 0 {
+			e := l.err(kind)
 			h.Live, h.Hits, h.Judged = &e, l.hits, l.judged
 		}
 		out.Horizons = append(out.Horizons, h)
@@ -1059,7 +1059,11 @@ func fcSalesFor(c *fcCtx, live map[string]*fcLive, measure string) *fcSales {
 		v := blend(b, h) * biasOf(b)
 		d := fcDay{Day: dayString(start + o + h), Value: v, Low: v * q10[0], High: v * q90[0]}
 		if lo, found := r10[b]; found {
-			d.Low, d.High = max(0, v+lo*biasOf(b)), max(v, v+r90[b]*biasOf(b))
+			if kind == "sales" {
+				d.Low, d.High = max(0, v+lo*biasOf(b)), max(v, v+r90[b]*biasOf(b))
+			} else {
+				d.Low, d.High = v+lo*biasOf(b), max(v, v+r90[b]*biasOf(b))
+			}
 		}
 		if c.ahead != nil {
 			d.Price = int64(math.Round(c.ahead(start + o + h)))
@@ -1800,7 +1804,7 @@ func (a *App) fcEvaluate(ctx context.Context, tid string, metal Metal, today int
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	var evalModels []mongo.WriteModel
+	var evalModels []docdb.WriteModel
 	for _, d := range docs {
 		from, ok1 := dayNumber(d.From)
 		to, ok2 := dayNumber(d.To)
@@ -1811,6 +1815,16 @@ func (a *App) fcEvaluate(ctx context.Context, tid string, metal Metal, today int
 		switch d.Kind {
 		case "sales":
 			y := series[d.Measure]
+			if y == nil {
+				continue
+			}
+			for day := from; day <= to; day++ {
+				if i := day - start; i >= 0 && i < len(y) {
+					act += y[i]
+				}
+			}
+		case "profit":
+			y := series["profit:"+d.Measure]
 			if y == nil {
 				continue
 			}
@@ -1836,13 +1850,13 @@ func (a *App) fcEvaluate(ctx context.Context, tid string, metal Metal, today int
 		if !known {
 			// No close was stored for those days (the price feed was down): such a prediction cannot be judged.
 			if to < today-14 {
-				evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID, "tid": tid}).SetUpdate(bson.M{"$set": bson.M{"st": "void", "e_at": now}}))
+				evalModels = append(evalModels, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID, "tid": tid}).SetUpdate(bson.M{"$set": bson.M{"st": "void", "e_at": now}}))
 			}
 			continue
 		}
 		e := math.Abs(d.Pred-act) / max(math.Abs(act), 1)
 		hit := act >= d.Low && act <= d.High
-		evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID, "tid": tid, "st": "pending"}).SetUpdate(bson.M{"$set": bson.M{"st": "done", "act": act, "err": e, "hit": hit, "e_at": now}}))
+		evalModels = append(evalModels, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID, "tid": tid, "st": "pending"}).SetUpdate(bson.M{"$set": bson.M{"st": "done", "act": act, "err": e, "hit": hit, "e_at": now}}))
 	}
 	if len(evalModels) > 0 {
 		if _, err := a.fcCol().BulkWrite(ctx, evalModels, options.BulkWrite().SetOrdered(false)); err != nil {
@@ -1927,9 +1941,9 @@ func (a *App) fcLiveStats(ctx context.Context, tid string, metal Metal) (map[str
 }
 
 // fcSave keeps today's predictions; the first of the day stands, so a later look cannot rewrite what was predicted.
-func (a *App) fcSave(ctx context.Context, tid string, metal Metal, today string, sales map[string]*fcSales, price *fcPrice) {
+func (a *App) fcSave(ctx context.Context, tid string, metal Metal, today string, sales, profit map[string]*fcSales, price *fcPrice) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	var models []mongo.WriteModel
+	var models []docdb.WriteModel
 	put := func(kind, measure string, h fcHorizon) {
 		mods := map[string]float64{}
 		for _, m := range h.Models {
@@ -1940,12 +1954,19 @@ func (a *App) fcSave(ctx context.Context, tid string, metal Metal, today string,
 			raw = h.Value / h.Bias
 		}
 		d := fcPredDoc{ID: fcID(tid, string(metal), today, kind, measure, h.Key), TenantID: tid, Metal: metal, Kind: kind, Measure: measure, Horizon: h.Key, Made: today, From: h.From, To: h.To, Pred: h.Value, Low: h.Low, High: h.High, Raw: raw, Models: mods, Status: "pending", MadeAt: now}
-		models = append(models, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID}).SetUpdate(bson.M{"$setOnInsert": d}).SetUpsert(true))
+		models = append(models, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": d.ID}).SetUpdate(bson.M{"$setOnInsert": d}).SetUpsert(true))
 	}
 	for measure, s := range sales {
 		if s != nil && s.Ready {
 			for _, h := range s.Horizons {
 				put("sales", measure, h)
+			}
+		}
+	}
+	for measure, p := range profit {
+		if p != nil && p.Ready {
+			for _, h := range p.Horizons {
+				put("profit", measure, h)
 			}
 		}
 	}
@@ -1980,18 +2001,8 @@ func (a *App) aiForecast(c *gin.Context) {
 	defer cancel()
 	tid := tenant(c)
 	sym := mcxSymbolFor(metal, imitation)
-	latest := ""
-	if sym != "" {
-		if t, found := a.mcxLatest(ctx, sym); found {
-			latest = t.At.UTC().Format(time.RFC3339)
-		}
-	}
-	compute := func(ver, today string) (fcReport, error) { return a.forecastOf(ctx, tid, metal, imitation, sym) }
+	compute := func(_, _ string) (fcReport, error) { return a.forecastOf(ctx, tid, metal, imitation, sym) }
 	rep, _, err := liveCached(a, ctx, "fc", tid, metal, c.Query("fresh") == "1", compute)
-	if err == nil && rep.MCXAt != latest {
-		// A new MCX hour came in since it was worked out.
-		rep, _, err = liveCached(a, ctx, "fc", tid, metal, true, compute)
-	}
 	if err != nil {
 		dbError(c, err)
 		return
@@ -2007,7 +2018,7 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 		return fcReport{}, err
 	}
 	today := b.today
-	rep := fcReport{Metal: metal, Imitation: imitation, Today: dayString(today), Symbol: sym, Sales: map[string]*fcSales{}}
+	rep := fcReport{Metal: metal, Imitation: imitation, Today: dayString(today), Symbol: sym, Sales: map[string]*fcSales{}, Profit: map[string]*fcSales{}}
 	// The daily series, from the first sale (at most three years back) to yesterday; today so far apart.
 	start := today
 	for _, r := range b.bills {
@@ -2072,7 +2083,18 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 		}
 		return 0
 	}
-	series := map[string][]float64{"amount": amount, "weight": weight}
+	pAmtDay, pFineDay, _, pTodayAmt, pTodayFine := b.profitDailySeries()
+	profitAmt := make([]float64, T)
+	profitFine := make([]float64, T)
+	for i := range T {
+		d := start + i
+		profitAmt[i] = pAmtDay[d]
+		profitFine[i] = pFineDay[d]
+	}
+	series := map[string][]float64{"amount": amount, "weight": weight, "profit:amount": profitAmt}
+	if !imitation {
+		series["profit:fine"] = profitFine
+	}
 	a.fcEvaluate(ctx, tid, metal, today, start, series, priceOn)
 	live, record := a.fcLiveStats(ctx, tid, metal)
 	rep.Record = record
@@ -2100,7 +2122,8 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 			rep.MCXAt = t.At.UTC().Format(time.RFC3339)
 		}
 	}
-	for measure, y := range series {
+	for _, measure := range []string{"amount", "weight"} {
+		y := series[measure]
 		total := 0.0
 		for _, v := range y {
 			total += math.Abs(v)
@@ -2109,13 +2132,34 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 			continue
 		}
 		c := &fcCtx{start: start, y: y, price: price, ahead: ahead}
-		rep.Sales[measure] = fcSalesFor(c, live, measure)
+		rep.Sales[measure] = fcSalesFor(c, live, "sales", measure)
 	}
 	if s := rep.Sales["amount"]; s != nil {
 		s.TodaySoFar = todayAmt
 	}
 	if s := rep.Sales["weight"]; s != nil {
 		s.TodaySoFar = todayWt
+	}
+	for _, measure := range []string{"amount", "fine"} {
+		if imitation && measure == "fine" {
+			continue
+		}
+		y := series["profit:"+measure]
+		total := 0.0
+		for _, v := range y {
+			total += math.Abs(v)
+		}
+		if total == 0 {
+			continue
+		}
+		c := &fcCtx{start: start, y: y, price: price, ahead: ahead}
+		rep.Profit[measure] = fcSalesFor(c, live, "profit", measure)
+	}
+	if p := rep.Profit["amount"]; p != nil {
+		p.TodaySoFar = pTodayAmt
+	}
+	if p := rep.Profit["fine"]; p != nil {
+		p.TodaySoFar = pTodayFine
 	}
 	if sym != "" && T > 0 {
 		rep.Relations = fcRelationsOf(b, start, weight, amount, bills, price)
@@ -2127,7 +2171,7 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 	} else {
 		rep.Patterns.Months = []fcMonth{}
 	}
-	a.fcSave(ctx, tid, metal, dayString(today), rep.Sales, rep.Price)
+	a.fcSave(ctx, tid, metal, dayString(today), rep.Sales, rep.Profit, rep.Price)
 	// Today's predictions are among those saved and waiting now.
 	var wg2 sync.WaitGroup
 	wg2.Go(func() { rep.Record.Saved, _ = a.fcCol().CountDocuments(ctx, bson.M{"tid": tid, "c": metal}) })

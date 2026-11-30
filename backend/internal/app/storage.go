@@ -16,8 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Storage (/storage, /api/storage): company file, video and folder storage with sharing and per-plan or per-account
@@ -99,7 +99,7 @@ func (a *App) storageQuota(ctx context.Context, tid string) (int64, int64, bool,
 	if !unlimited {
 		limitBytes = int64(limitMB) << 20
 	}
-	pipe := mongo.Pipeline{
+	pipe := docdb.Pipeline{
 		{{Key: "$match", Value: bson.M{"tid": tid, "type": "file", "is_delete": bson.M{"$ne": true}}}},
 		{{Key: "$group", Value: bson.M{"_id": nil, "total": bson.M{"$sum": "$size"}}}},
 	}
@@ -133,7 +133,7 @@ func (a *App) storageBreadcrumbs(ctx context.Context, tid, parentID string) ([]S
 		var folder StorageItem
 		err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": curID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}}).Decode(&folder)
 		if err != nil {
-			if errors.Is(err, mongo.ErrNoDocuments) {
+			if errors.Is(err, docdb.ErrNoDocuments) {
 				break
 			}
 			return nil, err
@@ -540,7 +540,7 @@ func (a *App) publicStorage(c *gin.Context) {
 	var item StorageItem
 	err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"share_tok": tok, "is_delete": bson.M{"$ne": true}}).Decode(&item)
 	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "This shared item was not found or sharing was turned off")
 		} else {
 			dbError(c, err)

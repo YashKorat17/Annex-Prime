@@ -7,7 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
+	"annexprime/backend/internal/docdb"
 )
 
 // Accepting what arrives on AES. The business an invoice, payment or order reached accepts it: with a click, or with
@@ -33,7 +33,7 @@ type AESAcceptance struct {
 func (a *App) aesRecord(ctx context.Context, tid, id string) (r Record, mine bool, err error) {
 	for _, kind := range aesKinds {
 		err = a.col(kind).FindOne(ctx, bson.M{"_id": id, "is_delete": bson.M{"$ne": true}, "$or": bson.A{bson.M{"tid": tid}, bson.M{"aes_to": tid}}}).Decode(&r)
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			continue
 		}
 		if err != nil {

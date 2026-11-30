@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Processes, as in Annex Enterprise: the company keeps a catalogue of making steps (process types, each
@@ -330,7 +330,7 @@ func (a *App) processCustomer(ctx context.Context, c *gin.Context, product Recor
 		return nil
 	}
 	customer, err := a.getRecord(ctx, tenant(c), "customers", id)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return businessError("This customer was removed; choose another")
 	} else if err != nil {
 		return err
@@ -344,7 +344,7 @@ func (a *App) processEmployee(ctx context.Context, c *gin.Context, product Recor
 		return nil
 	}
 	employee, err := a.getRecord(ctx, tenant(c), "employees", id)
-	if errors.Is(err, mongo.ErrNoDocuments) || (err == nil && employee.IsDelete) {
+	if errors.Is(err, docdb.ErrNoDocuments) || (err == nil && employee.IsDelete) {
 		return businessError("This employee was removed; choose another")
 	} else if err != nil {
 		return err
@@ -662,7 +662,7 @@ func (a *App) linkWork(ctx context.Context, c *gin.Context, before, after *Recor
 		after.ProcessProduct = before.ProcessProduct
 	}
 	product, err := a.getRecord(ctx, tenant(c), "products", after.ProcessProduct)
-	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+	if err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 		return err
 	}
 	i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == after.ProcessID })
@@ -701,7 +701,7 @@ func (a *App) linkWork(ctx context.Context, c *gin.Context, before, after *Recor
 // A step finished by hand or by another work stays done.
 func (a *App) releaseProcess(ctx context.Context, c *gin.Context, work Record) error {
 	product, err := a.getRecord(ctx, tenant(c), "products", work.ProcessProduct)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return nil
 	} else if err != nil {
 		return err
@@ -796,7 +796,7 @@ func (a *App) billWork(ctx context.Context, c *gin.Context, w *Record) error {
 	customer, paise := "", int64(0)
 	if w.ProcessID != "" {
 		product, err := a.getRecord(ctx, tenant(c), "products", w.ProcessProduct)
-		if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		if err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 			return err
 		}
 		if i := slices.IndexFunc(product.Processes, func(p Process) bool { return p.ID == w.ProcessID }); i >= 0 {

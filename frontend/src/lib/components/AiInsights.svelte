@@ -257,7 +257,7 @@
   statistics:[
    ['Date range (1m · 2m · 6m)','Filters sales, profit, top products, top customers, product groups, and prediction error history across the chosen window.'],
    ['General vs product defaults','Profit uses product-wise rates and wastages first; where a product has none, your General defaults for the metal fill in so profit stays accurate.'],
-   ['Statistics database','Stores every sales, profit, demand, reorder and customer prediction permanently in MongoDB so outcomes can be verified later.'],
+   ['Statistics database','Stores every sales, profit, demand, reorder and customer prediction in the statistics database so outcomes can be verified later.'],
    ['Achievements & errors','Once a prediction target date passes, actual ledger data is compared against the stored forecast and interval.'],
    ['Self-correction & patterns','Historical ratios of actual to predicted outcomes adjust future forecasts within bounded limits, while weekday, monthly cycle, and seasonal patterns highlight recurring business behavior.'],
   ],

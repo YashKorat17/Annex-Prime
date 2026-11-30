@@ -18,8 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Printing with AnnexOne Desktop, the Windows desktop app beside a shop's printers. The app signs in once
@@ -722,7 +722,7 @@ func (a *App) updatePrintRoutes(c *gin.Context) {
 		}
 		var dev PrintingDevice
 		if err := a.db.Collection("printing_devices").FindOne(ctx, bson.M{"_id": route.DeviceID, "tid": tid}).Decode(&dev); err != nil {
-			if errors.Is(err, mongo.ErrNoDocuments) {
+			if errors.Is(err, docdb.ErrNoDocuments) {
 				fail(c, 400, "That printing computer is no longer there; choose another")
 				return
 			}

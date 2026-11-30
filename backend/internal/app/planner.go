@@ -12,8 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Planner (More apps → Planner): a company's planners, each a name and its milestones. A milestone has a name, an
@@ -145,7 +145,7 @@ func (a *App) syncPlannerReminders(ctx context.Context, p Planner, gone []Milest
 func (a *App) plannerOf(ctx context.Context, tid, id string) (Planner, error) {
 	var p Planner
 	err := a.db.Collection("planners").FindOne(ctx, bson.M{"_id": id, "tid": tid}).Decode(&p)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return p, businessError("This planner was deleted")
 	}
 	return p, err

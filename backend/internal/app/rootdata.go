@@ -10,8 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // The root console's view of every company's own data (/api/root/companies/:tid/data), read only: the records of each
@@ -28,7 +28,7 @@ func rootDataScope(tid string) bson.M { return bson.M{"tid": tid, "is_delete": b
 func (a *App) rootTenant(c *gin.Context) (Company, bool) {
 	var co Company
 	err := a.readCompany(c.Request.Context(), c.Param("tid"), &co)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "No such company")
 		return co, false
 	}

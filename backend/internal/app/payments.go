@@ -25,8 +25,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Payments through PhonePe, and paid straight to a bank account.
@@ -343,7 +343,7 @@ func (a *App) openSecret(id string, sealed []byte) string {
 func (a *App) gateway(ctx context.Context, id string) (PayGateway, error) {
 	var g PayGateway
 	err := a.db.Collection("pay_gateways").FindOne(ctx, bson.M{"_id": id}).Decode(&g)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return PayGateway{ID: id}, nil
 	}
 	g.Set = len(g.Secret) > 0 && g.ClientID != ""
@@ -730,7 +730,7 @@ func (a *App) markPayLink(c *gin.Context) {
 func (a *App) linkByToken(ctx context.Context, token string) (PayLink, error) {
 	var l PayLink
 	if len(token) < 16 || len(token) > 40 {
-		return l, mongo.ErrNoDocuments
+		return l, docdb.ErrNoDocuments
 	}
 	return l, a.db.Collection("pay_links").FindOne(ctx, bson.M{"tok": token}).Decode(&l)
 }

@@ -28,8 +28,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -307,7 +307,7 @@ func (a *App) pinCheck(c *gin.Context, device, company, purpose string, in PinTr
 		return p, false
 	}
 	err := a.db.Collection("mpins").FindOne(ctx, bson.M{"_id": pinKey(device, company)}).Decode(&p)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "This company has no M-Pin on this device. Add it under Settings → Devices.")
 		return p, false
 	} else if err != nil {
@@ -330,7 +330,7 @@ func (a *App) pinCheck(c *gin.Context, device, company, purpose string, in PinTr
 		return p, false
 	}
 	err = a.db.Collection("mpins").FindOneAndUpdate(ctx, bson.M{"_id": p.ID, "ref": p.Ref}, bson.M{"$inc": bson.M{"fails": 1}}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&p)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 410, "This M-Pin was just removed. Use the password.")
 		return p, false
 	} else if err != nil {
@@ -690,7 +690,7 @@ func (a *App) setPin(c *gin.Context) {
 func (a *App) removePin(c *gin.Context) {
 	u, s, ctx := actor(c), c.MustGet("session").(Session), c.Request.Context()
 	var p MPin
-	if err := a.db.Collection("mpins").FindOne(ctx, bson.M{"ref": c.Param("id"), "uid": u.ID}, options.FindOne().SetProjection(bson.M{"hash": 0, "salt": 0})).Decode(&p); errors.Is(err, mongo.ErrNoDocuments) {
+	if err := a.db.Collection("mpins").FindOne(ctx, bson.M{"ref": c.Param("id"), "uid": u.ID}, options.FindOne().SetProjection(bson.M{"hash": 0, "salt": 0})).Decode(&p); errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "This M-Pin is already removed")
 		return
 	} else if err != nil {

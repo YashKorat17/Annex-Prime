@@ -17,8 +17,7 @@ import (
 
 	"annexprime/backend/internal/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Each kind of record has a collection of its own, named after it: customers, products, racks, invoices,
@@ -117,8 +116,8 @@ func mergeCollection(ctx context.Context, from, to *docdb.Collection) error {
 
 // onlyDuplicates says whether every write an insert refused was refused for a document already there.
 func onlyDuplicates(err error) bool {
-	var bulk mongo.BulkWriteException
-	if !errors.As(err, &bulk) || bulk.WriteConcernError != nil || len(bulk.WriteErrors) == 0 {
+	var bulk docdb.BulkWriteException
+	if !errors.As(err, &bulk) || len(bulk.WriteErrors) == 0 {
 		return false
 	}
 	for _, e := range bulk.WriteErrors {

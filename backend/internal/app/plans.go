@@ -12,8 +12,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Subscription plans. The root account (account.go) makes plans in its root console (root.go), each opening some of
@@ -254,12 +254,12 @@ func (a *App) accessFor(ctx context.Context, tid string) (Access, error) {
 // readAccess reads the access of the account that runs company tid from MongoDB.
 func (a *App) readAccess(ctx context.Context, tid string) (Access, error) {
 	ownerID, err := a.ownerOf(ctx, tid)
-	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+	if err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 		return Access{}, err
 	}
 	var owner User
 	if ownerID != "" {
-		if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": ownerID}, options.FindOne().SetProjection(bson.M{"root": 1, "susp": 1})).Decode(&owner); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": ownerID}, options.FindOne().SetProjection(bson.M{"root": 1, "susp": 1})).Decode(&owner); err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 			return Access{}, err
 		}
 	}
@@ -274,11 +274,11 @@ func (a *App) readAccess(ctx context.Context, tid string) (Access, error) {
 				var p Plan
 				if e := a.db.Collection("plans").FindOne(ctx, bson.M{"_id": s.Plan}).Decode(&p); e == nil {
 					plan = &p
-				} else if !errors.Is(e, mongo.ErrNoDocuments) {
+				} else if !errors.Is(e, docdb.ErrNoDocuments) {
 					return Access{}, e
 				}
 			}
-		case !errors.Is(err, mongo.ErrNoDocuments):
+		case !errors.Is(err, docdb.ErrNoDocuments):
 			return Access{}, err
 		}
 	}
@@ -305,7 +305,7 @@ func (a *App) defaultPlan(ctx context.Context) (*Plan, error) {
 	switch {
 	case err == nil:
 		found = &p
-	case !errors.Is(err, mongo.ErrNoDocuments):
+	case !errors.Is(err, docdb.ErrNoDocuments):
 		return nil, err
 	}
 	a.dfltMu.Lock()

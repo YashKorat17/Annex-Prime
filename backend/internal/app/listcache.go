@@ -6,14 +6,17 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
 	"time"
 
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Whole lists, held. Opening the app loads every list whole: for a company of 3,000 records that is 800 bills read,
@@ -108,9 +111,19 @@ func nameSources(kind string) []string {
 
 var byUpdated = bson.D{{Key: "tid", Value: 1}, {Key: "u_at", Value: 1}}
 
-// listStamp says what a company's list of kind is now: for it and each kind it shows names of, the records kept and
-// the latest save, read from the (tid, u_at) index alone; and that latest save.
+func (a *App) listVerKey(tid string) string { return "annexprime:" + a.cfg.Database + ":lver:" + tid }
+
+// listStamp returns the company's current list version from Redis (bumped on every record/company mutation),
+// sparing ScyllaDB full-partition COUNT(*) scans on every list open; falls back to u_at probes if Redis misses.
 func (a *App) listStamp(ctx context.Context, tid, kind string) (string, time.Time, error) {
+	if v, err := a.redis.Get(ctx, a.listVerKey(tid)).Result(); err == nil && v != "" {
+		return "v:" + v, time.Time{}, nil
+	} else if errors.Is(err, redis.Nil) {
+		_ = a.redis.SetNX(ctx, a.listVerKey(tid), "1", 30*24*time.Hour).Err()
+		if v, err2 := a.redis.Get(ctx, a.listVerKey(tid)).Result(); err2 == nil && v != "" {
+			return "v:" + v, time.Time{}, nil
+		}
+	}
 	sources := append([]string{kind}, nameSources(kind)...)
 	parts, errs, lasts := make([]string, len(sources)), make([]error, len(sources)), make([]time.Time, len(sources))
 	var wg sync.WaitGroup
@@ -118,20 +131,16 @@ func (a *App) listStamp(ctx context.Context, tid, kind string) (string, time.Tim
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			n, err := a.col(k).CountDocuments(ctx, bson.M{"tid": tid}, options.Count().SetHint(byUpdated))
-			if err != nil {
-				errs[i] = err
-				return
-			}
 			var last struct {
+				ID string    `bson:"_id"`
 				At time.Time `bson:"u_at"`
 			}
-			err = a.col(k).FindOne(ctx, bson.M{"tid": tid}, options.FindOne().SetHint(byUpdated).SetSort(bson.D{{Key: "u_at", Value: -1}}).SetProjection(bson.M{"u_at": 1, "_id": 0})).Decode(&last)
-			if err != nil && n > 0 {
+			err := a.col(k).FindOne(ctx, bson.M{"tid": tid}, options.FindOne().SetHint(byUpdated).SetSort(bson.D{{Key: "u_at", Value: -1}}).SetProjection(bson.M{"u_at": 1})).Decode(&last)
+			if err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 				errs[i] = err
 				return
 			}
-			parts[i], lasts[i] = fmt.Sprintf("%s:%d:%d", k, n, last.At.UnixMilli()), last.At
+			parts[i], lasts[i] = fmt.Sprintf("%s:%d:%s", k, last.At.UnixMilli(), last.ID), last.At
 		}()
 	}
 	wg.Wait()
@@ -191,7 +200,8 @@ func (a *App) heldFirstPage(c *gin.Context, kind string, filter bson.M, limit in
 	_ = z.Close()
 	gzipPool.Put(z)
 	gz := buf.Bytes()
-	if time.Since(newest) > syncOverlap {
+	stampAfter, _, errAfter := a.listStamp(ctx, tid, kind)
+	if errAfter == nil && stampAfter == stamp && (newest.IsZero() || time.Since(newest) > syncOverlap) {
 		a.lists.put(key, stamp, gz)
 	}
 	leave()

@@ -16,8 +16,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -106,13 +106,13 @@ type mcxDay struct {
 // ensureMCXIndexes: the hourly and daily prices are read by symbol and time, newest first; the kept quotes (mcx.go) by
 // symbol, contract and time, newest first.
 func (a *App) ensureMCXIndexes(ctx context.Context) error {
-	if _, err := a.db.Collection("mcx_ticks").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "at", Value: -1}}}); err != nil {
+	if _, err := a.db.Collection("mcx_ticks").Indexes().CreateOne(ctx, docdb.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "at", Value: -1}}}); err != nil {
 		return err
 	}
-	if _, err := a.db.Collection("mcx_quotes").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "exp", Value: 1}, {Key: "at", Value: -1}}}); err != nil {
+	if _, err := a.db.Collection("mcx_quotes").Indexes().CreateOne(ctx, docdb.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "exp", Value: 1}, {Key: "at", Value: -1}}}); err != nil {
 		return err
 	}
-	_, err := a.db.Collection("mcx_days").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "day", Value: -1}}})
+	_, err := a.db.Collection("mcx_days").Indexes().CreateOne(ctx, docdb.IndexModel{Keys: bson.D{{Key: "sym", Value: 1}, {Key: "day", Value: -1}}})
 	return err
 }
 
@@ -418,22 +418,22 @@ func (a *App) storeMCXContracts(ctx context.Context, sym string, contracts []mcx
 		t := time.Unix(b.T, 0)
 		return t.UTC().Truncate(time.Hour).Format("2006-01-02T15"), t.In(istZone).Format("2006-01-02"), weekday(t)
 	})
-	var dayModels, hourModels []mongo.WriteModel
+	var dayModels, hourModels []docdb.WriteModel
 	for day, b := range days {
 		id := sym + ":" + day
-		dayModels = append(dayModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": id}).SetUpsert(true).SetUpdate(bson.M{
+		dayModels = append(dayModels, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": id}).SetUpsert(true).SetUpdate(bson.M{
 			"$set":         bson.M{"sym": sym, "day": day, "exp": b.exp, "o": paiseKg(b.c.O, factor), "h": paiseKg(max(b.c.H, b.c.C), factor), "l": paiseKg(cmpLow(b.c.L, b.c.C), factor), "c": paiseKg(b.c.C, factor), "u_at": now},
 			"$setOnInsert": bson.M{"src": "hist"},
 		}))
 	}
 	for hour, b := range hours {
 		at, _ := time.Parse("2006-01-02T15", hour)
-		hourModels = append(hourModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": sym + ":" + hour}).SetUpsert(true).SetUpdate(bson.M{
+		hourModels = append(hourModels, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": sym + ":" + hour}).SetUpsert(true).SetUpdate(bson.M{
 			"$set":         bson.M{"sym": sym, "exp": b.exp, "at": at.UTC(), "o": paiseKg(b.c.O, factor), "h": paiseKg(max(b.c.H, b.c.C), factor), "l": paiseKg(cmpLow(b.c.L, b.c.C), factor), "px": paiseKg(b.c.C, factor), "u_at": now},
 			"$setOnInsert": bson.M{"src": "hist"},
 		}))
 	}
-	for col, list := range map[string][]mongo.WriteModel{"mcx_days": dayModels, "mcx_ticks": hourModels} {
+	for col, list := range map[string][]docdb.WriteModel{"mcx_days": dayModels, "mcx_ticks": hourModels} {
 		for i := 0; i < len(list); i += 1000 {
 			if _, err := a.db.Collection(col).BulkWrite(ctx, list[i:min(i+1000, len(list))], options.BulkWrite().SetOrdered(false)); err != nil {
 				return err

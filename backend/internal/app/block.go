@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Device blocks. The guards (guard.go, auth.go, risk.go, root.go) give suspicious points (strike) to the browser a
@@ -300,7 +300,7 @@ func (b Block) running(now time.Time) bool {
 func (a *App) findBlock(c *gin.Context) (Block, bool) {
 	var b Block
 	err := a.db.Collection("blocked_devices").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id")}).Decode(&b)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "No such block")
 		return b, false
 	}

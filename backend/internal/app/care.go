@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Customer care: a public page where anyone can report a problem to a business and follow the answer with
@@ -80,11 +80,11 @@ func (a *App) openTicket(c *gin.Context) {
 	t.Code = "CARE-" + strings.ToUpper(t.ID[:8])
 	t.Messages = []TicketMessage{{ID: uuid.NewString(), From: "customer", By: in.Name, Text: in.Text, At: now}}
 	var company Company
-	err := mongo.ErrNoDocuments
+	err := docdb.ErrNoDocuments
 	if slug := strings.ToLower(strings.TrimSpace(in.Company)); slug != "" {
 		err = a.db.Collection("companies").FindOne(ctx, bson.M{"slug": slug}).Decode(&company)
 	}
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "We could not find this business. Check its company ID.")
 		return
 	}
@@ -126,11 +126,11 @@ func (a *App) publicTicket(ctx context.Context, t Ticket) gin.H {
 // findTicket finds a ticket by its tracking code, answering alike for a bad code and an unknown one.
 func (a *App) findTicket(c *gin.Context) (Ticket, bool) {
 	var t Ticket
-	err := mongo.ErrNoDocuments
+	err := docdb.ErrNoDocuments
 	if tokenPattern.MatchString(c.Param("track")) {
 		err = a.db.Collection("tickets").FindOne(c.Request.Context(), bson.M{"trk": c.Param("track")}).Decode(&t)
 	}
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "We could not find this report. Check the address you were given.")
 		return t, false
 	}

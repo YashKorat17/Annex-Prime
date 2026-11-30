@@ -12,7 +12,6 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"io"
 
 	"log"
@@ -94,14 +93,10 @@ func (a *App) spawn(name string, fn func()) {
 	}()
 }
 
-// Connection pools. Every signed-in request makes two Redis calls and usually a MongoDB read or two, so a burst of
-// thousands at once (a server restart, a busy morning) waited on go-redis's default of 10 connections a processor and
-// MongoDB's pool growing two connections at a time (each signs in, SCRAM), and failed on the waits. Both servers take
-// hundreds of connections without trouble.
+// Connection pool for Redis. Every signed-in request reads Redis, so under 10k concurrent users
+// a large pool avoids waiting on connections.
 const (
-	redisPool    = 256
-	mongoMinPool = 32
-	mongoMaxPool = 256
+	redisPool = 512
 )
 
 func New(ctx context.Context, cfg Config) (*App, error) {
@@ -125,7 +120,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	// Redis is in trouble: the request hears so in seconds instead of piling up behind it. A request's own
 	// deadline counts too. Pub/sub waits for messages without a read timeout of its own (see liveHub).
 	opts := &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DialTimeout: 5 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second,
-		ContextTimeoutEnabled: true, PoolTimeout: 4 * time.Second, PoolSize: redisPool, MinIdleConns: 16, ConnMaxIdleTime: 5 * time.Minute}
+		ContextTimeoutEnabled: true, PoolTimeout: 4 * time.Second, PoolSize: redisPool, MinIdleConns: 32, ConnMaxIdleTime: 5 * time.Minute}
 	quit := make(chan struct{})
 	var memory *miniredis.Miniredis
 	if !cfg.Redis {
@@ -507,9 +502,9 @@ func fail(c *gin.Context, status int, message string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": message})
 }
 func dbError(c *gin.Context, err error) {
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "Record not found")
-	} else if mongo.IsDuplicateKeyError(err) {
+	} else if docdb.IsDuplicateKeyError(err) {
 		fail(c, 409, takenMessage(err))
 	} else {
 		log.Printf("request %s database operation failed: %v", c.Writer.Header().Get("X-Request-ID"), err)

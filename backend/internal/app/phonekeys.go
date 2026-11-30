@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Phone keys. When a business joins AnnexOne (or names its number), the customers other businesses keep with its phone
@@ -71,7 +71,7 @@ func (a *App) fillPhoneKeys() {
 			log.Printf("phone keys: reading %s failed: %v", kind, err)
 			return
 		}
-		batch := []mongo.WriteModel{}
+		batch := []docdb.WriteModel{}
 		flush := func() bool {
 			if len(batch) == 0 {
 				return true
@@ -96,7 +96,7 @@ func (a *App) fillPhoneKeys() {
 			if len(keys) == 0 {
 				keys = []string{} // stored empty, so the next pass does not read it again
 			}
-			batch = append(batch, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": r.ID}).SetUpdate(bson.M{"$set": bson.M{"phk": keys}}))
+			batch = append(batch, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": r.ID}).SetUpdate(bson.M{"$set": bson.M{"phk": keys}}))
 			if len(batch) == 1000 && !flush() {
 				cur.Close(ctx)
 				return

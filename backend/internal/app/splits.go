@@ -11,8 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Split payments: AnnexOne has one PhonePe merchant account (root's gateway, master console → Plans → Payments), and
@@ -179,7 +179,7 @@ func (a *App) recordSplit(ctx context.Context, tid, source, sourceID, code, name
 	fee := (amount*bps + 5000) / 10000
 	s := PaySplit{ID: order, TenantID: tid, Company: co.Name, Source: source, SourceID: sourceID, Code: code, Name: name, AmountPaise: amount, FeeBps: bps, FeePaise: fee, NetPaise: amount - fee,
 		Ref: paid.Ref, Mode: paid.Mode, State: "due", PaidAt: paid.At}
-	if _, err := a.db.Collection("pay_splits").InsertOne(ctx, s); err != nil && !mongo.IsDuplicateKeyError(err) {
+	if _, err := a.db.Collection("pay_splits").InsertOne(ctx, s); err != nil && !docdb.IsDuplicateKeyError(err) {
 		log.Printf("payments: recording the share of %s (%s) failed: %v", code, order, err)
 	}
 }
@@ -196,7 +196,7 @@ func (a *App) refundSplit(ctx context.Context, order, refundID string) {
 	}
 	back := PaySplit{ID: refundID, TenantID: s.TenantID, Company: s.Company, Source: "refund", SourceID: s.SourceID, Code: s.Code, Name: s.Name, AmountPaise: -s.AmountPaise, FeeBps: s.FeeBps, FeePaise: -s.FeePaise, NetPaise: -s.NetPaise,
 		State: "due", PaidAt: time.Now().UTC().Truncate(time.Millisecond)}
-	if _, err := a.db.Collection("pay_splits").InsertOne(ctx, back); err != nil && !mongo.IsDuplicateKeyError(err) {
+	if _, err := a.db.Collection("pay_splits").InsertOne(ctx, back); err != nil && !docdb.IsDuplicateKeyError(err) {
 		log.Printf("payments: recording the refund of %s failed: %v", s.Code, err)
 	}
 }

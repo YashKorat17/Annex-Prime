@@ -5,6 +5,16 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.41', date: '2026-11-30',
+  changes: [
+   'ScyllaDB performance tuned for high concurrency with prepared CQL queries, Redis-backed list version checks without full collection counts, single-partition index batches, and all MongoDB queries removed from the ScyllaDB branch.',
+   'AI Insights, Predictions, Reorder, Models and Statistics now refresh at most twice a day (morning and afternoon IST) unless you explicitly ask to work them out again.',
+   'Selecting a product on a sale invoice filters the Rack picker to only the racks that currently hold stock of that product.',
+   'Statistics real profit now uses the wastage and rate actually billed on each invoice line against your saved purchase cost (for example 5.5% billed vs 4% purchase = 1.5%, even when saved sale wastage is 6%).',
+   'Predictions now forecasts Statistics real profit and checks saved profit predictions against real Statistics profit outcomes and errors.',
+  ],
+ },
+ {
   version: '1.40', date: '2026-11-28',
   changes: [
    'Switched the production database to ScyllaDB with every record, upload, AnnexMart post and prediction kept intact.',

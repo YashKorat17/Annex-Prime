@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
+	"annexprime/backend/internal/docdb"
 )
 
 // workTypes work out an entry from what was typed in. A company names its own templates (Company.WorkTemplates),
@@ -182,7 +182,7 @@ func (a *App) fillWorkItems(ctx context.Context, tid string, r *Record) error {
 			continue
 		}
 		product, e := a.getRecord(ctx, tid, "products", p.ProductID)
-		if errors.Is(e, mongo.ErrNoDocuments) {
+		if errors.Is(e, docdb.ErrNoDocuments) {
 			p.ProductID = ""
 			continue
 		} else if e != nil {
@@ -218,7 +218,7 @@ func (a *App) workStock(ctx context.Context, c *gin.Context, r Record, dir int64
 			return businessError("Your role cannot change product stock: untick Remove the weight from stock")
 		}
 		product, e := a.getRecord(ctx, tenant(c), "products", p.ProductID)
-		if errors.Is(e, mongo.ErrNoDocuments) && dir < 0 {
+		if errors.Is(e, docdb.ErrNoDocuments) && dir < 0 {
 			continue
 		} else if e != nil {
 			return e

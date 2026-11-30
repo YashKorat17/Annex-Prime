@@ -14,8 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // AES, the Annex Ecosystem: an invoice billed to a customer who is also on AnnexOne reaches that
@@ -31,19 +31,19 @@ import (
 // aesCompany finds the company behind a username, GSTIN, or mobile number; named says the username (or mobile owner) found it.
 func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, bool, error) {
 	var company Company
-	err := mongo.ErrNoDocuments
+	err := docdb.ErrNoDocuments
 	if username != "" {
 		if err = a.db.Collection("companies").FindOne(ctx, bson.M{"uname": username}).Decode(&company); err == nil {
 			return company, true, nil
 		}
-		if !errors.Is(err, mongo.ErrNoDocuments) {
+		if !errors.Is(err, docdb.ErrNoDocuments) {
 			return company, false, err
 		}
 		var u User
 		if err = a.db.Collection("users").FindOne(ctx, bson.M{"uname": username, "active": true}).Decode(&u); err == nil {
 			return company, true, a.readCompany(ctx, u.TenantID, &company)
 		}
-		if !errors.Is(err, mongo.ErrNoDocuments) {
+		if !errors.Is(err, docdb.ErrNoDocuments) {
 			return company, false, err
 		}
 	}
@@ -80,7 +80,7 @@ func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company,
 		return Company{}, false, nil
 	}
 	to, named, err := a.aesCompany(ctx, party.Username, party.GSTIN)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return Company{}, false, nil
 	}
 	if err != nil || to.ID == tid || settingsOf(to).AESReceiveOff {
@@ -135,7 +135,7 @@ func (a *App) aesConverted(ctx context.Context, tid string, r Record, on bool) (
 	}
 	var from Record
 	err := a.col("invoices").FindOneAndUpdate(ctx, filter, change, options.FindOneAndUpdate().SetProjection(bson.M{"tid": 1})).Decode(&from)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return "", nil
 	}
 	return from.TenantID, err
@@ -786,7 +786,7 @@ func (a *App) markAdded(c *gin.Context) {
 	for _, kind := range aesKinds {
 		var from Record
 		err := a.col(kind).FindOneAndUpdate(c.Request.Context(), bson.M{"_id": c.Param("id"), "aes_to": tenant(c), "is_delete": bson.M{"$ne": true}}, change, options.FindOneAndUpdate().SetProjection(bson.M{"tid": 1})).Decode(&from)
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			continue
 		}
 		if err != nil {
@@ -870,7 +870,7 @@ func (a *App) findAES(c *gin.Context) {
 	}
 	company, named, err := a.aesCompany(c.Request.Context(), strings.ToLower(q), strings.ToUpper(q))
 	switch {
-	case errors.Is(err, mongo.ErrNoDocuments) || (err == nil && settingsOf(company).AESReceiveOff):
+	case errors.Is(err, docdb.ErrNoDocuments) || (err == nil && settingsOf(company).AESReceiveOff):
 		fail(c, 404, "No business on AnnexOne has this username, GSTIN or mobile number")
 	case err != nil:
 		dbError(c, err)
@@ -987,7 +987,7 @@ func (a *App) decideMatch(c *gin.Context) {
 		}
 		before := party
 		holder, _, e := a.aesCompany(ctx, "", party.GSTIN)
-		if errors.Is(e, mongo.ErrNoDocuments) || (e == nil && holder.ID != in.CompanyID) {
+		if errors.Is(e, docdb.ErrNoDocuments) || (e == nil && holder.ID != in.CompanyID) {
 			return businessError("This match has changed; reload and try again")
 		}
 		if e != nil {

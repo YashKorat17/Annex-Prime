@@ -12,8 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Problem reports: anyone signed in tells AnnexOne about a problem with the app, from the Report a problem button on
@@ -169,7 +169,7 @@ func (a *App) addProblemMessage(c *gin.Context) {
 var errProblemFull = businessError("This report is full; start a new one")
 
 func problemError(c *gin.Context, err error) {
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "No such problem report")
 		return
 	}
@@ -185,7 +185,7 @@ func (a *App) pushProblem(ctx context.Context, filter bson.M, m TicketMessage, s
 	}
 	full[fmt.Sprintf("msgs.%d", maxTicketMessages-1)] = bson.M{"$exists": false}
 	err := a.db.Collection("problems").FindOneAndUpdate(ctx, full, bson.M{"$push": bson.M{"msgs": m}, "$set": bson.M{"status": status, "u_at": m.At}}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&p)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		if n, e := a.db.Collection("problems").CountDocuments(ctx, filter); e == nil && n > 0 {
 			return p, errProblemFull
 		}

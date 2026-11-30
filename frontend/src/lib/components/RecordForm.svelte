@@ -361,8 +361,12 @@
  let isVendor=$derived(((kind==='invoices'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'));
  // Purchases and sales returns bring stock in, so their lines are stored on a rack; the rest take it off one.
  let stockIn=$derived(docSign<0);
- // Racks holding the chosen product are listed first, with how much of it they hold.
- let rackChoices=$derived(racks.map(r=>({r,held:r.rackItems.filter(i=>i.productId===lineProduct).reduce((s,i)=>s+i.weightMg,0)})).sort((a,b)=>Number(b.held>0)-Number(a.held>0)));
+ // When taking stock out for a chosen product on an invoice, show only racks that hold that product;
+ // when storing stock in or before picking a product, show all racks with holding ones first.
+ let rackChoices=$derived.by(()=>{
+  const list=racks.map(r=>{const items=r.rackItems.filter(i=>i.productId===lineProduct);return {r,held:items.reduce((s,i)=>s+i.weightMg,0),pieces:items.reduce((s,i)=>s+(i.pieces??0),0),has:items.some(i=>i.weightMg>0||(i.pieces??0)>0)}});
+  return (lineProduct&&!stockIn?list.filter(x=>x.has):list).sort((a,b)=>Number(b.has)-Number(a.has));
+ });
  // A sale takes its line off a rack; the rack holding the most at a touch goes with that touch.
  let takesRack=$derived(kind==='invoices'&&!stockIn&&!isRetail);
  const heaviestRack=(touchBps:number)=>racks.map(r=>({r,held:r.rackItems.find(i=>i.productId===lineProduct&&i.touchBps===touchBps)?.weightMg??0})).filter(x=>x.held).sort((a,b)=>b.held-a.held)[0]?.r;
@@ -593,7 +597,7 @@
  let rackView=$state('single');
  let rackByGroup=$derived(byRangeGroup(rackRows.filter(x=>x.productId&&x.touch),x=>Math.round((x.touch||0)*100),company,recordMetal));
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
- function pickProduct(){lineDescription='';pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
+ function pickProduct(){lineDescription='';if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
   else if(product)fillRate();
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;

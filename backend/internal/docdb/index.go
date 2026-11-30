@@ -9,9 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"annexprime/backend/internal/docdb/options"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const globalBuckets = 8
@@ -41,8 +40,8 @@ type indexEntry struct {
 	uk []byte // populated only when unique
 }
 
-// mongoIndexName builds MongoDB's default index name (e.g. "tid_1_c_at_-1__id_1").
-func mongoIndexName(keys bson.D) string {
+// defaultIndexName builds the canonical index name (e.g. "tid_1_c_at_-1__id_1").
+func defaultIndexName(keys bson.D) string {
 	parts := make([]string, 0, len(keys)*2)
 	for _, e := range keys {
 		dir := "1"
@@ -60,7 +59,7 @@ func mongoIndexName(keys bson.D) string {
 	return strings.Join(parts, "_")
 }
 
-func compileIndexModel(m mongo.IndexModel) (*indexDef, error) {
+func compileIndexModel(m IndexModel) (*indexDef, error) {
 	kd, err := normalDoc(m.Keys)
 	if err != nil {
 		return nil, err
@@ -74,7 +73,7 @@ func compileIndexModel(m mongo.IndexModel) (*indexDef, error) {
 			_ = set(&o)
 		}
 	}
-	name := mongoIndexName(kd)
+	name := defaultIndexName(kd)
 	if o.Name != nil && *o.Name != "" {
 		name = *o.Name
 	}
@@ -290,6 +289,7 @@ type queryPlan struct {
 	cHi        []byte        // planIndex: clustering upper bound (exclusive; nil = unbounded)
 	reverse    bool          // planIndex: ORDER BY c DESC
 	sortExact  bool          // planIndex: true when index scan order already satisfies requested sort
+	unordered  bool          // planIndex: true when caller passed no sort spec (any order allowed, supports early LIMIT)
 	indexOnly  bool          // planIndex: true when filter references only fields in index prefix (exact match without doc read)
 	branches   []*queryPlan  // planOrUnion
 }
@@ -523,6 +523,7 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 			cHi:        hi,
 			reverse:    reverse,
 			sortExact:  sortExact,
+			unordered:  len(sortSpec) == 0,
 		}, score
 	}
 
@@ -672,6 +673,7 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 		cHi:        cHi,
 		reverse:    reverse,
 		sortExact:  sortExact,
+		unordered:  len(sortSpec) == 0,
 		indexOnly:  indexOnly,
 	}, score
 }

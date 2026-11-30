@@ -18,8 +18,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -295,7 +295,7 @@ func defaultMCXExpiry(items []MCXExpiryItem) string {
 func (a *App) readMCXExpiryDoc(ctx context.Context, commodity string) (mcxExpiryDoc, error) {
 	doc := mcxExpiryDoc{ID: commodity}
 	err := a.db.Collection("mcx_expiries").FindOne(ctx, bson.M{"_id": commodity}).Decode(&doc)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return mcxExpiryDoc{ID: commodity}, nil
 	}
 	return doc, err

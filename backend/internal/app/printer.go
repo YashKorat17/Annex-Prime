@@ -20,8 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -640,7 +640,7 @@ func (a *App) printerJobFile(c *gin.Context) {
 	dev, ctx := printerOf(c), c.Request.Context()
 	var f printFileDoc
 	if err := a.files.Collection("printing_files").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": dev.TenantID, "dev": dev.ID}).Decode(&f); err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "This job's file is gone (files are kept for two days); send the job again")
 			return
 		}

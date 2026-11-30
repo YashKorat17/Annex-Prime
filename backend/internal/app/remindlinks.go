@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Reminders another record keeps in step (Reminder.SrcKind, SrcID): an order with a due date that asks to be reminded
@@ -64,7 +64,7 @@ func (a *App) syncReminder(ctx context.Context, tid string, l reminderLink) (cha
 	var r Reminder
 	err = col.FindOne(ctx, filter).Decode(&r)
 	have := err == nil
-	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+	if err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 		return false, err
 	}
 	if !l.Want || !validDay(l.Due) {

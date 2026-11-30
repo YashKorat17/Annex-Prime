@@ -24,8 +24,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Profiles: every business has one, as on Instagram. It posts photos (up to ten at once, as a carousel), reels
@@ -253,7 +253,7 @@ func (a *App) network(ctx context.Context, tid string) (postNetwork, error) {
 		return n, err
 	}
 	var self Company
-	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}, options.FindOne().SetProjection(bson.M{"gstin": 1})).Decode(&self); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+	if err = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}, options.FindOne().SetProjection(bson.M{"gstin": 1})).Decode(&self); err != nil && !errors.Is(err, docdb.ErrNoDocuments) {
 		return n, err
 	}
 	either := bson.A{}
@@ -792,7 +792,7 @@ func tagLine(tags []string) string {
 func (a *App) ownPost(c *gin.Context) (Post, bool) {
 	var p Post
 	if err := a.mart.Collection("posts").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&p); err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "Post not found")
 		} else {
 			dbError(c, err)
@@ -901,15 +901,15 @@ func (a *App) visiblePost(c *gin.Context) (Post, bool) {
 	if err == nil {
 		var see bool
 		if see, err = a.canSee(ctx, tenant(c), p.TenantID); err == nil && !see {
-			err = mongo.ErrNoDocuments
+			err = docdb.ErrNoDocuments
 		}
 	}
 	// A story past its 24 hours is gone for everyone, though the hourly clean-up may not have removed it yet.
 	if err == nil && p.Expires != nil && time.Now().After(*p.Expires) {
-		err = mongo.ErrNoDocuments
+		err = docdb.ErrNoDocuments
 	}
 	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "Post not found")
 		} else {
 			dbError(c, err)
@@ -1023,7 +1023,7 @@ func (a *App) postViews(c *gin.Context) {
 // and the open pages of every business in its network hear of it, so their story rings and feeds load it.
 func (a *App) postChanged(ctx context.Context, e Event) error {
 	var counts []tagCount
-	cur, err := a.mart.Collection("posts").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.mart.Collection("posts").Aggregate(ctx, docdb.Pipeline{
 		{{Key: "$match", Value: bson.M{"tid": e.TID, "tags.0": bson.M{"$exists": true}}}},
 		{{Key: "$unwind", Value: "$tags"}},
 		{{Key: "$group", Value: bson.M{"_id": "$tags", "n": bson.M{"$sum": 1}}}},

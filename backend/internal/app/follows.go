@@ -16,8 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Following, as on Instagram, between businesses. A business follows another from its profile, a reel or a list; the
@@ -220,7 +220,7 @@ func (a *App) followCounts(ctx context.Context, tid string) (followers, followin
 func (a *App) profileSettings(ctx context.Context, tid string) (ProfileSettings, error) {
 	p := ProfileSettings{ID: tid}
 	err := a.mart.Collection("profiles").FindOne(ctx, bson.M{"_id": tid}).Decode(&p)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		err = nil
 	}
 	return p, err
@@ -506,7 +506,7 @@ func (a *App) mostFollowed(ctx context.Context) ([]string, error) {
 			return ids, nil
 		}
 	}
-	cur, err := a.mart.Collection("follows").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.mart.Collection("follows").Aggregate(ctx, docdb.Pipeline{
 		{{Key: "$group", Value: bson.M{"_id": "$b", "n": bson.M{"$sum": 1}}}},
 		{{Key: "$sort", Value: bson.D{{Key: "n", Value: -1}}}},
 		{{Key: "$limit", Value: 500}},

@@ -8,19 +8,19 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
 
+	"annexprime/backend/internal/docdb/options"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"golang.org/x/sync/errgroup"
 )
 
-// Client is a ScyllaDB-backed document store matching the MongoDB Go driver v2 client API.
+// Client is a ScyllaDB-backed document store for AnnexOne.
 type Client struct {
 	session   *gocql.Session
 	schema    *schemaManager
@@ -57,7 +57,12 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	cluster.SerialConsistency = gocql.LocalSerial
 	cluster.Timeout = 10 * time.Second
 	cluster.ConnectTimeout = 8 * time.Second
-	cluster.NumConns = 4
+	cluster.NumConns = max(8, min(runtime.NumCPU(), 16))
+	cluster.MaxPreparedStmts = 4096
+	cluster.MaxRoutingKeyInfo = 4096
+	cluster.PageSize = 512
+	cluster.SocketKeepalive = 30 * time.Second
+	cluster.WriteCoalesceWaitTime = 200 * time.Microsecond
 	cluster.PoolConfig.HostSelectionPolicy = gocql.TokenAwareHostPolicy(gocql.RoundRobinHostPolicy())
 	cluster.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 2}
 
@@ -140,8 +145,8 @@ type IndexView struct {
 	col *Collection
 }
 
-func (iv *IndexView) CreateOne(ctx context.Context, model mongo.IndexModel) (string, error) {
-	names, err := iv.CreateMany(ctx, []mongo.IndexModel{model})
+func (iv *IndexView) CreateOne(ctx context.Context, model IndexModel) (string, error) {
+	names, err := iv.CreateMany(ctx, []IndexModel{model})
 	if err != nil {
 		return "", err
 	}
@@ -151,12 +156,11 @@ func (iv *IndexView) CreateOne(ctx context.Context, model mongo.IndexModel) (str
 	return names[0], nil
 }
 
-func (iv *IndexView) CreateMany(ctx context.Context, models []mongo.IndexModel) ([]string, error) {
-	tbls, err := iv.col.client.schema.ensureCollection(ctx, iv.col.ks, iv.col.name)
+func (iv *IndexView) CreateMany(ctx context.Context, models []IndexModel) ([]string, error) {
+	tbls, existing, _, err := iv.col.client.schema.colInfo(ctx, iv.col.ks, iv.col.name)
 	if err != nil {
 		return nil, err
 	}
-	existing := iv.col.client.schema.getIndexes(ctx, iv.col.ks, iv.col.name)
 	byName := map[string]*indexDef{}
 	for _, d := range existing {
 		byName[d.name] = d
@@ -194,13 +198,13 @@ func (iv *IndexView) CreateMany(ctx context.Context, models []mongo.IndexModel) 
 		xEntries, uEntries := buildDocIndexEntries(doc, k, added)
 		ttl := docTTLSeconds(doc, nextDefs)
 		if len(uEntries) > 0 {
-			if _, err := iv.col.client.claimUniqueKeys(ctx, tbls.uTable, k, nil, uEntries, ttl); err != nil {
+			if _, err := iv.col.client.claimUniqueKeys(ctx, tbls, k, nil, uEntries, ttl); err != nil {
 				_ = iter.Close()
 				return nil, err
 			}
 		}
 		if len(xEntries) > 0 {
-			if err := iv.col.client.writeIndexEntries(ctx, tbls.xTable, k, nil, xEntries, ttl); err != nil {
+			if err := iv.col.client.writeIndexEntries(ctx, tbls, k, nil, xEntries, ttl); err != nil {
 				_ = iter.Close()
 				return nil, err
 			}
@@ -216,11 +220,10 @@ func (iv *IndexView) CreateMany(ctx context.Context, models []mongo.IndexModel) 
 }
 
 func (iv *IndexView) DropOne(ctx context.Context, name string) error {
-	tbls, err := iv.col.client.schema.ensureCollection(ctx, iv.col.ks, iv.col.name)
+	tbls, existing, _, err := iv.col.client.schema.colInfo(ctx, iv.col.ks, iv.col.name)
 	if err != nil {
 		return err
 	}
-	existing := iv.col.client.schema.getIndexes(ctx, iv.col.ks, iv.col.name)
 	var target *indexDef
 	var kept []*indexDef
 	for _, d := range existing {
@@ -249,8 +252,8 @@ func (iv *IndexView) DropOne(ctx context.Context, name string) error {
 			continue
 		}
 		xs, us := buildDocIndexEntries(doc, k, []*indexDef{target})
-		iv.col.client.deleteIndexEntries(ctx, tbls.xTable, k, xs)
-		iv.col.client.releaseUniqueKeys(ctx, tbls.uTable, k, us)
+		iv.col.client.deleteIndexEntries(ctx, tbls, k, xs)
+		iv.col.client.releaseUniqueKeys(ctx, tbls, k, us)
 	}
 	_ = iter.Close()
 	return nil
@@ -265,7 +268,7 @@ type storedRow struct {
 	ver   int64
 }
 
-func (c *Collection) readByID(ctx context.Context, idKey []byte, defs []*indexDef) (*storedRow, error) {
+func (c *Collection) readByID(ctx context.Context, idKey []byte, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) (*storedRow, error) {
 	if tx := txFromContext(ctx); tx != nil {
 		if op, ok := tx.getOverlay(c.ks, c.name, idKey); ok {
 			if op.IsDelete || len(op.NewRaw) == 0 {
@@ -278,14 +281,10 @@ func (c *Collection) readByID(ctx context.Context, idKey []byte, defs []*indexDe
 			return &storedRow{idKey: idKey, raw: op.NewRaw, doc: doc, ver: op.ExpectVer}, nil
 		}
 	}
-	tbls, err := c.client.schema.ensureCollection(ctx, c.ks, c.name)
-	if err != nil {
-		return nil, err
-	}
 	var raw []byte
 	var ver int64
 	var lk string
-	err = c.client.session.Query(fmt.Sprintf(`SELECT doc, v, lk FROM %s WHERE k = ?`, tbls.dTable), idKey).WithContext(ctx).Scan(&raw, &ver, &lk)
+	err := c.client.session.Query(tbls.qGetDoc, idKey).WithContext(ctx).Scan(&raw, &ver, &lk)
 	if err != nil {
 		if errors.Is(err, gocql.ErrNotFound) {
 			return nil, nil
@@ -299,15 +298,27 @@ func (c *Collection) readByID(ctx context.Context, idKey []byte, defs []*indexDe
 	if err := bson.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
-	if isDocExpired(doc, defs) {
+	if hasTTL && isDocExpired(doc, defs) {
 		return nil, nil
 	}
-	return &storedRow{idKey: idKey, raw: raw, doc: doc, ver: ver}, nil
+	var keptRaw []byte
+	if needRaw {
+		keptRaw = raw
+	}
+	return &storedRow{idKey: idKey, raw: keptRaw, doc: doc, ver: ver}, nil
 }
 
-func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, defs []*indexDef) ([]*storedRow, error) {
+func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) ([]*storedRow, error) {
 	if len(idKeys) == 0 {
 		return nil, nil
+	}
+	// Fast path single-document lookups directly without errgroup, map, or IN scatter-gather.
+	if len(idKeys) == 1 {
+		r, err := c.readByID(ctx, idKeys[0], tbls, defs, hasTTL, needRaw)
+		if err != nil || r == nil {
+			return nil, err
+		}
+		return []*storedRow{r}, nil
 	}
 	// Check overlay first for any in-tx keys.
 	tx := txFromContext(ctx)
@@ -330,19 +341,15 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, defs [
 		missingKeys = append(missingKeys, k)
 	}
 	if len(missingKeys) > 0 {
-		tbls, err := c.client.schema.ensureCollection(ctx, c.ks, c.name)
-		if err != nil {
-			return nil, err
-		}
 		byKey := make(map[string]*storedRow, len(missingKeys))
 		var mu sync.Mutex
-		// Query in batches of 100 using WHERE k IN (...) concurrently across shards.
+		// Query in batches of 100 using WHERE k IN (...) concurrently.
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(16)
 		for i := 0; i < len(missingKeys); i += 100 {
 			chunk := missingKeys[i:min(i+100, len(missingKeys))]
 			g.Go(func() error {
-				iter := c.client.session.Query(fmt.Sprintf(`SELECT k, doc, v FROM %s WHERE k IN ?`, tbls.dTable), chunk).WithContext(gctx).Iter()
+				iter := c.client.session.Query(tbls.qBatchGetDoc, chunk).WithContext(gctx).Iter()
 				var k, raw []byte
 				var ver int64
 				for iter.Scan(&k, &raw, &ver) {
@@ -353,11 +360,14 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, defs [
 					if bson.Unmarshal(raw, &doc) != nil {
 						continue
 					}
-					if isDocExpired(doc, defs) {
+					if hasTTL && isDocExpired(doc, defs) {
 						continue
 					}
 					kCopy := slices.Clone(k)
-					rCopy := slices.Clone(raw)
+					var rCopy []byte
+					if needRaw {
+						rCopy = slices.Clone(raw)
+					}
 					mu.Lock()
 					byKey[string(kCopy)] = &storedRow{idKey: kCopy, raw: rCopy, doc: doc, ver: ver}
 					mu.Unlock()
@@ -381,13 +391,13 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, defs [
 	return out, nil
 }
 
-func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryPlan, sortSpec bson.D, skip, limit int64, defs []*indexDef) ([]*storedRow, error) {
+func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryPlan, sortSpec bson.D, skip, limit int64, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) ([]*storedRow, error) {
 	if plan.kind == planEmpty {
 		return nil, nil
 	}
 	tx := txFromContext(ctx)
 	need := int64(0)
-	if limit > 0 && plan.sortExact {
+	if limit > 0 && (plan.sortExact || len(sortSpec) == 0) {
 		need = skip + limit
 	}
 
@@ -396,20 +406,20 @@ func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryP
 
 	switch plan.kind {
 	case planByID:
-		rows, err = c.batchReadByIDs(ctx, plan.ids, defs)
+		rows, err = c.batchReadByIDs(ctx, plan.ids, tbls, defs, hasTTL, needRaw)
 		if err != nil {
 			return nil, err
 		}
 		rows = filterRows(rows, filterNode)
 	case planIndex:
-		rows, err = c.execIndexPlan(ctx, filterNode, plan, need, defs)
+		rows, err = c.execIndexPlan(ctx, filterNode, plan, need, tbls, defs, hasTTL, needRaw)
 		if err != nil {
 			return nil, err
 		}
 	case planOrUnion:
 		seen := map[string]bool{}
 		for _, br := range plan.branches {
-			sub, err := c.execPlan(ctx, filterNode, br, nil, 0, 0, defs)
+			sub, err := c.execPlan(ctx, filterNode, br, nil, 0, 0, tbls, defs, hasTTL, needRaw)
 			if err != nil {
 				return nil, err
 			}
@@ -422,11 +432,7 @@ func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryP
 			}
 		}
 	case planScan:
-		tbls, err := c.client.schema.ensureCollection(ctx, c.ks, c.name)
-		if err != nil {
-			return nil, err
-		}
-		iter := c.client.session.Query(fmt.Sprintf(`SELECT k, doc, v FROM %s`, tbls.dTable)).WithContext(ctx).PageSize(500).Iter()
+		iter := c.client.session.Query(tbls.qScanDocs).WithContext(ctx).PageSize(500).Iter()
 		var k, raw []byte
 		var ver int64
 		for iter.Scan(&k, &raw, &ver) {
@@ -437,11 +443,18 @@ func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryP
 			if bson.Unmarshal(raw, &doc) != nil {
 				continue
 			}
-			if isDocExpired(doc, defs) {
+			if hasTTL && isDocExpired(doc, defs) {
 				continue
 			}
 			if filterNode.match(doc) {
-				rows = append(rows, &storedRow{idKey: slices.Clone(k), raw: slices.Clone(raw), doc: doc, ver: ver})
+				var rCopy []byte
+				if needRaw {
+					rCopy = slices.Clone(raw)
+				}
+				rows = append(rows, &storedRow{idKey: slices.Clone(k), raw: rCopy, doc: doc, ver: ver})
+				if tx == nil && len(sortSpec) == 0 && need > 0 && int64(len(rows)) >= need {
+					break
+				}
 			}
 		}
 		if err := iter.Close(); err != nil {
@@ -518,12 +531,7 @@ func (c *Collection) mergeTxOverlay(tx *txState, rows []*storedRow, filterNode n
 	return out
 }
 
-func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *queryPlan, need int64, defs []*indexDef) ([]*storedRow, error) {
-	tbls, err := c.client.schema.ensureCollection(ctx, c.ks, c.name)
-	if err != nil {
-		return nil, err
-	}
-
+func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *queryPlan, need int64, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) ([]*storedRow, error) {
 	buildRangeCQL := func(limitRows int64) (string, []any) {
 		var sb stringsBuilder
 		sb.WriteString(`SELECT c, id FROM `)
@@ -542,25 +550,36 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 			sb.WriteString(` ORDER BY c DESC`)
 		}
 		if limitRows > 0 {
-			sb.WriteString(fmt.Sprintf(` LIMIT %d`, limitRows))
+			sb.WriteString(` LIMIT ?`)
+			args = append(args, limitRows)
 		}
 		return sb.String(), args
 	}
 
-	// Single partition + sortExact + small need: stream index entries in batches until we collect `need` verified docs!
-	if len(plan.partitions) == 1 && plan.sortExact && need > 0 {
-		cql, baseArgs := buildRangeCQL(0)
+	// Single partition + (sortExact or unordered) + need > 0: stream index entries in batches until we collect `need` verified docs!
+	if len(plan.partitions) == 1 && (plan.sortExact || plan.unordered) && need > 0 {
+		cqlLimit := int64(0)
+		if plan.indexOnly && !hasTTL {
+			cqlLimit = need
+		}
+		cql, baseArgs := buildRangeCQL(cqlLimit)
 		baseArgs[1] = plan.partitions[0]
-		iter := c.client.session.Query(cql, baseArgs...).WithContext(ctx).PageSize(int(min(max(need*2, 64), 1000))).Iter()
+		pageSize := int(min(max(need*2, 16), 2000))
+		iter := c.client.session.Query(cql, baseArgs...).WithContext(ctx).PageSize(pageSize).Iter()
 		defer iter.Close()
 		var out []*storedRow
 		seen := map[string]bool{}
-		batchIDs := make([][]byte, 0, 128)
+		// For single-doc lookups (FindOne / UpdateOne / Count Limit 1), read 1 doc first via readByID, then widen if filtered out.
+		batchCap := int(min(max(need, 32), 512))
+		if need == 1 {
+			batchCap = 1
+		}
+		batchIDs := make([][]byte, 0, min(batchCap, 512))
 		flush := func() error {
 			if len(batchIDs) == 0 {
 				return nil
 			}
-			fetched, err := c.batchReadByIDs(ctx, batchIDs, defs)
+			fetched, err := c.batchReadByIDs(ctx, batchIDs, tbls, defs, hasTTL, needRaw)
 			batchIDs = batchIDs[:0]
 			if err != nil {
 				return err
@@ -570,10 +589,12 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 					out = append(out, r)
 				}
 			}
+			if batchCap < 256 {
+				batchCap = min(batchCap*16, 256)
+			}
 			return nil
 		}
 		var cBytes, idBytes []byte
-		batchCap := int(min(max(need, 32), 256))
 		for iter.Scan(&cBytes, &idBytes) {
 			sk := string(idBytes)
 			if seen[sk] {
@@ -631,7 +652,6 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 			for iter.Scan(&cBytes, &idBytes) {
 				hits = append(hits, idxHit{c: slices.Clone(cBytes), id: slices.Clone(idBytes)})
 				if plan.idx.bucketed && plan.sortExact && need > 0 && int64(len(hits)) >= perPartLimit*4 {
-					// Note: only cap if no post-filter might discard items; if filter is purely on field0, exact!
 					break
 				}
 			}
@@ -669,12 +689,11 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 				heap.Push(h, heapItem{c: nh.c, id: nh.id, part: it.part, idx: nextIdx})
 			}
 		}
-		// If need > 0, fetch in chunks until `need` pass filterNode!
 		if need > 0 {
 			var out []*storedRow
 			for i := 0; i < len(orderedIDs); i += 128 {
 				chunk := orderedIDs[i:min(i+128, len(orderedIDs))]
-				fetched, err := c.batchReadByIDs(ctx, chunk, defs)
+				fetched, err := c.batchReadByIDs(ctx, chunk, tbls, defs, hasTTL, needRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -698,9 +717,28 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 				}
 			}
 		}
+		if plan.unordered && need > 0 {
+			var out []*storedRow
+			for i := 0; i < len(orderedIDs); i += 128 {
+				chunk := orderedIDs[i:min(i+128, len(orderedIDs))]
+				fetched, err := c.batchReadByIDs(ctx, chunk, tbls, defs, hasTTL, needRaw)
+				if err != nil {
+					return nil, err
+				}
+				for _, r := range fetched {
+					if filterNode.match(r.doc) {
+						out = append(out, r)
+						if int64(len(out)) >= need {
+							return out, nil
+						}
+					}
+				}
+			}
+			return out, nil
+		}
 	}
 
-	rows, err := c.batchReadByIDs(ctx, orderedIDs, defs)
+	rows, err := c.batchReadByIDs(ctx, orderedIDs, tbls, defs, hasTTL, needRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -799,9 +837,12 @@ func (c *Collection) Find(ctx context.Context, filter any, opts ...options.Liste
 	if fo.Limit != nil {
 		limit = *fo.Limit
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return nil, err
+	}
 	plan := planQuery(n, sortSpec, defs)
-	rows, err := c.execPlan(ctx, n, plan, sortSpec, skip, limit, defs)
+	rows, err := c.execPlan(ctx, n, plan, sortSpec, skip, limit, tbls, defs, hasTTL, false)
 	if err != nil {
 		return nil, err
 	}
@@ -840,7 +881,7 @@ func (c *Collection) FindOne(ctx context.Context, filter any, opts ...options.Li
 		return &SingleResult{err: err}
 	}
 	if len(cur.docs) == 0 {
-		return &SingleResult{err: mongo.ErrNoDocuments}
+		return &SingleResult{err: ErrNoDocuments}
 	}
 	raw, err := marshal(cur.docs[0])
 	return &SingleResult{raw: raw, err: err}
@@ -863,32 +904,23 @@ func (c *Collection) CountDocuments(ctx context.Context, filter any, opts ...opt
 	if co.Limit != nil {
 		limit = *co.Limit
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return 0, err
+	}
 	plan := planQuery(n, nil, defs)
 
 	// Fast path: index-only count (no d_<col> reads!) when filter is fully covered by a single-partition index.
-	if plan.kind == planIndex && plan.indexOnly && txFromContext(ctx) == nil {
-		tbls, err := c.client.schema.ensureCollection(ctx, c.ks, c.name)
-		if err != nil {
-			return 0, err
-		}
+	if plan.kind == planIndex && plan.indexOnly && txFromContext(ctx) == nil && len(plan.partitions) == 1 {
 		if len(plan.cLo) == 0 && len(plan.cHi) == 0 && limit == 0 && plan.idx.name == "_tid" {
 			var cnt int64
-			err := c.client.session.Query(fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE i = ? AND p = ?`, tbls.xTable), plan.idx.name, plan.partitions[0]).WithContext(ctx).Scan(&cnt)
+			err := c.client.session.Query(tbls.qCountTid, plan.idx.name, plan.partitions[0]).WithContext(ctx).Scan(&cnt)
 			if err == nil {
 				return cnt, nil
 			}
 		}
-		// Stream unique IDs from x_<col> without reading d_<col> (when no TTL expiration on collection).
-		hasTTL := false
-		for _, d := range defs {
-			if d.expireAfter > 0 {
-				hasTTL = true
-				break
-			}
-		}
 		if !hasTTL {
-			cql := fmt.Sprintf(`SELECT id FROM %s WHERE i = ? AND p = ?`, tbls.xTable)
+			cql := tbls.qSelectXIDs
 			args := []any{plan.idx.name, plan.partitions[0]}
 			if len(plan.cLo) > 0 {
 				cql += ` AND c >= ?`
@@ -898,7 +930,11 @@ func (c *Collection) CountDocuments(ctx context.Context, filter any, opts ...opt
 				cql += ` AND c < ?`
 				args = append(args, plan.cHi)
 			}
-			iter := c.client.session.Query(cql, args...).WithContext(ctx).PageSize(1000).Iter()
+			pageSize := 1000
+			if limit > 0 {
+				pageSize = int(min(max(limit*2, 16), 1000))
+			}
+			iter := c.client.session.Query(cql, args...).WithContext(ctx).PageSize(pageSize).Iter()
 			var id []byte
 			seen := map[string]bool{}
 			var cnt int64
@@ -918,7 +954,37 @@ func (c *Collection) CountDocuments(ctx context.Context, filter any, opts ...opt
 		}
 	}
 
-	rows, err := c.execPlan(ctx, n, plan, nil, 0, limit, defs)
+	// Stream scan counts without buffering documents in memory.
+	if plan.kind == planScan && txFromContext(ctx) == nil {
+		iter := c.client.session.Query(tbls.qScanDocs).WithContext(ctx).PageSize(500).Iter()
+		var k, raw []byte
+		var ver int64
+		var cnt int64
+		for iter.Scan(&k, &raw, &ver) {
+			if len(raw) == 0 {
+				continue
+			}
+			var doc bson.D
+			if bson.Unmarshal(raw, &doc) != nil {
+				continue
+			}
+			if hasTTL && isDocExpired(doc, defs) {
+				continue
+			}
+			if n.match(doc) {
+				cnt++
+				if limit > 0 && cnt >= limit {
+					break
+				}
+			}
+		}
+		if err := iter.Close(); err != nil {
+			return 0, err
+		}
+		return cnt, nil
+	}
+
+	rows, err := c.execPlan(ctx, n, plan, nil, 0, limit, tbls, defs, hasTTL, false)
 	if err != nil {
 		return 0, err
 	}
@@ -930,9 +996,12 @@ func (c *Collection) Distinct(ctx context.Context, fieldName string, filter any)
 	if err != nil {
 		return &DistinctResult{err: err}
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return &DistinctResult{err: err}
+	}
 	plan := planQuery(n, nil, defs)
-	rows, err := c.execPlan(ctx, n, plan, nil, 0, 0, defs)
+	rows, err := c.execPlan(ctx, n, plan, nil, 0, 0, tbls, defs, hasTTL, false)
 	if err != nil {
 		return &DistinctResult{err: err}
 	}
@@ -1014,9 +1083,12 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline any, _ ...options.L
 	if err != nil {
 		return nil, err
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return nil, err
+	}
 	plan := planQuery(n, initialSort, defs)
-	rows, err := c.execPlan(ctx, n, plan, initialSort, 0, initialLimit, defs)
+	rows, err := c.execPlan(ctx, n, plan, initialSort, 0, initialLimit, tbls, defs, hasTTL, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1063,7 +1135,7 @@ func (c *Collection) execOp(ctx context.Context, op *txOp) error {
 	return errTxConflict
 }
 
-func (c *Collection) InsertOne(ctx context.Context, document any) (*mongo.InsertOneResult, error) {
+func (c *Collection) InsertOne(ctx context.Context, document any) (*InsertOneResult, error) {
 	doc, err := normalDoc(document)
 	if err != nil {
 		return nil, err
@@ -1086,10 +1158,10 @@ func (c *Collection) InsertOne(ctx context.Context, document any) (*mongo.Insert
 	if err := c.execOp(ctx, op); err != nil {
 		return nil, err
 	}
-	return &mongo.InsertOneResult{InsertedID: id}, nil
+	return &InsertOneResult{InsertedID: id}, nil
 }
 
-func (c *Collection) InsertMany(ctx context.Context, documents []any, opts ...options.Lister[options.InsertManyOptions]) (*mongo.InsertManyResult, error) {
+func (c *Collection) InsertMany(ctx context.Context, documents []any, opts ...options.Lister[options.InsertManyOptions]) (*InsertManyResult, error) {
 	var io options.InsertManyOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -1100,31 +1172,31 @@ func (c *Collection) InsertMany(ctx context.Context, documents []any, opts ...op
 	}
 	ordered := io.Ordered == nil || *io.Ordered
 	inserted := make([]any, 0, len(documents))
-	var bulkErrs []mongo.BulkWriteError
+	var bulkErrs []BulkWriteError
 	for i, d := range documents {
 		res, err := c.InsertOne(ctx, d)
 		if err != nil {
-			var we mongo.WriteException
+			var we WriteException
 			if errors.As(err, &we) && len(we.WriteErrors) > 0 {
-				bw := mongo.BulkWriteError{WriteError: we.WriteErrors[0]}
+				bw := BulkWriteError{WriteError: we.WriteErrors[0]}
 				bw.Index = i
 				bulkErrs = append(bulkErrs, bw)
 				if ordered {
-					return &mongo.InsertManyResult{InsertedIDs: inserted}, bulkDupError(bulkErrs)
+					return &InsertManyResult{InsertedIDs: inserted}, bulkDupError(bulkErrs)
 				}
 				continue
 			}
-			return &mongo.InsertManyResult{InsertedIDs: inserted}, err
+			return &InsertManyResult{InsertedIDs: inserted}, err
 		}
 		inserted = append(inserted, res.InsertedID)
 	}
 	if len(bulkErrs) > 0 {
-		return &mongo.InsertManyResult{InsertedIDs: inserted}, bulkDupError(bulkErrs)
+		return &InsertManyResult{InsertedIDs: inserted}, bulkDupError(bulkErrs)
 	}
-	return &mongo.InsertManyResult{InsertedIDs: inserted}, nil
+	return &InsertManyResult{InsertedIDs: inserted}, nil
 }
 
-func (c *Collection) UpdateOne(ctx context.Context, filter, update any, opts ...options.Lister[options.UpdateOneOptions]) (*mongo.UpdateResult, error) {
+func (c *Collection) UpdateOne(ctx context.Context, filter, update any, opts ...options.Lister[options.UpdateOneOptions]) (*UpdateResult, error) {
 	var uo options.UpdateOneOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -1141,7 +1213,7 @@ func (c *Collection) UpdateOne(ctx context.Context, filter, update any, opts ...
 	return c.updateMatching(ctx, filter, update, upsert, false, af)
 }
 
-func (c *Collection) UpdateMany(ctx context.Context, filter, update any, opts ...options.Lister[options.UpdateManyOptions]) (*mongo.UpdateResult, error) {
+func (c *Collection) UpdateMany(ctx context.Context, filter, update any, opts ...options.Lister[options.UpdateManyOptions]) (*UpdateResult, error) {
 	var uo options.UpdateManyOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -1158,7 +1230,7 @@ func (c *Collection) UpdateMany(ctx context.Context, filter, update any, opts ..
 	return c.updateMatching(ctx, filter, update, upsert, true, af)
 }
 
-func (c *Collection) updateMatching(ctx context.Context, filter, update any, upsert, multi bool, arrayFilters []any) (*mongo.UpdateResult, error) {
+func (c *Collection) updateMatching(ctx context.Context, filter, update any, upsert, multi bool, arrayFilters []any) (*UpdateResult, error) {
 	fd, err := normalDoc(filter)
 	if err != nil {
 		return nil, err
@@ -1167,8 +1239,11 @@ func (c *Collection) updateMatching(ctx context.Context, filter, update any, ups
 	if err != nil {
 		return nil, err
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
-	res := &mongo.UpdateResult{}
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return nil, err
+	}
+	res := &UpdateResult{}
 
 	for attempt := 0; attempt < 6; attempt++ {
 		plan := planQuery(n, nil, defs)
@@ -1176,7 +1251,7 @@ func (c *Collection) updateMatching(ctx context.Context, filter, update any, ups
 		if !multi {
 			limit = 1
 		}
-		rows, err := c.execPlan(ctx, n, plan, nil, 0, limit, defs)
+		rows, err := c.execPlan(ctx, n, plan, nil, 0, limit, tbls, defs, hasTTL, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1211,7 +1286,7 @@ func (c *Collection) updateMatching(ctx context.Context, filter, update any, ups
 		}
 
 		retry := false
-		res = &mongo.UpdateResult{}
+		res = &UpdateResult{}
 		for _, r := range rows {
 			newDoc, err := applyUpdate(r.doc, update, fd, arrayFilters, false)
 			if err != nil {
@@ -1269,7 +1344,7 @@ func upsertSeedFromFilter(fd bson.D) bson.D {
 	return seed
 }
 
-func (c *Collection) ReplaceOne(ctx context.Context, filter, replacement any, opts ...options.Lister[options.ReplaceOptions]) (*mongo.UpdateResult, error) {
+func (c *Collection) ReplaceOne(ctx context.Context, filter, replacement any, opts ...options.Lister[options.ReplaceOptions]) (*UpdateResult, error) {
 	var ro options.ReplaceOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -1291,17 +1366,20 @@ func (c *Collection) ReplaceOne(ctx context.Context, filter, replacement any, op
 	if err != nil {
 		return nil, err
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return nil, err
+	}
 
 	for attempt := 0; attempt < 6; attempt++ {
 		plan := planQuery(n, nil, defs)
-		rows, err := c.execPlan(ctx, n, plan, nil, 0, 1, defs)
+		rows, err := c.execPlan(ctx, n, plan, nil, 0, 1, tbls, defs, hasTTL, true)
 		if err != nil {
 			return nil, err
 		}
 		if len(rows) == 0 {
 			if !upsert {
-				return &mongo.UpdateResult{}, nil
+				return &UpdateResult{}, nil
 			}
 			doc := cloneDoc(rep)
 			if _, hasID := lookup(doc, "_id"); !hasID {
@@ -1324,7 +1402,7 @@ func (c *Collection) ReplaceOne(ctx context.Context, filter, replacement any, op
 				}
 				return nil, err
 			}
-			return &mongo.UpdateResult{UpsertedCount: 1, UpsertedID: id}, nil
+			return &UpdateResult{UpsertedCount: 1, UpsertedID: id}, nil
 		}
 		r := rows[0]
 		doc := cloneDoc(rep)
@@ -1335,7 +1413,7 @@ func (c *Collection) ReplaceOne(ctx context.Context, filter, replacement any, op
 			return nil, err
 		}
 		if bytes.Equal(r.raw, raw) {
-			return &mongo.UpdateResult{MatchedCount: 1}, nil
+			return &UpdateResult{MatchedCount: 1}, nil
 		}
 		op := &txOp{KS: c.ks, Col: c.name, IDKey: r.idKey, OldRaw: r.raw, NewRaw: raw, ExpectVer: r.ver}
 		if err := c.execOp(ctx, op); err != nil {
@@ -1344,16 +1422,16 @@ func (c *Collection) ReplaceOne(ctx context.Context, filter, replacement any, op
 			}
 			return nil, err
 		}
-		return &mongo.UpdateResult{MatchedCount: 1, ModifiedCount: 1}, nil
+		return &UpdateResult{MatchedCount: 1, ModifiedCount: 1}, nil
 	}
 	return nil, errTxConflict
 }
 
-func (c *Collection) DeleteOne(ctx context.Context, filter any) (*mongo.DeleteResult, error) {
+func (c *Collection) DeleteOne(ctx context.Context, filter any) (*DeleteResult, error) {
 	return c.deleteMatching(ctx, filter, false)
 }
 
-func (c *Collection) DeleteMany(ctx context.Context, filter any) (*mongo.DeleteResult, error) {
+func (c *Collection) DeleteMany(ctx context.Context, filter any) (*DeleteResult, error) {
 	return c.deleteMatching(ctx, filter, true)
 }
 
@@ -1384,15 +1462,18 @@ func (c *Collection) FindOneAndDelete(ctx context.Context, filter any, opts ...o
 	if err != nil {
 		return &SingleResult{err: err}
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return &SingleResult{err: err}
+	}
 	for attempt := 0; attempt < 6; attempt++ {
 		plan := planQuery(n, sortSpec, defs)
-		rows, err := c.execPlan(ctx, n, plan, sortSpec, 0, 1, defs)
+		rows, err := c.execPlan(ctx, n, plan, sortSpec, 0, 1, tbls, defs, hasTTL, true)
 		if err != nil {
 			return &SingleResult{err: err}
 		}
 		if len(rows) == 0 {
-			return &SingleResult{err: mongo.ErrNoDocuments}
+			return &SingleResult{err: ErrNoDocuments}
 		}
 		r := rows[0]
 		op := &txOp{KS: c.ks, Col: c.name, IDKey: r.idKey, OldRaw: r.raw, ExpectVer: r.ver, IsDelete: true}
@@ -1412,18 +1493,21 @@ func (c *Collection) FindOneAndDelete(ctx context.Context, filter any, opts ...o
 	return &SingleResult{err: errTxConflict}
 }
 
-func (c *Collection) deleteMatching(ctx context.Context, filter any, multi bool) (*mongo.DeleteResult, error) {
+func (c *Collection) deleteMatching(ctx context.Context, filter any, multi bool) (*DeleteResult, error) {
 	n, err := compile(filter)
 	if err != nil {
 		return nil, err
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return nil, err
+	}
 	plan := planQuery(n, nil, defs)
 	var limit int64
 	if !multi {
 		limit = 1
 	}
-	rows, err := c.execPlan(ctx, n, plan, nil, 0, limit, defs)
+	rows, err := c.execPlan(ctx, n, plan, nil, 0, limit, tbls, defs, hasTTL, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1431,11 +1515,11 @@ func (c *Collection) deleteMatching(ctx context.Context, filter any, multi bool)
 	for _, r := range rows {
 		op := &txOp{KS: c.ks, Col: c.name, IDKey: r.idKey, OldRaw: r.raw, ExpectVer: r.ver, IsDelete: true}
 		if err := c.execOp(ctx, op); err != nil {
-			return &mongo.DeleteResult{DeletedCount: deleted}, err
+			return &DeleteResult{DeletedCount: deleted}, err
 		}
 		deleted++
 	}
-	return &mongo.DeleteResult{DeletedCount: deleted}, nil
+	return &DeleteResult{DeletedCount: deleted}, nil
 }
 
 func (c *Collection) FindOneAndUpdate(ctx context.Context, filter, update any, opts ...options.Lister[options.FindOneAndUpdateOptions]) *SingleResult {
@@ -1471,17 +1555,20 @@ func (c *Collection) FindOneAndUpdate(ctx context.Context, filter, update any, o
 	if err != nil {
 		return &SingleResult{err: err}
 	}
-	defs := c.client.schema.getIndexes(ctx, c.ks, c.name)
+	tbls, defs, hasTTL, err := c.client.schema.colInfo(ctx, c.ks, c.name)
+	if err != nil {
+		return &SingleResult{err: err}
+	}
 
 	for attempt := 0; attempt < 6; attempt++ {
 		plan := planQuery(n, sortSpec, defs)
-		rows, err := c.execPlan(ctx, n, plan, sortSpec, 0, 1, defs)
+		rows, err := c.execPlan(ctx, n, plan, sortSpec, 0, 1, tbls, defs, hasTTL, true)
 		if err != nil {
 			return &SingleResult{err: err}
 		}
 		if len(rows) == 0 {
 			if !upsert {
-				return &SingleResult{err: mongo.ErrNoDocuments}
+				return &SingleResult{err: ErrNoDocuments}
 			}
 			seed := upsertSeedFromFilter(fd)
 			newDoc, err := applyUpdate(seed, update, fd, nil, true)
@@ -1504,7 +1591,7 @@ func (c *Collection) FindOneAndUpdate(ctx context.Context, filter, update any, o
 				return &SingleResult{err: err}
 			}
 			if !retAfter {
-				return &SingleResult{err: mongo.ErrNoDocuments}
+				return &SingleResult{err: ErrNoDocuments}
 			}
 			if len(proj) > 0 {
 				raw, _ = marshal(projectDoc(newDoc, proj))
@@ -1542,7 +1629,7 @@ func (c *Collection) FindOneAndUpdate(ctx context.Context, filter, update any, o
 	return &SingleResult{err: errTxConflict}
 }
 
-func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, opts ...options.Lister[options.BulkWriteOptions]) (*mongo.BulkWriteResult, error) {
+func (c *Collection) BulkWrite(ctx context.Context, models []WriteModel, opts ...options.Lister[options.BulkWriteOptions]) (*BulkWriteResult, error) {
 	var bo options.BulkWriteOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -1552,18 +1639,18 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 		}
 	}
 	ordered := bo.Ordered == nil || *bo.Ordered
-	res := &mongo.BulkWriteResult{UpsertedIDs: map[int64]any{}}
-	var bulkErrs []mongo.BulkWriteError
+	res := &BulkWriteResult{UpsertedIDs: map[int64]any{}}
+	var bulkErrs []BulkWriteError
 
-	runOne := func(idx int, m mongo.WriteModel) error {
+	runOne := func(idx int, m WriteModel) error {
 		switch x := m.(type) {
-		case *mongo.InsertOneModel:
+		case *InsertOneModel:
 			_, err := c.InsertOne(ctx, x.Document)
 			if err == nil {
 				res.InsertedCount++
 			}
 			return err
-		case *mongo.UpdateOneModel:
+		case *UpdateOneModel:
 			var uOpts []options.Lister[options.UpdateOneOptions]
 			if x.Upsert != nil && *x.Upsert {
 				uOpts = append(uOpts, options.UpdateOne().SetUpsert(true))
@@ -1581,7 +1668,7 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 				}
 			}
 			return err
-		case *mongo.UpdateManyModel:
+		case *UpdateManyModel:
 			var uOpts []options.Lister[options.UpdateManyOptions]
 			if x.Upsert != nil && *x.Upsert {
 				uOpts = append(uOpts, options.UpdateMany().SetUpsert(true))
@@ -1593,7 +1680,7 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 				res.UpsertedCount += r.UpsertedCount
 			}
 			return err
-		case *mongo.ReplaceOneModel:
+		case *ReplaceOneModel:
 			var rOpts []options.Lister[options.ReplaceOptions]
 			if x.Upsert != nil && *x.Upsert {
 				rOpts = append(rOpts, options.Replace().SetUpsert(true))
@@ -1608,13 +1695,13 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 				}
 			}
 			return err
-		case *mongo.DeleteOneModel:
+		case *DeleteOneModel:
 			r, err := c.DeleteOne(ctx, x.Filter)
 			if err == nil {
 				res.DeletedCount += r.DeletedCount
 			}
 			return err
-		case *mongo.DeleteManyModel:
+		case *DeleteManyModel:
 			r, err := c.DeleteMany(ctx, x.Filter)
 			if err == nil {
 				res.DeletedCount += r.DeletedCount
@@ -1628,9 +1715,9 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 	if ordered || txFromContext(ctx) != nil {
 		for idx, m := range models {
 			if err := runOne(idx, m); err != nil {
-				var we mongo.WriteException
+				var we WriteException
 				if errors.As(err, &we) && len(we.WriteErrors) > 0 {
-					bw := mongo.BulkWriteError{WriteError: we.WriteErrors[0]}
+					bw := BulkWriteError{WriteError: we.WriteErrors[0]}
 					bw.Index = idx
 					bulkErrs = append(bulkErrs, bw)
 					if ordered {
@@ -1651,7 +1738,7 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 			g.Go(func() error {
 				err := func() error {
 					switch x := m.(type) {
-					case *mongo.InsertOneModel:
+					case *InsertOneModel:
 						_, e := c.InsertOne(gctx, x.Document)
 						if e == nil {
 							mu.Lock()
@@ -1659,7 +1746,7 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 							mu.Unlock()
 						}
 						return e
-					case *mongo.UpdateOneModel:
+					case *UpdateOneModel:
 						var uOpts []options.Lister[options.UpdateOneOptions]
 						if x.Upsert != nil && *x.Upsert {
 							uOpts = append(uOpts, options.UpdateOne().SetUpsert(true))
@@ -1676,7 +1763,7 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 							mu.Unlock()
 						}
 						return e
-					case *mongo.ReplaceOneModel:
+					case *ReplaceOneModel:
 						var rOpts []options.Lister[options.ReplaceOptions]
 						if x.Upsert != nil && *x.Upsert {
 							rOpts = append(rOpts, options.Replace().SetUpsert(true))
@@ -1700,9 +1787,9 @@ func (c *Collection) BulkWrite(ctx context.Context, models []mongo.WriteModel, o
 					}
 				}()
 				if err != nil {
-					var we mongo.WriteException
+					var we WriteException
 					if errors.As(err, &we) && len(we.WriteErrors) > 0 {
-						bw := mongo.BulkWriteError{WriteError: we.WriteErrors[0]}
+						bw := BulkWriteError{WriteError: we.WriteErrors[0]}
 						bw.Index = idx
 						mu.Lock()
 						bulkErrs = append(bulkErrs, bw)

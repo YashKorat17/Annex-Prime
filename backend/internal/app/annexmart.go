@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // AnnexMart (AM): the businesses' social side of AnnexOne (Profile, Reels, Messages), built on posts.go, reels.go,
@@ -371,7 +371,7 @@ func (a *App) trendingTags(c *gin.Context) {
 
 func (a *App) trending(ctx context.Context, visible bson.M) ([]tagCount, error) {
 	match := bson.M{"$and": bson.A{visible, bson.M{"kind": bson.M{"$in": []string{"image", "reel"}}, "at": bson.M{"$gt": time.Now().UTC().AddDate(0, 0, -trendDays)}, "tags.0": bson.M{"$exists": true}}}}
-	cur, err := a.mart.Collection("posts").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.mart.Collection("posts").Aggregate(ctx, docdb.Pipeline{
 		{{Key: "$match", Value: match}},
 		{{Key: "$unwind", Value: "$tags"}},
 		{{Key: "$group", Value: bson.M{"_id": "$tags", "n": bson.M{"$sum": 1}, "hot": bson.M{"$sum": "$hot"}}}},

@@ -12,12 +12,12 @@ import (
 )
 
 type Config struct {
-	Addr, MongoURI, Database, StatsDatabase, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
+	Addr, Database, StatsDatabase, RedisAddr, RedisPassword, QdrantURL, QdrantKey string
 	// ScyllaHosts, ScyllaPort, ScyllaUser, ScyllaPassword, ScyllaRF configure the ScyllaDB cluster.
-	ScyllaHosts              []string
-	ScyllaPort, ScyllaRF     int
+	ScyllaHosts                []string
+	ScyllaPort, ScyllaRF       int
 	ScyllaUser, ScyllaPassword string
-	// MartDatabase holds AnnexMart (MART_DATABASE) and FilesDatabase the uploads' records (FILES_DATABASE).
+	// MartDatabase holds AnnexMart (SCYLLA_MART_KEYSPACE) and FilesDatabase the uploads' records (SCYLLA_FILES_KEYSPACE).
 	MartDatabase, FilesDatabase string
 	SMTPHost, SMTPPort, SMTPUser, SMTPPassword, SMTPFrom                     string
 	// UploadDir holds every upload (images and files).
@@ -32,7 +32,7 @@ type Config struct {
 	Origins, TrustedProxies    []string
 	SecureCookies, Production  bool
 	// Redis and Qdrant run only in production with USE_REDIS / USE_QDRANT=yes; otherwise the API keeps
-	// sessions in its own memory and searches MongoDB.
+	// sessions in its own memory and searches ScyllaDB directly.
 	Redis, Qdrant bool
 	// Kafka (USE_KAFKA=yes) carries the app's events (kafka.go) through Apache Kafka at KafkaBrokers,
 	// signed in with KafkaUser and KafkaPassword; off, the API handles them itself.
@@ -99,7 +99,7 @@ func LoadConfig() (Config, error) {
 			return Config{}, err
 		}
 	}
-	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), MongoURI: env("MONGODB_URI", "mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true"), Database: env("SCYLLA_KEYSPACE", env("MONGODB_DATABASE", "annexprime")), StatsDatabase: env("SCYLLA_STATS_KEYSPACE", env("STATISTICS_DATABASE", "statistics")), MartDatabase: env("SCYLLA_MART_KEYSPACE", env("MART_DATABASE", "annexmart")), FilesDatabase: env("SCYLLA_FILES_KEYSPACE", env("FILES_DATABASE", "annexfiles")),
+	c := Config{Addr: env("API_ADDR", "127.0.0.1:8080"), Database: env("SCYLLA_KEYSPACE", "annexprime"), StatsDatabase: env("SCYLLA_STATS_KEYSPACE", "statistics"), MartDatabase: env("SCYLLA_MART_KEYSPACE", "annexmart"), FilesDatabase: env("SCYLLA_FILES_KEYSPACE", "annexfiles"),
 		ScyllaHosts: cleanList(strings.Split(env("SCYLLA_HOSTS", "127.0.0.1"), ",")), ScyllaPort: envInt("SCYLLA_PORT", 9042), ScyllaUser: os.Getenv("SCYLLA_USER"), ScyllaPassword: os.Getenv("SCYLLA_PASSWORD"), ScyllaRF: envInt("SCYLLA_RF", 1),
 		RedisAddr: env("REDIS_ADDR", "127.0.0.1:6379"), RedisPassword: os.Getenv("REDIS_PASSWORD"), QdrantURL: strings.TrimRight(env("QDRANT_URL", "http://127.0.0.1:6333"), "/"), QdrantKey: os.Getenv("QDRANT_API_KEY"), SecureCookies: os.Getenv("COOKIE_SECURE") == "true",
 		SMTPHost: os.Getenv("SMTP_HOST"), SMTPPort: env("SMTP_PORT", "587"), SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: env("SMTP_PASSWORD", os.Getenv("SMTP_PASS")), SMTPFrom: env("SMTP_FROM", os.Getenv("SMTP_USER")),
@@ -123,9 +123,9 @@ func LoadConfig() (Config, error) {
 	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
 	// once), with its own search collection and backups, so trying things never touches the business's records.
 	if !production {
-		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_SCYLLA_KEYSPACE", env("DEV_MONGODB_DATABASE", "annexprime_dev")), env("DEV_SCYLLA_STATS_KEYSPACE", env("DEV_STATISTICS_DATABASE", "statistics_dev")), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
+		c.Database, c.StatsDatabase, c.QdrantCollection, c.BackupDir = env("DEV_SCYLLA_KEYSPACE", "annexprime_dev"), env("DEV_SCYLLA_STATS_KEYSPACE", "statistics_dev"), env("DEV_QDRANT_COLLECTION", "annexprime_dev_records"), env("DEV_BACKUP_DIR", "data/backups-dev")
 		c.LogDir = env("DEV_LOG_DIR", "data/logs-dev")
-		c.MartDatabase, c.FilesDatabase = env("DEV_SCYLLA_MART_KEYSPACE", env("DEV_MART_DATABASE", "annexmart_dev")), env("DEV_SCYLLA_FILES_KEYSPACE", env("DEV_FILES_DATABASE", "annexfiles_dev"))
+		c.MartDatabase, c.FilesDatabase = env("DEV_SCYLLA_MART_KEYSPACE", "annexmart_dev"), env("DEV_SCYLLA_FILES_KEYSPACE", "annexfiles_dev")
 	}
 	// APP_ORIGIN is a comma-separated list. localhost also admits its loopback IP, which Vite prints.
 	for _, origin := range strings.Split(env("APP_ORIGIN", "http://localhost:5173"), ",") {
@@ -167,7 +167,7 @@ func LoadConfig() (Config, error) {
 	return c, nil
 }
 
-// loopbackURI reports whether every host of a MongoDB URI is this machine.
+// loopbackURI reports whether every host of a URI is this machine.
 func loopbackURI(uri string) bool {
 	u, err := url.Parse(uri)
 	if err != nil || u.Host == "" {

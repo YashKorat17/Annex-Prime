@@ -9,8 +9,7 @@ import (
 
 	"annexprime/backend/internal/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Indexes. Every query names its company (tid), so nearly every index starts with it; the fields after it are
@@ -35,7 +34,7 @@ var retiredIndexes = map[string][]string{
 var retiredCollections = []string{"calls"}
 
 // indexModels lists every index by collection.
-func indexModels() map[string][]mongo.IndexModel {
+func indexModels() map[string][]docdb.IndexModel {
 	// key builds an index on the company and the given fields (1 ascending, -1 descending).
 	key := func(fields ...any) bson.D {
 		d := bson.D{{Key: "tid", Value: 1}}
@@ -51,10 +50,10 @@ func indexModels() map[string][]mongo.IndexModel {
 		return options.Index().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})
 	}
 	// once allows a value on one document across all companies; blanks do not count.
-	once := func(field string) mongo.IndexModel {
-		return mongo.IndexModel{Keys: one(field), Options: unique().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})}
+	once := func(field string) docdb.IndexModel {
+		return docdb.IndexModel{Keys: one(field), Options: unique().SetPartialFilterExpression(bson.M{field: bson.M{"$gt": ""}})}
 	}
-	indexes := map[string][]mongo.IndexModel{
+	indexes := map[string][]docdb.IndexModel{
 		// A business email is one account's: registered companies' are unique here, and a firm may share its owner's
 		// (see emailFree), so firms (own set) are left out. A registered company stores no owner, which null matches.
 		// email_1_own_1 finds an email on any company or firm, which the unique one (registered only) cannot.
@@ -163,31 +162,31 @@ func indexModels() map[string][]mongo.IndexModel {
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are
 	// unique within a company. The app's delta loads read what changed since a time (u_at, see changedSince).
 	for _, kind := range recordKinds {
-		indexes[kind] = []mongo.IndexModel{{Keys: key("code", 1), Options: unique()}, {Keys: key("c_at", -1, "_id", 1)}, {Keys: key("u_at", 1)}}
+		indexes[kind] = []docdb.IndexModel{{Keys: key("code", 1), Options: unique()}, {Keys: key("c_at", -1, "_id", 1)}, {Keys: key("u_at", 1)}}
 	}
 	// party: the documents that always have a party (customer or employee). Any other record may carry one too,
 	// and deleting a customer or employee counts every record that points at it, so those index it where filled.
-	party, partyIfAny := mongo.IndexModel{Keys: key("cus_id", 1)}, mongo.IndexModel{Keys: key("cus_id", 1), Options: filled("cus_id")}
+	party, partyIfAny := docdb.IndexModel{Keys: key("cus_id", 1)}, docdb.IndexModel{Keys: key("cus_id", 1), Options: filled("cus_id")}
 	// Product and rack QR codes are unique among live ones, so a scan opens one record; a deleted one stores
 	// is_delete, and a live one stores no is_delete, which null matches. qrFind serves search's exact match,
 	// which asks for any record that is not deleted.
-	qr := mongo.IndexModel{Keys: key("qr", 1), Options: unique().SetPartialFilterExpression(bson.M{"qr": bson.M{"$gt": ""}, "is_delete": nil})}
-	qrFind := mongo.IndexModel{Keys: key("qr", 1, "is_delete", 1)}
+	qr := docdb.IndexModel{Keys: key("qr", 1), Options: unique().SetPartialFilterExpression(bson.M{"qr": bson.M{"$gt": ""}, "is_delete": nil})}
+	qrFind := docdb.IndexModel{Keys: key("qr", 1, "is_delete", 1)}
 	// names: search and lists find customers, employees, products and racks by name, and the records that point at them.
-	names := mongo.IndexModel{Keys: key("name", 1)}
-	lines, settled := mongo.IndexModel{Keys: key("lines.pro_id", 1)}, mongo.IndexModel{Keys: key("stl_id", 1), Options: filled("stl_id")}
-	converted := mongo.IndexModel{Keys: key("conv_id", 1), Options: filled("conv_id")}
+	names := docdb.IndexModel{Keys: key("name", 1)}
+	lines, settled := docdb.IndexModel{Keys: key("lines.pro_id", 1)}, docdb.IndexModel{Keys: key("stl_id", 1), Options: filled("stl_id")}
+	converted := docdb.IndexModel{Keys: key("conv_id", 1), Options: filled("conv_id")}
 	// AES looks across companies: invoices and payments that reached one, and customers holding its GSTIN or a username.
-	reached := mongo.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: filled("aes_to")}
+	reached := docdb.IndexModel{Keys: bson.D{{Key: "aes_to", Value: 1}, {Key: "aes_at", Value: -1}, {Key: "_id", Value: 1}}, Options: filled("aes_to")}
 	// The signature an AES acceptance was signed with shows to both businesses: the image API finds the record by it (images.go).
-	signed := mongo.IndexModel{Keys: one("aes_accept.sign"), Options: filled("aes_accept.sign")}
+	signed := docdb.IndexModel{Keys: one("aes_accept.sign"), Options: filled("aes_accept.sign")}
 	// A joining business finds the customers and products holding its phone number by their phone keys (phonekeys.go).
-	phoned := mongo.IndexModel{Keys: one("phk"), Options: options.Index().SetPartialFilterExpression(bson.M{"phk": bson.M{"$exists": true}})}
+	phoned := docdb.IndexModel{Keys: one("phk"), Options: options.Index().SetPartialFilterExpression(bson.M{"phk": bson.M{"$exists": true}})}
 	// The low stock and low rack checks read only what has a minimum.
-	minimum := mongo.IndexModel{Keys: key("min_wt", 1)}
+	minimum := docdb.IndexModel{Keys: key("min_wt", 1)}
 	// Bills and works an affiliate partner brought: deleting the partner, or making them an employee again, counts them.
-	partner := mongo.IndexModel{Keys: key("aff_id", 1), Options: filled("aff_id")}
-	for kind, more := range map[string][]mongo.IndexModel{
+	partner := docdb.IndexModel{Keys: key("aff_id", 1), Options: filled("aff_id")}
+	for kind, more := range map[string][]docdb.IndexModel{
 		// A buyer on a shop is matched to a customer by GSTIN or phone.
 		"customers": {partyIfAny, names, {Keys: one("gstin"), Options: filled("gstin")}, {Keys: one("uname"), Options: filled("uname")}, {Keys: key("gstin", 1), Options: filled("gstin")}, {Keys: key("phones", 1)}, phoned},
 		// A shop lists one metal's products by group and name, and shows a photo only of a product it lists.
@@ -222,7 +221,7 @@ func indexModels() map[string][]mongo.IndexModel {
 }
 
 // uniqueIndex reports whether an index keeps its values unique.
-func uniqueIndex(m mongo.IndexModel) bool {
+func uniqueIndex(m docdb.IndexModel) bool {
 	if m.Options == nil {
 		return false
 	}
@@ -239,7 +238,7 @@ func uniqueIndex(m mongo.IndexModel) bool {
 // only run slower. An index the database refuses (one an older version left with the same name or fields and
 // other options, say) is logged and the rest go on; only a database that cannot be reached stops the start.
 func (a *App) ensureIndexes(ctx context.Context) error {
-	later := map[string][]mongo.IndexModel{}
+	later := map[string][]docdb.IndexModel{}
 	for name, models := range indexModels() {
 		for _, m := range models {
 			if !uniqueIndex(m) {
@@ -266,7 +265,7 @@ func (a *App) ensureIndexes(ctx context.Context) error {
 
 // buildIndexes builds the other indexes, then drops the retired ones of each collection that got all of its own.
 // MongoDB keeps taking reads and writes while it builds.
-func (a *App) buildIndexes(later map[string][]mongo.IndexModel) {
+func (a *App) buildIndexes(later map[string][]docdb.IndexModel) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
 	refused, built := map[string]bool{}, 0

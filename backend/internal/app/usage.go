@@ -18,8 +18,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Usage (/api/root/usage) and the kept activity logs (/api/root/logs): the root console's view of how each person
@@ -185,7 +185,7 @@ func (a *App) rootUsage(c *gin.Context) {
 		People    []byPerson  `bson:"people"`
 		Companies []byCompany `bson:"companies"`
 	}
-	cur, err = a.db.Collection("audit").Aggregate(ctx, mongo.Pipeline{
+	cur, err = a.db.Collection("audit").Aggregate(ctx, docdb.Pipeline{
 		{{Key: "$match", Value: bson.M{"at": bson.M{"$gte": since}}}},
 		{{Key: "$sort", Value: bson.D{{Key: "at", Value: -1}}}},
 		{{Key: "$facet", Value: bson.M{
@@ -230,7 +230,7 @@ func (a *App) rootUsage(c *gin.Context) {
 				ID string `bson:"_id"`
 				N  int64  `bson:"n"`
 			}
-			cur, e := a.col(k).Aggregate(ctx, mongo.Pipeline{
+			cur, e := a.col(k).Aggregate(ctx, docdb.Pipeline{
 				{{Key: "$match", Value: bson.M{"is_delete": bson.M{"$ne": true}}}},
 				{{Key: "$group", Value: bson.M{"_id": "$tid", "n": bson.M{"$sum": 1}}}},
 			})

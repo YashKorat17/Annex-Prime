@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"io"
 	"log"
 	"net/http"
@@ -126,13 +126,13 @@ func (a *App) getImage(c *gin.Context) {
 	err := a.files.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id"), "tid": tenant(c)}).Decode(&img)
 	// A business's logo goes on every bill it gives, so any signed-in business may read it: a bill received on AES
 	// prints with its seller's logo. Every other image stays inside its company.
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		if n, e := a.db.Collection("companies").CountDocuments(ctx, bson.M{"logo_img": c.Param("id")}, options.Count().SetLimit(1)); e == nil && n > 0 {
 			err = a.files.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)
 		}
 	}
 	// The signature an AES acceptance was signed with shows to both businesses of that record (aesaccept.go).
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		for _, kind := range aesKinds {
 			if n, e := a.col(kind).CountDocuments(ctx, bson.M{"aes_accept.sign": c.Param("id"), "$or": bson.A{bson.M{"tid": tenant(c)}, bson.M{"aes_to": tenant(c)}}}, options.Count().SetLimit(1)); e == nil && n > 0 {
 				err = a.files.Collection("images").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&img)

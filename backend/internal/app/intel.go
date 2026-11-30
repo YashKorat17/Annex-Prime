@@ -3,35 +3,19 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"net/url"
-	"strconv"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 )
 
-// The analytics engine (intelmodels.go) runs live: a report is worked out when it is first asked for and kept in
-// Redis, keyed by the company's data version. Every change that reaches the company's live channel (changed, in
-// live.go) sets a new version, so the next request sees a fresh report; a quiet moment after the change the
-// report is also worked out in the background for each metal someone looked at lately, and the page is told
-// (area "intel") so it reloads from the cache. The gates are checked on every computation, so a model switches
-// on by itself the first time the books reach what it needs.
+// The analytics engine (intelmodels.go), AI insights (ai.go), and Predictions (forecast.go) run at most twice
+// a day (morning and afternoon/evening half-day windows in IST) rather than on every save or page open, and are
+// cached in Redis under annexprime:<database>:intel:<kind>:<tid>:<metal>:<code>.
 //
-// Redis keys, all under annexprime:<database>:intel:
-//   ver:<tid>                    the data version (a timestamp; 30 days)
-//   rep:<tid>:<metal>:<code>     the engine's latest report (48 hours), overwritten in place so a busy day leaves one,
-//                                not one a save; it counts only while its version and day are the current ones.
-//                                <code> is intelCode, so new models ignore old reports
-//   ins:<tid>:<metal>:<code>     the same for the AI page's own tabs (GET /ai, ai.go), which the engine feeds
-//   <kind>:…:lock:<ver>          held while one request works that version out (90 seconds)
-//   metals:<kind>:<tid>          the metals looked at lately on each, for the background work (7 days)
-
-// intelCode changes whenever the models or the report's shape change.
-const intelCode = "3"
+// intelCode changes whenever the models or report shapes change.
+const intelCode = "4"
 
 // IntelReport is GET /ai/models.
 type IntelReport struct {
@@ -81,100 +65,19 @@ func (a *App) intelKey(parts ...string) string {
 // intelQuiet are the live areas that change nothing the models read.
 var intelQuiet = map[string]bool{"intel": true, "devices": true, "printing": true, "planner": true, "reminders": true, "notices": true, "problems": true, "root": true, "team": true, "access": true, "backups": true, "signed-out": true, "posts": true, "follows": true, "chat": true}
 
-// intelTouched marks a company's books changed: a new data version, then the background work once it is quiet.
-func (a *App) intelTouched(tid string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	ver := strconv.FormatInt(time.Now().UnixNano(), 36)
-	if err := a.redis.Set(ctx, a.intelKey("ver", tid), ver, 30*24*time.Hour).Err(); err != nil {
-		log.Printf("intel version for %s: %v", tid, err)
-		return
+// intelSlots limits how many reports are worked out at once, so a burst cannot take every core.
+var intelSlots = make(chan struct{}, 2)
+
+// aiSlot returns today's IST date and half-day slot ("YYYY-MM-DD:0" for 00:00–11:59 IST,
+// "YYYY-MM-DD:1" for 12:00–23:59 IST) so AI insights, predictions, and forecasts run twice per day.
+func aiSlot() (today, slot string) {
+	now := time.Now().In(istZone)
+	today = now.Format("2006-01-02")
+	half := "0"
+	if now.Hour() >= 12 {
+		half = "1"
 	}
-	a.intelWarmLater(tid)
-}
-
-var (
-	intelWarmMu sync.Mutex
-	intelWarm   = map[string]*time.Timer{}
-	// intelSlots limits how many reports are worked out at once, so a burst cannot take every core.
-	intelSlots = make(chan struct{}, 2)
-	// warmSlot is the background warm-ups' own: one at a time, and one that finds it taken is skipped (the page works the
-	// report out when it opens). They used to share intelSlots and to run for every company that had opened AI insights
-	// in the last 7 days, after each burst of saves: with many companies at work, both slots stayed busy recomputing
-	// forecasts nobody was looking at, and a person opening the page waited behind them.
-	warmSlot = make(chan struct{}, 1)
-)
-
-// warming marks a context as a background warm-up's (intelWarmLater).
-type warming struct{}
-
-// intelWatchFor is how long after a person last opened AI insights the reports are worked out ahead for them.
-const intelWatchFor = time.Hour
-
-// errWarmBusy: a background warm-up found its slot taken and gave way.
-var errWarmBusy = errors.New("intel warm-up skipped: another is running")
-
-// intelWarmLater waits for 20 quiet seconds after the last change (a bill saved in several steps is one change),
-// then works out the report for each metal looked at lately and tells the open pages.
-func (a *App) intelWarmLater(tid string) {
-	intelWarmMu.Lock()
-	defer intelWarmMu.Unlock()
-	if t, ok := intelWarm[tid]; ok {
-		t.Reset(20 * time.Second)
-		return
-	}
-	intelWarm[tid] = time.AfterFunc(20*time.Second, func() {
-		intelWarmMu.Lock()
-		delete(intelWarm, tid)
-		intelWarmMu.Unlock()
-		select {
-		case <-a.quit:
-			return
-		default:
-		}
-		a.spawn("intel warm-up", func() {
-			ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), warming{}, true), 3*time.Minute)
-			defer cancel()
-			if n, err := a.redis.Exists(ctx, a.intelKey("watch", tid)).Result(); err != nil || n == 0 {
-				return // nobody opened the page lately: it works the report out when it opens
-			}
-			s, err := a.settingsFor(ctx, tid)
-			if err != nil {
-				return
-			}
-			warmed := false
-			for _, kind := range []string{"ins", "rep"} {
-				metals, err := a.redis.SMembers(ctx, a.intelKey("metals:"+kind, tid)).Result()
-				if err != nil {
-					continue
-				}
-				for _, m := range metals {
-					metal := Metal(m)
-					if !knownMetal(s, metal) {
-						continue
-					}
-					imitation, unit := isImitation(s, metal), metalUnit(s, metal)
-					if kind == "ins" {
-						_, err = a.insightsFor(ctx, tid, metal, imitation, unit, false)
-					} else {
-						load := func(ctx context.Context) (*intelData, error) { return a.intelLoad(ctx, tid, metal, imitation, unit) }
-						_, err = a.intelFor(ctx, tid, metal, false, load)
-					}
-					if errors.Is(err, errWarmBusy) {
-						return
-					}
-					if err != nil {
-						log.Printf("intel warm-up (%s) for %s %s: %v", kind, tid, m, err)
-						continue
-					}
-					warmed = true
-				}
-			}
-			if warmed {
-				a.changed(tid, "intel", "")
-			}
-		})
-	})
+	return today, today + ":" + half
 }
 
 func metalUnit(s Settings, m Metal) string {
@@ -186,34 +89,18 @@ func metalUnit(s Settings, m Metal) string {
 	return "g"
 }
 
-// liveCached returns what compute gives for a company's books as they are now: from Redis when it is there for
-// this data version and day, else worked out by one request at a time (others wait for it) and stored, one per
-// company, metal and kind, overwritten in place. fresh works it out again regardless. cached says it came from Redis.
-func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Metal, fresh bool, compute func(ver, today string) (T, error)) (T, bool, error) {
+// liveCached returns the report for the current half-day slot (2 runs/day): from Redis when already computed for
+// this slot and day, else worked out by one request at a time (others wait for it) and cached for the rest of
+// the half-day window. fresh recomputes explicitly when requested.
+func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Metal, fresh bool, compute func(slot, today string) (T, error)) (T, bool, error) {
 	var zero T
-	ver, err := a.redis.Get(ctx, a.intelKey("ver", tid)).Result()
-	if errors.Is(err, redis.Nil) {
-		ver, err = "0", nil
-	}
-	if err != nil {
-		return zero, false, err
-	}
-	today := dayString(todayNumber())
+	today, slot := aiSlot()
 	key := a.intelKey(kind, tid, url.PathEscape(string(metal)), intelCode)
-	lock := key + ":lock:" + ver
-	set := a.intelKey("metals:"+kind, tid) // the metals looked at lately, for the background work
-	pipe := a.redis.TxPipeline()
-	pipe.SAdd(ctx, set, string(metal))
-	pipe.Expire(ctx, set, 7*24*time.Hour)
-	background := ctx.Value(warming{}) != nil
-	if !background {
-		pipe.Set(ctx, a.intelKey("watch", tid), "1", intelWatchFor)
-	}
-	_, _ = pipe.Exec(ctx)
+	lock := key + ":lock:" + slot
 	type envelope struct {
-		Version string          `json:"v"`
-		Today   string          `json:"d"`
-		Data    json.RawMessage `json:"data"`
+		Slot  string          `json:"s"`
+		Today string          `json:"d"`
+		Data  json.RawMessage `json:"data"`
 	}
 	read := func() (T, bool) {
 		raw, err := a.redis.Get(ctx, key).Bytes()
@@ -222,7 +109,7 @@ func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Meta
 		}
 		var e envelope
 		var v T
-		if json.Unmarshal(raw, &e) != nil || e.Version != ver || e.Today != today || json.Unmarshal(e.Data, &v) != nil {
+		if json.Unmarshal(raw, &e) != nil || e.Slot != slot || e.Today != today || json.Unmarshal(e.Data, &v) != nil {
 			return zero, false
 		}
 		return v, true
@@ -254,22 +141,13 @@ func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Meta
 	} else {
 		defer a.redis.Del(context.WithoutCancel(ctx), lock)
 	}
-	if background {
-		select {
-		case warmSlot <- struct{}{}:
-			defer func() { <-warmSlot }()
-		default:
-			return zero, false, errWarmBusy
-		}
-	} else {
-		select {
-		case intelSlots <- struct{}{}:
-		case <-ctx.Done():
-			return zero, false, ctx.Err()
-		}
-		defer func() { <-intelSlots }()
+	select {
+	case intelSlots <- struct{}{}:
+	case <-ctx.Done():
+		return zero, false, ctx.Err()
 	}
-	v, err := compute(ver, today)
+	defer func() { <-intelSlots }()
+	v, err := compute(slot, today)
 	if err != nil {
 		return zero, false, err
 	}
@@ -277,8 +155,8 @@ func liveCached[T any](a *App, ctx context.Context, kind, tid string, metal Meta
 	if err != nil {
 		return zero, false, err
 	}
-	if raw, err := json.Marshal(envelope{Version: ver, Today: today, Data: data}); err == nil {
-		if err := a.redis.Set(context.WithoutCancel(ctx), key, raw, 48*time.Hour).Err(); err != nil {
+	if raw, err := json.Marshal(envelope{Slot: slot, Today: today, Data: data}); err == nil {
+		if err := a.redis.Set(context.WithoutCancel(ctx), key, raw, 24*time.Hour).Err(); err != nil {
 			log.Printf("%s for %s not cached: %v", kind, tid, err)
 		}
 	}

@@ -5,12 +5,12 @@
  import QrScanner from './QrScanner.svelte';
  import { beep } from '$lib/tone';
  import { toast } from 'svelte-sonner';
- import { grams, type ERPRecord } from '$lib/types';
+ import { qtyLabel, type ERPRecord } from '$lib/types';
  // A bill line's rack: search racks by name, code, group or QR code (a barcode scanner typing the rack's code picks it at once),
  // or scan the rack's QR label with this device's camera. held: how much of the line's product each rack holds, listed first.
- let {choices,value=$bindable(''),label,onchange,class:cls=''}:{choices:{r:ERPRecord;held:number}[];value?:string;label:string;onchange?:(id:string)=>void;class?:string}=$props();
+ let {choices,value=$bindable(''),label,onchange,class:cls=''}:{choices:{r:ERPRecord;held:number;pieces?:number}[];value?:string;label:string;onchange?:(id:string)=>void;class?:string}=$props();
  let camera=$state(false);let error=$state('');
- let options=$derived(choices.map(({r,held})=>({value:r.id,label:r.name,hint:[held?`${grams(held)} here`:'',r.group,r.code].filter(Boolean).join(' · '),text:[r.name,r.code,r.group,r.qrCode].join(' '),exact:[r.qrCode,r.code,r.name].filter(Boolean)})));
+ let options=$derived(choices.map(({r,held,pieces})=>({value:r.id,label:r.name,hint:[held||(pieces??0)?`${qtyLabel(held,pieces??0)} here`:'',r.group,r.code].filter(Boolean).join(' · '),text:[r.name,r.code,r.group,r.qrCode].join(' '),exact:[r.qrCode,r.code,r.name].filter(Boolean)})));
  function pick(id:string){value=id;error='';onchange?.(id)}
  function scanned(code:string){
   const text=code.trim();const old=/^annexprime:v1:[^:]+:(.+)$/.exec(text)?.[1];const low=text.toLowerCase();

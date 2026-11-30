@@ -17,6 +17,67 @@ type colTables struct {
 	dTable string // <ks>.d_<col>
 	xTable string // <ks>.x_<col>
 	uTable string // <ks>.u_<col>
+
+	// Prebuilt static CQL statements so ScyllaDB prepared-statement cache hits 100% of queries.
+	qGetDoc         string
+	qBatchGetDoc    string
+	qScanDocs       string
+	qInsertDoc      string
+	qInsertDocTTL   string
+	qUpdateDoc      string
+	qUpdateDocTTL   string
+	qDeleteDoc      string
+	qLockInsertDoc  string
+	qLockUpdateDoc  string
+	qUnlockDelDoc   string
+	qUnlockUpdDoc   string
+	qCommitDelDoc   string
+	qCommitUpdDoc   string
+	qCommitUpdDocTTL string
+	qWriteX         string
+	qWriteXTTL      string
+	qDeleteX        string
+	qClaimU         string
+	qClaimUTTL      string
+	qReleaseU       string
+	qCountTid       string
+	qSelectXAsc     string
+	qSelectXDesc    string
+	qSelectXIDs     string
+}
+
+func makeColTables(ks, col string) colTables {
+	d, x, u := ks+".d_"+col, ks+".x_"+col, ks+".u_"+col
+	return colTables{
+		dTable:           d,
+		xTable:           x,
+		uTable:           u,
+		qGetDoc:          "SELECT doc, v, lk FROM " + d + " WHERE k = ?",
+		qBatchGetDoc:     "SELECT k, doc, v FROM " + d + " WHERE k IN ?",
+		qScanDocs:        "SELECT k, doc, v FROM " + d,
+		qInsertDoc:       "INSERT INTO " + d + " (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS",
+		qInsertDocTTL:    "INSERT INTO " + d + " (k, doc, v, lk) VALUES (?, ?, ?, ?) IF NOT EXISTS USING TTL ?",
+		qUpdateDoc:       "UPDATE " + d + " SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''",
+		qUpdateDocTTL:    "UPDATE " + d + " USING TTL ? SET doc = ?, v = ?, lk = '' WHERE k = ? IF v = ? AND lk = ''",
+		qDeleteDoc:       "DELETE FROM " + d + " WHERE k = ? IF v = ? AND lk = ''",
+		qLockInsertDoc:   "INSERT INTO " + d + " (k, doc, v, lk) VALUES (?, ?, 0, ?) IF NOT EXISTS",
+		qLockUpdateDoc:   "UPDATE " + d + " SET lk = ? WHERE k = ? IF v = ? AND lk = ''",
+		qUnlockDelDoc:    "DELETE FROM " + d + " WHERE k = ? IF lk = ?",
+		qUnlockUpdDoc:    "UPDATE " + d + " SET lk = '' WHERE k = ? IF lk = ?",
+		qCommitDelDoc:    "DELETE FROM " + d + " WHERE k = ? IF lk = ?",
+		qCommitUpdDoc:    "UPDATE " + d + " SET doc = ?, v = ?, lk = '' WHERE k = ? IF lk = ?",
+		qCommitUpdDocTTL: "UPDATE " + d + " USING TTL ? SET doc = ?, v = ?, lk = '' WHERE k = ? IF lk = ?",
+		qWriteX:          "INSERT INTO " + x + " (i, p, c, id) VALUES (?, ?, ?, ?)",
+		qWriteXTTL:       "INSERT INTO " + x + " (i, p, c, id) VALUES (?, ?, ?, ?) USING TTL ?",
+		qDeleteX:         "DELETE FROM " + x + " WHERE i = ? AND p = ? AND c = ? AND id = ?",
+		qClaimU:          "INSERT INTO " + u + " (i, k, id) VALUES (?, ?, ?) IF NOT EXISTS",
+		qClaimUTTL:       "INSERT INTO " + u + " (i, k, id) VALUES (?, ?, ?) IF NOT EXISTS USING TTL ?",
+		qReleaseU:        "DELETE FROM " + u + " WHERE i = ? AND k = ? IF id = ?",
+		qCountTid:        "SELECT COUNT(*) FROM " + x + " WHERE i = ? AND p = ?",
+		qSelectXAsc:      "SELECT c, id FROM " + x + " WHERE i = ? AND p = ?",
+		qSelectXDesc:     "SELECT c, id FROM " + x + " WHERE i = ? AND p = ? ORDER BY c DESC",
+		qSelectXIDs:      "SELECT id FROM " + x + " WHERE i = ? AND p = ?",
+	}
 }
 
 // schemaManager ensures ScyllaDB keyspaces, system tables (z_tx, z_meta), and per-collection tables
@@ -27,8 +88,9 @@ type schemaManager struct {
 
 	mu          sync.RWMutex
 	keyspaces   map[string]bool
-	collections map[string]colTables   // "ks.col" -> table names
+	collections map[string]colTables   // "ks.col" -> table names & prebuilt CQL
 	indexes     map[string][]*indexDef // "ks.col" -> compiled indexes
+	ttlCols     map[string]bool        // "ks.col" -> has any TTL index
 }
 
 func newSchemaManager(session *gocql.Session, rf int) *schemaManager {
@@ -41,6 +103,7 @@ func newSchemaManager(session *gocql.Session, rf int) *schemaManager {
 		keyspaces:   map[string]bool{},
 		collections: map[string]colTables{},
 		indexes:     map[string][]*indexDef{},
+		ttlCols:     map[string]bool{},
 	}
 }
 
@@ -113,11 +176,7 @@ func (s *schemaManager) ensureCollection(ctx context.Context, ks, col string) (c
 		return tbls, nil
 	}
 
-	tbls = colTables{
-		dTable: ks + ".d_" + col,
-		xTable: ks + ".x_" + col,
-		uTable: ks + ".u_" + col,
-	}
+	tbls = makeColTables(ks, col)
 	ddls := []string{
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (k blob PRIMARY KEY, doc blob, v bigint, lk text)`, tbls.dTable),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (i text, p blob, c blob, id blob, PRIMARY KEY ((i, p), c, id))`, tbls.xTable),
@@ -133,18 +192,50 @@ func (s *schemaManager) ensureCollection(ctx context.Context, ks, col string) (c
 
 	var rawIdx []byte
 	if err := s.session.Query(fmt.Sprintf(`SELECT v FROM %s.z_meta WHERE k = ?`, ks), "idx:"+col).WithContext(ctx).Scan(&rawIdx); err == nil && len(rawIdx) > 0 {
-		s.indexes[full] = decodeStoredIndexes(rawIdx)
+		defs := decodeStoredIndexes(rawIdx)
+		s.indexes[full] = defs
+		s.ttlCols[full] = defsHaveTTL(defs)
 	}
 	s.collections[full] = tbls
 	return tbls, nil
 }
 
-func (s *schemaManager) getIndexes(ctx context.Context, ks, col string) []*indexDef {
-	_, _ = s.ensureCollection(ctx, ks, col)
+func defsHaveTTL(defs []*indexDef) bool {
+	for _, d := range defs {
+		if d.expireAfter > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// colInfo returns the collection's table definitions, active indexes, and whether it has any TTL index in one lock.
+func (s *schemaManager) colInfo(ctx context.Context, ks, col string) (colTables, []*indexDef, bool, error) {
+	if err := s.checkIdent(col); err != nil {
+		return colTables{}, nil, false, err
+	}
 	full := ks + "." + col
 	s.mu.RLock()
+	tbls, ok := s.collections[full]
 	defs := s.indexes[full]
+	hasTTL := s.ttlCols[full]
 	s.mu.RUnlock()
+	if ok {
+		return tbls, defs, hasTTL, nil
+	}
+	tbls, err := s.ensureCollection(ctx, ks, col)
+	if err != nil {
+		return colTables{}, nil, false, err
+	}
+	s.mu.RLock()
+	defs = s.indexes[full]
+	hasTTL = s.ttlCols[full]
+	s.mu.RUnlock()
+	return tbls, defs, hasTTL, nil
+}
+
+func (s *schemaManager) getIndexes(ctx context.Context, ks, col string) []*indexDef {
+	_, defs, _, _ := s.colInfo(ctx, ks, col)
 	return defs
 }
 
@@ -214,8 +305,10 @@ func decodeStoredIndexes(raw []byte) []*indexDef {
 
 func (s *schemaManager) saveIndexes(ctx context.Context, ks, col string, defs []*indexDef) error {
 	full := ks + "." + col
+	hasTTL := defsHaveTTL(defs)
 	s.mu.Lock()
 	s.indexes[full] = defs
+	s.ttlCols[full] = hasTTL
 	s.mu.Unlock()
 	raw := encodeStoredIndexes(defs)
 	return s.session.Query(fmt.Sprintf(`INSERT INTO %s.z_meta (k, v) VALUES (?, ?)`, ks), "idx:"+col, raw).WithContext(ctx).Exec()
@@ -250,6 +343,7 @@ func (s *schemaManager) dropCollection(ctx context.Context, ks, col string) erro
 	s.mu.Lock()
 	delete(s.collections, full)
 	delete(s.indexes, full)
+	delete(s.ttlCols, full)
 	s.mu.Unlock()
 	for _, prefix := range []string{"d_", "x_", "u_"} {
 		if err := s.session.Query(fmt.Sprintf(`DROP TABLE IF EXISTS %s.%s%s`, ks, prefix, col)).WithContext(ctx).Exec(); err != nil {

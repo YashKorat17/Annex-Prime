@@ -165,7 +165,7 @@
          <label class="field"><span class="label">{row.rateType==='piece'?'Rate (₹ / piece)':`Labour (₹ / ${wUnit})`}</span><Input type="number" min="0" step="0.01" bind:value={row.rate}/></label>
          {#if imit||row.rateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={row.pieces}/></label>{/if}
         {/if}
-        {#if racks.length}<RackPicker label="Rack" choices={racks.map(x=>({r:x,held:x.rackItems.filter(i=>i.productId===row.productId).reduce((t,i)=>t+i.weightMg,0)})).sort((a,b)=>Number(b.held>0)-Number(a.held>0))} bind:value={row.rackId}/>{/if}
+        {#if racks.length}<RackPicker label="Rack" choices={racks.map(x=>{const items=x.rackItems.filter(i=>i.productId===row.productId);return {r:x,held:items.reduce((t,i)=>t+i.weightMg,0),pieces:items.reduce((t,i)=>t+(i.pieces??0),0),has:items.some(i=>i.weightMg>0||(i.pieces??0)>0)}}).filter(x=>!row.productId||row.productId===none||type==='purchase'||type==='sales_return'||x.has||x.r.id===row.rackId).sort((a,b)=>Number(b.has)-Number(a.has))} bind:value={row.rackId}/>{/if}
        </div>
        {#if p}<div class="label tabular-nums">{row.bags.length?`Less ${row.bags.reduce((s,b)=>s+b.count,0)} bags · `:''}Net {unitWeight(p.netWeightMg,u)}{imit?(p.pieces?` · ${p.pieces} pcs`:''):p.fineMg?` · fine ${grams(p.fineMg)}`:''} · {money(p.amountPaise)}{row.productId===none?' · not in my products: no stock moves':''}</div>{/if}
       {/if}

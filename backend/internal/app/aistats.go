@@ -14,8 +14,7 @@ import (
 	"annexprime/backend/internal/docdb"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // AI predictions, accuracy tracking, and adaptive feedback live in a dedicated MongoDB database ("statistics" in
@@ -114,7 +113,7 @@ func (a *App) statsDB() *docdb.Database {
 
 func (a *App) ensureStatsIndexes(ctx context.Context) error {
 	db := a.statsDB()
-	if _, err := db.Collection("ai_predictions").Indexes().CreateMany(ctx, []mongo.IndexModel{
+	if _, err := db.Collection("ai_predictions").Indexes().CreateMany(ctx, []docdb.IndexModel{
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "status", Value: 1}, {Key: "target_day", Value: 1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "eval_at", Value: -1}}},
 		{Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "kind", Value: 1}, {Key: "made_day", Value: -1}}},
@@ -122,7 +121,7 @@ func (a *App) ensureStatsIndexes(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if _, err := db.Collection("ai_snapshots").Indexes().CreateOne(ctx, mongo.IndexModel{
+	if _, err := db.Collection("ai_snapshots").Indexes().CreateOne(ctx, docdb.IndexModel{
 		Keys: bson.D{{Key: "tid", Value: 1}, {Key: "c", Value: 1}, {Key: "kind", Value: 1}, {Key: "made_day", Value: -1}},
 	}); err != nil {
 		return err
@@ -176,13 +175,13 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 		if cur.All(ctx, &pending) == nil && len(pending) > 0 {
 			actuals := buildBookActualLookup(b)
 			now := time.Now().UTC()
-			evalModels := make([]mongo.WriteModel, 0, len(pending))
+			evalModels := make([]docdb.WriteModel, 0, len(pending))
 			for _, p := range pending {
 				actual, note, ok := actuals.measureOutcome(p)
 				if !ok {
 					// One that can never be checked (a kind or a day it cannot read) is set aside, not left pending
 					// in front of the rest: only the oldest 400 are read each time.
-					evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}}))
+					evalModels = append(evalModels, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{"status": "skipped", "note": "Could not be checked", "eval_at": now}}))
 					continue
 				}
 				absErr := actual - p.Predicted
@@ -212,7 +211,7 @@ func (a *App) evaluatePastPredictions(ctx context.Context, tid string, metal Met
 						note = "Actual below prediction"
 					}
 				}
-				evalModels = append(evalModels, mongo.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{
+				evalModels = append(evalModels, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": p.ID}).SetUpdate(bson.M{"$set": bson.M{
 					"status":   "evaluated",
 					"actual":   roundTo(actual, 2),
 					"abs_err":  roundTo(absErr, 2),
@@ -707,10 +706,10 @@ func (a *App) persistAIInsights(ctx context.Context, tid string, metal Metal, to
 		return
 	}
 	col := db.Collection("ai_predictions")
-	models := make([]mongo.WriteModel, 0, len(docs))
+	models := make([]docdb.WriteModel, 0, len(docs))
 	for _, doc := range docs {
 		// Insert only if this exact day+target prediction isn't already recorded (or update only if still pending).
-		models = append(models, mongo.NewUpdateOneModel().
+		models = append(models, docdb.NewUpdateOneModel().
 			SetFilter(bson.M{"_id": doc.ID, "status": bson.M{"$ne": "evaluated"}}).
 			SetUpdate(bson.M{
 				"$set": bson.M{
@@ -752,7 +751,7 @@ func (a *App) persistReorderPredictions(ctx context.Context, tid string, metal M
 	targetDay := dayString(baseDay + horizon - 1)
 
 	col := db.Collection("ai_predictions")
-	models := make([]mongo.WriteModel, 0, min(len(items), 30))
+	models := make([]docdb.WriteModel, 0, min(len(items), 30))
 	for i := 0; i < len(items) && len(models) < 30; i++ {
 		it := items[i]
 		if it.Daily <= 0 || it.Qty <= 0 {
@@ -760,7 +759,7 @@ func (a *App) persistReorderPredictions(ctx context.Context, tid string, metal M
 		}
 		predUsage := it.Daily * float64(horizon)
 		id := statPredID(tid, string(metal), "reorder", "weight", it.ID, todayStr, targetDay)
-		models = append(models, mongo.NewUpdateOneModel().
+		models = append(models, docdb.NewUpdateOneModel().
 			SetFilter(bson.M{"_id": id, "status": bson.M{"$ne": "evaluated"}}).
 			SetUpdate(bson.M{
 				"$set": bson.M{
@@ -804,11 +803,18 @@ func (a *App) aiStatistics(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Minute)
 	defer cancel()
-	b, err := a.aiLoad(ctx, tenant(c), metal, imitation)
+	tid := tenant(c)
+	report, _, err := liveCached(a, ctx, "stat", tid, metal, c.Query("fresh") == "1", func(_, _ string) (aiStatisticsReport, error) {
+		b, err := a.aiLoad(ctx, tid, metal, imitation)
+		if err != nil {
+			return aiStatisticsReport{}, err
+		}
+		_, rep := a.evaluatePastPredictions(ctx, tid, metal, b)
+		return rep, nil
+	})
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	_, report := a.evaluatePastPredictions(ctx, tenant(c), metal, b)
 	ok(c, 200, "AI statistics", report)
 }

@@ -8,8 +8,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 	"slices"
 	"strings"
 	"time"
@@ -734,7 +734,7 @@ func (a *App) unpostPayment(ctx context.Context, c *gin.Context, r Record) (*Rec
 		return nil, e
 	}
 	entry, e := a.findRecord(ctx, "commodities", bson.M{"tid": tenant(c), "pay_id": r.ID, "is_delete": bson.M{"$ne": true}})
-	if errors.Is(e, mongo.ErrNoDocuments) {
+	if errors.Is(e, docdb.ErrNoDocuments) {
 		return nil, nil
 	} else if e != nil {
 		return nil, e

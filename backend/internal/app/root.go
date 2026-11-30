@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // The root console (/api/root/*): the root account's view of the whole server. Every user of every company,
@@ -364,7 +364,7 @@ func (a *App) rootOverview(c *gin.Context) {
 func (a *App) rootAccount(c *gin.Context) (User, bool) {
 	var u User
 	err := a.db.Collection("users").FindOne(c.Request.Context(), bson.M{"_id": c.Param("id"), "role": "owner"}, options.FindOne().SetProjection(bson.M{"pwd_h": 0})).Decode(&u)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "No such account")
 		return u, false
 	}
@@ -409,7 +409,7 @@ func (a *App) giveSubscription(c *gin.Context) {
 	if !in.Full {
 		var p Plan
 		if err := a.db.Collection("plans").FindOne(ctx, bson.M{"_id": in.PlanID}).Decode(&p); err != nil {
-			if errors.Is(err, mongo.ErrNoDocuments) {
+			if errors.Is(err, docdb.ErrNoDocuments) {
 				fail(c, 400, "Choose a plan, or full access")
 				return
 			}
@@ -470,7 +470,7 @@ func (a *App) endSubscription(c *gin.Context) {
 	ctx := c.Request.Context()
 	var old Subscription
 	if err := a.db.Collection("subscriptions").FindOne(ctx, bson.M{"_id": owner.ID}).Decode(&old); err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, owner.Name+" has no subscription")
 			return
 		}
@@ -560,7 +560,7 @@ func (a *App) aiAccess(c *gin.Context) {
 	ctx := c.Request.Context()
 	var u User
 	err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": c.Param("id")}, options.FindOne().SetProjection(bson.M{"name": 1, "tid": 1, "firms": 1, "root": 1, "ai_full": 1})).Decode(&u)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "No such person")
 		return
 	}
@@ -671,7 +671,7 @@ func (a *App) listPlans(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	cur, err := a.db.Collection("subscriptions").Aggregate(ctx, mongo.Pipeline{
+	cur, err := a.db.Collection("subscriptions").Aggregate(ctx, docdb.Pipeline{
 		{{Key: "$match", Value: bson.M{"plan": bson.M{"$gt": ""}, "$or": bson.A{bson.M{"to": nil}, bson.M{"to": bson.M{"$gt": now}}}}}},
 		{{Key: "$group", Value: bson.M{"_id": "$plan", "n": bson.M{"$sum": 1}}}},
 	})
@@ -788,7 +788,7 @@ func (a *App) deletePlan(c *gin.Context) {
 	ctx := c.Request.Context()
 	var p Plan
 	if err := a.db.Collection("plans").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&p); err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "No such plan")
 			return
 		}

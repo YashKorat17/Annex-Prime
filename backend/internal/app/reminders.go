@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Annex Reminder (More apps): what the company has to pay or receive (Flow) and when — salaries, vendor and purchase bills, rent,
@@ -237,7 +237,7 @@ func (a *App) cleanReminder(ctx context.Context, tid string, in *reminderInput) 
 		return nil
 	}
 	party, err := a.getRecord(ctx, tid, in.PartyKind, in.PartyID)
-	if errors.Is(err, mongo.ErrNoDocuments) || (err == nil && party.IsDelete) {
+	if errors.Is(err, docdb.ErrNoDocuments) || (err == nil && party.IsDelete) {
 		return businessError("The person this reminder is for was removed; choose another")
 	}
 	return err
@@ -269,7 +269,7 @@ func (a *App) listReminders(c *gin.Context) {
 func (a *App) reminderOf(ctx context.Context, tid, id string) (Reminder, error) {
 	var r Reminder
 	err := a.db.Collection("reminders").FindOne(ctx, bson.M{"_id": id, "tid": tid}).Decode(&r)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+	if errors.Is(err, docdb.ErrNoDocuments) {
 		return r, businessError("This reminder was deleted")
 	}
 	return r, err

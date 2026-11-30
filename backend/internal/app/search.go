@@ -24,8 +24,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // searchIndex keeps a searchable copy of every live record (customers, products, racks, invoices…) in Qdrant,
@@ -653,7 +653,7 @@ func (a *App) searchRecords(c *gin.Context) {
 					defer cancel()
 				}
 				found[i], errs[i] = a.findRecords(read, k, merge(base, extra(k)), opts)
-				if budget > 0 && errs[i] != nil && ctx.Err() == nil && (mongo.IsTimeout(errs[i]) || errors.Is(errs[i], context.DeadlineExceeded)) {
+				if budget > 0 && errs[i] != nil && ctx.Err() == nil && (docdb.IsTimeout(errs[i]) || errors.Is(errs[i], context.DeadlineExceeded)) {
 					found[i], errs[i] = nil, nil
 				}
 			}()

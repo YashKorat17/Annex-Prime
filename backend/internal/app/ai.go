@@ -19,7 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // AnnexOne AI, worked out on the server from the company's own bills of one metal (the models are in internal/algorithms/aimath.go):
@@ -346,16 +346,14 @@ func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]fl
 			}
 			net := float64(lineNet(l))
 			metalLine := !b.imitation && ((retail && l.RateType == "retail" && l.RetailUnit != "fixed") || (!retail && l.RateType != "qty"))
-			// Statistics' own profit figures first (they never change the product), then the product's, then the metal's.
-			saleW := cmp.Or(p.ProfitSaleWastageBps, p.SaleWastageBps, l.WastageBps, b.metalDef.SaleWastageBps)
-			if retail {
-				saleW = cmp.Or(p.ProfitSaleWastageBps, l.WastageBps, p.SaleWastageBps, b.metalDef.SaleWastageBps)
-			}
+			// Actual billed wastage on the invoice line comes first so real profit is counted; saved product/metal defaults fill in when blank.
+			saleW := cmp.Or(l.WastageBps, p.ProfitSaleWastageBps, p.SaleWastageBps, b.metalDef.SaleWastageBps)
 			buyW := cmp.Or(p.ProfitPurchaseWastageBps, p.PurchaseWastageBps, b.metalDef.PurchaseWastageBps)
 			wastage := metalLine && saleW > 0 && buyW > 0
 			saleRate := cmp.Or(p.ProfitSaleRatePaise, p.SaleRatePaise, b.metalDef.SaleRatePaise)
 			buyRate := cmp.Or(p.ProfitPurchaseRatePaise, p.PurchaseRatePaise, b.metalDef.PurchaseRatePaise)
-			rate := (retail && buyRate > 0) || (!retail && saleRate > 0 && buyRate > 0)
+			hasLineRate := !retail && (l.RateType == "weight" || l.RateType == "piece") && l.RatePaise > 0
+			rate := (retail && buyRate > 0) || (!retail && buyRate > 0 && (hasLineRate || saleRate > 0))
 			if !wastage && !rate {
 				continue
 			}
@@ -381,7 +379,13 @@ func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]fl
 					df += math.Round(sign * net * float64(saleW-buyW) / 10000.0)
 				}
 				if rate {
-					da += math.Round(sign * net * float64(saleRate-buyRate) / 1000.0)
+					if l.RateType == "weight" && l.RatePaise > 0 {
+						da += math.Round(sign * net * (float64(l.RatePaise)/1000.0 - float64(buyRate)) / 1000.0)
+					} else if l.RateType == "piece" && l.RatePaise > 0 {
+						da += sign * (float64(l.Pieces*l.RatePaise) - math.Round(net*float64(buyRate)/1000.0))
+					} else {
+						da += math.Round(sign * net * float64(saleRate-buyRate) / 1000.0)
+					}
 				}
 			}
 			add(d, da, df)
@@ -1915,14 +1919,27 @@ func (a *App) aiReorder(c *gin.Context) {
 	defLead, _ := strconv.Atoi(c.DefaultQuery("lead", "7"))
 	defLead = min(max(defLead, 1), 120)
 	every := c.Query("all") == "1"
-	ctx := c.Request.Context()
-	b, err := a.aiLoad(ctx, tenant(c), metal, imitation)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
+	defer cancel()
+	tid := tenant(c)
+	cacheKind := fmt.Sprintf("reo:%d:%d:%d:%t", service, cover, defLead, every)
+	raw, _, err := liveCached(a, ctx, cacheKind, tid, metal, c.Query("fresh") == "1", func(_, _ string) (json.RawMessage, error) {
+		return a.reorderOf(ctx, tid, metal, imitation, service, z, cover, defLead, every)
+	})
 	if err != nil {
 		dbError(c, err)
 		return
 	}
+	ok(c, 200, "Reorder plan", raw)
+}
+
+func (a *App) reorderOf(ctx context.Context, tid string, metal Metal, imitation bool, service int, z float64, cover, defLead int, every bool) (json.RawMessage, error) {
+	b, err := a.aiLoad(ctx, tid, metal, imitation)
+	if err != nil {
+		return nil, err
+	}
 	weight := b.forecast("weight")
-	cal, statsReport := a.evaluatePastPredictions(ctx, tenant(c), metal, b)
+	cal, statsReport := a.evaluatePastPredictions(ctx, tid, metal, b)
 	demand := b.demand(b.seasonAhead(weight))
 	// Adjust demand expectations by learned historical accuracy ratios between demand & reorder models.
 	reorderBias := clampFloat(0.5*(cal["demand"].bias+cal["reorder"].bias), 0.75, 1.35)
@@ -2306,8 +2323,8 @@ func (a *App) aiReorder(c *gin.Context) {
 	})
 	learnRules(items, newIntelData(b, nil, ""), service)
 	todayStr := dayString(b.today)
-	a.persistReorderPredictions(ctx, tenant(c), metal, todayStr, cover, items)
-	ok(c, 200, "Reorder plan", gin.H{"metal": metal, "imitation": imitation, "today": todayStr, "service": service, "cover": cover, "lead": company, "defaultLead": defLead, "fineRatePaise": b.fineRate, "items": items, "statistics": statsReport})
+	a.persistReorderPredictions(ctx, tid, metal, todayStr, cover, items)
+	return json.Marshal(gin.H{"metal": metal, "imitation": imitation, "today": todayStr, "service": service, "cover": cover, "lead": company, "defaultLead": defLead, "fineRatePaise": b.fineRate, "items": items, "statistics": statsReport})
 }
 
 // latestTouch is the touch a product's stock last came in at.

@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // validRackClear accepts the times Settings offers: 1, 2, 6 or 12 months, or any number of days up to ten years.

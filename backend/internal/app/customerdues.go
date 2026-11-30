@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Customer dues (Settings → Notifications → Customer dues): a customer's balance in a metal is its bills less its
@@ -149,7 +149,7 @@ func (a *App) customerDues(ctx context.Context, company Company) error {
 			res, e := a.db.Collection("due_notices").UpdateOne(ctx, bson.M{"_id": id, "$or": bson.A{bson.M{"at": bson.M{"$lte": again}}, bson.M{"at": bson.M{"$exists": false}}}},
 				bson.M{"$set": bson.M{"tid": tid, "at": now}}, options.UpdateOne().SetUpsert(true))
 			if e != nil {
-				if mongo.IsDuplicateKeyError(e) {
+				if docdb.IsDuplicateKeyError(e) {
 					continue // notified less than DueDays ago
 				}
 				return e

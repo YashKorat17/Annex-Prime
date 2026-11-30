@@ -21,8 +21,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // Messages between businesses on AnnexOne, as Instagram's direct messages: text with emoji, photos, posts and reels
@@ -168,7 +168,7 @@ func (a *App) chatWith(c *gin.Context, start bool) (Chat, string, bool) {
 	if err == nil {
 		return ch, other, true
 	}
-	if !errors.Is(err, mongo.ErrNoDocuments) {
+	if !errors.Is(err, docdb.ErrNoDocuments) {
 		dbError(c, err)
 		return ch, "", false
 	}
@@ -663,10 +663,10 @@ func (a *App) chatMessage(c *gin.Context) (ChatMessage, string, bool) {
 	ctx, me := c.Request.Context(), tenant(c)
 	err := a.mart.Collection("chat_messages").FindOne(ctx, bson.M{"_id": c.Param("id")}).Decode(&m)
 	if err == nil && !strings.Contains("|"+m.Chat+"|", "|"+me+"|") {
-		err = mongo.ErrNoDocuments
+		err = docdb.ErrNoDocuments
 	}
 	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			fail(c, 404, "Message not found")
 		} else {
 			dbError(c, err)

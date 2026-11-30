@@ -14,8 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // The API's middleware, by name (routes.go puts them in front of the routes). Every request passes the first four;
@@ -283,7 +283,7 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 			filter["tid"] = s.TenantID
 		}
 		err := a.col(coll).FindOne(c.Request.Context(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
-		if errors.Is(err, mongo.ErrNoDocuments) {
+		if errors.Is(err, docdb.ErrNoDocuments) {
 			a.strike(c, strikeNotOwn, "an ID that is not the company's ("+coll+")")
 			fail(c, 404, words)
 			return
@@ -360,7 +360,7 @@ func (a *App) activeUser(ctx context.Context, id, tid string) (User, error) {
 		a.hotUsers.put(key, raw)
 	}
 	if !u.Active || u.DeleteAt != nil || (u.TenantID != tid && !slices.Contains(u.Firms, tid)) {
-		return User{}, mongo.ErrNoDocuments
+		return User{}, docdb.ErrNoDocuments
 	}
 	return u, nil
 }
