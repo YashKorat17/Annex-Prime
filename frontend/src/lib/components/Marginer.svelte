@@ -230,8 +230,8 @@
         <td class="w-24">{#if l.kind === 'piece'}<Input aria-label="Pieces" type="number" min="0" step="1" bind:value={l.pieces}/>{:else}<span class="label">—</span>{/if}</td>
         <td class="w-28"><Input aria-label={l.kind === 'piece' ? 'Weight of one piece' : 'Quantity'} type="number" min="0" step="0.001" bind:value={l.qty} placeholder={l.kind === 'piece' ? 'per piece' : ''}/></td>
         <td class="w-28"><NativeSelect class="w-full" aria-label="Unit" bind:value={l.unit}>{#each Object.entries(marginUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></td>
-        <td class="w-28"><Input aria-label="Rate" type="number" min="0" step="0.01" bind:value={l.rate}/></td>
-        <td class="w-28"><Input aria-label="Credit rate" type="number" min="0" step="0.01" bind:value={l.credit} placeholder="Same"/></td>
+        <td class="w-28"><Input aria-label="Rate" type="number" min="0" step="0.001" bind:value={l.rate}/></td>
+        <td class="w-28"><Input aria-label="Credit rate" type="number" min="0" step="0.001" bind:value={l.credit} placeholder="Same"/></td>
         <td class="w-20"><Input aria-label="Days" type="number" min="0" step="1" bind:value={l.days}/></td>
         <td class="num whitespace-nowrap font-medium">{money(lineAmount(l))}{#if l.credit}<div class="label font-normal">{money(lineAmount(l, true))} credit</div>{/if}</td>
         {#if writable}<td><Button type="button" size="icon" variant="ghost" aria-label="Remove cost" onclick={() => g.lines.splice(li, 1)}><Trash2/></Button></td>{/if}

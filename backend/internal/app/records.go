@@ -435,7 +435,11 @@ func priceLine(line *Line, p Record, imitation bool, step, gStep int64) error {
 		}
 		line.Description = titleWords(line.Description)
 	}
-	if line.WastageBps < 0 || line.WastageBps > 10000 || line.RatePaise < 0 || line.RatePaise > maxMoney || line.FineRatePaise < 0 || line.FineRatePaise > maxMoney || line.Pieces < 0 || line.Pieces > 1000000 {
+	normalizeRate(&line.RatePaise, &line.RateMilli)
+	normalizeRate(&line.FineRatePaise, &line.FineRateMilli)
+	rm := rateMilliOf(line.RatePaise, line.RateMilli)
+	fm := rateMilliOf(line.FineRatePaise, line.FineRateMilli)
+	if line.WastageBps < 0 || line.WastageBps > 10000 || rm < 0 || rm > maxMoney*10 || fm < 0 || fm > maxMoney*10 || line.Pieces < 0 || line.Pieces > 1000000 {
 		return businessError("Wastage, rate and pieces are outside the supported range")
 	}
 	if imitation {
@@ -450,7 +454,7 @@ func priceLine(line *Line, p Record, imitation bool, step, gStep int64) error {
 	}
 	line.FineMg = rawFine(*line)
 	if line.RateType != "retail" {
-		line.FineRatePaise, line.RetailUnit = 0, ""
+		line.FineRatePaise, line.FineRateMilli, line.RetailUnit = 0, 0, ""
 	}
 	units, per := roundFine(line.NetWeightMg, step), int64(1000000) // rate is per kg; weight is in mg
 	switch line.RateType {
@@ -474,10 +478,10 @@ func priceLine(line *Line, p Record, imitation bool, step, gStep int64) error {
 	default:
 		line.RateType, line.Pieces = "weight", max(line.Pieces, 0)
 	}
-	if line.RatePaise > 0 && units > maxMoney*per/line.RatePaise {
+	if rm > 0 && float64(units)*float64(rm)/float64(per*10) > float64(maxMoney) {
 		return businessError("Line total exceeds the supported amount")
 	}
-	line.AmountPaise = (units*line.RatePaise + per/2) / per
+	line.AmountPaise = (units*rm + per*5) / (per * 10)
 	return nil
 }
 
@@ -490,9 +494,14 @@ func rawFine(l Line) int64 {
 	return (l.NetWeightMg*(l.TouchBps+l.WastageBps) + 5000) / 10000
 }
 
-// retailRate is what one gram of a retail line costs before labour: fine rate × (touch + wastage).
+// retailRateMilli is what one gram of a retail line costs before labour: fine rate × (touch + wastage), in thousandths of ₹.
+func retailRateMilli(l Line) int64 {
+	return (rateMilliOf(l.FineRatePaise, l.FineRateMilli)*(l.TouchBps+l.WastageBps) + 5000) / 10000
+}
+
+// retailRate is retailRateMilli rounded to paise.
 func retailRate(l Line) int64 {
-	return (l.FineRatePaise*(l.TouchBps+l.WastageBps) + 5000) / 10000
+	return (retailRateMilli(l) + 5) / 10
 }
 
 // shareDiscount spreads a bill's discount over its lines by their amounts, the last line taking the

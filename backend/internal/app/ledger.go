@@ -379,12 +379,14 @@ func sumPayment(r *Record, step int64) error {
 					if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RateKgPaise < 1 || p.RateKgPaise > maxMoney*1000000/abs(p.FineMg) {
 						return businessError("Each fine cut row needs a weight and a rate per kg")
 					}
-					p.RatePaise, p.AmountPaise = halfAway(p.RateKgPaise, 1000), halfAway(p.FineMg*p.RateKgPaise, 1000000)
+					p.RatePaise, p.RateMilli, p.AmountPaise = halfAway(p.RateKgPaise, 1000), 0, halfAway(p.FineMg*p.RateKgPaise, 1000000)
 				} else {
-					if p.FineMg == 0 || abs(p.FineMg) > maxWeight || p.RatePaise < 1 || p.RatePaise > maxMoney*1000/abs(p.FineMg) {
+					normalizeRate(&p.RatePaise, &p.RateMilli)
+					rm := rateMilliOf(p.RatePaise, p.RateMilli)
+					if p.FineMg == 0 || abs(p.FineMg) > maxWeight || rm < 1 || float64(abs(p.FineMg))*float64(rm)/10000.0 > float64(maxMoney) {
 						return businessError("Each fine cut row needs a weight and a rate per gram")
 					}
-					p.AmountPaise = halfAway(p.FineMg*p.RatePaise, 1000)
+					p.AmountPaise = halfAway(p.FineMg*rm, 10000)
 				}
 				p.Method = ""
 				r.CutFineMg += p.FineMg

@@ -56,44 +56,69 @@ func workOpen(r Record) bool {
 
 // weighed checks weight and return weight.
 func weighed(r *Record, need bool) error {
-	if (need && r.WeightMg < 1) || r.WeightMg < 0 || r.WeightMg > maxWeight || r.ReturnMg < 0 || r.ReturnMg > r.WeightMg {
-		return businessError("Enter a weight, and a return weight of no more than that")
+	if (need && r.WeightMg < 1) || r.WeightMg < 0 || r.WeightMg > maxWeight || r.ReturnMg < 0 || r.ReturnMg > maxWeight {
+		return businessError("Enter a weight and return weight within the supported range")
 	}
 	return nil
 }
 
-// returned checks weight, return weight and net weight. Net weight is typed by the user: the return weight after
-// what was taken off it, or the weight when nothing came back, so it is no more than that. Left out, the work is
-// unfinished (workOpen). The difference (what was taken off) is shown, not stored.
+// returned checks weight, return weight and net weight. Net weight is typed by the user; left out, the work is
+// unfinished (workOpen). Return weight and net weight may exceed the given weight.
 func returned(r *Record, need bool) error {
 	if err := weighed(r, need); err != nil {
 		return err
 	}
-	limit := r.WeightMg
-	if r.ReturnMg > 0 {
-		limit = r.ReturnMg
-	}
-	if r.NetMg < 0 || r.NetMg > limit {
-		return businessError("Enter a net weight of no more than the return weight (the weight, when nothing came back)")
+	if r.NetMg < 0 || r.NetMg > maxWeight {
+		return businessError("Enter a net weight within the supported range")
 	}
 	return nil
 }
 
-// perGram is a weight × a rate per gram, in paise.
-func perGram(mg, rate int64) (int64, error) {
-	if rate < 0 || rate > maxMoney {
+// rateMilliOf returns the rate in thousandths of a rupee (0.1 paisa), using milli when set or paise * 10.
+func rateMilliOf(paise, milli int64) int64 {
+	if milli != 0 {
+		return milli
+	}
+	return paise * 10
+}
+
+// normalizeRate keeps paise synced to round(milli / 10) and clears milli when it is a whole paisa.
+func normalizeRate(paise, milli *int64) {
+	if *milli != 0 {
+		*paise = (*milli + 5) / 10
+		if *milli%10 == 0 {
+			*milli = 0
+		}
+	}
+}
+
+// perGramMilli is a weight (mg) × a rate per gram in thousandths of a rupee, returning paise.
+func perGramMilli(mg, rateMilli int64) (int64, error) {
+	if rateMilli < 0 || rateMilli > maxMoney*10 {
 		return 0, businessError("Rates are outside the supported range")
 	}
-	if rate > 0 && mg > maxMoney*1000/rate {
+	if rateMilli > 0 && float64(mg)*float64(rateMilli)/10000.0 > float64(maxMoney) {
 		return 0, businessError("The amount is outside the supported range")
 	}
-	return (mg*rate + 500) / 1000, nil
+	return (mg*rateMilli + 5000) / 10000, nil
+}
+
+// perPieceMilli is pieces × a rate per piece in thousandths of a rupee, returning paise.
+func perPieceMilli(pieces, rateMilli int64) (int64, error) {
+	if rateMilli < 0 || rateMilli > maxMoney*10 {
+		return 0, businessError("Rates are outside the supported range")
+	}
+	if rateMilli > 0 && float64(pieces)*float64(rateMilli)/10.0 > float64(maxMoney) {
+		return 0, businessError("The amount is outside the supported range")
+	}
+	return (pieces*rateMilli + 5) / 10, nil
 }
 
 // weightWork: net weight × rate. amount = net weight (rounded to gStep) × rate per gram; ₹0 until the net weight is in.
 func weightWork(r *Record, _, gStep int64) (err error) {
+	normalizeRate(&r.RatePaise, &r.RateMilli)
 	if err = returned(r, true); err == nil {
-		r.AmountPaise, err = perGram(roundFine(r.NetMg, gStep), r.RatePaise)
+		r.AmountPaise, err = perGramMilli(roundFine(r.NetMg, gStep), rateMilliOf(r.RatePaise, r.RateMilli))
 	}
 	return err
 }
@@ -107,14 +132,21 @@ func pieceWork(r *Record, _, _ int64) error {
 	if len(r.PieceRows) > 50 {
 		return businessError("Up to 50 rows of pieces × rate")
 	}
-	r.AmountPaise, r.RatePaise = 0, 0
+	r.AmountPaise, r.RatePaise, r.RateMilli = 0, 0, 0
 	for i := range r.PieceRows {
 		p := &r.PieceRows[i]
 		p.Name = titleWords(p.Name)
-		if len(p.Name) > 80 || p.Pieces < 0 || p.Pieces > 1000000 || p.RatePaise < 0 || p.RatePaise > maxMoney || (p.RatePaise > 0 && p.Pieces > maxMoney/p.RatePaise) {
+		normalizeRate(&p.RatePaise, &p.RateMilli)
+		normalizeRate(&p.CustomerRate, &p.CustomerRateMilli)
+		rm := rateMilliOf(p.RatePaise, p.RateMilli)
+		if len(p.Name) > 80 || p.Pieces < 0 || p.Pieces > 1000000 || rm < 0 || rm > maxMoney*10 {
 			return businessError("Each row takes 0–1,000,000 pieces and a rate in range")
 		}
-		p.AmountPaise = p.Pieces * p.RatePaise
+		amt, err := perPieceMilli(p.Pieces, rm)
+		if err != nil {
+			return businessError("Each row takes 0–1,000,000 pieces and a rate in range")
+		}
+		p.AmountPaise = amt
 		if r.AmountPaise += p.AmountPaise; r.AmountPaise > maxMoney {
 			return businessError("The amount is outside the supported range")
 		}
@@ -128,12 +160,13 @@ func bothWork(r *Record, step, gStep int64) error {
 	if err := returned(r, true); err != nil {
 		return err
 	}
-	rate := r.RatePaise
+	normalizeRate(&r.RatePaise, &r.RateMilli)
+	rate, rateM := r.RatePaise, r.RateMilli
 	if err := pieceWork(r, step, gStep); err != nil { // pieceWork clears the rate: a piece work has none of its own
 		return err
 	}
-	r.RatePaise = rate
-	byWeight, err := perGram(roundFine(r.NetMg, gStep), rate)
+	r.RatePaise, r.RateMilli = rate, rateM
+	byWeight, err := perGramMilli(roundFine(r.NetMg, gStep), rateMilliOf(rate, rateM))
 	if err != nil {
 		return err
 	}
@@ -145,11 +178,12 @@ func bothWork(r *Record, step, gStep int64) error {
 
 // diffWork: difference + rate. fine = roundFine(weight − return weight, step); amount = roundFine(weight, gStep) × rate per gram.
 func diffWork(r *Record, step, gStep int64) (err error) {
+	normalizeRate(&r.RatePaise, &r.RateMilli)
 	if err = weighed(r, true); err != nil {
 		return err
 	}
 	r.FineMg, r.NetMg = roundFine(r.WeightMg-r.ReturnMg, step), 0
-	r.AmountPaise, err = perGram(roundFine(r.WeightMg, gStep), r.RatePaise)
+	r.AmountPaise, err = perGramMilli(roundFine(r.WeightMg, gStep), rateMilliOf(r.RatePaise, r.RateMilli))
 	return err
 }
 

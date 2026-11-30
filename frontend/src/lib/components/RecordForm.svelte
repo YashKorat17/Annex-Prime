@@ -32,7 +32,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories } from '$lib/types';
+ import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
@@ -120,7 +120,7 @@
  // A fine or fine cut row takes the metal's weight and purity and works out its fine; purity left blank is 100%, so the
  // weight is the fine. A row saved without a weight (at 100%) opens with its fine as the weight.
  type PayRow={mode:PayPart['mode'];amount?:number;method:string;rate?:number;weight?:number;touch?:number};
- const toRow=(p:PayPart):PayRow=>({mode:p.mode,amount:p.mode==='cash'?p.amountPaise/100:undefined,method:p.method||'Cash',rate:p.ratePaise||p.rateKgPaise?rateToUnit(cutKgPaise(p),wUnit):undefined,weight:p.mode==='cash'?undefined:toUnit(p.weightMg||p.fineMg,wUnit)||undefined,touch:p.weightMg&&p.touchBps?p.touchBps/100:undefined});
+ const toRow=(p:PayPart):PayRow=>({mode:p.mode,amount:p.mode==='cash'?p.amountPaise/100:undefined,method:p.method||'Cash',rate:p.ratePaise||p.rateMilli||p.rateKgPaise?(p.rateKgPaise?rateToUnit(p.rateKgPaise,wUnit):rateRupees(p.ratePaise,p.rateMilli)):undefined,weight:p.mode==='cash'?undefined:toUnit(p.weightMg||p.fineMg,wUnit)||undefined,touch:p.weightMg&&p.touchBps?p.touchBps/100:undefined});
  let payRows=$state<PayRow[]>(start.id&&start.kind==='payments'?partsOf(start).map(toRow):[{mode:'cash',method:'Cash',amount:startInvoice?(startInvoice.amountPaise-startInvoice.paidPaise)/100:undefined}]);
  // Editing an issued invoice or a payment: the API reverses it first, so balances here leave it out.
  const own=start.id&&start.balance?{customerId:start.customerId,paise:start.balance.afterPaise-start.balance.beforePaise,fineMg:start.balance.afterFineMg-start.balance.beforeFineMg}:undefined;
@@ -137,7 +137,7 @@
  // The purity the line's stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
  let lineStockTouch=$state<number|undefined>();
  // With Tax lines carry their own HSN and GST. Retail: the current fine rate stays for the next line, the day's rate being one.
- let lineHsn=$state('');let lineGst=$state<number|undefined>();let lineFineRate=$state<number|undefined>(start.lines.at(-1)?.fineRatePaise?start.lines.at(-1)!.fineRatePaise!/100:undefined);
+ let lineHsn=$state('');let lineGst=$state<number|undefined>();let lineFineRate=$state<number|undefined>(start.lines.at(-1)?.fineRatePaise||start.lines.at(-1)?.fineRateMilli?rateRupees(start.lines.at(-1)!.fineRatePaise,start.lines.at(-1)!.fineRateMilli):undefined);
  let bagsOpen=$state(false);
  // rackAuto: the rack came with a suggested touch, so the suggestions stay on all the product's stock.
  let rackAuto=$state(false);
@@ -322,7 +322,6 @@
    }
    if (key) {
     workIn[key] = g;
-    capWork(key);
     toast.success(`Work weight: ${workIn[key]} g loaded`, { duration: 1500 });
    } else if (itemRows.length) {
     itemRows[0].weight = g;
@@ -379,7 +378,7 @@
  // Typing a touch the product holds takes the stock from that line; any other touch only changes the bill.
  function typedTouch(e:Event){const t=(e.currentTarget as HTMLInputElement).valueAsNumber;if(!stockIn&&product?.stocks.some(s=>s.touchBps===Math.round(t*100)))lineStockTouch=t}
  // Each bag row is a number of bags and the weight of one bag; their total is deducted from the weight.
- const lineInput=():LineInput=>({description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:entry==='full'&&!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,wUnit)})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):Math.round((lineRate||0)*100),fineRatePaise:isRetail&&!imit?Math.round((lineFineRate||0)*100):0,hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)});
+ const lineInput=():LineInput=>{const lr=rateSplit(lineRate),fr=rateSplit(lineFineRate);return {description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:entry==='full'&&!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,wUnit)})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):lr.paise,...(entry==='full'&&lineRateType==='weight'||!lr.milli?{}:{rateMilli:lr.milli}),fineRatePaise:isRetail&&!imit?fr.paise:0,...(isRetail&&!imit&&fr.milli?{fineRateMilli:fr.milli}:{}),hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)}};
  let hasLineProd=$derived(!!product||!!lineDescription.trim());
  let draft=$derived(hasLineProd&&(lineWeight||(imit&&linePieces))?priceLine(product??{name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},lineInput()):undefined);
  // Bills that take stock out warn before saving when the stock line holds too little.
@@ -412,8 +411,8 @@
  // Each row as the API keeps it: fine = weight × purity (100% when blank, sent as the fine alone), to the metal's decimals; a
  // fine cut's amount is that fine × rate per gram, rounded like the API.
  let parts=$derived(payRows.map((x):PayPart=>{if(x.mode==='cash')return {mode:'cash',amountPaise:Math.round((x.amount||0)*100),method:x.method,fineMg:0,ratePaise:0};
-  const kg=x.mode==='cut'&&wUnit==='kg',rateKgPaise=kg?Math.round((x.rate||0)*100):0,ratePaise=x.mode!=='cut'?0:kg?halfAway(rateKgPaise/1000):Math.round((x.rate||0)*100),weightMg=fromUnit(x.weight,wUnit),touchBps=Math.round((x.touch||100)*100),fineMg=roundFine(fineFrom(weightMg,touchBps),fineStep(recordMetal));
-  return {mode:x.mode,amountPaise:kg?halfAway(fineMg*rateKgPaise/1000000):halfAway(fineMg*ratePaise/1000),method:'',fineMg,ratePaise,...(kg?{rateKgPaise}:{}),...(touchBps!==10000?{weightMg,touchBps}:{})}}));
+  const kg=x.mode==='cut'&&wUnit==='kg',rateKgPaise=kg?Math.round((x.rate||0)*100):0,rs=rateSplit(x.rate),ratePaise=x.mode!=='cut'?0:kg?halfAway(rateKgPaise/1000):rs.paise,rateMilli=x.mode==='cut'&&!kg?rs.milli:0,weightMg=fromUnit(x.weight,wUnit),touchBps=Math.round((x.touch||100)*100),fineMg=roundFine(fineFrom(weightMg,touchBps),fineStep(recordMetal));
+  return {mode:x.mode,amountPaise:kg?halfAway(fineMg*rateKgPaise/1000000):halfAway(fineMg*rateToMilli(x.rate)/10000),method:'',fineMg,ratePaise,...(rateMilli?{rateMilli}:{}),...(kg?{rateKgPaise}:{}),...(touchBps!==10000?{weightMg,touchBps}:{})}}));
  const payTotal=(mode:PayPart['mode'],key:'amountPaise'|'fineMg')=>parts.filter(p=>p.mode===mode).reduce((s,p)=>s+p[key],0);
  let cashPaise=$derived(payTotal('cash','amountPaise'));let fineMg=$derived(payTotal('fine','fineMg'));let cutMg=$derived(payTotal('cut','fineMg'));let cutPaise=$derived(payTotal('cut','amountPaise'));
  let cashMethods=$derived([...new Set(parts.filter(p=>p.mode==='cash'&&p.amountPaise).map(p=>p.method))].join(', '));
@@ -442,12 +441,12 @@
  let templates=$derived(employeeTemplates(company,customer));
  // Each number field's input shows grams or rupees; the record keeps milligrams and paise.
  const scaleOf:Record<string,number>={grams:1000,rupees:100};
- let workIn=$state<Record<string,number|undefined>>({weightMg:start.weightMg?start.weightMg/1000:undefined,returnMg:start.returnMg?start.returnMg/1000:undefined,netMg:start.netMg?start.netMg/1000:undefined,ratePaise:start.ratePaise?start.ratePaise/100:undefined});
+ let workIn=$state<Record<string,number|undefined>>({weightMg:start.weightMg?start.weightMg/1000:undefined,returnMg:start.returnMg?start.returnMg/1000:undefined,netMg:start.netMg?start.netMg/1000:undefined,ratePaise:start.ratePaise||start.rateMilli?rateRupees(start.ratePaise,start.rateMilli):undefined});
  // What the type's inputs hold, in the record's units; a field the type does not show counts as nothing.
  let workNum=$derived(Object.fromEntries((template?.fields??[]).filter(f=>!f.worked&&scaleOf[f.type]).map(f=>[f.key,Math.round((workIn[f.key]||0)*scaleOf[f.type])])) as Partial<Record<WorkKey,number>>);
  function pickTemplate(t:WorkTemplate,employee=customerId){const was=(company.workTemplates??[]).find(x=>x.id===templateId);if(t.id!==templateId)unfill();templateId=t.id;workType=t.type;if(!workName.trim()||workName===was?.name)workName=t.name;fillFrom(lastOf(t.id,employee))}
  // A row's cRate: what the process's customer pays a piece of it (paise), when the work has its own prices (see ProcessPrices).
- let pieceRows=$state<{name:string;pieces?:number;rate?:number;cRate?:number}[]>((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces,rate:p.ratePaise/100,cRate:p.customerRatePaise})));
+ let pieceRows=$state<{name:string;pieces?:number;rate?:number;cRate?:number}[]>((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces,rate:rateRupees(p.ratePaise,p.rateMilli),cRate:p.customerRatePaise})));
  // Product rows, on every template (optional): the products the employee took, picked from products or typed by name. With removeStock
  // ticked the API takes the picked ones' weights off stock; workGiven is what the saved work took, in stock again while it is edited.
  let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,touch:p.touchBps?p.touchBps/100:undefined})));
@@ -455,21 +454,14 @@
  const workGiven=start.removeStock?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+p.weightMg}return m},{}):{};
  $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined})});
  const liveRows=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim());
- const pieceOut=():WorkPiece[]=>liveRows().map(p=>({name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:Math.round((p.rate||0)*100),amountPaise:Math.round(p.pieces||0)*Math.round((p.rate||0)*100),...(p.cRate?{customerRatePaise:p.cRate}:{})}));
+ const pieceOut=():WorkPiece[]=>liveRows().map(p=>{const rs=rateSplit(p.rate);return {name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:rs.paise,...(rs.milli?{rateMilli:rs.milli}:{}),amountPaise:Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10),...(p.cRate?{customerRatePaise:p.cRate}:{})}});
  const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>({...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),touchBps:imit?0:Math.round((p.touch||0)*100)}));
  // The products' total fills the weight, until a different weight is typed.
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
  $effect(()=>{const mg=itemsMg;if(kind!=='works')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});
- let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workNum.ratePaise??0,pieceRows:hasPieces(workType)?pieceOut():[]},recordMetal));
- // The return weight is never more than the weight, and the net weight never more than the return weight (the weight, when nothing
- // came back), as the API's weighed and returned check: the inputs stop at that limit as they are typed, and a limit that falls under
- // them later (the weight made smaller) shows in red under the fields and stops the save.
+ let workRateSplit=$derived(rateSplit(workIn.ratePaise));
+ let workOut=$derived(template?.price({weightMg:workNum.weightMg??0,returnMg:workNum.returnMg??0,netMg:workNum.netMg??0,ratePaise:workRateSplit.paise,rateMilli:workRateSplit.milli,pieceRows:hasPieces(workType)?pieceOut():[]},recordMetal));
  const workHas=(key:WorkKey)=>!!template?.fields.some(f=>f.key===key&&!f.worked);
- // No limit until the weight is in, so a return typed first is not cut to nothing.
- let workLimit=$derived<Partial<Record<WorkKey,number>>>({returnMg:workIn.weightMg||undefined,netMg:(workHas('returnMg')&&workIn.returnMg)||workIn.weightMg||undefined});
- let workTooMuch=$derived(kind!=='works'?'':(workNum.returnMg??0)>(workNum.weightMg??0)?`The return weight cannot be more than the weight (${grams(workNum.weightMg??0)}).`
-  :workHas('netMg')&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0)?`The net weight cannot be more than the ${workNum.returnMg?'return weight':'weight'} (${grams((workNum.returnMg||workNum.weightMg)??0)}).`:'');
- function capWork(key:WorkKey){const max=workLimit[key],v=workIn[key];if(max===undefined||v===undefined||!(v>max))return;workIn[key]=max;toast.warning(`${key==='returnMg'?'The return weight':'The net weight'} cannot be more than ${key==='returnMg'||!workIn.returnMg?'the weight':'the return weight'}: set to ${max} g.`)}
  // Unfinished while what it is paid on is blank (net weight, pieces, or the return weight on a difference work): saved so, it shows at the top of
  // Works with the days it should take. Finishing a work saved unfinished fills its return date with today, which teaches those days; a work
  // entered finished may be given one (blank: it teaches nothing).
@@ -804,10 +796,9 @@
   if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
   if(kind==='works'){
    const returnMg=workNum.returnMg??0;
-   if(workTooMuch){formError=workTooMuch;return}
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
    r.pieceRows=hasPieces(workType)?pieceOut():[];r.workItems=itemOut();r.removeStock=removeStock&&r.workItems.some(p=>p.productId);
-   r.weightMg=workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workNum.ratePaise??0;
+   r.weightMg=workNum.weightMg??0;r.returnMg=returnMg;r.netMg=workNum.netMg??0;r.ratePaise=workRateSplit.paise;if(workRateSplit.milli)r.rateMilli=workRateSplit.milli;else delete r.rateMilli;
    r.open=openNow;r.doneDate=openNow?'':doneDate;if(r.doneDate&&r.date&&r.doneDate<r.date){formError='The return date cannot be before the work’s date.';return}
    if(r.workItems.some(p=>!p.name||p.weightMg<1||p.touchBps>10000)){formError='Each product row needs a product (picked or typed), a weight and a touch of 0–100%.';return}
    if(r.removeStock&&!imit&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the touch of each product to take its weight off stock.';return}
@@ -1173,7 +1164,7 @@
        <label class="field"><span class="label">HSN code</span><Input maxlength={8} inputmode="numeric" pattern={patterns.hsn} title="4–8 digits" bind:value={lineHsn}/></label>
        {#if byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>
        {:else}<label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
-       <label class="field"><span class="label">Rate (₹ / {byPiece?'piece':'g'})</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
+       <label class="field"><span class="label">Rate (₹ / {byPiece?'piece':'g'})</span><Input type="number" min="0" step="0.001" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineGst}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
       </div>
@@ -1193,8 +1184,8 @@
        {#if product?.retail?.variants?.length}<label class="field"><span class="label">Variant</span><NativeSelect class="w-full" value={lineVariant} onchange={e=>pickVariant(e.currentTarget.value)}><option value="">Its own price</option>{#each product.retail.variants as v (v.id)}<option value={v.id}>{v.name}</option>{/each}</NativeSelect></label>{/if}
        <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRetailUnit}>{#each retailUnits as [value,label] (value)}<option {value}>{value===''?'Labour ₹ a gram':value==='pc'?'Labour ₹ a piece':label}</option>{/each}</NativeSelect></label>
        {#if lineRetailUnit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
-       <label class="field"><span class="label">{lineRetailUnit==='fixed'?'Price (₹ a piece)':lineRetailUnit==='pc'?'Labour (₹ a piece)':'Labour (₹ / g)'}</span><Input type="number" min="0" step="0.01" list="line-rates" bind:value={lineRate}/></label>
-       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Fine rate (₹ / g)</span><button type="button" class="ml-1 rounded bg-muted px-1.5 text-[11px] font-medium hover:bg-black hover:text-white" onclick={fineFromPrice} title="The price typed is for touch + wstg: turn it into the 100% fine rate (Alt+C)">To fine (Alt C)</button></span><Input type="number" min="0" step="0.01" title="The current fine rate; it stays for the next line. Typed a price at touch + wstg? Press Alt+C to turn it into the fine rate." bind:value={lineFineRate}/></label>
+       <label class="field"><span class="label">{lineRetailUnit==='fixed'?'Price (₹ a piece)':lineRetailUnit==='pc'?'Labour (₹ a piece)':'Labour (₹ / g)'}</span><Input type="number" min="0" step="0.001" list="line-rates" bind:value={lineRate}/></label>
+       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Fine rate (₹ / g)</span><button type="button" class="ml-1 rounded bg-muted px-1.5 text-[11px] font-medium hover:bg-black hover:text-white" onclick={fineFromPrice} title="The price typed is for touch + wstg: turn it into the 100% fine rate (Alt+C)">To fine (Alt C)</button></span><Input type="number" min="0" step="0.001" title="The current fine rate; it stays for the next line. Typed a price at touch + wstg? Press Alt+C to turn it into the fine rate." bind:value={lineFineRate}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
       </div>
       {@render touchChips()}
@@ -1214,7 +1205,7 @@
       <div class="grid grid-cols-2 gap-3 @lg:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
        {#if !imit}{@render stockPurity()}<label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
        {#if lineRateType==='piece'&&!imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces}/></label>{/if}
-       <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':wUnit})</span><Input type="number" min="0" step={lineRateType==='weight'&&wUnit==='g'?0.0001:0.01} list="line-rates" bind:value={lineRate}/></label>
+       <label class="field"><span class="label">Rate (₹ per {lineRateType==='piece'?'piece':wUnit})</span><Input type="number" min="0" step={lineRateType==='weight'&&wUnit==='g'?0.0001:0.001} list="line-rates" bind:value={lineRate}/></label>
        {@render rackField(true)}
       </div>
       {#if !imit}<details class="rounded-md border" data-bags bind:open={bagsOpen}>
@@ -1238,7 +1229,7 @@
      {#if picked.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted/50 p-2" role="group" aria-label="Change the selected lines">
       <span class="self-center text-sm font-medium">{picked.length} selected</span>
       {#if entry!=='tax'&&!imit}<label class="field w-28"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="Same" bind:value={bulkWst}/></label>{/if}
-      <label class="field w-32"><span class="label">{entry==='retail'?'Labour (₹ / g)':entry==='tax'?'Rate (₹ / g)':`Rate (₹ / ${lineRateType==='piece'?'piece':wUnit})`}</span><Input type="number" min="0" step="0.01" placeholder="Same" bind:value={bulkRate}/></label>
+      <label class="field w-32"><span class="label">{entry==='retail'?'Labour (₹ / g)':entry==='tax'?'Rate (₹ / g)':`Rate (₹ / ${lineRateType==='piece'?'piece':wUnit})`}</span><Input type="number" min="0" step="0.001" placeholder="Same" bind:value={bulkRate}/></label>
       {#if !imit}<label class="field w-28"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Same" bind:value={bulkTouch}/></label>{/if}
       <Button type="button" size="sm" onclick={applyBulk}><Check data-icon="inline-start"/>Apply</Button>
       <Button type="button" size="sm" variant="destructive" onclick={deleteBulk}><Trash2 data-icon="inline-start"/>Delete {picked.length}</Button>
@@ -1292,7 +1283,7 @@
          <label class="field"><span class="label">Weight ({wUnit})</span><Input type="number" step={unitStep(wUnit)} placeholder="0.000" aria-label={`Row ${i+1}: weight of the ${recordMetal.toLowerCase()}`} bind:value={row.weight} onfocus={() => (scaleTarget = { kind: 'pay', index: i })}/></label>
          <label class="field"><span class="label">Purity (%)</span><Input type="number" min="0.01" max="100" step="0.01" inputmode="decimal" placeholder="100" aria-label={`Row ${i+1}: purity in percent, 100 when blank`} bind:value={row.touch}/></label>
          {#if row.mode==='fine'}<label class="field"><span class="label">Fine {recordMetal.toLowerCase()} ({wUnit})</span><Input type="text" readonly tabindex={-1} class="bg-muted font-semibold tabular-nums" aria-label={`Row ${i+1}: fine, worked out`} value={weightIn(p.fineMg,wUnit)}/></label>
-         {:else}<label class="field"><span class="label">Rate (₹ per {wUnit})</span><Input type="number" min="0" step="0.01" placeholder="0.00" bind:value={row.rate}/></label>{/if}
+         {:else}<label class="field"><span class="label">Rate (₹ per {wUnit})</span><Input type="number" min="0" step="0.001" placeholder="0.00" bind:value={row.rate}/></label>{/if}
         {/if}
         <div class="col-start-2 flex justify-self-end @xl:col-start-auto"><Button type="button" variant="ghost" size="icon" aria-label={`Row ${i+1}: make it ${minus(p)?'plus':'minus'}`} title="Plus or minus" disabled={!(row.mode==='cash'?row.amount:row.weight)} onclick={()=>flip(row)}><Diff/></Button><Button type="button" variant="ghost" size="icon" aria-label={`Remove row ${i+1}`} disabled={payRows.length===1} onclick={()=>payRows.splice(i,1)}><Trash2/></Button></div>
         {#if row.mode!=='cash'}<p class="label col-span-full tabular-nums">{#if p.fineMg}Fine = {grams(p.weightMg??p.fineMg)} × {percent(p.touchBps??10000)} = {grams(p.fineMg)}{row.mode==='cut'?` × ${unitRate(cutKgPaise(p),wUnit)} = ${money(p.amountPaise)}.`:'.'} {:else}Enter the weight; purity left blank is 100%.{/if}{#if row.mode==='fine'}{' '}{(direction==='paid')!==(p.fineMg<0)?'Given to them; it leaves':'Taken from them; it enters'} metal stock.{/if}</p>{/if}
@@ -1367,14 +1358,13 @@
      {:else if f.type==='text'}<label class="field col-span-2 sm:col-span-3"><span class="label">{f.label}</span><Input name={f.key} required minlength={2} maxlength={160} bind:value={workName} placeholder="e.g. Ring Polish"/></label>
      {:else if f.type==='comment'}<label class="field col-span-full"><span class="label">{f.label}</span><Textarea name="notes" maxlength={2000} rows={2} value={start.notes} placeholder="Anything to remember about this work"/></label>
      {:else if f.type==='pieces'}<div class="field col-span-full"><span class="label">{f.label}</span>
-      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} onchange={()=>{if(p.rate===undefined)p.rate=pieceRateFor(p.name)}} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.01" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(p.pieces||0)*Math.round((p.rate||0)*100))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
+      {#each pieceRows as p,i (i)}<div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_7rem_auto]"><Input aria-label="Piece name" maxlength={80} list="work-names" bind:value={p.name} onchange={()=>{if(p.rate===undefined)p.rate=pieceRateFor(p.name)}} placeholder="e.g. Ring"/><Input aria-label="Pieces" type="number" min="0" step="1" bind:value={p.pieces} onfocus={() => (scaleTarget = { kind: 'work-piece', index: i })} placeholder="Pieces"/><Input aria-label="Rate per piece (₹)" type="number" min="0" step="0.001" list="piece-rates" bind:value={p.rate} placeholder="₹ each"/><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 tabular-nums">{money(Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10))}</div><Button type="button" size="icon" variant="ghost" aria-label="Remove row" onclick={()=>pieceRows.splice(i,1)}><Trash2/></Button></div>{/each}
       <Button type="button" size="sm" variant="outline" class="justify-self-start" onclick={addWorkRow}><Plus data-icon="inline-start"/>Add pieces</Button></div>
      {:else if f.type==='items'}<div class="field col-span-full"><span class="label">{f.label} (optional): the products the employee took. Pick them by name, code, QR code or touch, or scan them; one not in your products can be typed by name. Their total fills the weight.</span>{@render workProducts()}</div>
-     {:else}{@const must=!!f.need}{@const step=f.type==='rupees'?0.01:0.001}{@const max=f.key==='returnMg'||f.key==='netMg'?workLimit[f.key]:undefined}{@const over=!!workTooMuch&&(f.key==='returnMg'?(workNum.returnMg??0)>(workNum.weightMg??0):f.key==='netMg'&&(workNum.netMg??0)>((workNum.returnMg||workNum.weightMg)??0))}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}{#if max!==undefined}<span class="text-muted-foreground font-normal">&nbsp;· up to {max} g</span>{/if}</span><Input type="number" min={must?step:0} {max} {step} required={must} aria-invalid={over||undefined} class={over?'border-destructive':''} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }} oninput={()=>capWork(f.key)}/></label>{/if}
+     {:else}{@const must=!!f.need}{@const step=0.001}<label class="field"><span class="label">{f.label}{f.unit?` (${f.unit})`:''}</span><Input type="number" min={must?step:0} {step} required={must} list={f.key==='ratePaise'?'work-rates':undefined} bind:value={workIn[f.key]} onfocus={() => { if (f.type === 'grams') scaleTarget = { kind: 'work-field', key: f.key }; }}/></label>{/if}
     {/each}
    </div>
    {#if rateTips.length&&template?.fields.some(f=>f.key==='ratePaise')}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested rates"><span class="label">Suggested rate{customer?` for ${customer.name}`:''}:</span>{#each rateTips as t (t.rate)}<Button type="button" size="sm" variant={workIn.ratePaise===t.rate?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>workIn.ratePaise=t.rate}>₹{t.rate}{t.own?' · their own':''}</Button>{/each}</div>{/if}
-   {#if workTooMuch}<p class="text-destructive text-sm" role="alert">{workTooMuch}</p>{/if}
    {#if openNow}<p class="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">Unfinished: {waitingOn(workType)} {workType==='both'?'are':'is'} not filled in yet, so it shows at the top of Works with the days it should take, and you get a notice if it is not back by then. Fill {waitingOn(workType)} in when it comes back.</p>
    {:else}<div class="grid gap-2 sm:grid-cols-[12rem_1fr] sm:items-end"><label class="field"><span class="label">Returned on{start.open?'':' (optional)'}</span><Input type="date" aria-label="Returned on" min={start.date||undefined} max={today()} bind:value={doneDate}/></label>
     <p class="label">{start.open?'The day it came back: it teaches how many days this template’s works take.':'The day it came back, when it was given out earlier: it teaches how many days this template’s works take. Blank: entered finished, teaches nothing.'}</p></div>{/if}

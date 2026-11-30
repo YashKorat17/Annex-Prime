@@ -92,7 +92,7 @@
     <div class="grid gap-3">
      {#if rows.length > 1}
       <div class="flex flex-wrap items-end gap-2">
-       <label class="field"><span class="label">Same rate for every row (₹ a piece)</span><Input class="h-9 w-32 text-right" type="number" min="0" step="0.01" inputmode="decimal" bind:value={allRate} placeholder="0"/></label>
+       <label class="field"><span class="label">Same rate for every row (₹ a piece)</span><Input class="h-9 w-32 text-right" type="number" min="0" step="0.001" inputmode="decimal" bind:value={allRate} placeholder="0"/></label>
        <Button type="button" variant="outline" size="sm" class="h-9" disabled={allRate === undefined || allRate < 0} onclick={applyAll}><CopyCheck data-icon="inline-start"/>Apply to all {rows.length}</Button>
       </div>
      {/if}
@@ -106,7 +106,7 @@
            {#if was && paise(rowRates[i]) !== was}<button type="button" class="ml-1.5 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted" title="The last price {customerName} was given for {r.name}" onclick={() => rowRates[i] = was / 100}><History class="size-3"/>Last {money(was)}</button>{/if}</td>
           <td class="px-3 py-1.5 text-right tabular-nums">{r.pieces || '—'}</td>
           <td class="px-3 py-1.5 text-right tabular-nums text-muted-foreground max-sm:hidden">{r.ratePaise ? money(r.ratePaise) : '—'}</td>
-          <td class="px-3 py-1.5"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" inputmode="decimal" aria-label={`Customer rate a piece, ${r.name || `row ${i + 1}`}`} bind:value={rowRates[i]} placeholder="0"/></td>
+          <td class="px-3 py-1.5"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.001" inputmode="decimal" aria-label={`Customer rate a piece, ${r.name || `row ${i + 1}`}`} bind:value={rowRates[i]} placeholder="0"/></td>
           <td class="px-3 py-1.5 text-right font-medium tabular-nums">{money(rowPaise[i])}</td>
          </tr>
         {/each}
@@ -115,7 +115,7 @@
           <td class="px-3 py-1.5 font-medium">Pieces</td>
           <td class="px-3 py-1.5"><Input class="ml-auto h-8 w-20 text-right" type="number" min="0" max="1000000" step="1" inputmode="numeric" aria-label="Pieces for the customer" bind:value={pieces} placeholder="0"/></td>
           <td class="max-sm:hidden"></td>
-          <td class="px-3 py-1.5"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.01" inputmode="decimal" aria-label="Customer rate a piece" bind:value={pieceRate} placeholder="0"/></td>
+          <td class="px-3 py-1.5"><Input class="ml-auto h-8 w-24 text-right" type="number" min="0" step="0.001" inputmode="decimal" aria-label="Customer rate a piece" bind:value={pieceRate} placeholder="0"/></td>
           <td class="px-3 py-1.5 text-right font-medium tabular-nums">{money(typedPaise)}</td>
          </tr>
         {/if}
@@ -123,7 +123,7 @@
          <td class="px-3 py-1.5"><span class="flex items-center gap-1.5 font-medium"><Tags class="size-3.5 text-muted-foreground"/>{diff ? 'Weight' : 'Net weight'}</span>{#if !mg}<span class="label block">None on this work yet: this part adds once it is filled in.</span>{/if}</td>
          <td class="px-3 py-1.5 text-right tabular-nums">{mg ? grams(mg) : '—'}</td>
          <td class="max-sm:hidden"></td>
-         <td class="px-3 py-1.5"><div class="flex items-center justify-end gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.01" inputmode="decimal" aria-label="Customer rate a gram" bind:value={gram} placeholder="0"/><span class="label">/g</span></div></td>
+         <td class="px-3 py-1.5"><div class="flex items-center justify-end gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.001" inputmode="decimal" aria-label="Customer rate a gram" bind:value={gram} placeholder="0"/><span class="label">/g</span></div></td>
          <td class="px-3 py-1.5 text-right font-medium tabular-nums">{money(weightPaise)}</td>
         </tr>
        </tbody>

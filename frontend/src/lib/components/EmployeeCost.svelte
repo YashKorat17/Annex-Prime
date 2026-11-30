@@ -179,8 +179,8 @@
      <td class="w-28"><NativeSelect class="w-full" aria-label="Unit" bind:value={o.unit}>{#each Object.entries(outputUnits) as [u, label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></td>
      <td class="w-28"><Input aria-label="A day, alone" type="number" min="0" step="0.001" bind:value={o.qty}/></td>
      <td class="w-24"><Input aria-label="Share of time" type="number" min="0" max="100" step="1" bind:value={o.share} placeholder={totals.evenShare ? String(Math.round(t.share * 100)) : '0'}/></td>
-     <td class="w-28"><Input aria-label="Pay per unit" type="number" min="0" step="0.01" bind:value={o.pay}/></td>
-     <td class="w-28"><Input aria-label="Charge per unit" type="number" min="0" step="0.01" bind:value={o.charge}/></td>
+     <td class="w-28"><Input aria-label="Pay per unit" type="number" min="0" step="0.001" bind:value={o.pay}/></td>
+     <td class="w-28"><Input aria-label="Charge per unit" type="number" min="0" step="0.001" bind:value={o.charge}/></td>
      <td class="num whitespace-nowrap">{qtyText(t.monthQty, o.unit)}<div class="label">{qtyText(t.dayQty, o.unit)} a day</div>{#if real !== undefined}<div class={['text-xs', Math.round(real * 1000) < t.dayQty ? 'text-destructive' : 'text-emerald-700']} title={`What their work entries of the last ${span} days gave per day worked`}>did {qtyText(Math.round(real * 1000), o.unit)} a day</div>{/if}</td>
      <td class="num whitespace-nowrap font-medium text-amber-800">{t.unitCost ? `${money(t.unitCost)} / ${outputUnits[o.unit]}` : '—'}<div class="label font-normal">{money(t.costPaise)} a month</div></td>
      <td class={['num whitespace-nowrap font-medium', t.profitPaise < 0 ? 'text-destructive' : 'text-emerald-700']}>{o.charge ? money(t.profitPaise) : '—'}{#if o.charge}<div class="label font-normal">{percent(t.marginBps)} of {money(t.chargePaise)}</div>{/if}</td>

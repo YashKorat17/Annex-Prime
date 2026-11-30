@@ -1,15 +1,15 @@
-<script lang="ts" module>
- import type { RetailPrice, RetailUnit } from '$lib/types';
- // A product's retail price as the form types it: rupees and percent; variants as rows. toPrice gives what the API keeps.
- export interface PriceRow { id: string; name: string; wastage?: number; rate?: number; unit: RetailUnit; weight?: number }
- export const toRows = (p?: RetailPrice): { wastage?: number; rate?: number; unit: RetailUnit; rows: PriceRow[] } => ({
-  wastage: p?.wastageBps ? p.wastageBps / 100 : undefined, rate: p?.ratePaise ? p.ratePaise / 100 : undefined, unit: p?.unit ?? '',
-  rows: (p?.variants ?? []).map(v => ({ id: v.id, name: v.name, wastage: v.wastageBps ? v.wastageBps / 100 : undefined, rate: v.ratePaise ? v.ratePaise / 100 : undefined, unit: v.unit ?? '', weight: v.weightMg ? v.weightMg / 1000 : undefined })),
- });
- const bps = (n?: number) => Math.round((n || 0) * 100);
- export const toPrice = (f: ReturnType<typeof toRows>): RetailPrice => ({ wastageBps: bps(f.wastage), ratePaise: bps(f.rate), unit: f.unit,
-  variants: f.rows.filter(r => r.name.trim() || r.rate || r.wastage || r.weight).map(r => ({ id: r.id, name: r.name.trim().replace(/\s+/g, ' '), wastageBps: bps(r.wastage), ratePaise: bps(r.rate), unit: r.unit, weightMg: Math.round((r.weight || 0) * 1000) })) });
-</script>
+ <script lang="ts" module>
+  import { rateRupees, rateSplit, type RetailPrice, type RetailUnit } from '$lib/types';
+  // A product's retail price as the form types it: rupees and percent; variants as rows. toPrice gives what the API keeps.
+  export interface PriceRow { id: string; name: string; wastage?: number; rate?: number; unit: RetailUnit; weight?: number }
+  export const toRows = (p?: RetailPrice): { wastage?: number; rate?: number; unit: RetailUnit; rows: PriceRow[] } => ({
+   wastage: p?.wastageBps ? p.wastageBps / 100 : undefined, rate: p?.ratePaise || p?.rateMilli ? rateRupees(p.ratePaise, p.rateMilli) : undefined, unit: p?.unit ?? '',
+   rows: (p?.variants ?? []).map(v => ({ id: v.id, name: v.name, wastage: v.wastageBps ? v.wastageBps / 100 : undefined, rate: v.ratePaise || v.rateMilli ? rateRupees(v.ratePaise, v.rateMilli) : undefined, unit: v.unit ?? '', weight: v.weightMg ? v.weightMg / 1000 : undefined })),
+  });
+  const bps = (n?: number) => Math.round((n || 0) * 100);
+  export const toPrice = (f: ReturnType<typeof toRows>): RetailPrice => { const r = rateSplit(f.rate); return { wastageBps: bps(f.wastage), ratePaise: r.paise, ...(r.milli ? { rateMilli: r.milli } : {}), unit: f.unit,
+   variants: f.rows.filter(x => x.name.trim() || x.rate || x.wastage || x.weight).map(x => { const vr = rateSplit(x.rate); return { id: x.id, name: x.name.trim().replace(/\s+/g, ' '), wastageBps: bps(x.wastage), ratePaise: vr.paise, ...(vr.milli ? { rateMilli: vr.milli } : {}), unit: x.unit, weightMg: Math.round((x.weight || 0) * 1000) }; }) }; };
+ </script>
 <script lang="ts">
  import { Plus, Trash2 } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
@@ -26,7 +26,7 @@
  <div class="grid gap-3 sm:grid-cols-3">
   {#if !imit}<label class="field"><span class="label">Retail wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="0" bind:value={value.wastage}/></label>{/if}
   <label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={value.unit}>{#each retailUnits as [u,label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect></label>
-  <label class="field"><span class="label">{rateLabel(value.unit)}</span><Input type="number" min="0" step="0.01" placeholder="0" bind:value={value.rate}/></label>
+  <label class="field"><span class="label">{rateLabel(value.unit)}</span><Input type="number" min="0" step="0.001" placeholder="0" bind:value={value.rate}/></label>
  </div>
  <div class="grid gap-2">
   <span class="label">Variants (optional): a size or design with its own retail price. A retail bill picks one.</span>
@@ -34,7 +34,7 @@
    <Input aria-label={`Variant ${i+1} name`} maxlength={60} placeholder="Name, e.g. 18 inch" bind:value={row.name}/>
    {#if !imit}<Input aria-label={`Variant ${i+1} wastage (%)`} type="number" min="0" max="100" step="0.01" placeholder="Wstg %" bind:value={row.wastage}/>{:else}<span></span>{/if}
    <NativeSelect class="w-full" aria-label={`Variant ${i+1} rate by`} bind:value={row.unit}>{#each retailUnits as [u,label] (u)}<option value={u}>{label}</option>{/each}</NativeSelect>
-   <Input aria-label={`Variant ${i+1} ${rateLabel(row.unit)}`} type="number" min="0" step="0.01" placeholder="₹" bind:value={row.rate}/>
+   <Input aria-label={`Variant ${i+1} ${rateLabel(row.unit)}`} type="number" min="0" step="0.001" placeholder="₹" bind:value={row.rate}/>
    <Input aria-label={`Variant ${i+1} weight (g)`} type="number" min="0" step="0.001" placeholder="Weight g" bind:value={row.weight}/>
    <Button type="button" variant="ghost" size="icon" aria-label={`Remove variant ${i+1}`} onclick={()=>value.rows.splice(i,1)}><Trash2/></Button>
   </div>{/each}

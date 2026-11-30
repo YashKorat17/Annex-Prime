@@ -19,6 +19,7 @@ COPY backend/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/annexprime ./cmd/server && mkdir -p /out/data/uploads /out/data/backups /out/data/logs
 
 FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=api /out/annexprime /app/annexprime
 # Uploaded files and backups live in the /data volume, owned by the image's non-root user.
 COPY --from=api --chown=65532:65532 /out/data /data

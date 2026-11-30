@@ -89,24 +89,27 @@ func workCharge(company Company, s Process, w Record, first bool) int64 {
 	grams, pieces := rateBasis(company, s.TemplateID)
 	if !grams && !pieces {
 		if first {
-			return s.RatePaise
+			return (rateMilliOf(s.RatePaise, s.RateMilli) + 5) / 10
 		}
 		return 0
 	}
 	mg, pcs := workUnits(w)
 	var total int64
 	if grams {
-		v, err := perGram(mg, s.RatePaise)
+		v, err := perGramMilli(mg, rateMilliOf(s.RatePaise, s.RateMilli))
 		if err != nil {
 			return maxMoney
 		}
 		total = v
 	}
-	if pieces && s.PieceRate > 0 {
-		if pcs > maxMoney/s.PieceRate {
-			return maxMoney
+	if pieces {
+		if pm := rateMilliOf(s.PieceRate, s.PieceRateMilli); pm > 0 {
+			v, err := perPieceMilli(pcs, pm)
+			if err != nil {
+				return maxMoney
+			}
+			total += v
 		}
-		total += pcs * s.PieceRate
 	}
 	return min(total, maxMoney)
 }
@@ -115,23 +118,24 @@ func workCharge(company Company, s Process, w Record, first bool) int64 {
 // each piece row's pieces × its customer's rate (a work with no rows: the pieces typed in the price window × their
 // rate), plus the net weight (the weight on a difference work) × the rate a gram. ok is false past the supported range.
 func ownCharge(w Record) (paise int64, ok bool) {
-	add := func(pcs, rate int64) bool {
-		if rate > 0 && pcs > maxMoney/rate {
+	add := func(pcs, rate, rateM int64) bool {
+		v, err := perPieceMilli(pcs, rateMilliOf(rate, rateM))
+		if err != nil {
 			return false
 		}
-		paise += pcs * rate
+		paise += v
 		return paise <= maxMoney
 	}
 	for _, p := range w.PieceRows {
-		if !add(p.Pieces, p.CustomerRate) {
+		if !add(p.Pieces, p.CustomerRate, p.CustomerRateMilli) {
 			return maxMoney, false
 		}
 	}
-	if len(w.PieceRows) == 0 && !add(w.ProcessPieces, w.ProcessPieceRate) {
+	if len(w.PieceRows) == 0 && !add(w.ProcessPieces, w.ProcessPieceRate, w.ProcessPieceRateMilli) {
 		return maxMoney, false
 	}
 	mg, _ := workUnits(w)
-	byWeight, err := perGram(mg, w.ProcessGramRate)
+	byWeight, err := perGramMilli(mg, rateMilliOf(w.ProcessGramRate, w.ProcessGramRateMilli))
 	if err != nil || paise+byWeight > maxMoney {
 		return maxMoney, false
 	}

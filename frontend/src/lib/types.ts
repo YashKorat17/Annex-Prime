@@ -11,7 +11,7 @@ export type Page = 'overview' | Kind | 'backups' | 'team' | 'activity' | 'settin
 export interface Bag { count: number; bagWeightMg: number }
 // stockTouchBps: the touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 // discountPaise: the line's share of the bill's discount; tax falls on what is left.
-export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; discountPaise?: number;
+export interface Line { productId: string; description: string; hsn: string; metal: string; touchBps: number; weightMg: number; bags: Bag[]; bagCount: number; bagWeightMg: number; netWeightMg: number; wastageBps: number; fineMg: number; rateType: 'weight'|'piece'|'qty'|'retail'; pieces: number; ratePaise: number; rateMilli?: number; taxBps: number; amountPaise: number; taxPaise: number; rackId: string; rackName: string; stockTouchBps?: number; fineRatePaise?: number; fineRateMilli?: number; discountPaise?: number;
  // Retail lines: how the rate counts: '' labour a gram on the metal's value, 'pc' labour a piece on it, 'fixed' a fixed price a piece.
  retailUnit?: RetailUnit;
  // Orders only: the name the party reads for the product (blank: its own) and a comment for them, on the order and its slip;
@@ -25,8 +25,8 @@ export interface Comment { id: string; text: string; by: string; at: string }
 // value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.
 export type RetailUnit = '' | 'pc' | 'fixed';
 export const retailUnits: [RetailUnit, string][] = [['', '₹ a gram'], ['pc', '₹ a piece'], ['fixed', 'Fixed price a piece']];
-export interface RetailVariant { id: string; name: string; wastageBps: number; ratePaise: number; unit: RetailUnit; weightMg: number }
-export interface RetailPrice { wastageBps: number; ratePaise: number; unit: RetailUnit; variants: RetailVariant[] }
+export interface RetailVariant { id: string; name: string; wastageBps: number; ratePaise: number; rateMilli?: number; unit: RetailUnit; weightMg: number }
+export interface RetailPrice { wastageBps: number; ratePaise: number; rateMilli?: number; unit: RetailUnit; variants: RetailVariant[] }
 // How a product shows to buyers on shopping links (the API's ProductSell): noLinks keeps it off every link (they show it unless so);
 // blocks and variants are the description and prices a link shows.
 export interface ProductSell { noLinks?: boolean; piecePaise?: number; blocks?: SellBlock[]; variants?: SellVariant[]; photos?: Record<string, string> }
@@ -105,7 +105,7 @@ export interface ERPRecord {
  // Works: processOwn, the work's own prices for its step's customer, picked in the price window on saving it (ProcessPrices), in place of
  // the step's customer rate: each piece row's customerRatePaise, a rate a gram of net weight, and on a work with no piece rows pieces × a
  // rate typed there. See ownPaise.
- processOwn?: boolean; processGramRatePaise?: number; processPieces?: number; processPieceRatePaise?: number;
+ processOwn?: boolean; processGramRatePaise?: number; processGramRateMilli?: number; processPieces?: number; processPieceRatePaise?: number; processPieceRateMilli?: number; rateMilli?: number;
  // Customers and employees: fine in the metals the company added, by name (Gold and Silver have their own fields).
  openingFine?: Record<string,number>; closingFine?: Record<string,number>;
  // Customers: the amount in each metal, by name (openingPaise and closingPaise are their sum), since one metal's bills never show in another.
@@ -143,7 +143,7 @@ export const workOpen = (type: string, w: { netMg?: number; returnMg?: number; p
  return t === 'weight' ? !w.netMg : t === 'piece' ? !pcs : t === 'both' ? !w.netMg || !pcs : t === 'diff' ? !w.returnMg : false;
 };
 // customerRatePaise: what the process's customer pays a piece of this row, when the work has its own prices (processOwn).
-export interface WorkPiece { name: string; pieces: number; ratePaise: number; amountPaise: number; customerRatePaise?: number }
+export interface WorkPiece { name: string; pieces: number; ratePaise: number; rateMilli?: number; amountPaise: number; customerRatePaise?: number; customerRateMilli?: number }
 // productId: the product picked; blank on a product typed by name that is not in products, which never moves stock.
 export interface WorkItem { productId?: string; name: string; weightMg: number; touchBps: number }
 // days: how long its works take to come back until finished works teach better (blank: defaultWorkDays).
@@ -160,7 +160,7 @@ export const isCommission = (r: Pick<ERPRecord,'kind'|'type'>) => r.kind === 'wo
 export const affRuleLabel = (rule?: AffRule) => !rule ? '' : rule.mode === 'amt' ? `${money(rule.value)} a work` : `${percent(rule.value)} of the amount`;
 export type WorkKey = 'date'|'name'|'weightMg'|'returnMg'|'netMg'|'diffMg'|'ratePaise'|'fineMg'|'amountPaise'|'pieceRows'|'workItems'|'notes';
 export interface WorkField { key:WorkKey; label:string; type:'date'|'text'|'grams'|'rupees'|'pieces'|'items'|'comment'; unit?:string; worked?:boolean; need?:boolean }
-export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'>[] };
+export type WorkInput = Pick<ERPRecord,'weightMg'|'returnMg'|'netMg'|'ratePaise'|'rateMilli'> & { pieceRows: Pick<WorkPiece,'pieces'|'ratePaise'|'rateMilli'>[] };
 export type WorkOut = { weightMg: number; netMg: number; diffMg: number; fineMg: number; amountPaise: number };
 export interface WorkTypeDef { label:string; fields:WorkField[]; price:(w:WorkInput,metal?:string)=>WorkOut }
 // Net weight is typed: the return weight after what was taken off it (the weight, when nothing came back); left blank, the work is unfinished.
@@ -168,18 +168,19 @@ export interface WorkTypeDef { label:string; fields:WorkField[]; price:(w:WorkIn
 const diffOf = (weightMg: number, w: Pick<WorkInput,'returnMg'>) => weightMg - (w.returnMg ?? 0);
 const wf = { date:{key:'date',label:'Date',type:'date'}, name:{key:'name',label:'Name',type:'text'}, weight:{key:'weightMg',label:'Weight',type:'grams',unit:'g'}, ret:{key:'returnMg',label:'Return weight',type:'grams',unit:'g'},
  net:{key:'netMg',label:'Net weight',type:'grams',unit:'g'}, diff:{key:'diffMg',label:'Difference (weight − return)',type:'grams',unit:'g',worked:true}, rate:{key:'ratePaise',label:'Rate',type:'rupees',unit:'₹ / g'}, amount:{key:'amountPaise',label:'Amount',type:'rupees',worked:true}, comment:{key:'notes',label:'Comment',type:'comment'}, items:{key:'workItems',label:'Products',type:'items'} } satisfies Record<string,WorkField>;
-const perGram = (mg: number, ratePaise: number) => Math.round(mg * ratePaise / 1000);
+const perGram = (mg: number, ratePaise: number, rateMilli = 0) => Math.round(mg * rateMilliOf(ratePaise, rateMilli) / 10000);
+const perPiece = (pieces: number, ratePaise: number, rateMilli = 0) => Math.round(pieces * rateMilliOf(ratePaise, rateMilli) / 10);
 const worked = (w: WorkInput, o: Partial<WorkOut>): WorkOut => ({ weightMg:w.weightMg, netMg:w.netMg??0, diffMg:diffOf(w.weightMg,w), fineMg:0, amountPaise:0, ...o });
 export const workTypes: Record<WorkType,WorkTypeDef> = {
  weight: { label:'Net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,wf.rate,wf.amount,wf.comment],
-  price:(w,metal)=>worked(w,{amountPaise:perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise)}) },
+  price:(w,metal)=>worked(w,{amountPaise:perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise,w.rateMilli)}) },
  piece: { label:'Pieces × rate', fields:[wf.date,wf.name,wf.items,wf.weight,wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.amount,wf.comment],
-  price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)}) },
+  price:w=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+perPiece(p.pieces,p.ratePaise,p.rateMilli),0)}) },
  // Both at once: the pieces made and the weight (Wax). amount = Σ pieces × rate + net weight × rate per gram.
  both: { label:'Pieces × rate + net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.rate,wf.amount,wf.comment],
-  price:(w,metal)=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+p.pieces*p.ratePaise,0)+perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise)}) },
+  price:(w,metal)=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+perPiece(p.pieces,p.ratePaise,p.rateMilli),0)+perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise,w.rateMilli)}) },
  diff: { label:'Difference + rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
-  price:(w,metal)=>worked(w,{netMg:0,diffMg:0,fineMg:roundFine(w.weightMg-(w.returnMg??0),fineStep(metal)),amountPaise:perGram(roundFine(w.weightMg,gramFineStep(metal)),w.ratePaise)}) },
+  price:(w,metal)=>worked(w,{netMg:0,diffMg:0,fineMg:roundFine(w.weightMg-(w.returnMg??0),fineStep(metal)),amountPaise:perGram(roundFine(w.weightMg,gramFineStep(metal)),w.ratePaise,w.rateMilli)}) },
 };
 // An affiliate partner's commission entries are works of their own kind: a group of their own in work tables and statements.
 export const commissionWork: WorkTypeDef = { label:'Affiliate commission', fields:[wf.date,{...wf.name,label:'Commission on'},wf.amount], price:w=>worked(w,{}) };
@@ -220,11 +221,11 @@ export const employeeTemplates = (c: Company, employee?: ERPRecord) => { const a
 // when markDone is false, and makes its employee the step's. Mirrors the API's process.go.
 // Rates are in the unit of the template's work type (rateBasis): ratePaise a gram (or the whole step on no template), pieceRatePaise a
 // piece; employee… the same for the employee. A step is given to a group of employees (employeeIds; employeeId: one, saved before groups).
-export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number; employeeRatePaise?: number; pieceRatePaise?: number; employeePieceRatePaise?: number }
+export interface ProcessType { id: string; name: string; templateId: string; ratePaise: number; rateMilli?: number; employeeRatePaise?: number; employeeRateMilli?: number; pieceRatePaise?: number; pieceRateMilli?: number; employeePieceRatePaise?: number; employeePieceRateMilli?: number }
 export type ProcessStatus = 'pending'|'in-process'|'done';
-export interface Process { id: string; code: string; processName?: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; pieceRatePaise?: number; status: ProcessStatus; employeeId?: string; employeeIds?: string[]; employeeRatePaise?: number; employeePieceRatePaise?: number; workId?: string; createdAt?: string; completedAt?: string }
+export interface Process { id: string; code: string; processName?: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; rateMilli?: number; pieceRatePaise?: number; pieceRateMilli?: number; status: ProcessStatus; employeeId?: string; employeeIds?: string[]; employeeRatePaise?: number; employeeRateMilli?: number; employeePieceRatePaise?: number; employeePieceRateMilli?: number; workId?: string; createdAt?: string; completedAt?: string }
 // A step to add, or with id one to change (a job's save): its process type's name; a template or rate left out comes from the process type.
-export type ProcessStep = { id?: string; processName?: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; pieceRatePaise?: number; employeeIds?: string[]; employeeRatePaise?: number; employeePieceRatePaise?: number };
+export type ProcessStep = { id?: string; processName?: string; name: string; templateId?: string; customerId?: string; ratePaise?: number; rateMilli?: number; pieceRatePaise?: number; pieceRateMilli?: number; employeeIds?: string[]; employeeRatePaise?: number; employeeRateMilli?: number; employeePieceRatePaise?: number; employeePieceRateMilli?: number };
 // A step's group: the employees it is given to.
 export const stepEmployees = (p: Pick<Process,'employeeId'|'employeeIds'>) => p.employeeIds?.length ? p.employeeIds : p.employeeId ? [p.employeeId] : [];
 // What a step's rates are per, from its work template's type: a gram of net weight (the weight on a difference work) for every type but
@@ -241,11 +242,11 @@ export const unitsPaise = (b: RateBasis, u: { mg: number; pcs: number }, perGram
 // What a work with its own prices (processOwn) charges its step's customer, both parts at once: each piece row's pieces × its customer rate
 // (a work with no rows: processPieces × processPieceRatePaise), plus the net weight (the weight on a difference work) × the rate a gram.
 // Mirrors the API's ownCharge.
-export type OwnPrices = Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'|'processPieces'|'processPieceRatePaise'|'processGramRatePaise'>;
+export type OwnPrices = Pick<ERPRecord,'type'|'netMg'|'weightMg'|'pieceRows'|'processPieces'|'processPieceRatePaise'|'processPieceRateMilli'|'processGramRatePaise'|'processGramRateMilli'>;
 export const ownPaise = (w: OwnPrices) => {
  const rows = w.pieceRows ?? [];
- const byPiece = rows.length ? rows.reduce((s, p) => s + p.pieces * (p.customerRatePaise ?? 0), 0) : (w.processPieces ?? 0) * (w.processPieceRatePaise ?? 0);
- return byPiece + Math.round(workUnits(w).mg * (w.processGramRatePaise ?? 0) / 1000);
+ const byPiece = rows.length ? rows.reduce((s, p) => s + Math.round(p.pieces * rateMilliOf(p.customerRatePaise ?? 0, p.customerRateMilli ?? 0) / 10), 0) : Math.round((w.processPieces ?? 0) * rateMilliOf(w.processPieceRatePaise ?? 0, w.processPieceRateMilli ?? 0) / 10);
+ return byPiece + Math.round(workUnits(w).mg * rateMilliOf(w.processGramRatePaise ?? 0, w.processGramRateMilli ?? 0) / 10000);
 };
 // A work's own prices in words: "Ring 10 × ₹5 + Pendant 4 × ₹8 + 12.5 g × ₹2 / g".
 export const ownText = (w: OwnPrices) => {
@@ -327,7 +328,7 @@ export const partyOption = (c: ERPRecord) => ({ value: c.id, label: c.name + (c.
 // A fine or fine cut row may carry the metal's weight and touch (purity): its fine is then weight × touch, as on a bill line.
 // The form leaves them off at 100% purity, so the weight is the fine.
 // A fine cut's rate is ratePaise a gram, or rateKgPaise a kg when its metal is weighed in kg (ratePaise then holds it a gram, rounded).
-export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; rateKgPaise?: number; weightMg?: number; touchBps?: number }
+export interface PayPart { mode: 'cash'|'fine'|'cut'; amountPaise: number; method: string; fineMg: number; ratePaise: number; rateMilli?: number; rateKgPaise?: number; weightMg?: number; touchBps?: number }
 export const payMethods = ['Cash','Bank transfer','UPI','Card','Cheque'];
 // The UPI link a QR code pays with: the business's UPI ID, its name, the amount and the bill's reference (printed bills, the counter).
 export const upiLink = (upi: string, name: string, paise: number, reference: string) => `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(name.slice(0, 50))}${paise > 0 ? `&am=${(paise / 100).toFixed(2)}` : ''}&cu=INR&tn=${encodeURIComponent(reference)}`;
@@ -755,6 +756,12 @@ export const kinds: Kind[] = ['customers','products','racks','invoices','retail'
 // formats thousands of figures.
 const moneyFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const money = (paise: number) => moneyFormat.format(paise / 100);
+const rateFormat3 = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 3, maximumFractionDigits: 3 });
+export const rateMilliOf = (paise = 0, milli = 0) => milli || paise * 10;
+export const rateToMilli = (rupees: number | undefined) => Math.round((rupees || 0) * 1000);
+export const rateRupees = (paise = 0, milli = 0) => rateMilliOf(paise, milli) / 1000;
+export const rateSplit = (rupees: number | undefined) => { const m = Math.round((rupees || 0) * 1000); return { paise: Math.round(m / 10), milli: m % 10 ? m : 0 }; };
+export const moneyRate = (paise = 0, milli = 0) => { const m = rateMilliOf(paise, milli); return m % 10 ? rateFormat3.format(m / 1000) : money(m / 10); };
 // Weights show the decimals and unit of the metal the app works in (Settings.metals), set by setWeightFormat when the company or metal changes.
 // weightNumber is always grams (inputs and PDFs); grams() shows the metal's unit, g or kg.
 const decimalFormat = (d: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -1025,12 +1032,13 @@ export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverM
 export const amountOf = (c: Pick<ERPRecord,'kind'|'openingPaise'|'closingPaise'|'openingAmounts'|'closingAmounts'>, metal: string, opening = false) => c.kind === 'customers' ? ((opening ? c.openingAmounts : c.closingAmounts)?.[metal] ?? 0) : opening ? c.openingPaise : c.closingPaise;
 // The company's metal stock of one metal.
 export const metalStock = (c: Company, metal: string) => (metal === 'Gold' ? c.goldMg : metal === 'Silver' ? c.silverMg : c.metalsMg?.[metal]) ?? 0;
-export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'stockTouchBps'|'fineRatePaise'|'retailUnit'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
-// Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRate.
-export const retailRate = (l: Pick<Line,'fineRatePaise'|'touchBps'|'wastageBps'>) => Math.round((l.fineRatePaise ?? 0) * (l.touchBps + l.wastageBps) / 10000);
+export type LineInput = Pick<Line, 'touchBps'|'weightMg'|'bags'|'wastageBps'|'rateType'|'pieces'|'ratePaise'|'rateMilli'|'stockTouchBps'|'fineRatePaise'|'fineRateMilli'|'retailUnit'> & { rackId?: string; rackName?: string; hsn?: string; taxBps?: number; description?: string; metal?: Metal };
+// Retail: what one gram costs before labour, and a line's labour. Mirrors the API's retailRateMilli.
+export const retailRateMilli = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => Math.round(rateMilliOf(l.fineRatePaise, l.fineRateMilli) * (l.touchBps + l.wastageBps) / 10000);
+export const retailRate = (l: Pick<Line,'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'>) => Math.round(retailRateMilli(l) / 10);
 // Its rate: labour a gram, a piece, or a fixed price a piece (retailUnit); and the metal's value, none on a fixed price.
-export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'> & { retailUnit?: RetailUnit; pieces?: number }) => l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? (l.pieces ?? 0) * l.ratePaise : Math.round(l.netWeightMg * l.ratePaise / 1000);
-export const retailMetal = (l: Pick<Line,'netWeightMg'|'fineRatePaise'|'touchBps'|'wastageBps'> & { retailUnit?: RetailUnit }) => l.retailUnit === 'fixed' ? 0 : Math.round(l.netWeightMg * retailRate(l) / 1000);
+export const retailLabour = (l: Pick<Line,'netWeightMg'|'ratePaise'|'rateMilli'> & { retailUnit?: RetailUnit; pieces?: number }) => l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? Math.round((l.pieces ?? 0) * rateMilliOf(l.ratePaise, l.rateMilli) / 10) : Math.round(l.netWeightMg * rateMilliOf(l.ratePaise, l.rateMilli) / 10000);
+export const retailMetal = (l: Pick<Line,'netWeightMg'|'fineRatePaise'|'fineRateMilli'|'touchBps'|'wastageBps'> & { retailUnit?: RetailUnit }) => l.retailUnit === 'fixed' ? 0 : Math.round(l.netWeightMg * retailRateMilli(l) / 10000);
 export const retailUnitLabel = (u?: RetailUnit) => u === 'pc' ? 'piece' : u === 'fixed' ? 'piece, fixed' : 'g';
 // Mirrors the API's sumBags and priceLine: bag weight = Σ bags × bag weight, deducted from the weight;
 // net = weight − bag weight; fine = net × (touch + wastage), to the metal's decimals (roundFine);
@@ -1045,9 +1053,10 @@ export function priceLine(p: Partial<ERPRecord> | null | undefined, input: LineI
  const metalKey = p?.metal || input.metal;
  const fineMg = rupees ? 0 : roundFine(Math.round(netWeightMg * (input.touchBps + input.wastageBps) / 10000), fineStep(metalKey));
  const calcWeightMg = roundFine(netWeightMg, rupees ? gramFineStep(metalKey) : fineStep(metalKey));
- const amountPaise = input.rateType === 'retail' ? retailMetal({ ...input, netWeightMg: calcWeightMg }) + retailLabour({ netWeightMg: calcWeightMg, ratePaise: input.ratePaise, retailUnit: input.retailUnit, pieces: input.pieces })
-  : input.rateType === 'qty' ? (netWeightMg === 0 && input.pieces > 0 ? input.pieces * input.ratePaise : Math.round(calcWeightMg * input.ratePaise / 1000))
-  : input.rateType === 'piece' ? input.pieces * input.ratePaise : Math.round(calcWeightMg * input.ratePaise / 1000000);
+ const rm = rateMilliOf(input.ratePaise, input.rateMilli);
+ const amountPaise = input.rateType === 'retail' ? retailMetal({ ...input, netWeightMg: calcWeightMg }) + retailLabour({ netWeightMg: calcWeightMg, ratePaise: input.ratePaise, rateMilli: input.rateMilli, retailUnit: input.retailUnit, pieces: input.pieces })
+  : input.rateType === 'qty' ? (netWeightMg === 0 && input.pieces > 0 ? Math.round(input.pieces * rm / 10) : Math.round(calcWeightMg * rm / 10000))
+  : input.rateType === 'piece' ? Math.round(input.pieces * rm / 10) : Math.round(calcWeightMg * rm / 10000000);
  const [hsn, taxBps] = input.rateType === 'qty' ? [input.hsn ?? p?.hsn ?? '', input.taxBps ?? p?.taxBps ?? 0] : [p?.hsn ?? input.hsn ?? '', p?.taxBps ?? input.taxBps ?? 0];
  return { ...input, rackId: input.rackId ?? '', rackName: input.rackName ?? '', bags, weightMg, bagCount, bagWeightMg, productId: p?.id ?? '', description: p?.name ?? input.description ?? '', hsn, metal: p?.metal ?? input.metal ?? ('' as Metal), netWeightMg, fineMg, taxBps, amountPaise, taxPaise: Math.round(amountPaise * taxBps / 10000) };
 }
@@ -1118,7 +1127,7 @@ export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/10
 // qty is thousandths of its unit; rates are paise per unit, creditPaise the rate when bought on credit (0: the same). Mirrors the API's Marginer.
 export type MarginUnit = 'grams'|'kgs'|'pieces'|'unit';
 export const marginUnits: Record<MarginUnit,string> = { grams:'g', kgs:'kg', pieces:'pcs', unit:'unit' };
-export interface MarginLine { id: string; kind: 'weight'|'piece'; name: string; pieces: number; qty: number; unit: MarginUnit; ratePaise: number; creditPaise: number; days: number }
+export interface MarginLine { id: string; kind: 'weight'|'piece'; name: string; pieces: number; qty: number; unit: MarginUnit; ratePaise: number; rateMilli?: number; creditPaise: number; creditMilli?: number; days: number }
 export interface MarginGroup { id: string; name: string; lines: MarginLine[] }
 export interface Marginer { id: string; name: string; primary: boolean; groups: MarginGroup[]; materialPaise: number; otherPaise: number; cashMarginBps: number; debitMarginBps: number; gstBps: number; piecesPerKg: number; notes: string; updatedAt: string }
 // A new estimate: the three usual groups and margins of 10% cash and 18% debit, as in Annex Enterprise.
@@ -1127,7 +1136,7 @@ export const blankMarginer = (name: string): Marginer => ({ id: uid(), name, pri
 export const copyMarginer = (m: Marginer, name: string): Marginer => { const c: Marginer = JSON.parse(JSON.stringify(m)); return { ...c, id: uid(), name, primary: false, updatedAt: '', groups: c.groups.map(g => ({ ...g, id: uid(), lines: g.lines.map(l => ({ ...l, id: uid() })) })) }; };
 // What a line bills its rate on: pieces count in thousandths, like qty.
 export const marginQty = (l: MarginLine) => l.kind === 'piece' ? (l.qty ? l.pieces * l.qty / 1e6 : l.pieces / 1000) : l.qty / 1000;
-export const marginLineCost = (l: MarginLine, credit = false) => Math.round(marginQty(l) * (credit && l.creditPaise ? l.creditPaise : l.ratePaise));
+export const marginLineCost = (l: MarginLine, credit = false) => Math.round(marginQty(l) * (credit && (l.creditPaise || l.creditMilli) ? rateMilliOf(l.creditPaise, l.creditMilli) : rateMilliOf(l.ratePaise, l.rateMilli)) / 10);
 // A line's quantity and rate in words, for the cost sheet and its PDF: "10.000 g", "5 pcs × 1.200 g", "₹50.00 / g".
 const marginNumber = (thousandths: number) => (thousandths / 1000).toLocaleString('en-IN', { maximumFractionDigits: 3 });
 export const marginQtyText = (l: MarginLine) => l.kind === 'piece' ? `${marginNumber(l.pieces)} pcs${l.qty ? ` × ${marginNumber(l.qty)} ${marginUnits[l.unit]}` : ''}` : `${marginNumber(l.qty)} ${marginUnits[l.unit]}`;

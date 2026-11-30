@@ -26,6 +26,7 @@ const (
 type RetailPrice struct {
 	WastageBps int64           `bson:"wst,omitempty" json:"wastageBps"`
 	RatePaise  int64           `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli  int64           `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	Unit       string          `bson:"u,omitempty" json:"unit"`
 	Variants   []RetailVariant `bson:"vars,omitempty" json:"variants"`
 }
@@ -36,6 +37,7 @@ type RetailVariant struct {
 	Name       string `bson:"n" json:"name"`
 	WastageBps int64  `bson:"wst,omitempty" json:"wastageBps"`
 	RatePaise  int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli  int64  `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	Unit       string `bson:"u,omitempty" json:"unit"`
 	WeightMg   int64  `bson:"wt,omitempty" json:"weightMg"`
 }
@@ -47,14 +49,15 @@ func cleanRetailPrice(in *RetailPrice) (*RetailPrice, error) {
 	if in == nil {
 		return nil, nil
 	}
-	out := RetailPrice{WastageBps: in.WastageBps, RatePaise: in.RatePaise, Unit: in.Unit, Variants: []RetailVariant{}}
-	check := func(wst, rate, wt int64, unit string) error {
-		if wst < 0 || wst > 10000 || rate < 0 || rate > maxMoney || wt < 0 || wt > maxWeight || !validRetailUnit(unit) {
+	out := RetailPrice{WastageBps: in.WastageBps, RatePaise: in.RatePaise, RateMilli: in.RateMilli, Unit: in.Unit, Variants: []RetailVariant{}}
+	normalizeRate(&out.RatePaise, &out.RateMilli)
+	check := func(wst, rateM, wt int64, unit string) error {
+		if wst < 0 || wst > 10000 || rateM < 0 || rateM > maxMoney*10 || wt < 0 || wt > maxWeight || !validRetailUnit(unit) {
 			return businessError("Retail price: wastage is 0–100%, a rate and weight zero or more, by the gram, the piece or a fixed price")
 		}
 		return nil
 	}
-	if err := check(out.WastageBps, out.RatePaise, 0, out.Unit); err != nil {
+	if err := check(out.WastageBps, rateMilliOf(out.RatePaise, out.RateMilli), 0, out.Unit); err != nil {
 		return nil, err
 	}
 	if len(in.Variants) > maxRetailVariants {
@@ -63,7 +66,7 @@ func cleanRetailPrice(in *RetailPrice) (*RetailPrice, error) {
 	names := map[string]bool{}
 	for _, v := range in.Variants {
 		v.Name = strings.Join(strings.Fields(v.Name), " ")
-		if v.Name == "" && v.RatePaise == 0 && v.WastageBps == 0 && v.WeightMg == 0 {
+		if v.Name == "" && v.RatePaise == 0 && v.RateMilli == 0 && v.WastageBps == 0 && v.WeightMg == 0 {
 			continue
 		}
 		if v.Name == "" || utf8.RuneCountInString(v.Name) > maxVariantName {
@@ -73,7 +76,8 @@ func cleanRetailPrice(in *RetailPrice) (*RetailPrice, error) {
 			return nil, businessError("Two retail variants are named " + v.Name)
 		}
 		names[strings.ToLower(v.Name)] = true
-		if err := check(v.WastageBps, v.RatePaise, v.WeightMg, v.Unit); err != nil {
+		normalizeRate(&v.RatePaise, &v.RateMilli)
+		if err := check(v.WastageBps, rateMilliOf(v.RatePaise, v.RateMilli), v.WeightMg, v.Unit); err != nil {
 			return nil, err
 		}
 		if _, err := uuid.Parse(v.ID); err != nil {
@@ -81,7 +85,7 @@ func cleanRetailPrice(in *RetailPrice) (*RetailPrice, error) {
 		}
 		out.Variants = append(out.Variants, v)
 	}
-	if out.WastageBps == 0 && out.RatePaise == 0 && out.Unit == "" && len(out.Variants) == 0 {
+	if out.WastageBps == 0 && out.RatePaise == 0 && out.RateMilli == 0 && out.Unit == "" && len(out.Variants) == 0 {
 		return nil, nil
 	}
 	return &out, nil
@@ -94,12 +98,13 @@ func priceRetail(line *Line, gStep int64) error {
 		line.RetailUnit = ""
 	}
 	calcMg := roundFine(line.NetWeightMg, gStep)
-	rate := retailRate(*line)
+	rateM := retailRateMilli(*line)
+	rm := rateMilliOf(line.RatePaise, line.RateMilli)
 	metal := func() (int64, error) {
-		if rate > 0 && calcMg > maxMoney*1000/rate {
+		if rateM > 0 && float64(calcMg)*float64(rateM)/10000.0 > float64(maxMoney) {
 			return 0, businessError("Line total exceeds the supported amount")
 		}
-		return (calcMg*rate + 500) / 1000, nil
+		return (calcMg*rateM + 5000) / 10000, nil
 	}
 	switch line.RetailUnit {
 	case "pc", "fixed":
@@ -114,16 +119,16 @@ func priceRetail(line *Line, gStep int64) error {
 			}
 			value = v
 		}
-		if line.RatePaise > 0 && line.Pieces > (maxMoney-value)/line.RatePaise {
+		if rm > 0 && float64(line.Pieces)*float64(rm)/10.0 > float64(maxMoney-value) {
 			return businessError("Line total exceeds the supported amount")
 		}
-		line.AmountPaise = value + line.Pieces*line.RatePaise
+		line.AmountPaise = value + (line.Pieces*rm+5)/10
 	default:
-		if rate+line.RatePaise > 0 && calcMg > maxMoney*1000/(rate+line.RatePaise) {
+		if rateM+rm > 0 && float64(calcMg)*float64(rateM+rm)/10000.0 > float64(maxMoney) {
 			return businessError("Line total exceeds the supported amount")
 		}
 		line.Pieces = max(line.Pieces, 0)
-		line.AmountPaise = (calcMg*rate+500)/1000 + (calcMg*line.RatePaise+500)/1000
+		line.AmountPaise = (calcMg*rateM+5000)/10000 + (calcMg*rm+5000)/10000
 	}
 	return nil
 }

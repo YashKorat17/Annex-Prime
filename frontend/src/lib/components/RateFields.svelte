@@ -9,10 +9,10 @@
 </script>
 {#if compact}
  <div class="grid justify-items-end gap-1">
-  {#if flat || basis.grams}<label class="flex items-center gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.01" inputmode="decimal" aria-label={`${who} ${flat ? 'price' : 'rate a gram'}`} bind:value={gram} placeholder="0"/><span class="label w-9 text-left">{flat ? '₹' : '₹/g'}</span></label>{/if}
-  {#if basis.pieces}<label class="flex items-center gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.01" inputmode="decimal" aria-label={`${who} rate a piece`} bind:value={piece} placeholder="0"/><span class="label w-9 text-left">₹/pc</span></label>{/if}
+  {#if flat || basis.grams}<label class="flex items-center gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.001" inputmode="decimal" aria-label={`${who} ${flat ? 'price' : 'rate a gram'}`} bind:value={gram} placeholder="0"/><span class="label w-9 text-left">{flat ? '₹' : '₹/g'}</span></label>{/if}
+  {#if basis.pieces}<label class="flex items-center gap-1"><Input class="h-8 w-24 text-right" type="number" min="0" step="0.001" inputmode="decimal" aria-label={`${who} rate a piece`} bind:value={piece} placeholder="0"/><span class="label w-9 text-left">₹/pc</span></label>{/if}
  </div>
 {:else}
- {#if flat || basis.grams}<label class="field"><span class="label">{who} {flat ? 'price for the step (₹)' : 'rate (₹ a gram)'}</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={gram} placeholder="0"/></label>{/if}
- {#if basis.pieces}<label class="field"><span class="label">{who} rate (₹ a piece)</span><Input type="number" min="0" step="0.01" inputmode="decimal" bind:value={piece} placeholder="0"/></label>{/if}
+ {#if flat || basis.grams}<label class="field"><span class="label">{who} {flat ? 'price for the step (₹)' : 'rate (₹ a gram)'}</span><Input type="number" min="0" step="0.001" inputmode="decimal" bind:value={gram} placeholder="0"/></label>{/if}
+ {#if basis.pieces}<label class="field"><span class="label">{who} rate (₹ a piece)</span><Input type="number" min="0" step="0.001" inputmode="decimal" bind:value={piece} placeholder="0"/></label>{/if}
 {/if}

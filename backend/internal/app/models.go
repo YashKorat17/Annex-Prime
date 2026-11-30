@@ -144,9 +144,13 @@ type ProcessType struct {
 	Name                   string `bson:"name,omitempty" json:"name"`
 	TemplateID             string `bson:"tpl,omitempty" json:"templateId"`
 	RatePaise              int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli              int64  `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	EmployeeRatePaise      int64  `bson:"e_rate,omitempty" json:"employeeRatePaise"`
+	EmployeeRateMilli      int64  `bson:"e_rate_m,omitempty" json:"employeeRateMilli,omitempty"`
 	PieceRatePaise         int64  `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
+	PieceRateMilli         int64  `bson:"p_rate_m,omitempty" json:"pieceRateMilli,omitempty"`
 	EmployeePieceRatePaise int64  `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
+	EmployeePieceRateMilli int64  `bson:"e_p_rate_m,omitempty" json:"employeePieceRateMilli,omitempty"`
 }
 
 // Process is one step on a product's making, in order. It is pending, in process (a work is linked to it, or it
@@ -165,14 +169,18 @@ type Process struct {
 	ProcessName  string     `bson:"prc_name,omitempty" json:"processName,omitempty"`
 	Name         string     `bson:"name,omitempty" json:"name"`
 	TemplateID   string     `bson:"tpl,omitempty" json:"templateId,omitempty"`
-	CustomerID   string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
-	RatePaise    int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
-	PieceRate    int64      `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
-	Status       string     `bson:"status,omitempty" json:"status"`
-	EmployeeID   string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
-	EmployeeIDs  []string   `bson:"emp_ids,omitempty" json:"employeeIds,omitempty"`
-	EmpRate      int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
-	EmpPieceRate int64      `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
+	CustomerID       string     `bson:"cus_id,omitempty" json:"customerId,omitempty"`
+	RatePaise        int64      `bson:"rate,omitempty" json:"ratePaise,omitempty"`
+	RateMilli        int64      `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
+	PieceRate        int64      `bson:"p_rate,omitempty" json:"pieceRatePaise,omitempty"`
+	PieceRateMilli   int64      `bson:"p_rate_m,omitempty" json:"pieceRateMilli,omitempty"`
+	Status           string     `bson:"status,omitempty" json:"status"`
+	EmployeeID       string     `bson:"emp_id,omitempty" json:"employeeId,omitempty"`
+	EmployeeIDs      []string   `bson:"emp_ids,omitempty" json:"employeeIds,omitempty"`
+	EmpRate          int64      `bson:"e_rate,omitempty" json:"employeeRatePaise,omitempty"`
+	EmpRateMilli     int64      `bson:"e_rate_m,omitempty" json:"employeeRateMilli,omitempty"`
+	EmpPieceRate     int64      `bson:"e_p_rate,omitempty" json:"employeePieceRatePaise,omitempty"`
+	EmpPieceRateMilli int64     `bson:"e_p_rate_m,omitempty" json:"employeePieceRateMilli,omitempty"`
 	WorkID       string     `bson:"w_id,omitempty" json:"workId,omitempty"`
 	CreatedAt    time.Time  `bson:"c_at,omitempty" json:"createdAt,omitzero"`
 	CompletedAt  *time.Time `bson:"done_at,omitempty" json:"completedAt,omitzero"`
@@ -531,6 +539,7 @@ type Line struct {
 	RateType    string `bson:"rate_t,omitempty" json:"rateType"`
 	Pieces      int64  `bson:"pcs,omitempty" json:"pieces"`
 	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli   int64  `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	TaxBps      int64  `bson:"tax,omitempty" json:"taxBps"`
 	AmountPaise int64  `bson:"amt,omitempty" json:"amountPaise"`
 	TaxPaise    int64  `bson:"tax_amt,omitempty" json:"taxPaise"`
@@ -540,6 +549,7 @@ type Line struct {
 	// The touch the stock moves at when it differs from the billed touch: bought at 50, stored at 50.50; sold at 51, taken from 50.50.
 	StockTouchBps int64 `bson:"s_touch,omitempty" json:"stockTouchBps,omitempty"`
 	FineRatePaise int64 `bson:"f_rate,omitempty" json:"fineRatePaise,omitempty"` // retail lines: the current fine rate per gram
+	FineRateMilli int64 `bson:"f_rate_m,omitempty" json:"fineRateMilli,omitempty"`
 	// Retail lines: how RatePaise counts: "" labour a gram on the metal's value, "pc" labour a piece on it, "fixed" a
 	// fixed price a piece with no metal value (retailprice.go).
 	RetailUnit    string `bson:"r_u,omitempty" json:"retailUnit,omitempty"`
@@ -584,6 +594,7 @@ type PayPart struct {
 	Method      string `bson:"method,omitempty" json:"method"`
 	FineMg      int64  `bson:"fine,omitempty" json:"fineMg"`
 	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli   int64  `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	// RateKgPaise is a fine cut's rate a kg, sent in place of RatePaise when the metal is weighed in kg: a kg's rate in rupees
 	// is not always a whole number of paise a gram. RatePaise then holds it a gram, rounded, for what reads a gram's rate.
 	RateKgPaise int64 `bson:"rate_kg,omitempty" json:"rateKgPaise,omitempty"`
@@ -767,10 +778,12 @@ type Record struct {
 	// ProcessOwn: the work has its own prices for the step's customer, picked in the price window on saving it, in place of the
 	// step's customer rate: each piece row's CustomerRate a piece, ProcessGramRate a gram of net weight (the weight on a
 	// difference work), and on a work with no piece rows ProcessPieces typed there × ProcessPieceRate. See ownCharge.
-	ProcessOwn       bool  `bson:"prc_own,omitempty" json:"processOwn,omitempty"`
-	ProcessGramRate  int64 `bson:"prc_g_rate,omitempty" json:"processGramRatePaise,omitempty"`
-	ProcessPieces    int64 `bson:"prc_pcs,omitempty" json:"processPieces,omitempty"`
-	ProcessPieceRate int64 `bson:"prc_p_rate,omitempty" json:"processPieceRatePaise,omitempty"`
+	ProcessOwn            bool  `bson:"prc_own,omitempty" json:"processOwn,omitempty"`
+	ProcessGramRate       int64 `bson:"prc_g_rate,omitempty" json:"processGramRatePaise,omitempty"`
+	ProcessGramRateMilli  int64 `bson:"prc_g_rate_m,omitempty" json:"processGramRateMilli,omitempty"`
+	ProcessPieces         int64 `bson:"prc_pcs,omitempty" json:"processPieces,omitempty"`
+	ProcessPieceRate      int64 `bson:"prc_p_rate,omitempty" json:"processPieceRatePaise,omitempty"`
+	ProcessPieceRateMilli int64 `bson:"prc_p_rate_m,omitempty" json:"processPieceRateMilli,omitempty"`
 	// Products: the steps of making them (see process.go), changed only through /records/products/:id/processes
 	// and by the works that do them.
 	Processes []Process `bson:"prc,omitempty" json:"processes,omitempty"`
@@ -787,6 +800,7 @@ type Record struct {
 	// Employees: cost estimates of their work (see empcost.go), saved only through PUT /records/employees/:id/costs.
 	EmployeeCosts []EmployeeCost `bson:"e_cst,omitempty" json:"employeeCosts,omitempty"`
 	RatePaise     int64          `bson:"rate,omitempty" json:"ratePaise,omitempty"`
+	RateMilli     int64          `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	AmountPaise   int64          `bson:"amt,omitempty" json:"amountPaise,omitempty"`
 	PaidPaise     int64          `bson:"paid,omitempty" json:"paidPaise,omitempty"`
 	TaxBps        int64          `bson:"tax,omitempty" json:"taxBps,omitempty"`
@@ -879,11 +893,13 @@ type AffRule struct {
 // WorkPiece is one row of a pieces work: pieces × rate per piece (the employee's). CustomerRate is what the process's
 // customer pays a piece of this row, when the work has its own prices (Record.ProcessOwn).
 type WorkPiece struct {
-	Name         string `bson:"name,omitempty" json:"name"`
-	Pieces       int64  `bson:"pcs,omitempty" json:"pieces"`
-	RatePaise    int64  `bson:"rate,omitempty" json:"ratePaise"`
-	AmountPaise  int64  `bson:"amt,omitempty" json:"amountPaise"`
-	CustomerRate int64  `bson:"c_rate,omitempty" json:"customerRatePaise,omitempty"`
+	Name              string `bson:"name,omitempty" json:"name"`
+	Pieces            int64  `bson:"pcs,omitempty" json:"pieces"`
+	RatePaise         int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli         int64  `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
+	AmountPaise       int64  `bson:"amt,omitempty" json:"amountPaise"`
+	CustomerRate      int64  `bson:"c_rate,omitempty" json:"customerRatePaise,omitempty"`
+	CustomerRateMilli int64  `bson:"c_rate_m,omitempty" json:"customerRateMilli,omitempty"`
 }
 
 // WorkItem is one product given out on a work, on any template (optional). ProductID: the product it was picked from;
@@ -932,7 +948,9 @@ type MarginLine struct {
 	Qty         int64  `bson:"qty,omitempty" json:"qty"`
 	Unit        string `bson:"unit,omitempty" json:"unit"`
 	RatePaise   int64  `bson:"rate,omitempty" json:"ratePaise"`
+	RateMilli   int64  `bson:"rate_m,omitempty" json:"rateMilli,omitempty"`
 	CreditPaise int64  `bson:"cr_rate,omitempty" json:"creditPaise"`
+	CreditMilli int64  `bson:"cr_rate_m,omitempty" json:"creditMilli,omitempty"`
 	Days        int64  `bson:"days,omitempty" json:"days"`
 }
 
@@ -972,7 +990,9 @@ type EmpOutput struct {
 	Qty         int64  `bson:"qty,omitempty" json:"qty"`
 	ShareBps    int64  `bson:"share,omitempty" json:"shareBps"`
 	PayPaise    int64  `bson:"pay,omitempty" json:"payPaise"`
+	PayMilli    int64  `bson:"pay_m,omitempty" json:"payMilli,omitempty"`
 	ChargePaise int64  `bson:"chg,omitempty" json:"chargePaise"`
+	ChargeMilli int64  `bson:"chg_m,omitempty" json:"chargeMilli,omitempty"`
 }
 
 // Image is a product photo or a signature; its bytes live on disk at UPLOAD_DIR/<path> (see uploadRel).

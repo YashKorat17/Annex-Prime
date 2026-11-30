@@ -1,12 +1,16 @@
 package app
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,6 +44,11 @@ type StorageItem struct {
 	Mime          string    `bson:"mime,omitempty" json:"mime,omitempty"`
 	Size          int64     `bson:"size,omitempty" json:"size"`
 	Path          string    `bson:"path,omitempty" json:"-"`
+	ThumbPath     string    `bson:"thumb,omitempty" json:"-"`
+	MedPath       string    `bson:"med,omitempty" json:"-"`
+	LowPath       string    `bson:"low,omitempty" json:"-"`
+	HasThumb      bool      `bson:"-" json:"hasThumb,omitempty"`
+	Qualities     []string  `bson:"-" json:"qualities,omitempty"`
 	ShareToken    string    `bson:"share_tok,omitempty" json:"shareToken,omitempty"`
 	CreatedBy     string    `bson:"c_by,omitempty" json:"createdBy,omitempty"`
 	CreatedByName string    `bson:"c_by_name,omitempty" json:"createdByName,omitempty"`
@@ -167,6 +176,9 @@ func (a *App) listStorage(c *gin.Context) {
 	if err := cur.All(ctx, &items); err != nil {
 		dbError(c, err)
 		return
+	}
+	for i := range items {
+		fillStorageMeta(&items[i])
 	}
 	used, limit, unlimited, err := a.storageQuota(ctx, tid)
 	if err != nil {
@@ -320,6 +332,17 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 		fail(c, 500, "Could not save the file")
 		return
 	}
+	var thumbRel string
+	if strings.HasPrefix(mimeType, "image/") {
+		if _, e := c.FormFile("thumb"); e == nil {
+			if thumbData, _, thumbExt, good := formImage(c, "thumb", maxThumbBytes); good {
+				tRel := uploadRel(tid, "storage", id+".thumb", thumbExt, now)
+				if writeFile(a.uploadPath(tRel), bytes.NewReader(thumbData)) == nil {
+					thumbRel = tRel
+				}
+			}
+		}
+	}
 	u := actor(c)
 	item := StorageItem{
 		ID:            id,
@@ -330,6 +353,7 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 		Mime:          mimeType,
 		Size:          fh.Size,
 		Path:          rel,
+		ThumbPath:     thumbRel,
 		CreatedBy:     u.ID,
 		CreatedByName: u.Name,
 		CreatedAt:     now,
@@ -337,9 +361,16 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 	}
 	if _, err := a.files.Collection("storage_items").InsertOne(ctx, item); err != nil {
 		_ = os.Remove(a.uploadPath(rel))
+		if thumbRel != "" {
+			_ = os.Remove(a.uploadPath(thumbRel))
+		}
 		dbError(c, err)
 		return
 	}
+	if strings.HasPrefix(mimeType, "video/") {
+		go a.transcodeStorageVideo(item.ID, tid, rel, now)
+	}
+	fillStorageMeta(&item)
 	_ = a.auditChange(ctx, c, "uploaded file", "storage", item.ID, item.Name, nil, item)
 	ok(c, 201, "File uploaded", item)
 }
@@ -418,9 +449,14 @@ func (a *App) deleteStorageItem(c *gin.Context) {
 	}
 	ids := []string{root.ID}
 	paths := []string{}
-	if root.Path != "" {
-		paths = append(paths, root.Path)
+	addPaths := func(it StorageItem) {
+		for _, p := range []string{it.Path, it.ThumbPath, it.MedPath, it.LowPath} {
+			if p != "" {
+				paths = append(paths, p)
+			}
+		}
 	}
+	addPaths(root)
 	if root.Type == "folder" {
 		queue := []string{root.ID}
 		for len(queue) > 0 {
@@ -437,9 +473,7 @@ func (a *App) deleteStorageItem(c *gin.Context) {
 			queue = nil
 			for _, ch := range children {
 				ids = append(ids, ch.ID)
-				if ch.Path != "" {
-					paths = append(paths, ch.Path)
-				}
+				addPaths(ch)
 				if ch.Type == "folder" {
 					queue = append(queue, ch.ID)
 				}
@@ -459,12 +493,81 @@ func (a *App) deleteStorageItem(c *gin.Context) {
 	ok(c, 200, "Deleted", nil)
 }
 
-func (a *App) serveStorageFile(c *gin.Context, item StorageItem, inline bool) {
+func fillStorageMeta(item *StorageItem) {
+	if item.Type != "file" {
+		return
+	}
+	item.HasThumb = item.ThumbPath != ""
+	q := []string{"original"}
+	if item.MedPath != "" {
+		q = append(q, "medium")
+	}
+	if item.LowPath != "" || item.ThumbPath != "" {
+		q = append(q, "low")
+	}
+	item.Qualities = q
+}
+
+// transcodeStorageVideo creates medium (720p) and low (360p) MP4 copies in the background when ffmpeg is available.
+func (a *App) transcodeStorageVideo(id, tid, rel string, now time.Time) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return
+	}
+	src := a.uploadPath(rel)
+	run := func(suffix, scale, crf, abitrate string) string {
+		dstRel := uploadRel(tid, "storage", id+suffix, ".mp4", now)
+		dst := a.uploadPath(dstRel)
+		_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-i", src,
+			"-vf", fmt.Sprintf("scale='min(%s,iw)':-2", scale),
+			"-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
+			"-c:a", "aac", "-b:a", abitrate, "-movflags", "+faststart", dst)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			log.Printf("storage video transcode (%s, %s) failed: %v\n%s", id, suffix, err, string(out))
+			_ = os.Remove(dst)
+			return ""
+		}
+		return dstRel
+	}
+	medRel := run(".med", "1280", "28", "96k")
+	lowRel := run(".low", "640", "32", "64k")
+	if medRel == "" && lowRel == "" {
+		return
+	}
+	set := bson.M{}
+	if medRel != "" {
+		set["med"] = medRel
+	}
+	if lowRel != "" {
+		set["low"] = lowRel
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _ = a.files.Collection("storage_items").UpdateOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}, bson.M{"$set": set})
+}
+
+func (a *App) serveStorageFile(c *gin.Context, item StorageItem, inline bool, quality string) {
 	if item.Type != "file" || !validUpload(item.TenantID, item.Path) {
 		fail(c, 404, "File not found")
 		return
 	}
-	f, err := a.openUpload(item.Path)
+	rel, contentType := item.Path, item.Mime
+	switch quality {
+	case "low", "thumb":
+		if item.ThumbPath != "" && validUpload(item.TenantID, item.ThumbPath) {
+			rel, contentType = item.ThumbPath, "image/jpeg"
+		} else if item.LowPath != "" && validUpload(item.TenantID, item.LowPath) {
+			rel, contentType = item.LowPath, "video/mp4"
+		}
+	case "medium":
+		if item.MedPath != "" && validUpload(item.TenantID, item.MedPath) {
+			rel, contentType = item.MedPath, "video/mp4"
+		}
+	}
+	f, err := a.openUpload(rel)
 	if err != nil {
 		fail(c, 404, "File not found on disk")
 		return
@@ -475,8 +578,8 @@ func (a *App) serveStorageFile(c *gin.Context, item StorageItem, inline bool) {
 		fail(c, 404, "File not found")
 		return
 	}
-	if item.Mime != "" {
-		c.Header("Content-Type", item.Mime)
+	if contentType != "" {
+		c.Header("Content-Type", contentType)
 	}
 	disp := "attachment"
 	if inline {
@@ -486,7 +589,7 @@ func (a *App) serveStorageFile(c *gin.Context, item StorageItem, inline bool) {
 	http.ServeContent(c.Writer, c.Request, item.Name, stat.ModTime(), f)
 }
 
-// downloadStorageFile: GET /api/storage/:id/file?inline=1 streams or downloads a file.
+// downloadStorageFile: GET /api/storage/:id/file?inline=1&quality=original|medium|low streams or downloads a file.
 func (a *App) downloadStorageFile(c *gin.Context) {
 	ctx, tid, id := c.Request.Context(), tenant(c), c.Param("id")
 	var item StorageItem
@@ -494,7 +597,7 @@ func (a *App) downloadStorageFile(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.serveStorageFile(c, item, c.Query("inline") == "1")
+	a.serveStorageFile(c, item, c.Query("inline") == "1", cmp.Or(c.Query("quality"), c.Query("size")))
 }
 
 // shareStorageItem: POST /api/storage/:id/share {enabled: bool} toggles a public share link for a file or folder.
@@ -586,5 +689,5 @@ func (a *App) publicStorageFile(c *gin.Context) {
 		}
 		target = child
 	}
-	a.serveStorageFile(c, target, c.Query("inline") == "1")
+	a.serveStorageFile(c, target, c.Query("inline") == "1", cmp.Or(c.Query("quality"), c.Query("size")))
 }

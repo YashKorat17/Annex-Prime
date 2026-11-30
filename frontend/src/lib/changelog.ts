@@ -5,6 +5,16 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.42', date: '2026-11-30',
+  changes: [
+   'All rates (works, invoices, retail prices, process steps, payment cuts, marginers, and employee costs) now support 3 decimal places.',
+   'Work return weight and net weight can now exceed the given weight without any "up to" cap.',
+   'Storage file uploads now send the session security token properly (fixing "Invalid security token"), and show upload and download progress bars.',
+   'Storage images keep a small low-quality copy for fast grid previews alongside the original; videos transcode to medium and low quality copies and pick quality automatically based on your internet speed.',
+   'Master console now opens the Storage limit dialog when clicking Storage on any account.',
+  ],
+ },
+ {
   version: '1.41', date: '2026-11-30',
   changes: [
    'ScyllaDB performance tuned for high concurrency with prepared CQL queries, Redis-backed list version checks without full collection counts, single-partition index batches, and all MongoDB queries removed from the ScyllaDB branch.',

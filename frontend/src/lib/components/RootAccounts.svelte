@@ -130,3 +130,17 @@
   <div class="flex justify-end gap-2"><Button type="button" variant="outline" onclick={()=>suspending=null}>Cancel</Button><Button type="submit" variant="destructive" disabled={busy||reason.trim().length<3}>Suspend account</Button></div>
  </form>
 {/if}</Dialog.Content></Dialog.Root>
+
+<Dialog.Root open={!!storageTarget} onOpenChange={o=>{if(!o)storageTarget=null}}><Dialog.Content class="sm:max-w-sm">{#if storageTarget}
+ <Dialog.Header><Dialog.Title>Storage limit for {storageTarget.name}</Dialog.Title><Dialog.Description>Set custom storage limit in MB. Use 0 for plan/default (200 MB), or -1 for unlimited.</Dialog.Description></Dialog.Header>
+ <form class="grid gap-3" onsubmit={saveStorage}>
+  <label class="field"><span class="label">Storage limit (MB)</span><Input type="number" min={-1} max={1048576} bind:value={storageMb} required/></label>
+  <div class="flex flex-wrap gap-1.5">
+   <Button type="button" size="sm" variant="outline" onclick={()=>storageMb=0}>Plan default</Button>
+   <Button type="button" size="sm" variant="outline" onclick={()=>storageMb=1024}>1 GB</Button>
+   <Button type="button" size="sm" variant="outline" onclick={()=>storageMb=5120}>5 GB</Button>
+   <Button type="button" size="sm" variant="outline" onclick={()=>storageMb=-1}>Unlimited</Button>
+  </div>
+  <div class="flex justify-end gap-2"><Button type="button" variant="outline" onclick={()=>storageTarget=null}>Cancel</Button><Button type="submit" disabled={busy}>{busy?'Saving…':'Save limit'}</Button></div>
+ </form>
+{/if}</Dialog.Content></Dialog.Root>
