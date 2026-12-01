@@ -1,4 +1,4 @@
-import { ChartSpline, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, LayoutGrid, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog, HardDrive } from '@lucide/svelte';
+import { ChartSpline, Calculator, ScrollText, Sparkles, LayoutDashboard, Building, ScanLine, Users, Gem, Warehouse, ReceiptText, FileText, Wallet, ShoppingBag, ArrowDownLeft, Coins, ShieldCheck, History, Settings, Store, Network, HardHat, Hammer, HandCoins, LifeBuoy, Bell, Building2, Printer, Tag, Cable, UserRound, MonitorSmartphone, CircleUserRound, Clapperboard, Workflow, BellRing, Crown, CalendarRange, BadgeIndianRupee, MessageCircle, MonitorCog, HardDrive, BadgePlus } from '@lucide/svelte';
 import { canRead, canWrite, fullAi, hasFeature, pageOpens, type User } from './types';
 import { masterUrl } from './site';
 import { desktop } from './desktop';
@@ -18,7 +18,7 @@ const hidden: Record<string, string> = { '/employees': 'employees', '/works': 'w
 const industryOff = (href: string) => href === '/processes' && !!gates.industry && !industryByKey(gates.industry)?.making;
 const productIcon = () => gates.industry ? industryIcons[gates.industry] : Gem;
 const allowed = (user: User, sections: MenuSection[]) => sections.map(s => ({ ...s, items: s.items.filter(i => (!hidden[i.href] || canRead(user.role, hidden[i.href])) && pageOpens(i.href) && !gatedOff(i.href) && !industryOff(i.href)) })).filter(s => s.items.length);
-export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: LayoutGrid };
+export const moreApps: MenuItem = { href: '/apps', label: 'More apps', icon: BadgePlus };
 export const menu = (user: User): MenuSection[] => allowed(user, [
  { title: '', items: [{ href: '/', label: 'Overview', icon: LayoutDashboard }, moreApps] },
  // AnnexMart (AM): the business's public profile, reels and messages between businesses.
