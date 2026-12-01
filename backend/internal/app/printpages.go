@@ -191,6 +191,15 @@ func cleanLayout(l *PrintingLayout) string {
 		return "A layout is 5–2000 mm wide and up to 5000 mm tall (0: as tall as what it prints)"
 	case len(l.Elements) > 400:
 		return "A layout holds up to 400 elements"
+	case len(l.Fonts) > 10:
+		return "A layout holds up to 10 uploaded fonts"
+	}
+	for i := range l.Fonts {
+		f := &l.Fonts[i]
+		f.Name = shortText(f.Name, 80)
+		if f.Name == "" || !strings.HasPrefix(f.DataURL, "data:") || len(f.DataURL) > 2_500_000 {
+			return "Each uploaded font needs a name and must be under 1.8 MB"
+		}
 	}
 	for _, m := range []float64{l.Margins.Top, l.Margins.Right, l.Margins.Bottom, l.Margins.Left} {
 		if m < 0 || m > 100 {

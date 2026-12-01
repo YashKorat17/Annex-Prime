@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"annexprime/backend/internal/docdb"
 	"annexprime/backend/internal/docdb/options"
 	"maps"
 	"math"
@@ -29,11 +30,77 @@ var metalKinds = []string{"products", "racks", "invoices", "retail", "estimates"
 // lineKinds are the documents with product lines; no other kind keeps lines (createRecord drops them).
 var lineKinds = []string{"invoices", "retail", "estimates", "orders"}
 
-// sameBook holds a document to its party's metal: an employee works in one metal only; a customer joins the
+func isSelfEmployee(r Record) bool { return r.Kind == "employees" && r.EmployeeType == "self" }
+
+// ensureSelfEmployee creates the built-in Self (Company) employee for a tenant if missing.
+func (a *App) ensureSelfEmployee(ctx context.Context, tid string) error {
+	if tid == "" {
+		return nil
+	}
+	_, err := a.findRecord(ctx, "employees", bson.M{"tid": tid, "emp_t": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, docdb.ErrNoDocuments) {
+		return err
+	}
+	id := uuid.NewString()
+	now := time.Now().UTC()
+	r := Record{
+		ID:           id,
+		TenantID:     tid,
+		Kind:         "employees",
+		Code:         kinds["employees"] + "-" + strings.ToUpper(id[:8]),
+		Name:         "Self",
+		EmployeeType: "self",
+		Notes:        "Company",
+		Status:       "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if _, err = a.col("employees").InsertOne(ctx, r); err != nil {
+		return err
+	}
+	a.indexRecords(r)
+	a.changed(tid, "records", "")
+	return nil
+}
+
+// ensureSelfEmployees backfills the built-in Self employee for existing companies at startup.
+func (a *App) ensureSelfEmployees(ctx context.Context) {
+	cur, err := a.col("employees").Find(ctx, bson.M{"emp_t": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"tid": 1}))
+	hasSelf := map[string]bool{}
+	if err == nil {
+		var rows []Record
+		if cur.All(ctx, &rows) == nil {
+			for _, r := range rows {
+				hasSelf[r.TenantID] = true
+			}
+		}
+	}
+	cCur, err := a.db.Collection("companies").Find(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}))
+	if err != nil {
+		return
+	}
+	var cos []Company
+	if cCur.All(ctx, &cos) != nil {
+		return
+	}
+	for _, co := range cos {
+		if !hasSelf[co.ID] {
+			_ = a.ensureSelfEmployee(ctx, co.ID)
+		}
+	}
+}
+
+// sameBook holds a document to its party's metal: an employee works in one metal only (except Self which represents the company); a customer joins the
 // document's metal (partyIn).
 func (a *App) sameBook(ctx context.Context, tid string, party Record, m Metal) error {
 	if party.Kind == "customers" {
 		return a.partyIn(ctx, tid, party.ID, m)
+	}
+	if isSelfEmployee(party) {
+		return nil
 	}
 	if party.Metal != m {
 		return businessError(party.Name + " works in " + string(party.Metal) + "; switch to " + string(party.Metal) + " in the header")
@@ -106,6 +173,9 @@ func (a *App) listRecords(c *gin.Context) {
 	}
 	if !requireRead(c, c.Param("kind")) {
 		return
+	}
+	if c.Param("kind") == "employees" && c.Query("after") == "" && c.Query("since") == "" && c.Query("q") == "" {
+		_ = a.ensureSelfEmployee(c.Request.Context(), tenant(c))
 	}
 	filter := scope(c)
 	q := strings.TrimSpace(c.Query("q"))
@@ -1016,6 +1086,9 @@ func (a *App) createRecord(c *gin.Context) {
 			r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningFineGoldMg, r.OpeningFineSilverMg // to the decimals checkMetal rounded them to
 		}
 		if kind == "employees" {
+			if r.EmployeeType == "self" {
+				r.EmployeeType = ""
+			}
 			var e error
 			if r.TemplateIDs, e = a.employeeTemplates(ctx, tenant(c), r.TemplateIDs); e != nil {
 				return e
@@ -1260,7 +1333,15 @@ func (a *App) updateRecord(c *gin.Context) {
 				return e
 			}
 			// An affiliate partner's tag and commissions; one that bills or works still name stays a partner.
-			r.EmployeeType, r.AffInvoiceBps, r.AffWorks = in.EmployeeType, in.AffInvoiceBps, in.AffWorks
+			if before.EmployeeType == "self" {
+				r.EmployeeType = "self"
+				r.Metal = ""
+			} else if in.EmployeeType == "self" {
+				r.EmployeeType = ""
+			} else {
+				r.EmployeeType = in.EmployeeType
+			}
+			r.AffInvoiceBps, r.AffWorks = in.AffInvoiceBps, in.AffWorks
 			if e = a.cleanAffiliate(ctx, tenant(c), &r); e != nil {
 				return e
 			}
@@ -1294,7 +1375,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			r.CustomerID, r.CustomerName, r.Date, r.Notes = employee.ID, employee.Name, in.Date, in.Notes
 			if kind == "works" {
 				r.Type, r.Name, r.WeightMg, r.ReturnMg, r.NetMg, r.RatePaise = cmp.Or(in.Type, r.Type), in.Name, in.WeightMg, in.ReturnMg, in.NetMg, in.RatePaise
-				r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock = in.TemplateID, in.PieceRows, in.WorkItems, in.RemoveStock
+				r.TemplateID, r.PieceRows, r.WorkItems, r.RemoveStock, r.StockReason = in.TemplateID, in.PieceRows, in.WorkItems, in.RemoveStock, in.StockReason
 				r.ProcessID, r.ProcessProduct, r.MarkDone = in.ProcessID, in.ProcessProduct, in.MarkDone
 				r.ProcessOwn, r.ProcessGramRate, r.ProcessPieces, r.ProcessPieceRate = in.ProcessOwn, in.ProcessGramRate, in.ProcessPieces, in.ProcessPieceRate
 				r.AffiliateID, r.AffiliateBps, r.DoneDate = in.AffiliateID, in.AffiliateBps, in.DoneDate
@@ -1709,6 +1790,9 @@ func (a *App) archiveRecord(c *gin.Context) {
 			return e
 		}
 		if !canSoftDelete(r) {
+			if isSelfEmployee(r) {
+				return businessError("Self (Company) is a built-in default employee and cannot be deleted")
+			}
 			return businessError("This metal stock entry was made by a fine payment; delete or edit the payment instead")
 		}
 		if e = aesLocked(r); e != nil {
@@ -2263,8 +2347,8 @@ func (a *App) shiftRack(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("Shifted %s to rack %s", qtyLabel(in.WeightMg, in.Pieces), to.Name), a.named(c.Request.Context(), from))
 }
 
-// canSoftDelete: every record except a metal stock entry made by a fine payment, which goes with its payment.
+// canSoftDelete: every record except the built-in Self employee and a metal stock entry made by a fine payment.
 // Posted ones are reversed as they are deleted; customers and products in use are kept (archiveRecord checks).
 func canSoftDelete(r Record) bool {
-	return r.Kind != "commodities" || r.PaymentID == ""
+	return (r.Kind != "commodities" || r.PaymentID == "") && !isSelfEmployee(r)
 }

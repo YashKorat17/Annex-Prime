@@ -5,6 +5,26 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.43', date: '2026-12-01',
+  changes: [
+   'Work products with Remove stock now accept optional product-wise return weights (synced with the work return weight): when entered, the return weight is kept as the returned weight and only the difference adjusts product stock with a reason; otherwise the given product weight is removed as before.',
+   'Every company now includes a built-in default Self (Company) employee across all metals, selected by default on new Works and protected from deletion.',
+   'Storage now supports reliable chunked uploads up to 2 GB (within account storage quota) so large videos do not fail mid-upload, with upfront storage space checks.',
+   'More apps cards redesigned for clearer contrast, dark-mode support, section icons, and full readable descriptions.',
+   'MCX price predictions and charts now follow the configured default MCX expiry contract instead of always taking the nearest expiry.',
+   'Product stock and Adjust stock forms now include direct open COM port scale weight insertion (Scale button and F9).',
+   'Private companies restricted to Selected devices now send a live login approval prompt with Block and Accept buttons to already signed-in owner tabs when an unselected device logs in with valid credentials.',
+  ],
+  desktop: {
+   version: '1.12.2',
+   changes: [
+    'Reduced the titlebar address pill corner radius for a cleaner desktop frame look.',
+    'COM port discovery now filters to working live ports only and automatically switches away from a dead port to a connected live port.',
+    'Designer layout variables insert cleanly without pre-built field name prefixes, with an expanded font catalogue and custom font file uploads (.ttf, .otf, .woff, .woff2).',
+   ],
+  },
+ },
+ {
   version: '1.42', date: '2026-11-30',
   changes: [
    'All rates (works, invoices, retail prices, process steps, payment cuts, marginers, and employee costs) now support 3 decimal places.',

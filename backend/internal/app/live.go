@@ -132,7 +132,7 @@ func (a *App) announce(c *gin.Context) {
 		area = "all"
 	case area == "scan" || area == "auth" || area == "images" || area == "account" || area == "":
 		return
-	case c.FullPath() == "/api/posts/:id/seen" || c.FullPath() == "/api/posts/:id/watch" || strings.HasPrefix(c.FullPath(), "/api/posts/uploads"):
+	case c.FullPath() == "/api/posts/:id/seen" || c.FullPath() == "/api/posts/:id/watch" || strings.HasPrefix(c.FullPath(), "/api/posts/uploads") || strings.HasPrefix(c.FullPath(), "/api/storage/uploads"):
 		return // a view changes nothing the viewer's company lists, nor does a part of an upload
 	case area == "chat":
 		return // messages reach both businesses' pages through their events (chat.go)

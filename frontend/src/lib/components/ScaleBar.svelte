@@ -34,9 +34,10 @@
   stopScale = null;
  });
 
- let onlineDevices = $derived(printing.devices.filter(d => d.connected && d.online && (d.ports?.length || d.portConfig?.port)));
+ let onlineDevices = $derived(printing.devices.filter(d => d.connected && d.online && (d.ports?.length || d.portConfig?.open)));
  let openDevice = $derived(onlineDevices.find(d => d.portConfig?.open));
  let targetDevice = $derived(openDevice ?? onlineDevices[0]);
+ const activePortOf = (d: (typeof printing.devices)[number]) => d.portConfig?.open ? d.portConfig.port : (d.ports?.length ? (d.portConfig?.port && d.ports.includes(d.portConfig.port) ? d.portConfig.port : d.ports[0]) : (d.portConfig?.port || 'COM port'));
 
  let rawMg = $derived(scale.rawWeightMg());
  let netMg = $derived(scale.deductedWeightMg());
@@ -72,7 +73,7 @@
    </span>
   {:else if targetDevice}
    <Button type="button" size="xs" variant="outline" class="h-6 gap-1 px-2 text-xs" disabled={scale.portBusy} onclick={() => void scale.setPort(targetDevice!, 'open')}>
-    <Plug class="size-3" />{scale.portBusy ? 'Opening…' : `Open ${targetDevice.portConfig?.port || targetDevice.ports?.[0] || 'port'}`}
+    <Plug class="size-3" />{scale.portBusy ? 'Opening…' : `Open ${activePortOf(targetDevice)}`}
    </Button>
   {:else}
    <span class="text-muted-foreground">No scale computer online</span>
@@ -147,7 +148,7 @@
        <div class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
         <div class="min-w-0">
          <div class="truncate font-medium">{d.name}</div>
-         <div class="label truncate">{d.portConfig?.port || d.ports?.[0] || 'COM port'} · {isOpen ? 'Open' : 'Closed'}</div>
+         <div class="label truncate">{activePortOf(d)} · {isOpen ? 'Open' : 'Closed'}</div>
         </div>
         {#if isOpen}
          <Button type="button" size="sm" variant="outline" class="text-destructive" disabled={scale.portBusy} onclick={() => void scale.setPort(d, 'close')}>

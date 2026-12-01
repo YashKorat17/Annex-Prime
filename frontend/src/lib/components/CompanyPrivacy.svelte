@@ -19,7 +19,7 @@
  //    lately, each may stay signed in); or only on this device. Each change takes the account's password.
  let { store }: { store: WorkspaceStore } = $props();
  type Mode = 'any' | 'selected' | 'this';
- type Privacy = { private: boolean; password: boolean; mode: Mode; selected: string[]; devices: { ref: string; name: string; at: string; current: boolean }[] };
+ type Privacy = { private: boolean; password: boolean; mode: Mode; selected: string[]; devices: { ref: string; name: string; at: string; current: boolean; blocked?: boolean }[] };
  let here = $derived(store.company);
  let main = $derived(!!store.firms.find(f => f.id === here.id)?.main);
  let privacy = $state<Privacy | null>(null);
@@ -50,6 +50,17 @@
    const r = await api<Reply<{ firms: Firm[] }>>(`/firms/${pw.id}/password`, 'POST', { account: pw.account, password: remove ? '' : pw.password });
    store.firms = r.data.firms; toast.success(r.message); if (pw.id === here.id) void load(); openPw('');
   } catch (err) { pw.error = (err as Error).message; } finally { pw.busy = false; }
+ }
+ let unblockRef = $state('');
+ let unblockPw = $state('');
+ let unblockBusy = $state(false);
+ async function unblockDevice(ref: string) {
+  if (!unblockPw) { unblockRef = ref; return; }
+  unblockBusy = true;
+  try {
+   const r = await api<Reply<{ privacy: Privacy }>>(`/firms/${here.id}/unblock`, 'POST', { account: unblockPw, ref });
+   privacy = r.data.privacy; form.selected = [...privacy.selected]; unblockRef = ''; unblockPw = ''; toast.success(r.message);
+  } catch (err) { toast.error((err as Error).message); } finally { unblockBusy = false; }
  }
  let firms = $derived(store.firms.filter(f => !f.main));
 </script>
@@ -101,8 +112,11 @@
        <span class="label pl-7">{o.text}</span>
       </label>
       {#if o.mode==='selected'&&form.mode==='selected'}<div class="grid gap-1.5 pl-7">
-       {#each privacy.devices as d (d.ref)}<label class="flex items-center gap-3 rounded-md border px-3 py-2"><Checkbox checked={form.selected.includes(d.ref)} onCheckedChange={on=>pickDevice(d.ref,on)}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span class="min-w-0 flex-1 truncate">{d.name}</span>{#if d.current}<Badge variant="secondary">This device</Badge>{/if}<span class="label shrink-0 max-sm:hidden">{dateLabel(d.at)}</span></label>{/each}
-       <p class="label">A device shows here once it has signed in to {here.name}. Sign in on another device first to add it.</p>
+       {#each privacy.devices as d (d.ref)}<div class="grid gap-2 rounded-md border px-3 py-2">
+        <label class="flex items-center gap-3"><Checkbox checked={form.selected.includes(d.ref)} onCheckedChange={on=>pickDevice(d.ref,on)}/><Monitor class="size-4 shrink-0 text-muted-foreground"/><span class="min-w-0 flex-1 truncate">{d.name}</span>{#if d.current}<Badge variant="secondary">This device</Badge>{/if}{#if d.blocked}<Badge variant="destructive">Blocked</Badge><Button type="button" size="sm" variant="outline" onclick={()=>unblockRef=unblockRef===d.ref?'':d.ref}>Unblock</Button>{/if}<span class="label shrink-0 max-sm:hidden">{dateLabel(d.at)}</span></label>
+        {#if unblockRef===d.ref}<div class="flex flex-wrap items-center gap-2 pl-7"><Input type="password" class="h-8 max-w-56" placeholder="Account password to unblock" bind:value={unblockPw}/><Button type="button" size="sm" disabled={unblockBusy||!unblockPw} onclick={()=>unblockDevice(d.ref)}>{unblockBusy?'Unblocking…':'Confirm unblock'}</Button></div>{/if}
+       </div>{/each}
+       <p class="label">Unselected devices requesting sign-in appear on open tabs to Accept or Block. Selecting a blocked device and saving unblocks it too.</p>
       </div>{/if}
      {/each}
     </RadioGroup.Root>{/if}

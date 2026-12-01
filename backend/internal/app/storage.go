@@ -6,13 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"mime"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,9 +32,12 @@ import (
 // unlimited storage.
 
 const (
-	defaultStorageMB     = 200
-	maxStorageItems      = 10000
-	maxStorageUploadSize = 250 << 20
+	defaultStorageMB       = 200
+	maxStorageItems        = 10000
+	maxSingleStorageUpload = 250 << 20
+	maxStorageUploadSize   = 2 << 30
+	storageUploadChunk     = 8 << 20
+	maxOpenStorageUploads  = 30
 )
 
 // StorageItem is one folder or file in a company's storage.
@@ -57,11 +63,29 @@ type StorageItem struct {
 	IsDelete      bool      `bson:"is_delete,omitempty" json:"-"`
 }
 
+// StorageUpload tracks a chunked file upload into Storage so large videos upload reliably in parts.
+type StorageUpload struct {
+	ID       string    `bson:"_id" json:"id"`
+	TenantID string    `bson:"tid" json:"-"`
+	By       string    `bson:"uid" json:"-"`
+	ParentID string    `bson:"parent,omitempty" json:"-"`
+	Name     string    `bson:"name" json:"-"`
+	Mime     string    `bson:"mime,omitempty" json:"-"`
+	Size     int64     `bson:"size" json:"size"`
+	Got      int64     `bson:"got" json:"received"`
+	Path     string    `bson:"path" json:"-"`
+	At       time.Time `bson:"at" json:"-"`
+}
+
 func (a *App) storageRoutes(api *gin.RouterGroup) {
 	s := api.Group("/storage")
 	s.GET("", a.listStorage)
 	s.POST("/folders", a.createStorageFolder)
 	s.POST("/files", a.uploadStorageFile)
+	s.POST("/uploads", a.rateLimit("storage-upload-new", 120, time.Hour), a.startStorageUpload)
+	s.PUT("/uploads/:id", a.rateLimit("storage-upload-part", 1000, time.Minute), a.putStorageChunk)
+	s.POST("/uploads/:id/finish", a.finishStorageUpload)
+	s.DELETE("/uploads/:id", a.cancelStorageUpload)
 	s.PATCH("/:id", a.updateStorageItem)
 	s.DELETE("/:id", a.deleteStorageItem)
 	s.GET("/:id/file", a.downloadStorageFile)
@@ -268,6 +292,23 @@ func (a *App) createStorageFolder(c *gin.Context) {
 
 // uploadStorageFile: POST /api/storage/files (multipart form: file, parentId).
 func (a *App) uploadStorageFile(c *gin.Context) {
+	ctx, tid := c.Request.Context(), tenant(c)
+	// Reject quota/size overruns before streaming the request body when Content-Length is known.
+	if cl := c.Request.ContentLength; cl > 0 {
+		if cl > maxSingleStorageUpload+1<<20 {
+			fail(c, 413, "Send large files using chunked upload (up to 2 GB)")
+			return
+		}
+		used, limit, unlimited, err := a.storageQuota(ctx, tid)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		if !unlimited && used+cl > limit+(2<<20) {
+			fail(c, 413, fmt.Sprintf("Storage limit reached (%d MB). Delete old files or ask root to increase your storage limit.", limit>>20))
+			return
+		}
+	}
 	fh, err := c.FormFile("file")
 	if err != nil {
 		fail(c, 400, "Choose a file to upload")
@@ -277,11 +318,10 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 		fail(c, 400, "The file is empty")
 		return
 	}
-	if fh.Size > maxStorageUploadSize {
-		fail(c, 413, "A single file can be up to 250 MB")
+	if fh.Size > maxSingleStorageUpload {
+		fail(c, 413, "Send large files using chunked upload (up to 2 GB)")
 		return
 	}
-	ctx, tid := c.Request.Context(), tenant(c)
 	used, limit, unlimited, err := a.storageQuota(ctx, tid)
 	if err != nil {
 		dbError(c, err)
@@ -373,6 +413,287 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 	fillStorageMeta(&item)
 	_ = a.auditChange(ctx, c, "uploaded file", "storage", item.ID, item.Name, nil, item)
 	ok(c, 201, "File uploaded", item)
+}
+
+func storageMimeType(name, rawMime string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	if len(ext) > 16 {
+		ext = ""
+	}
+	mimeType := strings.TrimSpace(rawMime)
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		if guessed := mime.TypeByExtension(ext); guessed != "" {
+			mimeType = guessed
+		} else {
+			mimeType = "application/octet-stream"
+		}
+	}
+	return mimeType
+}
+
+// startStorageUpload: POST /api/storage/uploads {name, size, mime, parentId} initializes a chunked storage upload.
+func (a *App) startStorageUpload(c *gin.Context) {
+	var in struct {
+		Name     string `json:"name"`
+		Mime     string `json:"mime"`
+		ParentID string `json:"parentId"`
+		Size     int64  `json:"size"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.Size < 1 {
+		fail(c, 400, "Send the file's name and size")
+		return
+	}
+	if in.Size > maxStorageUploadSize {
+		fail(c, 413, "A single file can be up to 2 GB")
+		return
+	}
+	ctx, tid := c.Request.Context(), tenant(c)
+	used, limit, unlimited, err := a.storageQuota(ctx, tid)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if !unlimited && used+in.Size > limit {
+		fail(c, 413, fmt.Sprintf("Storage limit reached (%d MB). Delete old files or ask root to increase your storage limit.", limit>>20))
+		return
+	}
+	if total, err := a.files.Collection("storage_items").CountDocuments(ctx, bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}); err != nil {
+		dbError(c, err)
+		return
+	} else if total >= maxStorageItems {
+		fail(c, 409, "Storage item limit reached")
+		return
+	}
+	if n, err := a.files.Collection("storage_uploads").CountDocuments(ctx, bson.M{"tid": tid}); err != nil {
+		dbError(c, err)
+		return
+	} else if n >= maxOpenStorageUploads {
+		fail(c, 429, "Too many uploads are open; finish or cancel some first")
+		return
+	}
+	parentID := strings.TrimSpace(in.ParentID)
+	if parentID != "" {
+		n, err := a.files.Collection("storage_items").CountDocuments(ctx, bson.M{"_id": parentID, "tid": tid, "type": "folder", "is_delete": bson.M{"$ne": true}})
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		if n == 0 {
+			fail(c, 404, "Parent folder not found")
+			return
+		}
+	}
+	name := cleanFileName(in.Name)
+	if name == "" {
+		name = "file"
+	}
+	u := StorageUpload{
+		ID:       uuid.NewString(),
+		TenantID: tid,
+		By:       actor(c).ID,
+		ParentID: parentID,
+		Name:     name,
+		Mime:     storageMimeType(name, in.Mime),
+		Size:     in.Size,
+		At:       time.Now().UTC().Truncate(time.Millisecond),
+	}
+	u.Path = path.Join(tid, "tmp", u.ID+".part")
+	if err := os.MkdirAll(path.Dir(a.uploadPath(u.Path)), 0o750); err != nil {
+		fail(c, 500, "Could not start the upload")
+		return
+	}
+	f, err := os.OpenFile(a.uploadPath(u.Path), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		fail(c, 500, "Could not start the upload")
+		return
+	}
+	_ = f.Close()
+	if _, err := a.files.Collection("storage_uploads").InsertOne(ctx, u); err != nil {
+		_ = os.Remove(a.uploadPath(u.Path))
+		dbError(c, err)
+		return
+	}
+	ok(c, 201, "Upload started", gin.H{"id": u.ID, "chunk": storageUploadChunk})
+}
+
+func (a *App) ownStorageUpload(c *gin.Context, id string) (StorageUpload, bool) {
+	var u StorageUpload
+	err := a.files.Collection("storage_uploads").FindOne(c.Request.Context(), bson.M{"_id": id, "tid": tenant(c)}).Decode(&u)
+	if err != nil {
+		if errors.Is(err, docdb.ErrNoDocuments) {
+			fail(c, 404, "This upload has ended; send the file again")
+		} else {
+			dbError(c, err)
+		}
+		return u, false
+	}
+	return u, true
+}
+
+// putStorageChunk: PUT /api/storage/uploads/:id?offset= receives one sequential chunk.
+func (a *App) putStorageChunk(c *gin.Context) {
+	u, found := a.ownStorageUpload(c, c.Param("id"))
+	if !found {
+		return
+	}
+	offset, err := strconv.ParseInt(c.Query("offset"), 10, 64)
+	if err != nil || offset < 0 || offset > u.Size {
+		fail(c, 400, "Invalid offset")
+		return
+	}
+	if offset != u.Got {
+		c.JSON(409, gin.H{"error": "Send the part from the byte received", "received": u.Got})
+		return
+	}
+	want := min(int64(storageUploadChunk), u.Size-offset)
+	f, err := os.OpenFile(a.uploadPath(u.Path), os.O_WRONLY, 0)
+	if err != nil {
+		fail(c, 404, "This upload has ended; send the file again")
+		return
+	}
+	defer f.Close()
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		fail(c, 500, "The part could not be stored")
+		return
+	}
+	n, err := io.Copy(f, io.LimitReader(c.Request.Body, want))
+	if err != nil {
+		fail(c, 400, "The part arrived incomplete; send it again")
+		return
+	}
+	if n != want {
+		fail(c, 400, "Send each part whole: "+strconv.FormatInt(want, 10)+" bytes from this offset")
+		return
+	}
+	res, err := a.files.Collection("storage_uploads").UpdateOne(c.Request.Context(), bson.M{"_id": u.ID, "got": offset}, bson.M{"$set": bson.M{"got": offset + n}})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	got := offset + n
+	if res.MatchedCount == 0 {
+		var now StorageUpload
+		_ = a.files.Collection("storage_uploads").FindOne(c.Request.Context(), bson.M{"_id": u.ID}).Decode(&now)
+		got = now.Got
+	}
+	ok(c, 200, "Received", gin.H{"received": got, "size": u.Size})
+}
+
+// finishStorageUpload: POST /api/storage/uploads/:id/finish finalizes a chunked upload into Storage.
+func (a *App) finishStorageUpload(c *gin.Context) {
+	u, found := a.ownStorageUpload(c, c.Param("id"))
+	if !found {
+		return
+	}
+	ctx, tid := c.Request.Context(), tenant(c)
+	if u.Got != u.Size {
+		fail(c, 409, "Upload is incomplete; send the remaining bytes first")
+		return
+	}
+	used, limit, unlimited, err := a.storageQuota(ctx, tid)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if !unlimited && used+u.Size > limit {
+		a.dropStorageUpload(context.WithoutCancel(ctx), u)
+		fail(c, 413, fmt.Sprintf("Storage limit reached (%d MB). Delete old files or ask root to increase your storage limit.", limit>>20))
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(u.Name))
+	if len(ext) > 16 {
+		ext = ""
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	id := uuid.NewString()
+	rel := uploadRel(tid, "storage", id, ext, now)
+	dest := a.uploadPath(rel)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		fail(c, 500, "Could not save the file")
+		return
+	}
+	if err := os.Rename(a.uploadPath(u.Path), dest); err != nil {
+		fail(c, 500, "Could not save the file")
+		return
+	}
+	_, _ = a.files.Collection("storage_uploads").DeleteOne(ctx, bson.M{"_id": u.ID})
+
+	var thumbRel string
+	if strings.HasPrefix(u.Mime, "image/") {
+		if _, e := c.FormFile("thumb"); e == nil {
+			if thumbData, _, thumbExt, good := formImage(c, "thumb", maxThumbBytes); good {
+				tRel := uploadRel(tid, "storage", id+".thumb", thumbExt, now)
+				if writeFile(a.uploadPath(tRel), bytes.NewReader(thumbData)) == nil {
+					thumbRel = tRel
+				}
+			}
+		}
+	}
+	user := actor(c)
+	item := StorageItem{
+		ID:            id,
+		TenantID:      tid,
+		ParentID:      u.ParentID,
+		Type:          "file",
+		Name:          u.Name,
+		Mime:          u.Mime,
+		Size:          u.Size,
+		Path:          rel,
+		ThumbPath:     thumbRel,
+		CreatedBy:     user.ID,
+		CreatedByName: user.Name,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if _, err := a.files.Collection("storage_items").InsertOne(ctx, item); err != nil {
+		_ = os.Remove(dest)
+		if thumbRel != "" {
+			_ = os.Remove(a.uploadPath(thumbRel))
+		}
+		dbError(c, err)
+		return
+	}
+	if strings.HasPrefix(u.Mime, "video/") {
+		go a.transcodeStorageVideo(item.ID, tid, rel, now)
+	}
+	fillStorageMeta(&item)
+	_ = a.auditChange(ctx, c, "uploaded file", "storage", item.ID, item.Name, nil, item)
+	ok(c, 201, "File uploaded", item)
+}
+
+// cancelStorageUpload: DELETE /api/storage/uploads/:id removes an unfinished upload.
+func (a *App) cancelStorageUpload(c *gin.Context) {
+	u, found := a.ownStorageUpload(c, c.Param("id"))
+	if !found {
+		return
+	}
+	a.dropStorageUpload(c.Request.Context(), u)
+	ok(c, 200, "Cancelled", nil)
+}
+
+func (a *App) dropStorageUpload(ctx context.Context, u StorageUpload) {
+	if validUpload(u.TenantID, u.Path) {
+		_ = os.Remove(a.uploadPath(u.Path))
+	}
+	_, _ = a.files.Collection("storage_uploads").DeleteOne(ctx, bson.M{"_id": u.ID})
+}
+
+// expireStorageUploads removes unfinished storage uploads older than uploadLife.
+func (a *App) expireStorageUploads() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var old []StorageUpload
+	cur, err := a.files.Collection("storage_uploads").Find(ctx, bson.M{"at": bson.M{"$lt": time.Now().Add(-uploadLife)}}, options.Find().SetLimit(500))
+	if err == nil {
+		err = cur.All(ctx, &old)
+	}
+	if err != nil {
+		log.Printf("storage upload clean-up: %v", err)
+		return
+	}
+	for _, u := range old {
+		a.dropStorageUpload(ctx, u)
+	}
 }
 
 // updateStorageItem: PATCH /api/storage/:id {name?, parentId?} renames or moves a file or folder.

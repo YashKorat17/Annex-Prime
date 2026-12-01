@@ -561,6 +561,7 @@ func (a *App) createCompany(c *gin.Context, company Company, name, username, pas
 	}
 	a.claimed(c.Request.Context(), company)
 	a.linkAnnexUserByPhone(c.Request.Context(), company, u.Username)
+	_ = a.ensureSelfEmployee(c.Request.Context(), company.ID)
 	// The first owner signed up with ROOT_EMAIL becomes the server's one root account.
 	if a.claimRoot(c.Request.Context()) == u.ID {
 		u.Root = true
@@ -721,16 +722,20 @@ func (a *App) login(c *gin.Context) {
 		return
 	}
 	_ = a.redis.Del(c.Request.Context(), fails).Err()
-	if !a.privateGate(c, company) {
+	if !a.privateGate(c, u, company, home, in.Keep) {
 		return
 	}
+	a.finishLogin(c, u, company, home, in.Keep)
+}
+
+func (a *App) finishLogin(c *gin.Context, u User, company Company, home, keep bool) {
 	// The company left last, when this device keeps an M-Pin for it: the app asks for it next.
 	if home && !a.onMaster(c) && u.Role == "owner" && u.LastFirm != "" && u.LastFirm != u.TenantID && slices.Contains(firmIDs(u), u.LastFirm) {
 		if _, here := a.devicePins(c.Request.Context(), u.ID, deviceOf(c))[u.LastFirm]; here {
 			c.Set("resume", u.LastFirm)
 		}
 	}
-	if !a.lockIn(c, &u, &company, in.Keep) {
+	if !a.lockIn(c, &u, &company, keep) {
 		return
 	}
 	if old, e := c.Cookie("annexprime_session"); e == nil && len(old) == 64 {

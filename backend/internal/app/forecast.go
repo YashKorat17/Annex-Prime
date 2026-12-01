@@ -2001,8 +2001,16 @@ func (a *App) aiForecast(c *gin.Context) {
 	defer cancel()
 	tid := tenant(c)
 	sym := mcxSymbolFor(metal, imitation)
+	cacheKind := "fc"
+	if sym != "" {
+		if items, e := a.ensureActiveMCXExpiries(ctx, sym); e == nil && len(items) > 0 {
+			if def := defaultMCXExpiry(items); def != "" {
+				cacheKind = "fc:" + def
+			}
+		}
+	}
 	compute := func(_, _ string) (fcReport, error) { return a.forecastOf(ctx, tid, metal, imitation, sym) }
-	rep, _, err := liveCached(a, ctx, "fc", tid, metal, c.Query("fresh") == "1", compute)
+	rep, _, err := liveCached(a, ctx, cacheKind, tid, metal, c.Query("fresh") == "1", compute)
 	if err != nil {
 		dbError(c, err)
 		return
@@ -2056,12 +2064,41 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 	}
 	rep.Data = fcData{Bills: len(b.bills), Lines: lines, SaleDays: saleDays, HistoryDays: T, FirstDay: dayString(start), Products: len(b.products), Customers: len(b.customers)}
 	rep.Data.Statistics, _ = a.statsDB().Collection("ai_predictions").CountDocuments(ctx, bson.M{"tid": tid, "c": metal})
-	// The MCX closes over the same days (carried over weekends and holidays) and the latest hours.
+	// The MCX closes over the same days (carried over weekends and holidays) and the latest hours, using the default expiry.
 	price := make([]float64, max(T, 0))
 	var closes []mcxDay
+	var defExp string
 	if sym != "" {
+		if items, ierr := a.ensureActiveMCXExpiries(ctx, sym); ierr == nil && len(items) > 0 {
+			defExp = defaultMCXExpiry(items)
+		}
 		if closes, err = a.mcxCloses(ctx, sym, dayString(min(start, today-400)-10)); err != nil {
 			return fcReport{}, err
+		}
+		// If the stored tail closes belong to another expiry than the configured default, overlay recent daily bars from defExp.
+		if defExp != "" && (len(closes) == 0 || closes[len(closes)-1].Exp != defExp) {
+			nowUnix := time.Now().Unix()
+			if daily, derr := mcxChart(ctx, sym, defExp, "1D", nowUnix-35*86400, nowUnix); derr == nil && len(daily) > 0 {
+				factor := mcxKgFactor(sym, "")
+				byDay := map[string]mcxDay{}
+				for _, d := range closes {
+					byDay[d.Day] = d
+				}
+				for _, b := range daily {
+					t := time.Unix(b.T, 0)
+					wd := t.In(istZone).Weekday()
+					day := t.In(istZone).Format("2006-01-02")
+					if wd == time.Saturday || wd == time.Sunday || day >= defExp {
+						continue
+					}
+					byDay[day] = mcxDay{Sym: sym, Day: day, Exp: defExp, Close: paiseKg(b.C, factor)}
+				}
+				closes = make([]mcxDay, 0, len(byDay))
+				for _, d := range byDay {
+					closes = append(closes, d)
+				}
+				slices.SortFunc(closes, func(x, y mcxDay) int { return strings.Compare(x.Day, y.Day) })
+			}
 		}
 		cur := 0.0
 		j := 0
@@ -2102,20 +2139,49 @@ func (a *App) forecastOf(ctx context.Context, tid string, metal Metal, imitation
 	if sym != "" {
 		rep.Price, ahead = fcPriceFor(closes, today, live)
 		if rep.Price != nil {
-			if t, found := a.mcxLatest(ctx, sym); found {
+			t, found := a.mcxLatest(ctx, sym)
+			if found {
 				rep.Price.NowAt, rep.MCXAt = t.At.UTC().Format(time.RFC3339), t.At.UTC().Format(time.RFC3339)
 				// A stored hour of a session after the last close is newer than it; otherwise the close (the session's
 				// settled price, which the predictions start from) stands.
-				if len(closes) > 0 && t.At.In(istZone).Format("2006-01-02") > closes[len(closes)-1].Day {
+				if len(closes) > 0 && t.At.In(istZone).Format("2006-01-02") > closes[len(closes)-1].Day && (defExp == "" || t.Exp == defExp) {
 					rep.Price.Now = t.Price
 				}
 				if t.Exp != "" {
 					rep.Price.Expiry = t.Exp
 				}
 			}
+			if defExp != "" && rep.Price.Expiry != defExp {
+				rep.Price.Expiry = defExp
+				if q, qerr := a.fetchMCXQuote(ctx, sym, false); qerr == nil && q.pricePaise > 0 {
+					rep.Price.Now = q.pricePaise
+					if q.Expiry != "" {
+						rep.Price.Expiry = q.Expiry
+					}
+					if !q.updated.IsZero() {
+						ts := q.updated.UTC().Format(time.RFC3339)
+						rep.Price.NowAt, rep.MCXAt = ts, ts
+					}
+				}
+			}
 			if hours, err := a.mcxHours(ctx, sym, time.Now().UTC().Add(-7*24*time.Hour)); err == nil {
 				for _, h := range hours {
-					rep.Price.Hours = append(rep.Price.Hours, fcPoint{At: h.At.UTC().Format(time.RFC3339), P: h.Price})
+					if defExp == "" || h.Exp == defExp {
+						rep.Price.Hours = append(rep.Price.Hours, fcPoint{At: h.At.UTC().Format(time.RFC3339), P: h.Price})
+					}
+				}
+				if len(rep.Price.Hours) == 0 && defExp != "" {
+					nowUnix := time.Now().Unix()
+					if hourly, herr := mcxChart(ctx, sym, defExp, "60", nowUnix-7*86400, nowUnix); herr == nil {
+						factor := mcxKgFactor(sym, "")
+						for _, b := range hourly {
+							t := time.Unix(b.T, 0)
+							wd := t.In(istZone).Weekday()
+							if wd != time.Saturday && wd != time.Sunday {
+								rep.Price.Hours = append(rep.Price.Hours, fcPoint{At: t.UTC().Truncate(time.Hour).Format(time.RFC3339), P: paiseKg(b.C, factor)})
+							}
+						}
+					}
 				}
 			}
 		} else if t, found := a.mcxLatest(ctx, sym); found {

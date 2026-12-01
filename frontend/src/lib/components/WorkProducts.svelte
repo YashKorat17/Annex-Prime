@@ -1,5 +1,5 @@
 <script module lang="ts">
- export type WorkRow = { productId: string; name: string; weight?: number; touch?: number };
+ export type WorkRow = { productId: string; name: string; weight?: number; returnWeight?: number; touch?: number; reason?: string };
 </script>
 <script lang="ts">
  import { tick } from 'svelte';
@@ -18,7 +18,7 @@
  // and touch. With "Remove the weight from stock" ticked, saving takes each picked product's weight off its stock at that touch (the
  // API's workStock); a typed one is left alone. given is what the saved work already took, by product|touch, which counts as in stock
  // again while it is edited.
- let { rows = $bindable(), products, records, metal, imit, removeStock = $bindable(false), given = {}, label, onfocusrow }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; label: string; onfocusrow?: (i: number) => void } = $props();
+ let { rows = $bindable(), products, records, metal, imit, removeStock = $bindable(false), given = {}, label, onfocusrow, onfocusreturn }: { rows: WorkRow[]; products: ERPRecord[]; records: ERPRecord[]; metal: string; imit: boolean; removeStock?: boolean; given?: Record<string, number>; label: string; onfocusrow?: (i: number) => void; onfocusreturn?: (i: number) => void } = $props();
  let el = $state<HTMLDivElement>(); let error = $state('');
  const key = (id: string, touchBps: number) => `${id}|${imit ? 0 : touchBps}`;
  const touchOf = (row: WorkRow) => imit ? 0 : Math.round((row.touch || 0) * 100);
@@ -34,8 +34,10 @@
  const picked = (row: WorkRow) => { if (!row.productId) return ''; const v = `${row.productId}|${touchOf(row)}`; return !imit && options.some(o => o.value === v) ? v : `${row.productId}|`; };
  // The touch a product goes out at when none was picked: the stock line holding the most.
  const mainTouch = (p: ERPRecord) => [...(p.stocks ?? [])].sort((a, b) => b.weightMg - a.weightMg)[0]?.touchBps ?? 0;
- // Stock against what the rows take, by product and touch, so two rows of one line add up.
- let wanted = $derived(rows.reduce<Record<string, number>>((m, r) => { if (r.productId) { const k = key(r.productId, touchOf(r)); m[k] = (m[k] ?? 0) + Math.round((r.weight || 0) * 1000); } return m; }, {}));
+ // Stock against what the rows take (given weight, or given minus return weight when returned), by product and touch.
+ const hasReturnOf = (r: WorkRow) => removeStock && r.returnWeight !== undefined && r.returnWeight !== null && !Number.isNaN(r.returnWeight);
+ const takeMgOf = (r: WorkRow) => { const wt = Math.round((r.weight || 0) * 1000); return hasReturnOf(r) ? wt - Math.round((r.returnWeight || 0) * 1000) : wt; };
+ let wanted = $derived(rows.reduce<Record<string, number>>((m, r) => { if (r.productId) { const k = key(r.productId, touchOf(r)); m[k] = (m[k] ?? 0) + takeMgOf(r); } return m; }, {}));
  function held(row: WorkRow) { const p = (products ?? []).find(x => x.id === row.productId), t = touchOf(row); return ((p?.stocks ?? []).find(s => s.touchBps === t)?.weightMg ?? 0) + (given[key(row.productId, t)] ?? 0); }
  const focus = async (selector: string) => { await tick(); const box = el?.querySelector<HTMLInputElement>(selector); box?.focus(); box?.select(); };
  function pick(row: WorkRow, i: number, value: string) {
@@ -73,14 +75,16 @@
 <div class="grid gap-2" bind:this={el}>
  <div class="flex flex-wrap items-center gap-2"><ScanPanel target="doc" label={label} {records} {metal} {onscan}/></div>
  {#each rows as row, i (i)}
-  {@const k = row.productId ? key(row.productId, touchOf(row)) : ''}{@const have = row.productId ? held(row) : 0}{@const short = removeStock && !!k && (wanted[k] ?? 0) > have}
-  <div class="grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]">
+  {@const k = row.productId ? key(row.productId, touchOf(row)) : ''}{@const have = row.productId ? held(row) : 0}{@const short = removeStock && !!k && (wanted[k] ?? 0) > have}{@const hasRet = hasReturnOf(row)}{@const rowDiff = takeMgOf(row)}
+  <div class={['grid grid-cols-2 items-end gap-2', removeStock ? 'sm:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_5.5rem_auto]' : 'sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]']}>
    <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or touch'} {options} {search} value={picked(row)} typed={row.productId ? undefined : row.name} onchange={v => pick(row, i, v)} free={t => typeName(row, i, t)}/></div>
    <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onfocus={() => onfocusrow?.(i)} onkeydown={e => next(e, i, false)}/>
+   {#if removeStock}<Input aria-label={`Return weight of work product ${i + 1}`} type="number" min="0" step="0.001" inputmode="decimal" placeholder="Return g" bind:value={row.returnWeight} onfocus={() => onfocusreturn?.(i)} onkeydown={e => next(e, i, false)}/>{/if}
    {#if imit}<span></span>{:else}<Input aria-label={`Touch of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Touch %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>
     {#if row.productId}<datalist id={`work-touches-${i}`}>{#each products.find(x => x.id === row.productId)?.stocks ?? [] as s (s.touchBps)}<option value={s.touchBps / 100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}{/if}
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove work product ${i + 1}`} onclick={() => rows.splice(i, 1)}><Trash2/></Button>
-   {#if row.productId}<p class={['col-span-full text-sm tabular-nums', short ? 'text-destructive' : 'label']}>{short ? `Only ${grams(have)} of ${row.name} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}: lower the weight or untick Remove the weight from stock.` : `${grams(have)} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}${removeStock && wanted[k] ? ` · ${grams(have - wanted[k])} left after this work` : ''}`}</p>
+   {#if removeStock && row.productId && hasRet && rowDiff !== 0}<div class="col-span-full grid gap-1 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><Input aria-label={`Stock difference reason for ${row.name}`} maxlength={200} placeholder={rowDiff > 0 ? `Reason for removing ${grams(rowDiff)} difference (e.g. wastage, filing loss)` : `Reason for adding ${grams(-rowDiff)} difference`} bind:value={row.reason}/><span class="label text-xs tabular-nums">New return weight: {grams(Math.round((row.returnWeight || 0) * 1000))} · Diff {rowDiff > 0 ? `−${grams(rowDiff)}` : `+${grams(-rowDiff)}`}</span></div>{/if}
+   {#if row.productId}<p class={['col-span-full text-sm tabular-nums', short ? 'text-destructive' : 'label']}>{short ? `Only ${grams(have)} of ${row.name} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}: lower the weight or untick Remove the weight from stock.` : `${grams(have)} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}${removeStock && (wanted[k] ?? 0) !== 0 ? ` · ${grams(have - wanted[k])} left after this work` : hasRet && rowDiff === 0 ? ' · full weight returned (0 removed)' : ''}`}</p>
    {:else if row.name}<p class="label col-span-full">{row.name} is not in your products: kept on the work as typed; stock is not touched.</p>{/if}
   </div>
  {/each}
@@ -89,5 +93,5 @@
   <Button type="button" size="sm" variant="outline" onclick={add}><Plus data-icon="inline-start"/>Add product</Button>
   <label class="flex items-center gap-2"><Checkbox bind:checked={removeStock} onCheckedChange={keep}/><PackageMinus class="size-4"/>Remove the weight from stock</label>
  </div>
- <p class="label">{removeStock ? 'Saving takes each picked product’s weight off its stock at that touch (racks give up what they hold over the new stock); products typed by name are not in stock and stay as they are. Editing the work moves stock by the change; deleting it puts the weight back.' : 'Stock stays as it is. Tick Remove the weight from stock to take the picked products’ weights off stock when the work is saved. A product not in your list can be typed by name: it is kept on the work and never moves stock.'}</p>
+ <p class="label">{removeStock ? 'Saving takes each picked product’s weight off its stock at that touch, or—when a product-wise Return g is entered—keeps that return weight and adjusts stock only by the difference (with reason). Products typed by name stay as they are; editing moves stock by the change, and deleting puts it back.' : 'Stock stays as it is. Tick Remove the weight from stock to take the picked products’ weights (or given minus return difference) off stock when saved. A product not in your list can be typed by name.'}</p>
 </div>

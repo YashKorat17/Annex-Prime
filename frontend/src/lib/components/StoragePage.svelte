@@ -6,7 +6,7 @@
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
  import { Badge } from '$lib/components/ui/badge';
- import { api, sendFile, type Reply } from '$lib/api';
+ import { api, sendFile, sendPart, type Reply } from '$lib/api';
  import { dateLabel } from '$lib/types';
 
  interface StorageItem { id: string; parentId?: string; type: 'folder'|'file'; name: string; mime?: string; size: number; hasThumb?: boolean; qualities?: string[]; shareToken?: string; createdByName?: string; createdAt: string; updatedAt: string }
@@ -122,24 +122,84 @@
   }
  }
 
+ const storageChunk = 8 * 1024 * 1024;
+ const maxStorageFileBytes = 2 * 1024 ** 3;
+
+ async function uploadInParts(file: File, thumb: Blob | null, index: number, totalFiles: number) {
+  const start = await api<Reply<{ id: string; chunk: number }>>('/storage/uploads', 'POST', {
+   name: file.name,
+   size: file.size,
+   mime: file.type,
+   parentId
+  });
+  const { id, chunk } = start.data;
+  const partSize = chunk || storageChunk;
+  let at = 0, tries = 0;
+  while (at < file.size) {
+   const end = Math.min(file.size, at + partSize);
+   try {
+    const r = await sendPart(`/storage/uploads/${id}?offset=${at}`, file.slice(at, end), loaded => {
+     uploadProgress = { name: file.name, index, total: totalFiles, percent: Math.min(99, Math.round(((at + loaded) * 100) / file.size)) };
+    });
+    at = r.status === 409 ? r.received : end;
+    tries = 0;
+    uploadProgress = { name: file.name, index, total: totalFiles, percent: Math.min(99, Math.round((at * 100) / file.size)) };
+   } catch (e) {
+    const status = (e as { status?: number }).status;
+    if (++tries > 4 || (status && status < 500 && status !== 408 && status !== 429)) {
+     void api(`/storage/uploads/${id}`, 'DELETE').catch(() => {});
+     throw e;
+    }
+    await new Promise(r => setTimeout(r, 1000 * 2 ** tries));
+   }
+  }
+  const fd = new FormData();
+  if (thumb) fd.append('thumb', thumb, 'thumb.jpg');
+  uploadProgress = { name: file.name, index, total: totalFiles, percent: 100 };
+  await sendFile(`/storage/uploads/${id}/finish`, fd, () => {});
+ }
+
  async function uploadFiles(e: Event) {
   const files = (e.currentTarget as HTMLInputElement).files;
   if (!files?.length) return;
+  let projected = data.usedBytes;
+  for (let i = 0; i < files.length; i++) {
+   const f = files[i];
+   if (f.size <= 0) {
+    toast.error(`${f.name} is empty.`);
+    if (fileInput) fileInput.value = '';
+    return;
+   }
+   if (f.size > maxStorageFileBytes) {
+    toast.error(`${f.name} is over 2 GB. Choose a smaller file.`);
+    if (fileInput) fileInput.value = '';
+    return;
+   }
+   if (!data.unlimited && projected + f.size > data.limitBytes) {
+    const left = Math.max(0, data.limitBytes - projected);
+    toast.error(`Not enough storage for ${f.name} (${fmtBytes(f.size)} needed, ${fmtBytes(left)} left).`);
+    if (fileInput) fileInput.value = '';
+    return;
+   }
+   projected += f.size;
+  }
   busy = true;
   try {
    for (let i = 0; i < files.length; i++) {
     const file = files[i];
     uploadProgress = { name: file.name, index: i + 1, total: files.length, percent: 0 };
-    const fd = new FormData();
-    fd.append('file', file);
-    if (parentId) fd.append('parentId', parentId);
-    if (file.type.startsWith('image/')) {
-     const thumb = await makeLowImage(file);
+    const thumb = file.type.startsWith('image/') ? await makeLowImage(file) : null;
+    if (file.size > storageChunk) {
+     await uploadInParts(file, thumb, i + 1, files.length);
+    } else {
+     const fd = new FormData();
+     fd.append('file', file);
+     if (parentId) fd.append('parentId', parentId);
      if (thumb) fd.append('thumb', thumb, 'thumb.jpg');
+     await sendFile('/storage/files', fd, p => {
+      uploadProgress = { name: file.name, index: i + 1, total: files.length, percent: p };
+     });
     }
-    await sendFile('/storage/files', fd, p => {
-     uploadProgress = { name: file.name, index: i + 1, total: files.length, percent: p };
-    });
    }
    toast.success(files.length > 1 ? `${files.length} files uploaded` : 'File uploaded');
    await load();

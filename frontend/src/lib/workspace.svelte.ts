@@ -98,7 +98,7 @@ export class WorkspaceStore {
  }
  // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
  // nothing more: its page says why and offers to report a problem.
- async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; if (auth.user.role === 'owner') quiet(this.loadPrivacyRequests()); else this.privacyRequests = []; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or the account's password for the registered company and for a
  // company not on this device yet. Opened with the password while not on this device, the company goes on to Devices to add its M-Pin.
@@ -132,6 +132,17 @@ export class WorkspaceStore {
  // this tab reloads it, so every table stays current without a refresh. changes counts them per list, for
  // components that load their own (notifications). Lists a page loads itself reload only once it opened them.
  changes = $state<Record<string, number>>({});
+ privacyRequests = $state<{ id: string; companyId: string; companyName: string; deviceRef: string; deviceName: string; at: string }[]>([]);
+ async loadPrivacyRequests() {
+  if (this.user?.role !== 'owner') { this.privacyRequests = []; return; }
+  this.privacyRequests = (await api<Reply<typeof this.privacyRequests>>('/privacy/requests')).data ?? [];
+ }
+ async decidePrivacyRequest(id: string, decision: 'accept' | 'block') {
+  const r = await api<Reply>(`/privacy/requests/${id}/decide`, 'POST', { decision });
+  this.privacyRequests = this.privacyRequests.filter(x => x.id !== id);
+  if (this.opened.has('devices')) quiet(this.loadDevices());
+  return r;
+ }
  private opened = new Set<string>();
  private events: EventSource | null = null;
  private listen() {
@@ -167,6 +178,7 @@ export class WorkspaceStore {
   if (is('care', 'notices')) opened('tickets', () => this.loadTickets());
   if (is('aes', 'notices')) opened('aes', () => this.loadAes());
   if (is('devices')) opened('devices', () => this.loadDevices());
+  if (is('priv-requests', 'devices') && this.user?.role === 'owner') quiet(this.loadPrivacyRequests());
   // An order's or a milestone's reminder changes with it; a reminder marked done ticks its milestone.
   if (is('reminders', 'records', 'planner')) opened('reminders', () => this.loadReminders());
   if (is('planner', 'reminders')) opened('planners', () => this.loadPlanners());

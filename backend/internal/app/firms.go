@@ -286,6 +286,7 @@ func (a *App) createFirm(c *gin.Context) {
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
 	a.linkAnnexUserByPhone(ctx, firm, firm.Username)
+	_ = a.ensureSelfEmployee(ctx, firm.ID)
 	a.spawn("firm registered email", func() {
 		if e := a.mail(u.Email, firm.Name+" is on your AnnexOne account", firm.Name+" (username "+firm.Username+") was registered on your AnnexOne account on "+dayLabel(firm.CreatedAt)+". It opens with its username "+firm.Username+" or your email and its own password.\r\n\r\nIf you did not do this, sign in and change your password at once.\r\n"); e != nil {
 			log.Printf("firm registered email to %s failed: %v", u.Email, e)

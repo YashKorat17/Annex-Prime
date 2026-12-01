@@ -71,7 +71,7 @@
  .address {
   position: absolute; left: 50%; transform: translateX(-50%);
   display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
-  width: min(36rem, 46vw); height: 1.5rem; padding: 0 0.75rem; border-radius: 9999px;
+  width: min(36rem, 46vw); height: 1.5rem; padding: 0 0.75rem; border-radius: 0.375rem;
   border: 1px solid rgb(0 0 0 / 0.06); background: rgb(0 0 0 / 0.045);
   box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.04);
   font-size: 0.75rem; line-height: 1; color: #3f3f46; cursor: default; -webkit-app-region: no-drag;

@@ -3,13 +3,19 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"annexprime/backend/internal/docdb/options"
 	"golang.org/x/crypto/bcrypt"
@@ -71,6 +77,7 @@ type privDeviceView struct {
 	Name    string    `json:"name"`
 	At      time.Time `json:"at"`
 	Current bool      `json:"current"`
+	Blocked bool      `json:"blocked,omitempty"`
 }
 
 func privacyOf(company Company, main bool, device string) FirmPrivacy {
@@ -81,7 +88,7 @@ func privacyOf(company Company, main bool, device string) FirmPrivacy {
 		out.Selected = append(out.Selected, devRef(d))
 	}
 	for _, d := range company.PrivDevices {
-		out.Devices = append(out.Devices, privDeviceView{Ref: devRef(d.ID), Name: d.Name, At: d.At, Current: d.ID == device})
+		out.Devices = append(out.Devices, privDeviceView{Ref: devRef(d.ID), Name: d.Name, At: d.At, Current: d.ID == device, Blocked: slices.Contains(company.BlockedDevices, d.ID)})
 	}
 	return out
 }
@@ -129,18 +136,105 @@ func (a *App) passwordTaken(ctx context.Context, u User, firm, password string) 
 	})
 }
 
-// privateGate: a private company held to selected devices, or to one, opens on those only, whatever the password.
-func (a *App) privateGate(c *gin.Context, company Company) bool {
+const (
+	privReqTTL   = 5 * time.Minute
+	privReqLimit = 20
+)
+
+type privLoginRequest struct {
+	ID          string    `json:"id"`
+	Secret      string    `json:"secret,omitempty"`
+	CompanyID   string    `json:"companyId"`
+	CompanyName string    `json:"companyName"`
+	UserID      string    `json:"userId"`
+	OwnerTenant string    `json:"ownerTenant,omitempty"`
+	DeviceID    string    `json:"deviceId,omitempty"`
+	DeviceRef   string    `json:"deviceRef"`
+	DeviceName  string    `json:"deviceName"`
+	Home        bool      `json:"home"`
+	Keep        bool      `json:"keep"`
+	Status      string    `json:"status"` // "pending", "accepted", "blocked"
+	At          time.Time `json:"at"`
+}
+
+func privReqKey(id string) string        { return "priv:req:" + id }
+func privCompReqsKey(cid string) string { return "priv:reqs:" + cid }
+
+func (a *App) privOwnerTenant(ctx context.Context, u User, company Company) string {
+	if u.ID != "" && u.TenantID != "" && u.Role == "owner" {
+		return u.TenantID
+	}
+	if company.Owner != "" {
+		var owner User
+		if a.db.Collection("users").FindOne(ctx, bson.M{"_id": company.Owner}, options.FindOne().SetProjection(bson.M{"tid": 1})).Decode(&owner) == nil && owner.TenantID != "" {
+			return owner.TenantID
+		}
+	}
+	return company.ID
+}
+
+func (a *App) notifyPrivRequests(companyID, ownerTenant string) {
+	a.changed(companyID, "priv-requests", "")
+	if ownerTenant != "" && ownerTenant != companyID {
+		a.changed(ownerTenant, "priv-requests", "")
+	}
+}
+
+// privateGate: a private company held to selected devices requests live approval from already-signed-in tabs when an
+// unselected device logs in with ID and password (unless blocked); "this" refuses all other devices directly.
+func (a *App) privateGate(c *gin.Context, u User, company Company, home, keep bool) bool {
 	mode, allowed := deviceMode(company)
-	if !company.Private || mode == "any" || slices.Contains(allowed, a.deviceID(c)) {
+	dev := a.deviceID(c)
+	if !company.Private || mode == "any" || slices.Contains(allowed, dev) {
 		return true
 	}
-	log.Printf("private company %s: a sign-in from another device was refused", company.ID)
 	if mode == "this" {
+		log.Printf("private company %s: a sign-in from another device was refused", company.ID)
 		fail(c, 403, company.Name+" opens only on the one device chosen for it under Settings → Companies")
-	} else {
-		fail(c, 403, company.Name+" opens only on the devices selected for it under Settings → Companies")
+		return false
 	}
+	if slices.Contains(company.BlockedDevices, dev) {
+		log.Printf("private company %s: a blocked device tried to sign in", company.ID)
+		fail(c, 403, company.Name+" blocked this device from signing in")
+		return false
+	}
+	ctx := c.Request.Context()
+	ownerTenant := a.privOwnerTenant(ctx, u, company)
+	req := privLoginRequest{
+		ID:          uuid.NewString(),
+		Secret:      randomToken(),
+		CompanyID:   company.ID,
+		CompanyName: company.Name,
+		UserID:      u.ID,
+		OwnerTenant: ownerTenant,
+		DeviceID:    dev,
+		DeviceRef:   devRef(dev),
+		DeviceName:  deviceName(c.Request.UserAgent()),
+		Home:        home,
+		Keep:        keep,
+		Status:      "pending",
+		At:          time.Now().UTC(),
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		fail(c, 500, "Could not start device approval")
+		return false
+	}
+	if err := a.redis.Set(ctx, privReqKey(req.ID), raw, privReqTTL).Err(); err != nil {
+		dbError(c, err)
+		return false
+	}
+	_ = a.redis.SAdd(ctx, privCompReqsKey(company.ID), req.ID).Err()
+	_ = a.redis.Expire(ctx, privCompReqsKey(company.ID), privReqTTL).Err()
+	a.notifyPrivRequests(company.ID, ownerTenant)
+	c.JSON(202, gin.H{
+		"approvalRequired": true,
+		"requestId":        req.ID,
+		"secret":           req.Secret,
+		"companyName":      company.Name,
+		"deviceName":       req.DeviceName,
+		"message":          "Login approval requested on signed-in devices",
+	})
 	return false
 }
 
@@ -335,6 +429,9 @@ func (a *App) firmPrivacy(c *gin.Context) {
 		mode = "selected"
 	}
 	update := bson.M{"$set": bson.M{"priv": in.Private, "dev_mode": mode, "allow_dev": allowed}, "$unset": bson.M{"only_dev": ""}}
+	if mode == "selected" && len(allowed) > 0 {
+		update["$pull"] = bson.M{"block_dev": bson.M{"$in": allowed}}
+	}
 	if mode == "" {
 		update = bson.M{"$set": bson.M{"priv": in.Private}, "$unset": bson.M{"only_dev": "", "dev_mode": "", "allow_dev": ""}}
 	}
@@ -380,7 +477,228 @@ func (a *App) firmPrivacy(c *gin.Context) {
 	a.changed(company.ID, "devices", "")
 	a.forgetUser(ctx, u.ID)
 	company.Private, company.OnlyDevice, company.DevMode, company.AllowDevices = in.Private, "", mode, allowed
+	if mode == "selected" {
+		company.BlockedDevices = slices.DeleteFunc(slices.Clone(company.BlockedDevices), func(id string) bool { return slices.Contains(allowed, id) })
+	}
 	ok(c, 200, words, gin.H{"privacy": privacyOf(company, main, s.Device), "firms": a.firmList(ctx, u, s)})
+}
+
+// firmUnblockDevice: POST /firms/:id/unblock {account, ref} clears a previously blocked device so it can request access again.
+func (a *App) firmUnblockDevice(c *gin.Context) {
+	var in struct {
+		Account string `json:"account"`
+		Ref     string `json:"ref"`
+	}
+	if c.ShouldBindJSON(&in) != nil || strings.TrimSpace(in.Ref) == "" {
+		fail(c, 400, "Send your account password and device reference")
+		return
+	}
+	company, found := a.privacyAccess(c, in.Account)
+	if !found {
+		return
+	}
+	ctx := c.Request.Context()
+	u, s := actor(c), c.MustGet("session").(Session)
+	var target string
+	for _, d := range company.PrivDevices {
+		if devRef(d.ID) == in.Ref {
+			target = d.ID
+			break
+		}
+	}
+	if target == "" {
+		for _, id := range company.BlockedDevices {
+			if devRef(id) == in.Ref {
+				target = id
+				break
+			}
+		}
+	}
+	if target == "" {
+		fail(c, 404, "Blocked device not found")
+		return
+	}
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID}, bson.M{"$pull": bson.M{"block_dev": target}}); err != nil {
+		dbError(c, err)
+		return
+	}
+	company.BlockedDevices = slices.DeleteFunc(slices.Clone(company.BlockedDevices), func(id string) bool { return id == target })
+	a.changed(company.ID, "devices", "")
+	ok(c, 200, "Device unblocked", gin.H{"privacy": privacyOf(company, company.ID == u.TenantID, s.Device)})
+}
+
+// listPrivacyRequests: GET /api/privacy/requests returns pending device login approvals for companies owned by actor(c).
+func (a *App) listPrivacyRequests(c *gin.Context) {
+	u := actor(c)
+	if u.Role != "owner" {
+		ok(c, 200, "No pending requests", []privLoginRequest{})
+		return
+	}
+	ctx := c.Request.Context()
+	out := []privLoginRequest{}
+	for _, cid := range firmIDs(u) {
+		ids, err := a.redis.SMembers(ctx, privCompReqsKey(cid)).Result()
+		if err != nil {
+			continue
+		}
+		for _, id := range ids {
+			raw, err := a.redis.Get(ctx, privReqKey(id)).Bytes()
+			if errors.Is(err, redis.Nil) {
+				_ = a.redis.SRem(ctx, privCompReqsKey(cid), id).Err()
+				continue
+			} else if err != nil {
+				continue
+			}
+			var req privLoginRequest
+			if json.Unmarshal(raw, &req) != nil || req.Status != "pending" {
+				continue
+			}
+			req.Secret = ""
+			req.DeviceID = ""
+			out = append(out, req)
+		}
+	}
+	slices.SortFunc(out, func(x, y privLoginRequest) int { return y.At.Compare(x.At) })
+	ok(c, 200, fmt.Sprintf("%d login requests", len(out)), out)
+}
+
+// decidePrivacyRequest: POST /api/privacy/requests/:id/decide {decision: "accept" | "block"}.
+func (a *App) decidePrivacyRequest(c *gin.Context) {
+	u := actor(c)
+	if u.Role != "owner" {
+		fail(c, 403, "Only the company owner can accept or block devices")
+		return
+	}
+	var in struct {
+		Decision string `json:"decision"`
+	}
+	if c.ShouldBindJSON(&in) != nil || (in.Decision != "accept" && in.Decision != "block") {
+		fail(c, 400, "Choose accept or block")
+		return
+	}
+	ctx, id := c.Request.Context(), c.Param("id")
+	raw, err := a.redis.Get(ctx, privReqKey(id)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		fail(c, 404, "This login request expired")
+		return
+	} else if err != nil {
+		dbError(c, err)
+		return
+	}
+	var req privLoginRequest
+	if json.Unmarshal(raw, &req) != nil {
+		fail(c, 404, "Invalid login request")
+		return
+	}
+	if !slices.Contains(firmIDs(u), req.CompanyID) {
+		fail(c, 403, "Not allowed for this company")
+		return
+	}
+	if req.Status != "pending" {
+		ok(c, 200, "Already handled", nil)
+		return
+	}
+	var company Company
+	if err := a.readCompany(ctx, req.CompanyID, &company); err != nil {
+		dbError(c, err)
+		return
+	}
+	devEntry := PrivDevice{ID: req.DeviceID, Name: req.DeviceName, At: time.Now().UTC()}
+	list := slices.DeleteFunc(slices.Clone(company.PrivDevices), func(d PrivDevice) bool { return d.ID == req.DeviceID })
+	list = append([]PrivDevice{devEntry}, list...)
+	if len(list) > maxPrivDevices {
+		list = list[:maxPrivDevices]
+	}
+	var upd bson.M
+	msg := ""
+	if in.Decision == "accept" {
+		req.Status = "accepted"
+		upd = bson.M{
+			"$addToSet": bson.M{"allow_dev": req.DeviceID},
+			"$pull":     bson.M{"block_dev": req.DeviceID},
+			"$set":      bson.M{"priv_dev": list},
+		}
+		msg = req.DeviceName + " accepted for " + company.Name
+		_ = a.auditChange(ctx, c, "accepted login device", "companies", company.ID, msg, nil, map[string]string{"device": req.DeviceName, "ref": req.DeviceRef})
+	} else {
+		req.Status = "blocked"
+		upd = bson.M{
+			"$addToSet": bson.M{"block_dev": req.DeviceID},
+			"$pull":     bson.M{"allow_dev": req.DeviceID},
+			"$set":      bson.M{"priv_dev": list},
+		}
+		msg = req.DeviceName + " blocked from " + company.Name
+		_ = a.auditChange(ctx, c, "blocked login device", "companies", company.ID, msg, nil, map[string]string{"device": req.DeviceName, "ref": req.DeviceRef})
+	}
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": company.ID}, upd); err != nil {
+		dbError(c, err)
+		return
+	}
+	if nextRaw, err := json.Marshal(req); err == nil {
+		_ = a.redis.Set(ctx, privReqKey(req.ID), nextRaw, privReqTTL).Err()
+	}
+	_ = a.redis.SRem(ctx, privCompReqsKey(company.ID), req.ID).Err()
+	a.changed(company.ID, "devices", "")
+	a.notifyPrivRequests(company.ID, req.OwnerTenant)
+	ok(c, 200, msg, nil)
+}
+
+// loginApproval: POST /api/auth/login-approval {requestId, secret} completes sign-in once the owner accepts the device.
+func (a *App) loginApproval(c *gin.Context) {
+	var in struct {
+		RequestID string `json:"requestId"`
+		Secret    string `json:"secret"`
+	}
+	if c.ShouldBindJSON(&in) != nil || strings.TrimSpace(in.RequestID) == "" || strings.TrimSpace(in.Secret) == "" {
+		fail(c, 400, "Invalid login approval request")
+		return
+	}
+	ctx := c.Request.Context()
+	raw, err := a.redis.Get(ctx, privReqKey(in.RequestID)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		fail(c, 410, "This login request expired. Try signing in again.")
+		return
+	} else if err != nil {
+		dbError(c, err)
+		return
+	}
+	var req privLoginRequest
+	if json.Unmarshal(raw, &req) != nil {
+		fail(c, 410, "This login request expired. Try signing in again.")
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(req.Secret), []byte(in.Secret)) != 1 || req.DeviceID != a.deviceID(c) {
+		fail(c, 403, "This device does not match the login request")
+		return
+	}
+	switch req.Status {
+	case "pending":
+		c.JSON(202, gin.H{"approvalRequired": true, "status": "pending", "message": "Waiting for approval from an open tab"})
+		return
+	case "blocked":
+		_ = a.redis.Del(ctx, privReqKey(req.ID)).Err()
+		fail(c, 403, req.CompanyName+" blocked this device from signing in")
+		return
+	case "accepted":
+		_ = a.redis.Del(ctx, privReqKey(req.ID)).Err()
+		var u User
+		if err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": req.UserID}).Decode(&u); err != nil || !u.Active {
+			fail(c, 401, "Account is not active")
+			return
+		}
+		var company Company
+		if err := a.readCompany(ctx, req.CompanyID, &company); err != nil {
+			fail(c, 401, "Company not found")
+			return
+		}
+		if mode, allowed := deviceMode(company); company.Private && mode == "selected" && !slices.Contains(allowed, req.DeviceID) {
+			fail(c, 403, company.Name+" no longer permits this device")
+			return
+		}
+		a.finishLogin(c, u, company, req.Home, req.Keep)
+	default:
+		fail(c, 410, "Login request is no longer active")
+	}
 }
 
 // firmPrivacyOf: GET /firms/:id/privacy, the company's privacy as Settings → Companies shows it: the company the session

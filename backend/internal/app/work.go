@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -197,8 +198,18 @@ func checkItems(r *Record) error {
 	for i := range r.WorkItems {
 		p := &r.WorkItems[i]
 		p.Name = titleWords(p.Name)
+		p.Reason = strings.TrimSpace(p.Reason)
 		if p.Name == "" || len(p.Name) > 80 || p.WeightMg < 1 || p.WeightMg > maxWeight || p.TouchBps < 0 || p.TouchBps > 10000 {
 			return businessError("Each product needs a name, a weight and a touch of 0–100%")
+		}
+		if !p.HasReturn {
+			p.ReturnMg = 0
+			p.Reason = ""
+		} else if p.ReturnMg < 0 || p.ReturnMg > maxWeight {
+			return businessError("Each product return weight must be in the supported range")
+		}
+		if len(p.Reason) > 200 {
+			return businessError("A product stock reason can be up to 200 characters")
 		}
 		if total += p.WeightMg; total > maxWeight {
 			return businessError("The total weight is outside the supported range")
@@ -248,6 +259,21 @@ func (a *App) workStock(ctx context.Context, c *gin.Context, r Record, dir int64
 		if p.ProductID == "" || p.WeightMg == 0 {
 			continue
 		}
+		takeMg := p.WeightMg
+		itemReason := reason
+		if p.HasReturn {
+			// When a product-wise return weight is given, returnMg is the new remaining weight
+			// and only the difference (given weight - return weight) adjusts product stock with reason.
+			takeMg = p.WeightMg - p.ReturnMg
+			if dir > 0 {
+				itemReason = cmp.Or(strings.TrimSpace(p.Reason), strings.TrimSpace(r.StockReason), fmt.Sprintf("work difference (given %s, returned %s)", qtyLabel(p.WeightMg, 0), qtyLabel(p.ReturnMg, 0)))
+			} else if rs := cmp.Or(strings.TrimSpace(p.Reason), strings.TrimSpace(r.StockReason)); rs != "" {
+				itemReason = reason + " (" + rs + ")"
+			}
+		}
+		if takeMg == 0 {
+			continue
+		}
 		if !canWrite(actor(c).Role, "products") {
 			return businessError("Your role cannot change product stock: untick Remove the weight from stock")
 		}
@@ -257,20 +283,20 @@ func (a *App) workStock(ctx context.Context, c *gin.Context, r Record, dir int64
 		} else if e != nil {
 			return e
 		}
-		if dir > 0 {
+		if dir > 0 && takeMg > 0 {
 			i := slices.IndexFunc(product.Stocks, func(s Stock) bool { return s.TouchBps == p.TouchBps })
 			if i < 0 && p.TouchBps == 0 {
 				return businessError("Enter the touch of " + product.Name + " to take it off stock")
 			}
-			if i < 0 || product.Stocks[i].WeightMg < p.WeightMg {
+			if i < 0 || product.Stocks[i].WeightMg < takeMg {
 				held := int64(0)
 				if i >= 0 {
 					held = product.Stocks[i].WeightMg
 				}
-				return businessError(fmt.Sprintf("Only %s of %s is in stock%s, less than the %s on this work", qtyLabel(held, 0), product.Name, touchAt(p.TouchBps), qtyLabel(p.WeightMg, 0)))
+				return businessError(fmt.Sprintf("Only %s of %s is in stock%s, less than the %s removed by this work", qtyLabel(held, 0), product.Name, touchAt(p.TouchBps), qtyLabel(takeMg, 0)))
 			}
 		}
-		if _, e = a.changeStock(ctx, c, product, p.TouchBps, -dir*p.WeightMg, 0, r.Code+" · "+reason); e != nil {
+		if _, e = a.changeStock(ctx, c, product, p.TouchBps, -dir*takeMg, 0, r.Code+" · "+itemReason); e != nil {
 			return e
 		}
 	}

@@ -83,8 +83,9 @@ type Company struct {
 	// DevMode is which devices a private company opens on (since v1.21): "" any device, one at a time; "selected" the
 	// devices in AllowDevices; "this" the one device it was set on (AllowDevices holds it). Before v1.21 OnlyDevice
 	// held one chosen device, which reads as selected.
-	DevMode      string   `bson:"dev_mode,omitempty" json:"-"`
-	AllowDevices []string `bson:"allow_dev,omitempty" json:"-"`
+	DevMode        string   `bson:"dev_mode,omitempty" json:"-"`
+	AllowDevices   []string `bson:"allow_dev,omitempty" json:"-"`
+	BlockedDevices []string `bson:"block_dev,omitempty" json:"-"`
 	// Categories are the company's own product categories, in its order (categories.go); CategoriesSet: a list was
 	// saved, so an empty one stays empty instead of offering the products' own categories.
 	Categories    []string   `bson:"cats,omitempty" json:"-"`
@@ -908,6 +909,9 @@ type WorkItem struct {
 	ProductID string `bson:"pro_id,omitempty" json:"productId,omitempty"`
 	Name      string `bson:"name,omitempty" json:"name"`
 	WeightMg  int64  `bson:"wt,omitempty" json:"weightMg"`
+	ReturnMg  int64  `bson:"ret,omitempty" json:"returnMg,omitempty"`
+	HasReturn bool   `bson:"hret,omitempty" json:"hasReturn,omitempty"`
+	Reason    string `bson:"rsn,omitempty" json:"reason,omitempty"`
 	TouchBps  int64  `bson:"touch,omitempty" json:"touchBps"`
 }
 

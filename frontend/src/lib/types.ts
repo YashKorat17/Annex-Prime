@@ -96,7 +96,7 @@ export interface ERPRecord {
  // Bills (invoices, retail) and works: the partner (affiliateId), the percent (affiliateBps) and the commission the API worked out
  // (affiliatePaise, negative on a sales return). The commission is the partner's own work entry (type 'commission', affiliateSource its
  // bill or work), which follows its source: it is never edited by hand. Mirrors the API's affiliate.go.
- employeeType?: ''|'affiliate'; affInvoiceBps?: number; affWorks?: AffRule[];
+ employeeType?: ''|'affiliate'|'self'; affInvoiceBps?: number; affWorks?: AffRule[];
  // Orders: remind on the due date in Annex Reminder; the order keeps that reminder in step (remindlinks.go).
  remind?: boolean; affiliateId?: string; affiliateBps?: number; affiliatePaise?: number; affiliateSource?: string; reminderId?: string;
  // Works: the product step the work does and its product; markDone (sent only) finishes the step, or leaves it in process for another work.
@@ -145,7 +145,7 @@ export const workOpen = (type: string, w: { netMg?: number; returnMg?: number; p
 // customerRatePaise: what the process's customer pays a piece of this row, when the work has its own prices (processOwn).
 export interface WorkPiece { name: string; pieces: number; ratePaise: number; rateMilli?: number; amountPaise: number; customerRatePaise?: number; customerRateMilli?: number }
 // productId: the product picked; blank on a product typed by name that is not in products, which never moves stock.
-export interface WorkItem { productId?: string; name: string; weightMg: number; touchBps: number }
+export interface WorkItem { productId?: string; name: string; weightMg: number; returnMg?: number; hasReturn?: boolean; reason?: string; touchBps: number }
 // days: how long its works take to come back until finished works teach better (blank: defaultWorkDays).
 export interface WorkTemplate { id: string; name: string; type: WorkType; days?: number }
 export const defaultWorkDays = 3;
@@ -153,6 +153,7 @@ export const defaultWorkDays = 3;
 // percent) or a fixed amount for each work (mode amt, value in paise).
 export interface AffRule { templateId: string; mode: 'pct'|'amt'; value: number }
 export const isAffiliate = (r?: Pick<ERPRecord,'kind'|'employeeType'>) => r?.kind === 'employees' && r.employeeType === 'affiliate';
+export const isSelfEmployee = (r?: Pick<ERPRecord,'kind'|'employeeType'>) => r?.kind === 'employees' && r.employeeType === 'self';
 // A partner's commission entry follows its bill or work; it is never edited or deleted by hand.
 export const commissionType = 'commission';
 export const isCommission = (r: Pick<ERPRecord,'kind'|'type'>) => r.kind === 'works' && r.type === commissionType;
@@ -205,7 +206,7 @@ export const workPieces = (r: Pick<ERPRecord,'pieceRows'>) => (r.pieceRows ?? []
 export const workCell = (r: ERPRecord, f: WorkField, show: WorkShow) =>
  f.type==='text'||f.type==='comment' ? String(workValue(r,f.key)??'') : f.type==='date' ? show.date(String(workValue(r,f.key)??''))
  : f.type==='pieces' ? (r.pieceRows??[]).map(p=>`${p.name?`${p.name} `:''}${p.pieces} × ${show.rupees(p.ratePaise)}`).join(' + ')
- : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
+ : f.type==='items' ? (r.workItems??[]).map(p=>`${p.name} ${show.grams(p.weightMg)}${p.hasReturn?` → ret ${show.grams(p.returnMg??0)} (diff ${show.grams(p.weightMg-(p.returnMg??0))}${p.reason?`: ${p.reason}`:''})`:''}${p.touchBps?` @ ${percent(p.touchBps)}`:''}`).join(' · ')
  : show[f.type](Number(workValue(r,f.key)??0));
 // A work entry's figures in one line, for lists, statements and slips holding several types. Its products are left out (a work can
 // hold many, one line each; they show on the work's own page), and so are figures that are nil (no return weight, no rate yet).
@@ -1025,7 +1026,7 @@ export const paymentParts = (r: ERPRecord) => partsOf(r).map(p => ({ label: p.mo
 export type Metal = string;
 export const metalKinds: Kind[] = ['products','racks','invoices','retail','estimates','orders','payments','commodities','expenses','employees','works','wages'];
 export const metalsOfRecord = (r: ERPRecord): Metal[] => r.kind === 'customers' ? r.metals ?? [] : metalKinds.includes(r.kind) && r.metal ? [r.metal] : [];
-export const inMetal = (r: ERPRecord, metal: Metal) => r.kind === 'customers' ? !!r.metals?.includes(metal) : !metalKinds.includes(r.kind) || r.metal === metal;
+export const inMetal = (r: ERPRecord, metal: Metal) => r.kind === 'customers' ? !!r.metals?.includes(metal) : isSelfEmployee(r) ? true : !metalKinds.includes(r.kind) || r.metal === metal;
 // A customer's opening or closing fine in one metal.
 export const fineOf = (c: Pick<ERPRecord,'openingFineGoldMg'|'openingFineSilverMg'|'closingFineGoldMg'|'closingFineSilverMg'|'openingFine'|'closingFine'>, metal: string, opening = false) => metal === 'Silver' ? (opening ? c.openingFineSilverMg : c.closingFineSilverMg) : metal === 'Gold' ? (opening ? c.openingFineGoldMg : c.closingFineGoldMg) : ((opening ? c.openingFine : c.closingFine)?.[metal] ?? 0);
 // A party's opening or closing amount: a customer's in one metal, an employee's (no metal) as it is.
@@ -1105,7 +1106,7 @@ export const docFine = (r: ERPRecord) => fineByMetal(r.lines)[r.metal] ?? 0;
 // changed and posts the corrected one. These say why not, or '' when it can.
 export const editLock = (r: ERPRecord) => isCommission(r) ? 'An affiliate commission follows its bill or work: change that instead' : r.kind === 'invoices' && r.paidPaise > 0 ? 'Payments are set against this invoice: edit or delete those payments first' : r.kind === 'retail' && r.pays?.length ? 'Payments are taken on this bill: take them back first' : '';
 // Mirrors the API's canSoftDelete; customers and products used by documents are kept too (the API says so).
-export const deleteLock = (r: ERPRecord) => editLock(r) || (r.kind === 'commodities' && r.paymentId ? 'Made by a fine payment: edit or delete that payment instead' : '');
+export const deleteLock = (r: ERPRecord) => editLock(r) || (isSelfEmployee(r) ? 'Self (Company) is a built-in default employee and cannot be deleted' : r.kind === 'commodities' && r.paymentId ? 'Made by a fine payment: edit or delete that payment instead' : '');
 export const canEdit = (r: ERPRecord) => !editLock(r);
 export const canDelete = (r: ERPRecord) => !deleteLock(r);
 // Issued invoices and payments changed stock and balances, which editing or deleting reverses.

@@ -191,6 +191,11 @@ type MarginsConfig struct {
 // PrintingLayout is a label drawn in millimetres: elements placed on a page of one layout type (printvars.go),
 // printing that type's variables. There are only the two built in (presetLayouts), the product tag and the product
 // barcode; IsDefault marks the one a job that names no layout prints with (the tag).
+type LayoutFont struct {
+	Name    string `bson:"name" json:"name"`
+	DataURL string `bson:"data" json:"dataUrl"`
+}
+
 type PrintingLayout struct {
 	ID          string          `bson:"_id,omitempty" json:"id"`
 	TenantID    string          `bson:"tid,omitempty" json:"-"`
@@ -205,6 +210,7 @@ type PrintingLayout struct {
 	Hidden      bool            `bson:"-" json:"hidden,omitempty"` // a built-in the company removed from its list
 	Elements    []LayoutElement `bson:"elements,omitempty" json:"elements"`
 	FontFamily  string          `bson:"font,omitempty" json:"fontFamily,omitempty"`
+	Fonts       []LayoutFont    `bson:"fonts,omitempty" json:"fonts,omitempty"`
 	Background  string          `bson:"bg,omitempty" json:"background,omitempty"`
 	Description string          `bson:"desc,omitempty" json:"description,omitempty"`
 	UseForType  bool            `bson:"use_type,omitempty" json:"useForType,omitempty"`

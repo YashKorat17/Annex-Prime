@@ -1,7 +1,7 @@
 <script lang="ts">
  import { onMount, tick, untrack } from 'svelte';
  import { MediaQuery } from 'svelte/reactivity';
- import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, MonitorCog, Settings as SettingsIcon } from '@lucide/svelte';
+ import { ArrowLeft, Search, Plus, Menu, LogOut, PanelLeft, ChevronRight, Keyboard, MonitorCog, Settings as SettingsIcon, ShieldAlert, Monitor } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
@@ -204,6 +204,8 @@
   ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
  ];
+ let decisionBusy=$state(false);
+ async function decideLogin(id:string,decision:'accept'|'block'){decisionBusy=true;try{const r=await store.decidePrivacyRequest(id,decision);toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{decisionBusy=false}}
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
 </script>
 
@@ -324,6 +326,28 @@
 <GlobalSearch {store} {user} bind:open={searchOpen}/>
 <McxRates bind:open={ratesOpen}/>
 <FirmUnlock {store}/>
+<!-- Private company login request when "Selected devices" is active and an unselected device enters valid credentials. -->
+{#if user.role==='owner'&&store.privacyRequests.length>0}{@const req=store.privacyRequests[0]}
+<Dialog.Root open={true} onOpenChange={()=>{/* stays open until Block or Accept is chosen */}}>
+ <Dialog.Content class="sm:max-w-md" showCloseButton={false} interactOutsideBehavior="ignore" escapeKeydownBehavior="ignore">
+  <Dialog.Header>
+   <Dialog.Title class="flex items-center gap-2"><ShieldAlert class="size-5 text-amber-600"/>Device login request</Dialog.Title>
+   <Dialog.Description>A new device entered valid credentials for <strong>{req.companyName}</strong>, which is restricted to selected devices.{store.privacyRequests.length>1?` (${store.privacyRequests.length} waiting)`:''}</Dialog.Description>
+  </Dialog.Header>
+  <div class="flex items-center gap-3 rounded-lg border bg-muted/40 p-3">
+   <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Monitor class="size-5"/></span>
+   <div class="min-w-0">
+    <p class="truncate text-sm font-semibold">{req.deviceName}</p>
+    <p class="label text-xs">This device requests to login to {req.companyName}.</p>
+   </div>
+  </div>
+  <div class="flex justify-end gap-2">
+   <Button type="button" variant="destructive" disabled={decisionBusy} onclick={()=>decideLogin(req.id,'block')}>Block</Button>
+   <Button type="button" disabled={decisionBusy} onclick={()=>decideLogin(req.id,'accept')}>Accept</Button>
+  </div>
+ </Dialog.Content>
+</Dialog.Root>
+{/if}
 <!-- Every account has a username: one made before it was asked for sets it here before going on (it cannot change later). -->
 <Dialog.Root open={!user.username&&!store.access?.suspended} onOpenChange={()=>{/* stays open until a username is saved */}}><Dialog.Content class="sm:max-w-md" showCloseButton={false} interactOutsideBehavior="ignore" escapeKeydownBehavior="ignore"><Dialog.Header><Dialog.Title>Choose your username</Dialog.Title><Dialog.Description>Every account needs one: you sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={saveUsername}><Input bind:value={username} aria-label="Username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/>{#if usernameError}<p class="text-destructive text-sm" role="alert">{usernameError}</p>{/if}<div class="flex flex-wrap gap-2"><Button type="submit" disabled={busy}>{busy?'Saving…':'Save username'}</Button><Button type="button" variant="ghost" onclick={logout}>Log out</Button></div></form>

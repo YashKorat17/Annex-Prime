@@ -38,7 +38,7 @@ var martCollections = []string{"biz_blocks", "chat_messages", "chats", "follows"
 // fileCollections describe the uploads: images, post and chat media, Storage's files and folders, files sent to a
 // printer, and the files list of before Storage. They live in a database of their own (FILES_DATABASE), apart from
 // the records that point at them; the bytes themselves stay in UPLOAD_DIR.
-var fileCollections = []string{"files", "images", "post_uploads", "printing_files", "storage_items"}
+var fileCollections = []string{"files", "images", "post_uploads", "printing_files", "storage_items", "storage_uploads"}
 
 // col is the collection a kind of record, or any collection by its name, lives in.
 func (a *App) col(name string) *docdb.Collection { return a.dbOf(name).Collection(name) }

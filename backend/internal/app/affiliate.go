@@ -42,6 +42,10 @@ func pctOf(paise, bps int64) int64 { return (paise*bps + 5000) / 10000 }
 // cleanAffiliate checks an employee's partner settings, and clears them on an employee who is not a partner. A rule
 // on a template the company removed goes.
 func (a *App) cleanAffiliate(ctx context.Context, tid string, r *Record) error {
+	if r.EmployeeType == "self" {
+		r.AffInvoiceBps, r.AffWorks = 0, nil
+		return nil
+	}
 	if r.EmployeeType != "affiliate" {
 		r.EmployeeType, r.AffInvoiceBps, r.AffWorks = "", 0, nil
 		return nil

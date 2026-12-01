@@ -1,6 +1,6 @@
 <script lang="ts">
  import { untrack } from 'svelte';
- import { ArrowLeft, ArrowRight, MailCheck, ShieldCheck, Gem, Warehouse, ReceiptText, Building2 } from '@lucide/svelte';
+ import { ArrowLeft, ArrowRight, MailCheck, ShieldCheck, Gem, Warehouse, ReceiptText, Building2, Loader2 } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -49,8 +49,33 @@
  async function run(fn:()=>Promise<void>){busy=true;error='';try{await fn()}catch(e){error=(e as Error).message}finally{busy=false}}
  // An account waiting to be deleted refuses sign-in (423) until Keep my account is ticked, which stops the deletion.
  let keepable=$state(false);let keep=$state(false);
+ // Private company selected-devices approval wait state.
+ let pendingApproval=$state<{requestId:string;secret:string;companyName:string;deviceName:string}|null>(null);
+ $effect(()=>{
+  const p=pendingApproval;
+  if(!p)return;
+  let active=true;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const poll=async()=>{
+   try{
+    const res=await api<AuthResponse&{approvalRequired?:boolean}>('/auth/login-approval','POST',{requestId:p.requestId,secret:p.secret});
+    if(!active)return;
+    if(res.approvalRequired){timer=setTimeout(poll,2000);return}
+    pendingApproval=null;
+    await authenticate(res);
+   }catch(err){
+    if(!active)return;
+    pendingApproval=null;
+    error=(err as Error).message;
+   }
+  };
+  timer=setTimeout(poll,2000);
+  return ()=>{active=false;if(timer)clearTimeout(timer)};
+ });
  function login(e:SubmitEvent){e.preventDefault();const f=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement));
-  void run(async()=>{try{await authenticate(await api<AuthResponse>('/auth/login','POST',{...f,keep:keepable&&keep}))}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
+  void run(async()=>{try{const res=await api<AuthResponse&{approvalRequired?:boolean;requestId?:string;secret?:string;companyName?:string;deviceName?:string}>('/auth/login','POST',{...f,keep:keepable&&keep});
+   if(res.approvalRequired&&res.requestId&&res.secret){pendingApproval={requestId:res.requestId,secret:res.secret,companyName:res.companyName||'this company',deviceName:res.deviceName||'this device'};return}
+   await authenticate(res)}catch(err){if((err as {status?:number}).status===423)keepable=true;throw err}})}
  function next(e:SubmitEvent){e.preventDefault();error='';
   if(step===1){if(!industry){error='Choose what kind of business it is: jewellery, clothing, catering…';return}if(industry.gold&&biz.worksIn!=='gold'&&biz.worksIn!=='silver'){error='A jewellery business works in gold or silver: choose one.';return}if(!biz.gstin.trim()!==(gst.scheme==='none')){error=biz.gstin.trim()?'A business with a GSTIN is registered for GST: choose Regular or Composition.':'Enter the GSTIN, or set GST registration to Not registered.';return}if(!stateOf(biz.state)){error='State: choose the state from the list.';return}if(!validPhone(biz.phone)){error='Enter a valid business phone number: 7–15 digits.';return}if(!validGSTIN(biz.gstin)){error='GSTIN must be 15 characters, like 24ABCDE1234F1Z5.';return}step=2;return}
   if(step===2){if(biz.password!==biz.confirm){error='The two passwords do not match.';return}void registerCode().then(sent=>{if(sent)step=3});return}
@@ -99,6 +124,15 @@
     {#if chosenPin?.expiresAt}{@const left=Math.ceil((Date.parse(chosenPin.expiresAt)-Date.now())/86400000)}{#if left<=7}<p class="text-center text-xs font-medium text-amber-700" role="status">This M-Pin expires {left<=0?'today':left===1?'tomorrow':`in ${left} days`}: change it under Settings → Devices. M-Pins are changed every 60 days.</p>{/if}{/if}
     <p class="label text-center text-xs">Forgot it? Sign in with your password, then set a new one under Settings → Devices. Five wrong tries remove it from this device.</p>
     <div class="flex flex-wrap items-center justify-between gap-2 text-sm"><Button variant="link" size="sm" class="h-auto p-0 text-current underline font-medium" disabled={busy} onclick={()=>{usePassword=true;error=''}}>Use password instead</Button><Button variant="link" size="sm" class="h-auto p-0 text-current underline label" disabled={busy} onclick={forgetPin} title="Removes every M-Pin of this device; it then signs in with the password">Forget this device</Button></div>
+   {:else if mode==='login'&&pendingApproval}
+    <div class="grid gap-4 rounded-xl border p-6 text-center">
+     <div class="mx-auto grid size-12 place-items-center rounded-full bg-amber-500/10 text-amber-600"><Loader2 class="size-6 animate-spin"/></div>
+     <div class="grid gap-1">
+      <h2 class="text-xl font-semibold">Waiting for approval</h2>
+      <p class="label text-sm">This device (<strong>{pendingApproval.deviceName}</strong>) is not in the selected devices list of <strong>{pendingApproval.companyName}</strong>. Accept or Block the login request in any already signed-in tab.</p>
+     </div>
+     <Button type="button" variant="outline" onclick={()=>{pendingApproval=null;error=''}}>Cancel</Button>
+    </div>
    {:else if mode==='login'}
     <div><h2 class="text-2xl font-semibold tracking-tight">Sign in</h2><p class="label mt-1 text-sm">Welcome back. Use your email or username, and your password: it opens the company you registered. A company with a password of its own opens with that password; the others open with the M-Pin each one has on this device (Settings → Devices).</p></div>
     {#if device?.expired}<p class="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800" role="status">The M-Pin on this device expired: M-Pins are changed every 60 days. Sign in with your password, then set a new one under Settings → Devices.</p>{/if}

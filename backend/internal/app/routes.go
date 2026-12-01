@@ -74,6 +74,7 @@ func (a *App) authRoutes(r *gin.Engine) {
 	// The M-Pin challenge (mpin.go) is asked for before every M-Pin sign-in and switch, so it has a limit of its own,
 	// not the 15 sign-in calls a minute; each one is used once and lasts 90 seconds.
 	r.POST("/api/auth/mpin/challenge", a.rateLimit("mpin-challenge", 60, time.Minute), a.pinChallenge)
+	r.POST("/api/auth/login-approval", a.rateLimit("login-approval", 60, time.Minute), a.loginApproval)
 	pub := r.Group("/api/auth", a.rateLimit("auth", 15, time.Minute))
 	pub.POST("/otp", a.riskCheck("code"), a.sendOTP)
 	pub.POST("/register", a.riskCheck("register"), a.register)
@@ -185,6 +186,9 @@ func (a *App) accountRoutes(api *gin.RouterGroup) {
 	api.GET("/firms/:id/privacy", a.ownData(ownFirm), a.firmPrivacyOf)
 	api.POST("/firms/:id/password", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), a.firmPassword)
 	api.POST("/firms/:id/privacy", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), a.firmPrivacy)
+	api.POST("/firms/:id/unblock", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), a.firmUnblockDevice)
+	api.GET("/privacy/requests", a.listPrivacyRequests)
+	api.POST("/privacy/requests/:id/decide", a.rateLimit("privacy-decide", 30, time.Minute), a.decidePrivacyRequest)
 	api.POST("/firms/:id/delete", a.rateLimit("password", 10, time.Minute), a.ownData(ownFirm), byPart(a.deleteFirmCode, part{key: "code", handle: a.deleteFirm}))
 	devices := api.Group("/devices")
 	devices.GET("", a.listDevices)
@@ -434,9 +438,9 @@ func (a *App) postRoutes(api *gin.RouterGroup) {
 	posts.GET("/tags/:tag", a.tagPosts)
 	posts.GET("/reels", a.reelFeed)
 	posts.POST("", a.rateLimit("post-new", 60, time.Hour), a.createPost)
-	// Uploads in parts (uploads.go): a 2 GB video is 128 parts, so the parts have a limit of their own.
+	// Uploads in parts (uploads.go): a 2 GB video is 256 parts, so the parts have a limit of their own.
 	posts.POST("/uploads", a.rateLimit("upload-new", 120, time.Hour), a.startUpload)
-	posts.PUT("/uploads/:id", a.rateLimit("upload-part", 600, time.Minute), a.putChunk)
+	posts.PUT("/uploads/:id", a.rateLimit("upload-part", 1000, time.Minute), a.putChunk)
 	posts.DELETE("/uploads/:id", a.cancelUpload)
 	// Following (follows.go) and the profile's own settings.
 	posts.PUT("/profile", a.saveProfileSettings)

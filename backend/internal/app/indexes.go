@@ -92,7 +92,8 @@ func indexModels() map[string][]docdb.IndexModel {
 		"follows":  {{Keys: bson.D{{Key: "a", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "b", Value: 1}, {Key: "at", Value: -1}}}},
 		"profiles": {{Keys: one("private"), Options: options.Index().SetPartialFilterExpression(bson.M{"private": true})}},
 		// Uploads in parts: a company's open ones, and the clean-up of old ones.
-		"post_uploads": {{Keys: one("tid")}, {Keys: one("at")}},
+		"post_uploads":    {{Keys: one("tid")}, {Keys: one("at")}},
+		"storage_uploads": {{Keys: one("tid")}, {Keys: one("at")}},
 		// Messages (chat.go): a company's conversations, latest first; a conversation's messages, newest first.
 		"chats":         {{Keys: bson.D{{Key: "m", Value: 1}, {Key: "at", Value: -1}}}},
 		"chat_messages": {{Keys: bson.D{{Key: "cid", Value: 1}, {Key: "at", Value: -1}}}},

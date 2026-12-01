@@ -118,12 +118,27 @@ func (a *App) requestGuard(c *gin.Context) {
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 	case p == "/api/storage/files" && c.Request.Method == "POST":
-		limit, timeout = maxStorageUploadSize+1<<20, 10*time.Minute
+		limit, timeout = maxSingleStorageUpload+1<<20, 10*time.Minute
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(p, "/api/storage/uploads/") && c.Request.Method == "PUT":
+		limit, timeout = storageUploadChunk+1<<20, 10*time.Minute
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(p, "/api/storage/uploads/") && strings.HasSuffix(p, "/finish") && c.Request.Method == "POST":
+		limit, timeout = maxThumbBytes+1<<20, 5*time.Minute
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 	case p == "/api/printing/jobs" || (strings.HasPrefix(asDesktop(p), "/api/desktop/jobs/") && strings.HasSuffix(p, "/file")):
 		limit, timeout = printBody, 90*time.Second
+		rc := http.NewResponseController(c.Writer)
+		_ = rc.SetReadDeadline(time.Now().Add(timeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	case strings.HasPrefix(asDesktop(p), "/api/desktop/layouts") && (c.Request.Method == "POST" || c.Request.Method == "PUT"):
+		limit, timeout = 8<<20, 60*time.Second
 		rc := http.NewResponseController(c.Writer)
 		_ = rc.SetReadDeadline(time.Now().Add(timeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))

@@ -94,7 +94,7 @@
   ['Backtest error','At many past days the models were asked what came next; the share of real sales they missed, or how far off the price was.'],
   ['Weights','Each model\'s share of a horizon\'s prediction: the inverse square of its error there, so the model that has been right for that span counts most. Saved predictions that came true join in.'],
   ['Achievements and errors','Every day\'s predictions are saved. Once their days have passed they are checked: inside the range is an achievement, outside an error. Their lean (too high or too low) becomes a bounded correction for the next ones.'],
-  ['MCX price','The nearest-expiry Gold or Silver futures on MCX, stored every trading hour (Monday to Friday, 9:00 to 23:55) and shown a kilogram for both metals.'],
+  ['MCX price','The default Gold or Silver futures contract on MCX (configured under MCX expiries, falling back to the nearest expiry), stored every trading hour (Monday to Friday, 9:00 to 23:55) and shown a kilogram for both metals.'],
   ['Elasticity','How many % the weight (or rupees) you sell moves when the metal is 1% dearer, from weekly sales and weekly prices with the trend of your business taken out.'],
   ['Sells more when','A touch, wastage, labour rate or product whose share of the weight rises with the price leans to a high price; one whose share falls leans to a low price (weekly correlation r, 12 weeks or more).'],
  ];

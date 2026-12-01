@@ -463,8 +463,8 @@ func (a *App) keepMCXQuote(ctx context.Context, sym string, data map[string]any)
 }
 
 // fetchMCXQuote reads a metal's live quote: of the default contract (root's choice, else the nearest), or of the nearest
-// one (nearest; the hourly store's series follows the nearest contract). A contract Moneycontrol no longer knows has the
-// expiries fetched again once, and the nearest one is tried when root's default still fails.
+// one when explicitly requested. A contract Moneycontrol no longer knows has the expiries fetched again once, and the
+// nearest one is tried when root's default still fails.
 func (a *App) fetchMCXQuote(ctx context.Context, commodity string, nearest bool) (MCXQuote, error) {
 	items, err := a.ensureActiveMCXExpiries(ctx, commodity)
 	if err != nil {
@@ -768,6 +768,9 @@ func (a *App) mcxRootSave(c *gin.Context, in mcxRootInput, before mcxExpiryDoc, 
 		if _, err := a.refreshMCXExpiries(ctx, in.Commodity); err != nil {
 			log.Printf("mcx expiries %s: %v", in.Commodity, err)
 		}
+	}
+	if strings.Contains(words, "follows") {
+		go safely("mcx history refresh", a.fillMCXHistory)
 	}
 	st, err := a.mcxRootState(ctx)
 	if err != nil {

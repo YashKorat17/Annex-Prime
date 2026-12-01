@@ -170,9 +170,10 @@ class ScaleController {
   async setPort(device: PrintingDevice, action: 'open' | 'close') {
     this.portBusy = true;
     try {
+      const livePort = device.ports?.length ? (device.portConfig?.port && device.ports.includes(device.portConfig.port) ? device.portConfig.port : device.ports[0]) : (device.portConfig?.port || '');
       const cfg = {
         ...(device.portConfig ?? {}),
-        port: device.portConfig?.port || device.ports?.[0] || '',
+        port: livePort,
         baudRate: device.portConfig?.baudRate || 9600,
         unit: device.portConfig?.unit || 'g',
       };

@@ -161,14 +161,14 @@ func (a *App) autoMCX() {
 	}
 }
 
-// recordMCXHour stores this hour's live price of each symbol; false when a quote could not be read (tried again in
-// five minutes). A quote whose last trade is over two hours old is a holiday or a halt: nothing is stored for it.
+// recordMCXHour stores this hour's live price of each symbol from its default expiry contract; false when a quote
+// could not be read (tried again in five minutes). A quote whose last trade is over two hours old is a holiday or a halt.
 func (a *App) recordMCXHour() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	done := true
 	for _, sym := range mcxSymbols {
-		q, err := a.fetchMCXQuote(ctx, sym, true)
+		q, err := a.fetchMCXQuote(ctx, sym, false)
 		if err != nil {
 			log.Printf("mcx hour %s: %v", sym, err)
 			done = false
@@ -297,13 +297,14 @@ func (a *App) fillMCXHistory() {
 		if err != nil {
 			log.Printf("mcx history %s: %v", sym, err)
 		}
+		defExp := defaultMCXExpiry(active)
 		now := time.Now().Unix()
 		var contracts []mcxContract
 		if stored < 200 {
 			contracts = a.findMCXContracts(ctx, sym, now)
 		}
 		for i, e := range active {
-			if i >= 2 || slices.ContainsFunc(contracts, func(c mcxContract) bool { return c.expiry == e.ExpiryDate }) {
+			if (i >= 2 && e.ExpiryDate != defExp) || slices.ContainsFunc(contracts, func(c mcxContract) bool { return c.expiry == e.ExpiryDate }) {
 				continue
 			}
 			from := now - 400*86400
@@ -327,7 +328,7 @@ func (a *App) fillMCXHistory() {
 				log.Printf("mcx hours %s %s: %v", sym, c.expiry, err)
 			}
 		}
-		if err := a.storeMCXContracts(ctx, sym, contracts); err != nil {
+		if err := a.storeMCXContracts(ctx, sym, defExp, contracts); err != nil {
 			log.Printf("mcx history %s: %v", sym, err)
 		}
 	}
@@ -366,18 +367,22 @@ func (a *App) findMCXContracts(ctx context.Context, sym string, now int64) []mcx
 	return out
 }
 
-// storeMCXContracts stitches the contracts into one series: each weekday and trading hour comes from the nearest
-// contract that has not expired by that day (on its expiry day the next one takes over), or the one after it when the
-// nearest has no bar there. Farther contracts never fill in, as their price carries months of cost and would jump.
-func (a *App) storeMCXContracts(ctx context.Context, sym string, contracts []mcxContract) error {
+// storeMCXContracts stitches the contracts into one series: past trading days come from the contract that was nearest
+// then, while current/recent trading days prefer defExp (the root-configured default expiry) when available.
+func (a *App) storeMCXContracts(ctx context.Context, sym, defExp string, contracts []mcxContract) error {
 	slices.SortFunc(contracts, func(x, y mcxContract) int { return strings.Compare(x.expiry, y.expiry) })
+	defIdx := -1
+	if defExp != "" {
+		defIdx = slices.IndexFunc(contracts, func(c mcxContract) bool { return c.expiry == defExp })
+	}
+	defFrom := dayString(todayNumber() - 30)
 	factor := mcxKgFactor(sym, "")
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	type bar struct {
 		c   mcxCandle
 		exp string
 	}
-	// pick keeps, for each key, the bar of the nearest eligible contract.
+	// pick keeps each key from defExp in the recent window when available, otherwise the nearest eligible contract.
 	pick := func(bars func(c mcxContract) []mcxCandle, keyOf func(b mcxCandle) (key, day string, ok bool)) map[string]bar {
 		byContract := make([]map[string]mcxCandle, len(contracts))
 		keys := map[string]string{}
@@ -392,6 +397,12 @@ func (a *App) storeMCXContracts(ctx context.Context, sym string, contracts []mcx
 		}
 		out := map[string]bar{}
 		for key, day := range keys {
+			if defIdx >= 0 && day >= defFrom && day < defExp {
+				if b, ok := byContract[defIdx][key]; ok {
+					out[key] = bar{b, defExp}
+					continue
+				}
+			}
 			tried := 0
 			for i, c := range contracts {
 				if c.expiry <= day {

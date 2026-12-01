@@ -1081,6 +1081,7 @@ func (a *App) autoExpireStories() {
 	for {
 		safely("story clean-up", a.expireStories)
 		safely("upload clean-up", a.expireUploads)
+		safely("storage upload clean-up", a.expireStorageUploads)
 		select {
 		case <-a.quit:
 			return

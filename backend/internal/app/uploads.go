@@ -23,7 +23,7 @@ import (
 // it posts (createPost). An upload not posted within uploadLife is removed.
 
 const (
-	uploadChunk    = 16 << 20
+	uploadChunk    = 8 << 20
 	uploadLife     = 24 * time.Hour
 	maxOpenUploads = 30 // a company's uploads not yet posted
 )
