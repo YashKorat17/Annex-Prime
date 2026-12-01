@@ -37,11 +37,19 @@ func (a *App) ensureSelfEmployee(ctx context.Context, tid string) error {
 	if tid == "" {
 		return nil
 	}
-	_, err := a.findRecord(ctx, "employees", bson.M{"tid": tid, "emp_t": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	filter := bson.M{"tid": tid, "e_type": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
+	_, err := a.findRecord(ctx, "employees", filter)
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, docdb.ErrNoDocuments) {
+		return err
+	}
+	a.selfMu.Lock()
+	defer a.selfMu.Unlock()
+	if _, err := a.findRecord(ctx, "employees", filter); err == nil {
+		return nil
+	} else if !errors.Is(err, docdb.ErrNoDocuments) {
 		return err
 	}
 	id := uuid.NewString()
@@ -66,17 +74,32 @@ func (a *App) ensureSelfEmployee(ctx context.Context, tid string) error {
 	return nil
 }
 
-// ensureSelfEmployees backfills the built-in Self employee for existing companies at startup.
+// ensureSelfEmployees backfills the built-in Self employee for existing companies at startup and removes any duplicates.
 func (a *App) ensureSelfEmployees(ctx context.Context) {
-	cur, err := a.col("employees").Find(ctx, bson.M{"emp_t": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"tid": 1}))
-	hasSelf := map[string]bool{}
+	cur, err := a.col("employees").Find(ctx, bson.M{"e_type": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}, options.Find().SetProjection(bson.M{"_id": 1, "tid": 1, "c_at": 1}))
+	byTid := map[string][]Record{}
 	if err == nil {
 		var rows []Record
 		if cur.All(ctx, &rows) == nil {
 			for _, r := range rows {
-				hasSelf[r.TenantID] = true
+				byTid[r.TenantID] = append(byTid[r.TenantID], r)
 			}
 		}
+	}
+	now := time.Now().UTC()
+	for tid, list := range byTid {
+		if len(list) <= 1 {
+			continue
+		}
+		slices.SortFunc(list, func(x, y Record) int { return x.CreatedAt.Compare(y.CreatedAt) })
+		keepID := list[0].ID
+		for _, dup := range list[1:] {
+			for _, k := range []string{"works", "wages"} {
+				_, _ = a.col(k).UpdateMany(ctx, bson.M{"tid": tid, "cus_id": dup.ID}, setFields(bson.M{"cus_id": keepID, "u_at": now}))
+			}
+			_, _ = a.col("employees").UpdateOne(ctx, bson.M{"_id": dup.ID, "tid": tid}, setFields(bson.M{"is_delete": true, "u_at": now}))
+		}
+		a.changed(tid, "records", "")
 	}
 	cCur, err := a.db.Collection("companies").Find(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}))
 	if err != nil {
@@ -87,7 +110,7 @@ func (a *App) ensureSelfEmployees(ctx context.Context) {
 		return
 	}
 	for _, co := range cos {
-		if !hasSelf[co.ID] {
+		if len(byTid[co.ID]) == 0 {
 			_ = a.ensureSelfEmployee(ctx, co.ID)
 		}
 	}

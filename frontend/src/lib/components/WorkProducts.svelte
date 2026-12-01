@@ -1,5 +1,5 @@
 <script module lang="ts">
- export type WorkRow = { productId: string; name: string; weight?: number; returnWeight?: number; touch?: number; reason?: string };
+ export type WorkRow = { productId: string; name: string; weight?: number; returnWeight?: number; touch?: number };
 </script>
 <script lang="ts">
  import { tick } from 'svelte';
@@ -83,7 +83,7 @@
    {#if imit}<span></span>{:else}<Input aria-label={`Touch of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Touch %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>
     {#if row.productId}<datalist id={`work-touches-${i}`}>{#each products.find(x => x.id === row.productId)?.stocks ?? [] as s (s.touchBps)}<option value={s.touchBps / 100}>{grams(s.weightMg)}</option>{/each}</datalist>{/if}{/if}
    <Button type="button" size="icon" variant="ghost" aria-label={`Remove work product ${i + 1}`} onclick={() => rows.splice(i, 1)}><Trash2/></Button>
-   {#if removeStock && row.productId && hasRet && rowDiff !== 0}<div class="col-span-full grid gap-1 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><Input aria-label={`Stock difference reason for ${row.name}`} maxlength={200} placeholder={rowDiff > 0 ? `Reason for removing ${grams(rowDiff)} difference (e.g. wastage, filing loss)` : `Reason for adding ${grams(-rowDiff)} difference`} bind:value={row.reason}/><span class="label text-xs tabular-nums">New return weight: {grams(Math.round((row.returnWeight || 0) * 1000))} · Diff {rowDiff > 0 ? `−${grams(rowDiff)}` : `+${grams(-rowDiff)}`}</span></div>{/if}
+   {#if removeStock && row.productId && hasRet && rowDiff !== 0}<p class="col-span-full label text-xs tabular-nums">New return weight: {grams(Math.round((row.returnWeight || 0) * 1000))} · Diff {rowDiff > 0 ? `−${grams(rowDiff)}` : `+${grams(-rowDiff)}`}</p>{/if}
    {#if row.productId}<p class={['col-span-full text-sm tabular-nums', short ? 'text-destructive' : 'label']}>{short ? `Only ${grams(have)} of ${row.name} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}: lower the weight or untick Remove the weight from stock.` : `${grams(have)} in stock${imit ? '' : ` at ${percent(touchOf(row))}`}${removeStock && (wanted[k] ?? 0) !== 0 ? ` · ${grams(have - wanted[k])} left after this work` : hasRet && rowDiff === 0 ? ' · full weight returned (0 removed)' : ''}`}</p>
    {:else if row.name}<p class="label col-span-full">{row.name} is not in your products: kept on the work as typed; stock is not touched.</p>{/if}
   </div>
@@ -93,5 +93,5 @@
   <Button type="button" size="sm" variant="outline" onclick={add}><Plus data-icon="inline-start"/>Add product</Button>
   <label class="flex items-center gap-2"><Checkbox bind:checked={removeStock} onCheckedChange={keep}/><PackageMinus class="size-4"/>Remove the weight from stock</label>
  </div>
- <p class="label">{removeStock ? 'Saving takes each picked product’s weight off its stock at that touch, or—when a product-wise Return g is entered—keeps that return weight and adjusts stock only by the difference (with reason). Products typed by name stay as they are; editing moves stock by the change, and deleting puts it back.' : 'Stock stays as it is. Tick Remove the weight from stock to take the picked products’ weights (or given minus return difference) off stock when saved. A product not in your list can be typed by name.'}</p>
+ <p class="label">{removeStock ? 'Saving takes each picked product’s weight off its stock at that touch, or—when a product-wise Return g is entered—keeps that return weight and adjusts stock only by the difference. Products typed by name stay as they are; editing moves stock by the change, and deleting puts it back.' : 'Stock stays as it is. Tick Remove the weight from stock to take the picked products’ weights (or given minus return difference) off stock when saved. A product not in your list can be typed by name.'}</p>
 </div>

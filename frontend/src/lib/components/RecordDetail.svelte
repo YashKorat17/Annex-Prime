@@ -36,7 +36,7 @@
  import * as Dialog from '$lib/components/ui/dialog';
  import type { Scan } from '$lib/scan';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
- import { searchRecords } from '$lib/api';
+ import { api, searchRecords } from '$lib/api';
  import ScaleBar from './ScaleBar.svelte';
  import { scale } from '$lib/scale.svelte';
  import { instantProduct, instantOff } from '$lib/printroute';
@@ -46,7 +46,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, type ERPRecord, type Company, type Metal } from '$lib/types';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, type Audit, type ERPRecord, type Company, type Metal } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode: download either, instant print either (while AnnexOne Desktop is online),
@@ -57,6 +57,8 @@
  let labelTouch=$state(0);
  $effect(()=>{if(r.kind==='products'&&route.query.get('label')){labelsOpen=true;go(route.path,true)}});
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let sending=$state(false);let commentText=$state('');
+ let productView=$state('overview');let stockHistory=$state<Audit[]>([]);let historyBusy=$state(false);let historyError=$state('');
+ $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='history')return;let gone=false;historyBusy=true;historyError='';api<{data:Audit[]}>(`/audit?entity=products&recordId=${encodeURIComponent(id)}&action=${encodeURIComponent('adjusted stock')}&limit=200`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)stockHistory=res.data}).catch(e=>{if(!gone)historyError=(e as Error).message}).finally(()=>{if(!gone)historyBusy=false});return()=>{gone=true}});
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
  let slipOpen=$state(false);
  // A retail bill's save lands here with ?pay=1 to take its payment.
@@ -304,7 +306,7 @@
    {#each workTypeOf(r)?.fields??[] as f (f.key)}<div class={f.type==='pieces'||f.type==='items'||f.type==='comment'?'sm:col-span-2':''}><dt>{f.label}</dt><dd>{workCell(r,f,{date:dateLabel,grams,rupees:money})||'—'}</dd></div>{/each}
    <div><dt>State</dt><dd>{#if r.open}<span class="font-medium text-amber-800">Unfinished</span>: given out on {dateLabel(r.date)}, not back yet{:else}Finished{r.doneDate?` · came back on ${dateLabel(r.doneDate)}`:''}{/if}</dd></div>
    {#if r.workItems?.some(p=>!p.productId)}<div class="sm:col-span-2"><dt>Products typed by name</dt><dd>{r.workItems.filter(p=>!p.productId).map(p=>p.name).join(', ')}: not in your products, so stock never moves for them.</dd></div>{/if}
-   {#if r.removeStock}<div class="sm:col-span-2"><dt>Product stock</dt><dd>{r.workItems?.some(p=>p.productId&&p.hasReturn)?'Products with a return weight keep that weight as the returned balance and remove only the difference from stock (with reason); products without a return weight remove their full given weight.':'The picked products’ weight was taken off stock.'} Editing this work moves stock by the change; deleting it puts the weight back.</dd></div>{/if}
+   {#if r.removeStock}<div class="sm:col-span-2"><dt>Product stock</dt><dd>{r.workItems?.some(p=>p.productId&&p.hasReturn)?'Products with a return weight keep that weight as the returned balance and remove only the difference from stock; products without a return weight remove their full given weight.':'The picked products’ weight was taken off stock.'} Editing this work moves stock by the change; deleting it puts the weight back.</dd></div>{/if}
    {#if r.processId}<div class="sm:col-span-2"><dt>Product process</dt><dd>{#if workProduct&&step}<a class="hover:underline" href={`/products/${workProduct.id}`}>{step.code} · {step.name} · {workProduct.name}</a> · {processStatuses[step.status]}{step.workId===r.id?' (finished by this work)':''} · <a class="hover:underline" href={processHref(workProduct.id,step.customerId)}>Open the process</a>{:else}A process no longer on its product{/if}</dd></div>{/if}
    {#if r.processCustomerId&&r.processCustomerAmountPaise}{@const payer=records.find(x=>x.kind==='customers'&&x.id===r.processCustomerId)}<div class="sm:col-span-2"><dt>Charged to customer</dt><dd class="tabular-nums">{money(r.processCustomerAmountPaise)} on the account of {#if payer}<a class="hover:underline" href={`/customers/${payer.id}`}>{payer.name}</a>{:else}the process's customer{/if}{r.processChargeSettled?' · settled with them':''}</dd></div>{/if}
    {#if r.processOwn&&r.processId}<div class="sm:col-span-2"><dt>Customer's prices on this work</dt><dd class="tabular-nums">{ownText(r)} = {money(ownPaise(r))}</dd></div>{/if}
@@ -329,21 +331,34 @@
    </dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
-  {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
-   {#each r.stocks as s}<tr><td>In stock</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
-  </tbody></Table.Root></div>
-  {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Barcode</span></th></tr></thead><tbody>
-   {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print text-right"><Button type="button" size="sm" variant="ghost" class="h-7" aria-label={`Print barcode at ${percent(s.touchBps)}`} onclick={()=>{labelTouch=s.touchBps;labelsOpen=true}}><Barcode data-icon="inline-start"/>Barcode</Button></td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
-  </tbody></Table.Root></div>{/if}
-  <section class="grid gap-2"><h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
-   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
-    {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
-   </tbody></Table.Root></div></section>
-  <section class="grid gap-2"><h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a touch counts in each group whose range holds it; a group without one counts every touch'}</span></h3>
-   <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
-    {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
-   </tbody></Table.Root></div></section>
-  {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+  <Tabs.Root bind:value={productView} class="grid gap-3">
+   <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: stock and history`}>
+    {#each [['overview','Stock & details'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   </Tabs.List>
+   <Tabs.Content value="overview" class="grid gap-4">
+    {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
+     {#each r.stocks as s}<tr><td>In stock</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
+    </tbody></Table.Root></div>
+    {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Barcode</span></th></tr></thead><tbody>
+     {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print text-right"><Button type="button" size="sm" variant="ghost" class="h-7" aria-label={`Print barcode at ${percent(s.touchBps)}`} onclick={()=>{labelTouch=s.touchBps;labelsOpen=true}}><Barcode data-icon="inline-start"/>Barcode</Button></td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
+    </tbody></Table.Root></div>{/if}
+    <section class="grid gap-2"><h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
+      {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
+     </tbody></Table.Root></div></section>
+    <section class="grid gap-2"><h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a touch counts in each group whose range holds it; a group without one counts every touch'}</span></h3>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
+      {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
+     </tbody></Table.Root></div></section>
+    {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+   </Tabs.Content>
+   <Tabs.Content value="history">
+    {#if historyError}<p class="text-destructive text-sm" role="alert">{historyError}</p>{/if}
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Date & time</th><th>By</th><th>Stock adjustment</th></tr></thead><tbody>
+     {#each stockHistory as h (h.id)}<tr><td class="whitespace-nowrap tabular-nums">{when(h.at)}</td><td>{h.actor}<div class="label">{h.actorRole||''}</div></td><td>{h.detail}</td></tr>{:else}<tr><td colspan="3" class="label">{historyBusy?'Loading…':'No stock adjustments recorded yet.'}</td></tr>{/each}
+    </tbody></Table.Root></div>
+   </Tabs.Content>
+  </Tabs.Root>
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Counts</dt><dd>{rackQtyLabels[rackQtyOf(r,imit)]}{r.box?' · Box, sold whole':''}</dd></div><div><dt>Total {holds.pieces?'stock':'weight'}</dt><dd>{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>

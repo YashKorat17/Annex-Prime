@@ -90,9 +90,8 @@
  let bookMg=$derived(!isCheck?0:start.id&&metalDate===start.date?start.bookMg:buildMetalStatement(records,recordMetal,{to:metalDate}).closingMg);
  // "Record payment" on an invoice opens this form with that invoice: its party, direction and the amount due.
  const startInvoice=(()=>records.find(x=>x.kind==='invoices'&&x.id===start.invoiceId))();
- // Add work and Pay money on an employee's page name the employee in the address; new works default to Self (Company).
- const selfEmployee = untrack(() => records.find(x => isSelfEmployee(x)));
- let invoiceId=$state(start.invoiceId);let customerId=$state(startInvoice?.customerId||start.customerId||route.query.get('employee')||(untrack(()=>kind==='works')&&!start.id?selfEmployee?.id||'':''));
+ // Add work and Pay money on an employee's page name the employee in the address.
+ let invoiceId=$state(start.invoiceId);let customerId=$state(startInvoice?.customerId||start.customerId||route.query.get('employee')||'');
  // Retail bills have their own table (kind retail); an invoice of type retail is one made before it, still editable.
  // Orders are a customer's order (sales) or a purchase order to a supplier (purchase; ?type=purchase opens one).
  const startType=(()=>kind==='retail'?'retail':!start.id&&kind==='invoices'&&route.query.has('retail')&&!imit?'retail':!start.id&&kind==='orders'&&route.query.get('type')==='purchase'?'purchase':start.type||'sales')();
@@ -179,7 +178,7 @@
  let basePaise=$derived(customer?amountOf(customer,recordMetal)-(own?.customerId===customer.id?own.paise:0):0);
  let baseFine=$derived(customer?fineOf(customer,recordMetal)-(own?.customerId===customer.id?own.fineMg:0):0);
  // Sales and money received pick customers (and both); purchases and money paid pick vendors (and both). The one already chosen stays.
- let customerOptions=$derived(customers.filter(c=>forEmployee||c.id===customerId||c.id===start.customerId||plays(c,isVendor?'vendor':'customer')).map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:isSelfEmployee(c)?' · Company':''),hint:[c.phones[0],c.code,owed(amountOf(c,recordMetal),money)].filter(Boolean).join(' · '),text:`${c.name} ${isSelfEmployee(c)?'company ':''}${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.gstin} ${c.address} ${c.city}`,exact:[c.code]})));
+ let customerOptions=$derived(customers.filter(c=>forEmployee||c.id===customerId||c.id===start.customerId||plays(c,isVendor?'vendor':'customer')).map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:isSelfEmployee(c)?' · Company':''),hint:[c.phones[0],c.code,owed(amountOf(c,recordMetal),money)].filter(Boolean).join(' · '),text:`${c.name} ${isSelfEmployee(c)?'company ':''}${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.gstin} ${c.address} ${c.city}`,exact:[c.code],searchOnly:isSelfEmployee(c)})));
  const option=(p:ERPRecord)=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code}${p.category?` · ${p.category}`:''} · ${qtyLabel(stockTotal(p),piecesOf(p.stocks))} in stock`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.hsn} ${p.metal}`,exact:[p.qrCode,p.code]});
  // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products.
  const productSearch=(q:string)=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id));
@@ -455,13 +454,13 @@
  let pieceRows=$state<{name:string;pieces?:number;rate?:number;cRate?:number}[]>((start.pieceRows??[]).map(p=>({name:p.name,pieces:p.pieces,rate:rateRupees(p.ratePaise,p.rateMilli),cRate:p.customerRatePaise})));
  // Product rows, on every template (optional): the products the employee took, picked from products or typed by name. With removeStock
  // ticked the API takes the picked ones' weights off stock; workGiven is what the saved work took, in stock again while it is edited.
- let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,returnWeight:p.hasReturn?(p.returnMg??0)/1000:undefined,touch:p.touchBps?p.touchBps/100:undefined,reason:p.reason??''})));
+ let itemRows=$state<WorkRow[]>((start.workItems??[]).map(p=>({productId:p.productId??'',name:p.name,weight:p.weightMg/1000,returnWeight:p.hasReturn?(p.returnMg??0)/1000:undefined,touch:p.touchBps?p.touchBps/100:undefined})));
  let removeStock=$state(start.id?!!start.removeStock:(()=>{try{return localStorage.getItem('annexprime:work-remove-stock')==='1'}catch{return false}})());
  const workGiven=start.removeStock?(start.workItems??[]).reduce<Record<string,number>>((m,p)=>{if(p.productId){const k=`${p.productId}|${p.touchBps}`;m[k]=(m[k]??0)+(p.hasReturn?(p.weightMg-(p.returnMg??0)):p.weightMg)}return m},{}):{};
  $effect(()=>{if(hasPieces(workType)&&!pieceRows.length)pieceRows.push({name:'',pieces:undefined,rate:undefined})});
  const liveRows=()=>pieceRows.filter(p=>p.pieces||p.rate||p.name.trim());
  const pieceOut=():WorkPiece[]=>liveRows().map(p=>{const rs=rateSplit(p.rate);return {name:titleWords(p.name),pieces:Math.round(p.pieces||0),ratePaise:rs.paise,...(rs.milli?{rateMilli:rs.milli}:{}),amountPaise:Math.round(Math.round(p.pieces||0)*rateToMilli(p.rate)/10),...(p.cRate?{customerRatePaise:p.cRate}:{})}});
- const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>{const hasReturn=removeStock&&p.returnWeight!==undefined&&p.returnWeight!==null&&!Number.isNaN(p.returnWeight);const returnMg=hasReturn?Math.round((p.returnWeight||0)*1000):0;const reason=hasReturn&&p.reason?.trim()?p.reason.trim():undefined;return {...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),...(hasReturn?{hasReturn:true,returnMg}:{}),...(reason?{reason}:{}),touchBps:imit?0:Math.round((p.touch||0)*100)}});
+ const itemOut=()=>itemRows.filter(p=>p.weight||p.productId||p.name.trim()).map(p=>{const hasReturn=removeStock&&p.returnWeight!==undefined&&p.returnWeight!==null&&!Number.isNaN(p.returnWeight);const returnMg=hasReturn?Math.round((p.returnWeight||0)*1000):0;return {...(p.productId?{productId:p.productId}:{}),name:titleWords(p.name),weightMg:Math.round((p.weight||0)*1000),...(hasReturn?{hasReturn:true,returnMg}:{}),touchBps:imit?0:Math.round((p.touch||0)*100)}});
  // The products' total fills the weight (and product return weights fill return weight), until a different total is typed directly.
  let itemsMg=$derived(itemOut().reduce((s,p)=>s+p.weightMg,0));let autoWeight=(start.workItems??[]).reduce((s,p)=>s+p.weightMg,0);
  $effect(()=>{const mg=itemsMg;if(kind!=='works')return;untrack(()=>{const now=Math.round((workIn.weightMg||0)*1000);if(mg&&(!now||now===autoWeight)){workIn.weightMg=mg/1000;autoWeight=mg}})});

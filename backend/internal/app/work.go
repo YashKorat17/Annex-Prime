@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -263,12 +262,10 @@ func (a *App) workStock(ctx context.Context, c *gin.Context, r Record, dir int64
 		itemReason := reason
 		if p.HasReturn {
 			// When a product-wise return weight is given, returnMg is the new remaining weight
-			// and only the difference (given weight - return weight) adjusts product stock with reason.
+			// and only the difference (given weight - return weight) adjusts product stock with an automatic reason.
 			takeMg = p.WeightMg - p.ReturnMg
 			if dir > 0 {
-				itemReason = cmp.Or(strings.TrimSpace(p.Reason), strings.TrimSpace(r.StockReason), fmt.Sprintf("work difference (given %s, returned %s)", qtyLabel(p.WeightMg, 0), qtyLabel(p.ReturnMg, 0)))
-			} else if rs := cmp.Or(strings.TrimSpace(p.Reason), strings.TrimSpace(r.StockReason)); rs != "" {
-				itemReason = reason + " (" + rs + ")"
+				itemReason = fmt.Sprintf("work difference (given %s, returned %s)", qtyLabel(p.WeightMg, 0), qtyLabel(p.ReturnMg, 0))
 			}
 		}
 		if takeMg == 0 {

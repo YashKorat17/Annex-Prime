@@ -69,6 +69,8 @@ type App struct {
 	dfltMu sync.Mutex
 	dflt   *Plan
 	dfltAt time.Time
+	// selfMu serializes creating a company's built-in Self employee so concurrent requests cannot insert duplicates.
+	selfMu sync.Mutex
 	// phoneKeysReady: every customer and product has its phone keys, so phone lookups use their index (phonekeys.go).
 	phoneKeysReady atomic.Bool
 }

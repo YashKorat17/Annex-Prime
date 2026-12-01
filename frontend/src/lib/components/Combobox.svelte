@@ -8,7 +8,7 @@
  // `free`: what is typed may be kept as it is (a work's product that is not in products): the list ends with "Use …", which hands the text
  // to free; `typed` is that text, shown in the box while no option is picked.
  // `code`: Enter on text that is a product's label code (a barcode scanner types it) hands it over first; true: it was one, and the box clears.
- type Option = { value: string; label: string; hint?: string; text: string; exact?: string[] };
+ type Option = { value: string; label: string; hint?: string; text: string; exact?: string[]; searchOnly?: boolean };
  // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
  // `rank`: how much an option is wanted (a product: how often it was searched for and picked, then how often billed);
  // among equally close matches, and in the list before anything is typed, the most wanted go first.
@@ -22,7 +22,7 @@
  // a word starting with each typed word, then any holding every typed word; the API's spelling-tolerant finds follow,
  // best first. Within each step the most wanted come first (rank), then the shorter name, which is the closer one.
  let shown=$derived.by(()=>{const q=query.trim().toLowerCase();const want=(o:Option)=>rank?.(o.value)??0;
-  if(!q)return rank?options.toSorted((a,b)=>want(b)-want(a)).slice(0,50):options.slice(0,50);
+  if(!q){const base=options.filter(o=>!o.searchOnly);return rank?base.toSorted((a,b)=>want(b)-want(a)).slice(0,50):base.slice(0,50)}
   const words=q.split(/\s+/),found=new Map(ranked.map((id,i)=>[id,i]));
   const step=(o:Option)=>{if(o.exact?.some(x=>x.toLowerCase()===q))return 0;const name=o.label.toLowerCase();if(name===q)return 1;if(name.startsWith(q))return 2;
    const parts=name.split(/[\s·,/-]+/);if(words.every(w=>parts.some(p=>p.startsWith(w))))return 3;if(words.every(w=>o.text.toLowerCase().includes(w)))return 4;return found.has(o.value)?5:-1};

@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.44', date: '2026-12-01',
+  changes: [
+   'Fixed duplicate Self (Company) employees being created and cleaned up existing duplicates.',
+   'New Works no longer pre-select Self (Company); it now appears in the Employee picker only when searched.',
+   'Work product return stock adjustments generate their stock reason automatically on the server without asking for a manual reason.',
+   'Product view now includes a History tab showing all stock adjustments for that product.',
+  ],
+ },
+ {
   version: '1.43', date: '2026-12-01',
   changes: [
    'Work products with Remove stock now accept optional product-wise return weights (synced with the work return weight): when entered, the return weight is kept as the returned weight and only the difference adjusts product stock with a reason; otherwise the given product weight is removed as before.',

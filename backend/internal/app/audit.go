@@ -114,7 +114,11 @@ func (a *App) auditChange(ctx context.Context, c *gin.Context, action, entity, i
 	return a.saveAudit(ctx, event)
 }
 func (a *App) listAudit(c *gin.Context) {
-	if !requireWrite(c, "team") {
+	if c.Query("entity") == "products" && c.Query("recordId") != "" && c.Query("action") == "adjusted stock" {
+		if !requireRead(c, "products") {
+			return
+		}
+	} else if !requireWrite(c, "team") {
 		return
 	}
 	page, err := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 64)
