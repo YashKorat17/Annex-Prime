@@ -284,6 +284,14 @@ func (a *App) saveRecord(ctx context.Context, r Record) error {
 	return a.syncOrderReminder(ctx, r)
 }
 
+// saveNewRecord inserts a newly created record without an unnecessary existence lookup or $unset diff.
+func (a *App) saveNewRecord(ctx context.Context, r Record) error {
+	if _, err := a.col(r.Kind).InsertOne(ctx, r); err != nil {
+		return err
+	}
+	return a.syncOrderReminder(ctx, r)
+}
+
 // setFields is an update that sets the fields holding a value and removes the empty ones, as saveRecord does.
 func setFields(fields bson.M) bson.M {
 	set, unset := bson.M{}, bson.M{}

@@ -38,7 +38,7 @@ func (a *App) Router() *gin.Engine {
 		_ = r.SetTrustedProxies([]string{})
 	}
 	// hostGate first: master.<DOMAIN> is the root console's own service (master.go), the same port, another API.
-	r.Use(recoverPanic(), a.hostGate, a.requestGuard, a.admit, a.blockedDevice, logSlow, gzipJSON)
+	r.Use(recoverPanic(), a.hostGate, a.admit, a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
 	r.GET("/api/status", a.status)
 	r.GET("/robots.txt", a.robots)
 	r.GET("/sitemap.xml", a.sitemap)

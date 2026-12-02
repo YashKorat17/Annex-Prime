@@ -364,12 +364,22 @@ func (a *App) activeUser(ctx context.Context, id, tid string) (User, error) {
 	}
 	if err != nil || bson.Unmarshal(raw, &u) != nil || u.ID != id {
 		u, hot = User{}, false
-		if err = a.db.Collection("users").FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"pwd_h": 0})).Decode(&u); err != nil {
-			return User{}, err
+		v, sfErr, _ := a.userGroup.Do(id, func() (any, error) {
+			var loaded User
+			if e := a.db.Collection("users").FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"pwd_h": 0})).Decode(&loaded); e != nil {
+				return User{}, e
+			}
+			if b, e := bson.Marshal(loaded); e == nil {
+				_ = a.redis.Set(ctx, key, b, userTTL).Err()
+				a.hotUsers.put(key, b)
+			}
+			return loaded, nil
+		})
+		if sfErr != nil {
+			return User{}, sfErr
 		}
-		if raw, err = bson.Marshal(u); err == nil {
-			_ = a.redis.Set(ctx, key, raw, userTTL).Err()
-		}
+		u = v.(User)
+		hot = true
 	}
 	if !hot && raw != nil {
 		a.hotUsers.put(key, raw)

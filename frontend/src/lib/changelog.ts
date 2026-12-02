@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.50', date: '2026-12-02',
+  changes: [
+   'Saving invoices and other records is much faster, and busy periods queue smoothly instead of timing out.',
+  ],
+ },
+ {
   version: '1.49', date: '2026-12-02',
   changes: [
    'Product page now keeps QR code options and Generate Barcode while removing Instant print barcode and Download barcode.',

@@ -57,7 +57,7 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	cluster.SerialConsistency = gocql.LocalSerial
 	cluster.Timeout = 10 * time.Second
 	cluster.ConnectTimeout = 8 * time.Second
-	cluster.NumConns = max(8, min(runtime.NumCPU(), 16))
+	cluster.NumConns = max(16, min(runtime.NumCPU()*4, 32))
 	cluster.MaxPreparedStmts = 4096
 	cluster.MaxRoutingKeyInfo = 4096
 	cluster.PageSize = 512
@@ -269,7 +269,8 @@ type storedRow struct {
 }
 
 func (c *Collection) readByID(ctx context.Context, idKey []byte, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) (*storedRow, error) {
-	if tx := txFromContext(ctx); tx != nil {
+	tx := txFromContext(ctx)
+	if tx != nil {
 		if op, ok := tx.getOverlay(c.ks, c.name, idKey); ok {
 			if op.IsDelete || len(op.NewRaw) == 0 {
 				return nil, nil
@@ -280,6 +281,20 @@ func (c *Collection) readByID(ctx context.Context, idKey []byte, tbls colTables,
 			}
 			return &storedRow{idKey: idKey, raw: op.NewRaw, doc: doc, ver: op.ExpectVer}, nil
 		}
+		if tr, ok := tx.getRead(c.ks, c.name, idKey); ok {
+			if tr == nil || len(tr.raw) == 0 {
+				return nil, nil
+			}
+			var doc bson.D
+			if err := bson.Unmarshal(tr.raw, &doc); err != nil {
+				return nil, err
+			}
+			var keptRaw []byte
+			if needRaw {
+				keptRaw = tr.raw
+			}
+			return &storedRow{idKey: idKey, raw: keptRaw, doc: doc, ver: tr.ver}, nil
+		}
 	}
 	var raw []byte
 	var ver int64
@@ -287,11 +302,17 @@ func (c *Collection) readByID(ctx context.Context, idKey []byte, tbls colTables,
 	err := c.client.session.Query(tbls.qGetDoc, idKey).WithContext(ctx).Scan(&raw, &ver, &lk)
 	if err != nil {
 		if errors.Is(err, gocql.ErrNotFound) {
+			if tx != nil {
+				tx.putRead(c.ks, c.name, idKey, nil, 0)
+			}
 			return nil, nil
 		}
 		return nil, err
 	}
 	if len(raw) == 0 {
+		if tx != nil {
+			tx.putRead(c.ks, c.name, idKey, nil, 0)
+		}
 		return nil, nil
 	}
 	var doc bson.D
@@ -300,6 +321,9 @@ func (c *Collection) readByID(ctx context.Context, idKey []byte, tbls colTables,
 	}
 	if hasTTL && isDocExpired(doc, defs) {
 		return nil, nil
+	}
+	if tx != nil {
+		tx.putRead(c.ks, c.name, idKey, raw, ver)
 	}
 	var keptRaw []byte
 	if needRaw {
@@ -336,6 +360,19 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls c
 				}
 				continue
 			}
+			if tr, ok := tx.getRead(c.ks, c.name, k); ok {
+				if tr != nil && len(tr.raw) > 0 {
+					var doc bson.D
+					if bson.Unmarshal(tr.raw, &doc) == nil {
+						var keptRaw []byte
+						if needRaw {
+							keptRaw = tr.raw
+						}
+						results[i] = &storedRow{idKey: k, raw: keptRaw, doc: doc, ver: tr.ver}
+					}
+				}
+				continue
+			}
 		}
 		missingIdx = append(missingIdx, i)
 		missingKeys = append(missingKeys, k)
@@ -364,9 +401,13 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls c
 						continue
 					}
 					kCopy := slices.Clone(k)
+					rawClone := slices.Clone(raw)
+					if tx != nil {
+						tx.putRead(c.ks, c.name, kCopy, rawClone, ver)
+					}
 					var rCopy []byte
 					if needRaw {
-						rCopy = slices.Clone(raw)
+						rCopy = rawClone
 					}
 					mu.Lock()
 					byKey[string(kCopy)] = &storedRow{idKey: kCopy, raw: rCopy, doc: doc, ver: ver}
@@ -1171,6 +1212,44 @@ func (c *Collection) InsertMany(ctx context.Context, documents []any, opts ...op
 		}
 	}
 	ordered := io.Ordered == nil || *io.Ordered
+	if !ordered && txFromContext(ctx) == nil && len(documents) > 1 {
+		inserted := make([]any, len(documents))
+		var bulkErrs []BulkWriteError
+		var mu sync.Mutex
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(16)
+		for i, d := range documents {
+			i, d := i, d
+			g.Go(func() error {
+				res, err := c.InsertOne(gctx, d)
+				if err != nil {
+					var we WriteException
+					if errors.As(err, &we) && len(we.WriteErrors) > 0 {
+						mu.Lock()
+						bulkErrs = append(bulkErrs, BulkWriteError{WriteError: we.WriteErrors[0], Index: i})
+						mu.Unlock()
+						return nil
+					}
+					return err
+				}
+				inserted[i] = res.InsertedID
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return &InsertManyResult{}, err
+		}
+		outIDs := make([]any, 0, len(documents))
+		for _, id := range inserted {
+			if id != nil {
+				outIDs = append(outIDs, id)
+			}
+		}
+		if len(bulkErrs) > 0 {
+			return &InsertManyResult{InsertedIDs: outIDs}, bulkDupError(bulkErrs)
+		}
+		return &InsertManyResult{InsertedIDs: outIDs}, nil
+	}
 	inserted := make([]any, 0, len(documents))
 	var bulkErrs []BulkWriteError
 	for i, d := range documents {

@@ -89,20 +89,29 @@ var lanes = min(256, 64*runtime.GOMAXPROCS(0))
 
 const laneWait = 8 * time.Second
 
+// Write admission: mutating requests queue here so 10,000 concurrent saves do not flood ScyllaDB's connection pool at once.
+var writeLanes = min(36, 6*runtime.GOMAXPROCS(0))
+
+const writeWait = 12 * time.Second
+
 func (a *App) admit(c *gin.Context) {
 	p := c.Request.URL.Path
-	if c.Request.Method != "GET" || !strings.HasPrefix(p, "/api/") || p == "/api/status" || streaming(p) || heavyRead(c) ||
+	if !strings.HasPrefix(p, "/api/") || p == "/api/status" || streaming(p) || heavyRead(c) ||
 		strings.Contains(p, "/media") || strings.Contains(p, "/images/") || strings.HasPrefix(p, "/api/images") || strings.HasPrefix(p, "/api/backups") ||
 		strings.Contains(p, "/downloads") || strings.HasSuffix(p, "/file") || strings.HasPrefix(p, "/api/public/") {
 		c.Next()
 		return
 	}
+	q, wait := a.lanes, laneWait
+	if c.Request.Method != "GET" {
+		q, wait = a.writeLanes, writeWait
+	}
 	select {
-	case a.lanes <- struct{}{}:
+	case q <- struct{}{}:
 	default:
-		t := time.NewTimer(laneWait)
+		t := time.NewTimer(wait)
 		select {
-		case a.lanes <- struct{}{}:
+		case q <- struct{}{}:
 			t.Stop()
 		case <-t.C:
 			c.Header("Retry-After", "2")
@@ -113,7 +122,7 @@ func (a *App) admit(c *gin.Context) {
 			return
 		}
 	}
-	defer func() { <-a.lanes }()
+	defer func() { <-q }()
 	c.Next()
 }
 

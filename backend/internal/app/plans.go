@@ -236,19 +236,25 @@ func (a *App) accessFor(ctx context.Context, tid string) (Access, error) {
 			return x, nil
 		}
 	}
-	x, err := a.readAccess(ctx, tid)
+	v, err, _ := a.accessGroup.Do(tid, func() (any, error) {
+		x, err := a.readAccess(ctx, tid)
+		if err != nil {
+			return Access{}, err
+		}
+		ttl := accessTTL
+		if x.EndsAt != nil {
+			ttl = min(ttl, max(time.Until(*x.EndsAt), time.Second))
+		}
+		if raw, e := json.Marshal(x); e == nil {
+			_ = a.redis.Set(ctx, key, raw, ttl).Err()
+			a.hotAccess.put(key, raw)
+		}
+		return x, nil
+	})
 	if err != nil {
 		return Access{}, err
 	}
-	ttl := accessTTL
-	if x.EndsAt != nil {
-		ttl = min(ttl, max(time.Until(*x.EndsAt), time.Second))
-	}
-	if raw, e := json.Marshal(x); e == nil {
-		_ = a.redis.Set(ctx, key, raw, ttl).Err()
-		a.hotAccess.put(key, raw)
-	}
-	return x, nil
+	return v.(Access), nil
 }
 
 // readAccess reads the access of the account that runs company tid from MongoDB.

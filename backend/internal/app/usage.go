@@ -35,14 +35,14 @@ type auditBatch struct{}
 
 // saveAudit adds one entry to the activity log, and to the day's file: now, or when its transaction commits.
 func (a *App) saveAudit(ctx context.Context, e Audit) error {
+	if batch, inTx := ctx.Value(auditBatch{}).(*[]Audit); inTx {
+		*batch = append(*batch, e)
+		return nil
+	}
 	if _, err := a.db.Collection("audit").InsertOne(ctx, e); err != nil {
 		return err
 	}
-	if batch, inTx := ctx.Value(auditBatch{}).(*[]Audit); inTx {
-		*batch = append(*batch, e)
-	} else {
-		a.keepLogs(e)
-	}
+	a.keepLogs(e)
 	return nil
 }
 

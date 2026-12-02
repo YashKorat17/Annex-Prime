@@ -1091,6 +1091,8 @@ func (a *App) createRecord(c *gin.Context) {
 		return
 	}
 	seller := "" // the company whose AES invoice this one was converted from
+	unlock := a.lockTenant(tenant(c))
+	defer unlock()
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
 		extra = nil // a retried transaction starts again
 		if e := a.validImages(ctx, tenant(c), r.Images); e != nil {
@@ -1130,7 +1132,10 @@ func (a *App) createRecord(c *gin.Context) {
 		if r.CustomerID != "" {
 			customer, e := a.getRecord(ctx, tenant(c), partyOf(kind), r.CustomerID)
 			if e != nil {
-				return businessError("Select " + partyWords[partyOf(kind)] + " from this company")
+				if errors.Is(e, docdb.ErrNoDocuments) {
+					return businessError("Select " + partyWords[partyOf(kind)] + " from this company")
+				}
+				return e
 			}
 			if e = a.sameBook(ctx, tenant(c), customer, r.Metal); e != nil {
 				return e
@@ -1244,7 +1249,7 @@ func (a *App) createRecord(c *gin.Context) {
 				r.FineMg = fine
 			}
 		}
-		if e := a.saveRecord(ctx, r); e != nil {
+		if e := a.saveNewRecord(ctx, r); e != nil {
 			return e
 		}
 		if e := a.invoiceOrder(ctx, c, r); e != nil {

@@ -41,6 +41,13 @@ type txState struct {
 	ops    []*txOp
 	// overlay maps "ks.col|idKey" -> latest staged op so reads inside a tx see prior writes in the same tx.
 	overlay map[string]*txOp
+	// reads caches raw documents read by ID during this tx attempt to avoid duplicate ScyllaDB reads.
+	reads map[string]*txRead
+}
+
+type txRead struct {
+	raw []byte
+	ver int64
 }
 
 func txFromContext(ctx context.Context) *txState {
@@ -95,6 +102,25 @@ func (tx *txState) getOverlay(ks, col string, idKey []byte) (*txOp, bool) {
 	defer tx.mu.Unlock()
 	op, ok := tx.overlay[overlayKey(ks, col, idKey)]
 	return op, ok
+}
+
+func (tx *txState) getRead(ks, col string, idKey []byte) (*txRead, bool) {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if tx.reads == nil {
+		return nil, false
+	}
+	r, ok := tx.reads[overlayKey(ks, col, idKey)]
+	return r, ok
+}
+
+func (tx *txState) putRead(ks, col string, idKey []byte, raw []byte, ver int64) {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if tx.reads == nil {
+		tx.reads = map[string]*txRead{}
+	}
+	tx.reads[overlayKey(ks, col, idKey)] = &txRead{raw: raw, ver: ver}
 }
 
 // ttlSeconds computes remaining TTL in seconds for a document in a TTL-indexed collection, or 0 if none.
@@ -257,79 +283,109 @@ func (c *Client) commitTx(ctx context.Context, tx *txState) error {
 		}
 	}
 
-	// 1. Claim unique keys across all ops.
+	// 1. Claim unique keys across all ops (in parallel when multiple ops exist).
 	type claimedRec struct {
 		tbls  colTables
 		idKey []byte
 		list  []indexEntry
 	}
 	var allClaimed []claimedRec
+	var claimMu sync.Mutex
 	rollbackClaims := func() {
 		for _, cl := range allClaimed {
 			c.releaseUniqueKeys(ctx, cl.tbls, cl.idKey, cl.list)
 		}
 	}
+	cg, cgctx := errgroup.WithContext(ctx)
+	cg.SetLimit(16)
 	for i, op := range tx.ops {
-		cl, err := c.claimUniqueKeys(ctx, opTables[i], op.IDKey, op.OldU, op.NewU, op.TTLSec)
-		if err != nil {
-			rollbackClaims()
-			return err
+		if len(diffUniqueEntries(op.NewU, op.OldU)) == 0 {
+			continue
 		}
-		if len(cl) > 0 {
-			allClaimed = append(allClaimed, claimedRec{tbls: opTables[i], idKey: op.IDKey, list: cl})
-		}
+		i, op := i, op
+		cg.Go(func() error {
+			cl, err := c.claimUniqueKeys(cgctx, opTables[i], op.IDKey, op.OldU, op.NewU, op.TTLSec)
+			if err != nil {
+				return err
+			}
+			if len(cl) > 0 {
+				claimMu.Lock()
+				allClaimed = append(allClaimed, claimedRec{tbls: opTables[i], idKey: op.IDKey, list: cl})
+				claimMu.Unlock()
+			}
+			return nil
+		})
+	}
+	if err := cg.Wait(); err != nil {
+		rollbackClaims()
+		return err
 	}
 
-	// 2. Acquire document locks in d_<col> for every op.
+	// 2. Acquire document locks in d_<col> for every op in parallel.
 	type lockedOp struct {
 		op   *txOp
 		tbls colTables
 	}
 	var lockedOps []lockedOp
+	var lockMu sync.Mutex
 	rollbackLocks := func() {
+		rg, rgctx := errgroup.WithContext(ctx)
+		rg.SetLimit(16)
 		for _, l := range lockedOps {
-			if l.op.IsInsert {
-				_, _ = c.session.Query(l.tbls.qUnlockDelDoc, l.op.IDKey, tx.id).WithContext(ctx).MapScanCAS(map[string]any{})
-			} else {
-				_, _ = c.session.Query(l.tbls.qUnlockUpdDoc, l.op.IDKey, tx.id).WithContext(ctx).MapScanCAS(map[string]any{})
-			}
+			l := l
+			rg.Go(func() error {
+				if l.op.IsInsert {
+					_, _ = c.session.Query(l.tbls.qUnlockDelDoc, l.op.IDKey, tx.id).WithContext(rgctx).MapScanCAS(map[string]any{})
+				} else {
+					_, _ = c.session.Query(l.tbls.qUnlockUpdDoc, l.op.IDKey, tx.id).WithContext(rgctx).MapScanCAS(map[string]any{})
+				}
+				return nil
+			})
 		}
+		_ = rg.Wait()
 		rollbackClaims()
 	}
 
+	lg, lgctx := errgroup.WithContext(ctx)
+	lg.SetLimit(16)
 	for i, op := range tx.ops {
+		i, op := i, op
 		tbls := opTables[i]
-		if op.IsInsert {
-			m := map[string]any{}
-			applied, err := c.session.Query(tbls.qLockInsertDoc, op.IDKey, []byte{}, tx.id).WithContext(ctx).MapScanCAS(m)
-			if err != nil {
-				rollbackLocks()
-				return err
-			}
-			if !applied {
-				if plk, _ := m["lk"].(string); plk != "" {
-					_ = c.resolveStaleLock(ctx, coordKS, plk)
+		lg.Go(func() error {
+			if op.IsInsert {
+				m := map[string]any{}
+				applied, err := c.session.Query(tbls.qLockInsertDoc, op.IDKey, []byte{}, tx.id).WithContext(lgctx).MapScanCAS(m)
+				if err != nil {
+					return err
 				}
-				rollbackLocks()
-				return dupError("_id_1")
-			}
-			lockedOps = append(lockedOps, lockedOp{op: op, tbls: tbls})
-		} else {
-			m := map[string]any{}
-			applied, err := c.session.Query(tbls.qLockUpdateDoc, tx.id, op.IDKey, op.ExpectVer).WithContext(ctx).MapScanCAS(m)
-			if err != nil {
-				rollbackLocks()
-				return err
-			}
-			if !applied {
-				if plk, _ := m["lk"].(string); plk != "" {
-					_ = c.resolveStaleLock(ctx, coordKS, plk)
+				if !applied {
+					if plk, _ := m["lk"].(string); plk != "" {
+						_ = c.resolveStaleLock(lgctx, coordKS, plk)
+					}
+					return dupError("_id_1")
 				}
-				rollbackLocks()
-				return errTxConflict
+			} else {
+				m := map[string]any{}
+				applied, err := c.session.Query(tbls.qLockUpdateDoc, tx.id, op.IDKey, op.ExpectVer).WithContext(lgctx).MapScanCAS(m)
+				if err != nil {
+					return err
+				}
+				if !applied {
+					if plk, _ := m["lk"].(string); plk != "" {
+						_ = c.resolveStaleLock(lgctx, coordKS, plk)
+					}
+					return errTxConflict
+				}
 			}
+			lockMu.Lock()
 			lockedOps = append(lockedOps, lockedOp{op: op, tbls: tbls})
-		}
+			lockMu.Unlock()
+			return nil
+		})
+	}
+	if err := lg.Wait(); err != nil {
+		rollbackLocks()
+		return err
 	}
 
 	// 3. Persist committed intent record in z_tx (point of no return!).
@@ -351,29 +407,45 @@ func (c *Client) commitTx(ctx context.Context, tx *txState) error {
 }
 
 func (c *Client) finishCommittedTx(ctx context.Context, coordKS, txID string, ops []*txOp) error {
-	for _, op := range ops {
-		tbls, defs, _, err := c.schema.colInfo(ctx, op.KS, op.Col)
+	applyOne := func(qctx context.Context, op *txOp) error {
+		tbls, defs, _, err := c.schema.colInfo(qctx, op.KS, op.Col)
 		if err != nil {
 			return err
 		}
 		if len(op.OldX) == 0 && len(op.NewX) == 0 {
 			_ = c.computeEntries(op, defs)
 		}
-		if err := c.writeIndexEntries(ctx, tbls, op.IDKey, op.OldX, op.NewX, op.TTLSec); err != nil {
+		if err := c.writeIndexEntries(qctx, tbls, op.IDKey, op.OldX, op.NewX, op.TTLSec); err != nil {
 			return err
 		}
 		if op.IsDelete {
-			_, err = c.session.Query(tbls.qCommitDelDoc, op.IDKey, txID).WithContext(ctx).MapScanCAS(map[string]any{})
+			_, err = c.session.Query(tbls.qCommitDelDoc, op.IDKey, txID).WithContext(qctx).MapScanCAS(map[string]any{})
 		} else if op.TTLSec > 0 {
-			_, err = c.session.Query(tbls.qCommitUpdDocTTL, op.TTLSec, op.NewRaw, op.ExpectVer+1, op.IDKey, txID).WithContext(ctx).MapScanCAS(map[string]any{})
+			_, err = c.session.Query(tbls.qCommitUpdDocTTL, op.TTLSec, op.NewRaw, op.ExpectVer+1, op.IDKey, txID).WithContext(qctx).MapScanCAS(map[string]any{})
 		} else {
-			_, err = c.session.Query(tbls.qCommitUpdDoc, op.NewRaw, op.ExpectVer+1, op.IDKey, txID).WithContext(ctx).MapScanCAS(map[string]any{})
+			_, err = c.session.Query(tbls.qCommitUpdDoc, op.NewRaw, op.ExpectVer+1, op.IDKey, txID).WithContext(qctx).MapScanCAS(map[string]any{})
 		}
 		if err != nil {
 			return err
 		}
-		c.deleteIndexEntries(ctx, tbls, op.IDKey, diffIndexEntries(op.OldX, op.NewX))
-		c.releaseUniqueKeys(ctx, tbls, op.IDKey, diffUniqueEntries(op.OldU, op.NewU))
+		c.deleteIndexEntries(qctx, tbls, op.IDKey, diffIndexEntries(op.OldX, op.NewX))
+		c.releaseUniqueKeys(qctx, tbls, op.IDKey, diffUniqueEntries(op.OldU, op.NewU))
+		return nil
+	}
+	if len(ops) == 1 {
+		if err := applyOne(ctx, ops[0]); err != nil {
+			return err
+		}
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(16)
+		for _, op := range ops {
+			op := op
+			g.Go(func() error { return applyOne(gctx, op) })
+		}
+		if err := g.Wait(); err != nil {
+			return err
+		}
 	}
 	_ = c.session.Query(fmt.Sprintf(`DELETE FROM %s.z_tx WHERE id = ?`, coordKS), txID).WithContext(ctx).Exec()
 	return nil
@@ -656,7 +728,7 @@ type Session struct {
 func (s *Session) EndSession(context.Context) {}
 
 func (s *Session) WithTransaction(ctx context.Context, fn func(context.Context) (any, error)) (any, error) {
-	const maxAttempts = 6
+	const maxAttempts = 12
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		tx := &txState{
 			client:  s.client,
@@ -673,7 +745,7 @@ func (s *Session) WithTransaction(ctx context.Context, fn func(context.Context) 
 			return res, nil
 		}
 		if errors.Is(err, errTxConflict) && attempt+1 < maxAttempts {
-			time.Sleep(time.Duration(10+rand.IntN(40)) * time.Millisecond)
+			time.Sleep(time.Duration(5+rand.IntN(25)) * time.Millisecond)
 			continue
 		}
 		return nil, err

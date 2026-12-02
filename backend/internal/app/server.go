@@ -27,6 +27,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"annexprime/backend/internal/docdb/options"
+	"golang.org/x/sync/singleflight"
 )
 
 type App struct {
@@ -63,8 +66,16 @@ type App struct {
 	seats chan struct{}
 	// lanes are the light reads running now (admit.go).
 	lanes chan struct{}
+	// writeLanes are the mutating requests running now (admit.go).
+	writeLanes chan struct{}
 	// searches are the searches running now (admit.go searchSeated).
 	searches chan struct{}
+	// auditQ buffers committed transaction audit entries for background persistence outside 2PC.
+	auditQ chan []Audit
+	// tenantLocks serializes concurrent transactions for the same company to prevent LWT conflict storms.
+	tenantLocks [2048]sync.Mutex
+	// userGroup and accessGroup coalesce concurrent cold-cache reads for the same user or tenant.
+	userGroup, accessGroup singleflight.Group
 	// dflt is the default plan as last read, at dfltAt (plans.go defaultPlan).
 	dfltMu sync.Mutex
 	dflt   *Plan
@@ -160,7 +171,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, scylla: m, db: m.Database(cfg.Database), mart: m.Database(cfg.MartDatabase), files: m.Database(cfg.FilesDatabase), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), searches: make(chan struct{}, searchSeats)}
+	a := &App{cfg: cfg, scylla: m, db: m.Database(cfg.Database), mart: m.Database(cfg.MartDatabase), files: m.Database(cfg.FilesDatabase), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), auditQ: make(chan []Audit, 16384), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), writeLanes: make(chan struct{}, writeLanes), searches: make(chan struct{}, searchSeats)}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -190,6 +201,9 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	if err = a.startKafka(); err != nil {
 		a.Close()
 		return nil, err
+	}
+	for range 8 {
+		go safely("audit writer", a.auditWorker)
 	}
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
@@ -227,6 +241,15 @@ func (a *App) Close() {
 				a.searchDirty(tidsOf(rows)...)
 			default:
 				break drain
+			}
+		}
+	drainAudit:
+		for {
+			select {
+			case batch := <-a.auditQ:
+				a.writeAuditBatch(batch)
+			default:
+				break drainAudit
 			}
 		}
 		a.closeKafka()
@@ -535,7 +558,7 @@ func (a *App) tx(ctx context.Context, fn func(context.Context) error) error {
 		return err
 	}
 	defer s.EndSession(ctx)
-	// Activity-log entries reach the kept files (usage.go) only once the transaction commits; a retry starts over.
+	// Activity-log entries reach the kept files (usage.go) and audit collection only once the transaction commits; a retry starts over.
 	var batch []Audit
 	_, err = s.WithTransaction(ctx, func(tx context.Context) (any, error) {
 		batch = batch[:0]
@@ -543,6 +566,52 @@ func (a *App) tx(ctx context.Context, fn func(context.Context) error) error {
 	})
 	if err == nil {
 		a.keepLogs(batch...)
+		if len(batch) > 0 {
+			cp := slices.Clone(batch)
+			select {
+			case a.auditQ <- cp:
+			default:
+				a.spawn("audit write", func() { a.writeAuditBatch(cp) })
+			}
+		}
 	}
 	return err
+}
+
+func (a *App) auditWorker() {
+	for {
+		select {
+		case <-a.quit:
+			return
+		case batch := <-a.auditQ:
+			a.writeAuditBatch(batch)
+		}
+	}
+}
+
+func (a *App) writeAuditBatch(batch []Audit) {
+	if len(batch) == 0 {
+		return
+	}
+	docs := make([]any, len(batch))
+	for i, e := range batch {
+		docs[i] = e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := a.db.Collection("audit").InsertMany(ctx, docs, options.InsertMany().SetOrdered(false)); err != nil {
+		log.Printf("audit write failed: %v", err)
+	}
+}
+
+// lockTenant serializes concurrent write transactions for the same company in memory so they don't collide on ScyllaDB LWTs.
+func (a *App) lockTenant(tid string) func() {
+	var h uint32 = 2166136261
+	for i := 0; i < len(tid); i++ {
+		h ^= uint32(tid[i])
+		h *= 16777619
+	}
+	mu := &a.tenantLocks[h%uint32(len(a.tenantLocks))]
+	mu.Lock()
+	return mu.Unlock
 }
