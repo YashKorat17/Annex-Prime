@@ -193,8 +193,7 @@
   nextTag = newLabelTag();
   if (prefs.mode === 'weight' && live !== null && live > 0) armed = false;
   if (auto) beep();
-  // Auto-add to stock: when enabled, immediately add weighed (or imitation piece) label to product stock
-  // and store weighed barcodes according to their weight range.
+  // Auto-add to stock: when enabled, immediately add weighed (or imitation piece) weight to product stock.
   if (prefs.autoStock && canStock && picked.id) {
    const canAutoStock = row.mode === 'weight' && row.netMg > 0 && (imit || row.touchBps > 0);
    const canImitPlain = row.mode === 'plain' && imit && row.copies > 0;
@@ -206,10 +205,7 @@
      reason: `Generate barcode: ${row.tag || row.name}`
     }).then(() => {
      const target = rows.find(x => x.key === row.key);
-     if (target) {
-      target.stocked = true;
-      saveLabelToRange(target);
-     }
+     if (target) target.stocked = true;
     }).catch(e => toast.error((e as Error).message || 'Could not add to stock'));
    }
   }
@@ -316,6 +312,25 @@
  let stocking = $state(false);
  let canStock = $derived(!!store.user && canWrite(store.user.role, 'products'));
  let unstocked = $derived(rows.filter(r => !r.stocked));
+ let unsavedLabels = $derived(rows.filter(r => r.mode === 'weight' && r.netMg > 0 && !r.labelId));
+ let savingLabels = $state(false);
+ async function addLabels() {
+  if (!unsavedLabels.length || savingLabels) return;
+  savingLabels = true;
+  let saved = 0;
+  try {
+   for (const r of unsavedLabels) {
+    const res = await api<Reply<ProductLabel>>('/labels', 'POST', {
+     productId: r.productId, tag: r.tag, touchBps: r.touchBps,
+     grossMg: r.grossMg, bagMg: r.bagMg, netMg: r.netMg, size: r.size
+    });
+    const target = rows.find(x => x.key === r.key);
+    if (target) target.labelId = res.data.id;
+    saved++;
+   }
+   toast.success(saved === 1 ? 'Added 1 label to database' : `Added ${saved} labels to database`);
+  } catch (e) { toast.error((e as Error).message || 'Could not save labels'); } finally { savingLabels = false; }
+ }
  function openStock() {
   const out: StockRow[] = [];
   for (const r of unstocked) {
@@ -342,10 +357,7 @@
     await store.action(p, 'stock', { delta: fromUnit(s.weight, s.unit), pieces: s.imit ? s.pieces : 0, touchBps: s.imit ? 0 : Math.round((s.touch || 0) * 100), reason: `Print label: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
     for (const key of s.keys) {
      const row = rows.find(x => x.key === key);
-     if (row) {
-      row.stocked = true;
-      saveLabelToRange(row);
-     }
+     if (row) row.stocked = true;
     }
     done++;
    }
@@ -360,7 +372,7 @@
 <Dialog.Root bind:open>
  <Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-5xl">
   <Dialog.Header>
-   <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Print label</Dialog.Title>
+   <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Generate Barcode</Dialog.Title>
    <Dialog.Description>Make labels for any product, check them in the table, then print them together. Press F9 to get scale weight, or F10 for scale settings &amp; auto-deduction.</Dialog.Description>
   </Dialog.Header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -520,7 +532,7 @@
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('pdf')}><FileDown data-icon="inline-start"/>PDF</Button>
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('print')}><Printer data-icon="inline-start"/>Print all</Button>
       {#if !instantReason}<Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('instant')}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
-      {#if canStock}<Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add what the table holds to the products’ stock"><PackagePlus data-icon="inline-start"/>Add to stock</Button>{/if}
+      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight only to the products’ stock"><PackagePlus data-icon="inline-start"/>Add to stock</Button>{/if}
       <Button size="sm" variant="ghost" disabled={!rows.length} onclick={() => rows = []}><Trash2 data-icon="inline-start"/>Clear</Button>
      </span>
     </div>
@@ -543,6 +555,7 @@
          {:else if r.printed === 'failed'}<Badge variant="destructive">Not printed</Badge>
          {:else}<Badge variant="outline" class="text-muted-foreground">Not printed yet</Badge>{/if}
          {#if r.stocked}<Badge variant="secondary">In stock</Badge>{/if}
+         {#if r.labelId}<Badge variant="outline" class="border-sky-300 text-sky-700">Saved</Badge>{/if}
         </div></Table.Cell>
         <Table.Cell class="text-right"><Input type="number" min="1" max="500" step="1" class="ml-auto h-8 w-16 text-right" aria-label={`Labels of row ${i + 1}`} bind:value={r.copies}/></Table.Cell>
         <Table.Cell class="whitespace-nowrap text-right">{#if !instantReason}<Button size="icon" variant="ghost" aria-label={`${r.printed === 'failed' ? 'Print again' : 'Instant print'} row ${i + 1}`} title={r.printed === 'failed' ? 'Print again' : 'Instant print'} disabled={busy || r.printed === 'busy'} onclick={() => run('instant', [r])}>{#if r.printed === 'failed'}<RotateCcw/>{:else}<Zap/>{/if}</Button>{/if}<Button size="icon" variant="ghost" aria-label={`Remove row ${i + 1}`} onclick={() => remove(r.key)}><Trash2/></Button></Table.Cell>

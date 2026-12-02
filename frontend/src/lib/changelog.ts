@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.49', date: '2026-12-02',
+  changes: [
+   'Product page now keeps QR code options and Generate Barcode while removing Instant print barcode and Download barcode.',
+   'Generate Barcode now separates Add labels (saves all weighed labels to the database and groups them into weight ranges when configured) from Add to stock (adds weight only to product stock).',
+   'Products without weight ranges no longer show a Weight ranges section.',
+  ],
+ },
+ {
   version: '1.48', date: '2026-12-02',
   changes: [
    'Custom product names typed on a work now always persist when leaving the field or closing the dropdown, even if the name matches an existing product or the dropdown closes before blur.',

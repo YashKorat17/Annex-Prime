@@ -45,7 +45,7 @@
  import ProductLabels from './ProductLabels.svelte';
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
- import { downloadBarcode, downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
+ import { downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
  import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, type Audit, type ERPRecord, type Company, type Metal, type ProductLabelSummary, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
@@ -355,7 +355,7 @@
      <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
       {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
      </tbody></Table.Root></div></section>
-    {#if (r.weightRanges?.length??0)>0||labelSummary.total.pieces>0}
+    {#if (r.weightRanges?.length??0)>0}
      <section class="grid gap-2">
       <h3 class="font-medium">Weight ranges<span class="label font-normal"> · {labelSummary.total.pieces.toLocaleString('en-IN')} pc{labelSummary.total.pieces===1?'':'s'}</span></h3>
       <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Weight range</th><th>Range</th><th class="num">Pieces</th></tr></thead><tbody>
@@ -506,7 +506,7 @@
     {#if r.kind==='products'}
      <Button variant="outline" onclick={()=>downloadQr(r).catch(e=>error=(e as Error).message)}><QrCode data-icon="inline-start"/>Download QR code</Button>
      <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the QR label at once on the computer running AnnexOne Desktop (Settings → Printing → Products)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant print QR code'}</Button>
-     <Button variant="outline" onclick={()=>{labelTouch=0;labelsOpen=true}}><Tag data-icon="inline-start"/>Print label</Button>
+     <Button variant="outline" onclick={()=>{labelTouch=0;labelsOpen=true}}><Barcode data-icon="inline-start"/>Generate Barcode</Button>
     {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
     {#if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
@@ -531,13 +531,11 @@
    {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
    {#if canDelete(r)}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}
   {/if}
-  {#if r.kind==='products'}<DropdownMenu.Root>
+  {#if r.kind==='products'&&(writable||r.phones?.length)}<DropdownMenu.Root>
    <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} variant="outline"><Ellipsis data-icon="inline-start"/>More</Button>{/snippet}</DropdownMenu.Trigger>
    <DropdownMenu.Content align="end" class="min-w-56">
-    <DropdownMenu.Item class="justify-start" onSelect={()=>downloadBarcode(r).catch(e=>error=(e as Error).message)}><Barcode/>Download barcode</DropdownMenu.Item>
-    <DropdownMenu.Item class="justify-start" disabled={instantBusy||!instantReady} title={instantReason||undefined} onSelect={()=>instantNow('barcode')}><Zap/>Instant print barcode</DropdownMenu.Item>
-    {#if writable}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start" onSelect={()=>stockOpen=!stockOpen}><PackagePlus/>Adjust stock</DropdownMenu.Item>{/if}
-    {#if r.phones?.length}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
+    {#if writable}<DropdownMenu.Item class="justify-start" onSelect={()=>stockOpen=!stockOpen}><PackagePlus/>Adjust stock</DropdownMenu.Item>{/if}
+    {#if r.phones?.length}{#if writable}<DropdownMenu.Separator/>{/if}<DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
    </DropdownMenu.Content>
   </DropdownMenu.Root>{/if}
  </div>
