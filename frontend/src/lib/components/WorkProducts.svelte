@@ -65,7 +65,7 @@
   if (box?.box) for (const item of box.rackItems) put(item.productId, item.touchBps, item.weightMg);
  }
  // A name not in products: the row keeps it, with no product, so it never moves stock.
- function typeName(row: WorkRow, i: number, text: string) { error = ''; row.productId = ''; row.name = titleWords(text); void focus(`input[aria-label="Weight of work product ${i + 1}"]`); }
+ function typeName(row: WorkRow, i: number, text: string, fromBlur = false) { error = ''; row.productId = ''; row.name = titleWords(text); if (!fromBlur) void focus(`input[aria-label="Weight of work product ${i + 1}"]`); }
  async function add() { rows.push({ productId: '', name: '', weight: undefined, touch: undefined }); await focus(`input[aria-label="Work product ${rows.length}"]`); }
  // Enter goes on from the weight to the touch, and from the touch (or the weight, with no touch) to a new row, instead of saving.
  function next(e: KeyboardEvent, i: number, touch: boolean) { if (e.key !== 'Enter') return; e.preventDefault(); if (!touch && !imit) void focus(`input[aria-label="Touch of work product ${i + 1}"]`); else void add(); }
@@ -77,7 +77,7 @@
  {#each rows as row, i (i)}
   {@const k = row.productId ? key(row.productId, touchOf(row)) : ''}{@const have = row.productId ? held(row) : 0}{@const short = removeStock && !!k && (wanted[k] ?? 0) > have}{@const hasRet = hasReturnOf(row)}{@const rowDiff = takeMgOf(row)}
   <div class={['grid grid-cols-2 items-end gap-2', removeStock ? 'sm:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_5.5rem_auto]' : 'sm:grid-cols-[minmax(0,1fr)_7rem_6rem_auto]']}>
-   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or touch'} {options} {search} value={picked(row)} typed={row.productId ? undefined : row.name} onchange={v => pick(row, i, v)} free={t => typeName(row, i, t)}/></div>
+   <div class="col-span-2 sm:col-span-1"><Combobox label={`Work product ${i + 1}`} placeholder={imit ? 'Name, code or QR code' : 'Name, code, QR code or touch'} {options} {search} value={picked(row)} typed={row.productId ? undefined : row.name} onchange={v => pick(row, i, v)} free={(t, fromBlur) => typeName(row, i, t, fromBlur)}/></div>
    <Input aria-label={`Weight of work product ${i + 1}`} type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="Weight g" bind:value={row.weight} onfocus={() => onfocusrow?.(i)} onkeydown={e => next(e, i, false)}/>
    {#if removeStock}<Input aria-label={`Return weight of work product ${i + 1}`} type="number" min="0" step="0.001" inputmode="decimal" placeholder="Return g" bind:value={row.returnWeight} onfocus={() => onfocusreturn?.(i)} onkeydown={e => next(e, i, false)}/>{/if}
    {#if imit}<span></span>{:else}<Input aria-label={`Touch of work product ${i + 1}`} type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="Touch %" list={row.productId ? `work-touches-${i}` : undefined} bind:value={row.touch} onkeydown={e => next(e, i, true)}/>

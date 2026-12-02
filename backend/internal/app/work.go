@@ -366,14 +366,20 @@ func finishWork(r *Record, before *Record) error {
 	return nil
 }
 
-// postWork applies a work entry or a work payment to the employee's closing amount, or reverses it (dir −1).
-// As with customers, negative means we owe them: work adds to what we owe, a payment takes off it.
+// postWork applies a work entry or a work payment to the employee's closing amount (and, on a difference + rate
+// work, its difference weight in the work's metal), or reverses it (dir −1). As with customers, negative means
+// we owe them: work adds to what we owe, a payment takes off it.
 func (a *App) postWork(ctx context.Context, c *gin.Context, r Record, dir int64) (*PartyBalance, error) {
 	label := " · "
 	if dir < 0 {
 		label = " reversed · "
 	}
-	return a.postParty(ctx, c, "employees", r.CustomerID, r.Code+label+strings.ToLower(singular[r.Kind]), "", map[string]int64{"works": -1, "wages": 1}[r.Kind]*dir*r.AmountPaise, 0)
+	var metal Metal
+	var fineMg int64
+	if r.Kind == "works" && r.Type == "diff" {
+		metal, fineMg = r.Metal, dir*r.FineMg
+	}
+	return a.postParty(ctx, c, "employees", r.CustomerID, r.Code+label+strings.ToLower(singular[r.Kind]), metal, map[string]int64{"works": -1, "wages": 1}[r.Kind]*dir*r.AmountPaise, fineMg)
 }
 
 // employeeTemplates keeps the templates an employee is linked to that the company has, once each.

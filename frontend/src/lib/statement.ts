@@ -175,6 +175,7 @@ export interface WorkEntry {
   name: string;
   weightMg: number;
   netMg: number;
+  fineMg: number;
   pieces: number;
   /** Unfinished: given out and not back, so it has no amount yet. */
   open: boolean;
@@ -182,10 +183,11 @@ export interface WorkEntry {
   paidPaise: number;
   /** The employee's balance after this entry: negative = owed to the employee, positive = an advance they owe. */
   balancePaise: number;
+  balanceFineMg: number;
   record: ERPRecord;
 }
 /** An employee's work under one template in the period, added up. */
-export interface WorkTotals { key: string; name: string; works: number; open: number; weightMg: number; netMg: number; pieces: number; amountPaise: number }
+export interface WorkTotals { key: string; name: string; works: number; open: number; weightMg: number; netMg: number; fineMg: number; pieces: number; amountPaise: number }
 export interface EmployeeStatement {
   entries: WorkEntry[];
   templates: WorkTotals[];
@@ -193,6 +195,9 @@ export interface EmployeeStatement {
   workPaise: number;
   paidPaise: number;
   closingPaise: number;
+  openingFine: number;
+  fineMg: number;
+  closingFine: number;
   works: number;
   open: number;
   wages: number;
@@ -215,32 +220,36 @@ export const lastWage = (employeeId: string, records: ERPRecord[]) => employeeRo
 /** An employee's account: the opening balance (their opening, everything before the start date or up to `after`), every work and work
  * payment in the period with the running balance, and their work added up template by template. Works credit the employee (we owe them)
  * and payments debit them, as the API books them; unfinished works have no amount until they come back. */
-export function buildEmployeeStatement(employee: ERPRecord, records: ERPRecord[], company: Company, range: WorkRange = {}): EmployeeStatement {
+export function buildEmployeeStatement(employee: ERPRecord, records: ERPRecord[], company: Company, range: WorkRange = {}, metal?: string): EmployeeStatement {
   const from = range.from || '', to = range.to || '';
   if (from) validateDate(from, 'Start date');
   if (to) validateDate(to, 'End date');
   if (from && to && from > to) throw new Error('Start date must be on or before the end date.');
   const rows = employeeRows(employee.id, records);
   const cut = range.after ? rows.findIndex(r => r.id === range.after) : -1;
+  const activeMetal = metal || employee.metal || rows.find(r => r.kind === 'works' && r.metal)?.metal || '';
   let balance = employee.openingPaise || 0, openingPaise = balance;
+  let balanceFine = activeMetal ? fineOf(employee, activeMetal, true) : 0, openingFine = balanceFine;
   const entries: WorkEntry[] = [], templates = new Map<string, WorkTotals>();
-  const s = { workPaise: 0, paidPaise: 0, works: 0, open: 0, wages: 0, weightMg: 0, netMg: 0, pieces: 0 };
+  const s = { workPaise: 0, paidPaise: 0, works: 0, open: 0, wages: 0, weightMg: 0, netMg: 0, fineMg: 0, pieces: 0 };
   for (const [i, r] of rows.entries()) {
     if (to && r.date > to) continue;
     if (!Number.isSafeInteger(r.amountPaise)) throw new Error(`Invalid amount on ${r.code}.`);
     const work = r.kind === 'works';
+    const fine = work && r.type === 'diff' && (!activeMetal || !r.metal || r.metal === activeMetal) ? r.fineMg ?? 0 : 0;
     balance += work ? -r.amountPaise : r.amountPaise;
-    if (i <= cut || (from && r.date < from)) { openingPaise = balance; continue; }
+    balanceFine += fine;
+    if (i <= cut || (from && r.date < from)) { openingPaise = balance; openingFine = balanceFine; continue; }
     const netMg = work ? r.netMg ?? 0 : 0, pieces = work ? workPieces(r) : 0, open = work && !!r.open;
     const title = work ? workLabel(r, company) : 'Work payment';
-    entries.push({ id: r.id, date: r.date, reference: r.code, kind: work ? 'work' : 'wage', title, name: work ? r.name : r.method, weightMg: work ? r.weightMg : 0, netMg, pieces, open,
-      workPaise: work ? r.amountPaise : 0, paidPaise: work ? 0 : r.amountPaise, balancePaise: balance, record: r });
+    entries.push({ id: r.id, date: r.date, reference: r.code, kind: work ? 'work' : 'wage', title, name: work ? r.name : r.method, weightMg: work ? r.weightMg : 0, netMg, fineMg: fine, pieces, open,
+      workPaise: work ? r.amountPaise : 0, paidPaise: work ? 0 : r.amountPaise, balancePaise: balance, balanceFineMg: balanceFine, record: r });
     if (!work) { s.wages++; s.paidPaise += r.amountPaise; continue; }
-    s.works++; s.open += Number(open); s.weightMg += r.weightMg; s.netMg += netMg; s.pieces += pieces; s.workPaise += r.amountPaise;
+    s.works++; s.open += Number(open); s.weightMg += r.weightMg; s.netMg += netMg; s.fineMg += fine; s.pieces += pieces; s.workPaise += r.amountPaise;
     const key = isCommission(r) ? 'commission' : r.templateId || r.type;
-    const t = templates.get(key) ?? { key, name: title, works: 0, open: 0, weightMg: 0, netMg: 0, pieces: 0, amountPaise: 0 };
-    t.works++; t.open += Number(open); t.weightMg += r.weightMg; t.netMg += netMg; t.pieces += pieces; t.amountPaise += r.amountPaise;
+    const t = templates.get(key) ?? { key, name: title, works: 0, open: 0, weightMg: 0, netMg: 0, fineMg: 0, pieces: 0, amountPaise: 0 };
+    t.works++; t.open += Number(open); t.weightMg += r.weightMg; t.netMg += netMg; t.fineMg += fine; t.pieces += pieces; t.amountPaise += r.amountPaise;
     templates.set(key, t);
   }
-  return { entries, templates: [...templates.values()], openingPaise, ...s, closingPaise: balance, from, to };
+  return { entries, templates: [...templates.values()], openingPaise, openingFine, ...s, closingPaise: balance, closingFine: balanceFine, from, to };
 }

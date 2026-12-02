@@ -648,7 +648,7 @@
  // on a weight line's ₹ per kg. A piece rate has no product rate to fall back on.
  function fillRate(){if(!product)return;const rt=entry==='retail'?'retail':lineRateType,own=invType.startsWith('purchase')?product.purchaseRatePaise:product.saleRatePaise;
   const paise=lastRate(product.id,rt)||(rt==='weight'?own*1000:0);lineRate=(rt==='weight'?rateToUnit(paise,wUnit):paise/100)||undefined}
- function typeProduct(text:string){lineProduct='';lineDescription=titleWords(text);formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function typeProduct(text:string,fromBlur=false){lineProduct='';lineDescription=titleWords(text);formError='';if(!fromBlur)setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
  function loadScan(s:Scan){lineTag=s.tag??'';lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
   // A product's label brings its net weight (a weighed piece) or its pieces (a box of 12): the line takes them.
@@ -1394,6 +1394,7 @@
    </aside>
   </div>
  {:else if kind==='employees'}
+  {@const empHasDiff=!imit&&(empType!=='affiliate'&&(employeeTpl.length?employeeTpl.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff'))||!!fineOf(start,recordMetal)||!!fineOf(start,recordMetal,true))}
   <div class="grid gap-4 md:grid-cols-2">
    <section class="form-card md:col-span-2">{@render head(HardHat,'Employee details','Each word of a name starts with a capital letter.')}
     <div class="grid-form">
@@ -1403,7 +1404,10 @@
     <label class="field"><span class="label">Address</span><Input name="address" maxlength={500} value={start.address}/></label>
    </section>
    <section class="form-card">{@render head(Scale,'Opening balance','Use minus when you owe them.')}
-    <label class="field"><span class="label">Opening amount (₹)</span><Input name="openingPaise" type="number" step="0.01" value={start.openingPaise/100}/></label>
+    <div class="grid-form">
+     <label class="field"><span class="label">Opening amount (₹)</span><Input name="openingPaise" type="number" step="0.01" value={start.openingPaise/100}/></label>
+     {#if empHasDiff}<label class="field"><span class="label">Opening weight {recordMetal.toLowerCase()} ({wUnit})</span><Input name={recordMetal==='Silver'?'openingFineSilverMg':recordMetal==='Gold'?'openingFineGoldMg':'openingFine'} type="number" step={unitStep(wUnit)} value={toUnit(fineOf(start,recordMetal,true),wUnit)} placeholder="0.000"/></label>{/if}
+    </div>
    </section>
    <section class="form-card">{@render head(StickyNote,'Notes')}<Textarea name="notes" aria-label="Notes" maxlength={2000} rows={3} value={start.notes}/></section>
    {#if start.employeeType==='self'}<section class="form-card md:col-span-2">{@render head(HardHat,'Company (Self) employee','Built-in default employee representing the company itself. It is available across all metals and cannot be deleted.')}</section>

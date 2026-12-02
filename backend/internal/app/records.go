@@ -1359,6 +1359,15 @@ func (a *App) updateRecord(c *gin.Context) {
 			// As with customers, a corrected opening balance shifts the closing balance by the same difference.
 			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
 			r.OpeningPaise = in.OpeningPaise
+			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
+			r.ClosingFineSilverMg += in.OpeningFineSilverMg - r.OpeningFineSilverMg
+			r.OpeningFineGoldMg, r.OpeningFineSilverMg = in.OpeningFineGoldMg, in.OpeningFineSilverMg
+			if in.OpeningFine != nil {
+				for m := range joinKeys(r.OpeningFine, in.OpeningFine) {
+					r.addClosingFine(Metal(m), in.OpeningFine[m]-r.OpeningFine[m])
+				}
+				r.OpeningFine = nonZero(in.OpeningFine)
+			}
 			if r.TemplateIDs, e = a.employeeTemplates(ctx, tenant(c), in.TemplateIDs); e != nil {
 				return e
 			}

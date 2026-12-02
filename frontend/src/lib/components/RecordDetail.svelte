@@ -278,8 +278,10 @@
    {@render settledTab()}
   </Tabs.Root>
  {:else if r.kind==='employees'}
-  <div class="grid gap-3 sm:grid-cols-3">
+  {@const showWeight=!imit&&(!!fineOf(r,metal)||!!fineOf(r,metal,true)||works.some(w=>w.type==='diff')||(r.templateIds?.length?r.templateIds.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff')))}
+  <div class={['grid gap-3',showWeight?'sm:grid-cols-4':'sm:grid-cols-3']}>
    {@render stat('Balance',owed(r.closingPaise,money),`Opening ${owed(r.openingPaise,money)}`)}
+   {#if showWeight}{@render stat(`Weight (${metal.toLowerCase()})`,owed(fineOf(r,metal),grams),`Opening ${owed(fineOf(r,metal,true),grams)}`)}{/if}
    {@render stat('Work',money(sum(works)),`${works.length} since the last settlement`)}
    {@render stat('Paid',money(sum(wages)),`${wages.length} since the last settlement`)}
   </div>
@@ -315,7 +317,7 @@
    {#if r.processOwn&&r.processId}<div class="sm:col-span-2"><dt>Customer's prices on this work</dt><dd class="tabular-nums">{ownText(r)} = {money(ownPaise(r))}</dd></div>{/if}
    {#if workEarned&&!workEarned.self}<div class="sm:col-span-2"><dt>Profit on this work</dt><dd class="tabular-nums">The customer pays {money(workEarned.billedPaise)} · the work comes to {money(r.amountPaise)} · <span class={['font-semibold',workEarned.profitPaise<0?'text-red-700':'text-emerald-700']}>{money(workEarned.profitPaise)}</span></dd></div>{/if}
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {money(r.affiliatePaise??0)}{r.affiliateBps?` (${percent(r.affiliateBps)})`:''}</dd></div>{/if}
-   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>{/if}
+   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}{#if r.type==='diff'&&!imit} · {owed(r.balance.afterFineMg,grams)}{/if}</dd></div>{/if}</dl>{/if}
  {:else if r.kind==='wages'}
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>

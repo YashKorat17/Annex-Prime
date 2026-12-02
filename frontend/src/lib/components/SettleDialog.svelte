@@ -8,8 +8,8 @@
  let names=$derived(settleKinds[party.kind]??[]);
  let docs=$derived(records.filter(x=>x.customerId===party.id&&names.includes(x.kind)&&x.status!=='draft'));
  let counts=$derived(names.map(k=>`${docs.filter(x=>x.kind===k).length} ${kindLabels[k].many.toLowerCase()}`).join(' and '));
- // A customer's amount and fine are carried metal by metal.
- let carried=$derived<[string,string][]>([...(party.kind==='customers'?Object.entries(party.closingAmounts??{}).filter(([,v])=>v).map(([m,v])=>[`Amount ${m.toLowerCase()}`,owed(v,money)] as [string,string]):[['Amount',owed(party.closingPaise,money)] as [string,string]]),...(party.kind==='customers'?[...(party.closingFineGoldMg?[['Fine gold',owed(party.closingFineGoldMg,grams)]]:[]),...(party.closingFineSilverMg?[['Fine silver',owed(party.closingFineSilverMg,grams)]]:[]),...Object.entries(party.closingFine??{}).map(([m,mg])=>[`Fine ${m.toLowerCase()}`,owed(mg,grams)])] as [string,string][]:[])]);
+ // A customer's amount is carried metal by metal; fine/weight is carried metal by metal for customers and employees.
+ let carried=$derived<[string,string][]>([...(party.kind==='customers'?Object.entries(party.closingAmounts??{}).filter(([,v])=>v).map(([m,v])=>[`Amount ${m.toLowerCase()}`,owed(v,money)] as [string,string]):[['Amount',owed(party.closingPaise,money)] as [string,string]]),...([...(party.closingFineGoldMg?[['Weight gold',owed(party.closingFineGoldMg,grams)]]:[]),...(party.closingFineSilverMg?[['Weight silver',owed(party.closingFineSilverMg,grams)]]:[]),...Object.entries(party.closingFine??{}).map(([m,mg])=>[`Weight ${m.toLowerCase()}`,owed(mg,grams)])] as [string,string][])]);
  let busy=$state(false);let error=$state('');
  async function confirm(){busy=true;error='';try{await settle(party);open=false}catch(e){error=(e as Error).message}finally{busy=false}}
 </script>

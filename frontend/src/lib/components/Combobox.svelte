@@ -12,7 +12,7 @@
  // `shape`: how a free text is kept (a product typed on a bill: each word's first letter capital), so "Use …" shows it as it is saved.
  // `rank`: how much an option is wanted (a product: how often it was searched for and picked, then how often billed);
  // among equally close matches, and in the list before anything is typed, the most wanted go first.
- let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape, rank}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string;rank?:(value:string)=>number}=$props();
+ let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape, rank}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string,fromBlur?:boolean)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string;rank?:(value:string)=>number}=$props();
  const freeValue='free';
  let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);
  // Only the newest search's answer counts; an older, slower one is ignored.
@@ -45,7 +45,7 @@
  function setOpen(v:boolean){if(v&&shortcut)return;open=v}
  // The list also closes when focus moves on to another field (a shortcut can move it there), not only on a click outside.
  let wrap=$state<HTMLDivElement|null>(null);let list=$state<HTMLElement|null>(null);
- function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(open&&to&&!wrap?.contains(to)&&!list?.contains(to))open=false}
+ function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(to&&!wrap?.contains(to)&&!list?.contains(to)){if(free&&freeText){const q=query.trim();value='';free(q,true);query=''}if(open)open=false}}
 
  function onInputKeyDown(e: KeyboardEvent) {
   if ((e.altKey || e.ctrlKey || e.metaKey) && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { shortcut = true; queueMicrotask(() => { shortcut = false; }); }

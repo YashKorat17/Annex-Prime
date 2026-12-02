@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.47', date: '2026-12-02',
+  changes: [
+   'Typing a custom product name on a work (not in your products list) now saves automatically when you move to the weight field or save, so both database products and custom products work together without validation errors; ticking Remove the weight from stock removes stock only for database products.',
+   'Employees with Difference + rate work now track a Weight balance alongside their Amount balance: opening weight, work difference weight, employee statement, detail view, list, and settlement.',
+  ],
+ },
+ {
   version: '1.46', date: '2026-12-02',
   changes: [
    'Generate Code (Print label) can now add weight ranges directly to a product, create weight range barcodes that load all active pieces in that range when scanned, and optionally add generated weighed labels straight to product stock.',
