@@ -644,6 +644,15 @@ type StockGroup struct {
 	MinStockMg  int64  `bson:"min_wt,omitempty" json:"minStockMg"`
 }
 
+// WeightRange is an informational weight bracket on a product (such as 0–5 g) used only to group
+// generated barcode pieces by net weight; it never affects stock, pricing or billing.
+type WeightRange struct {
+	ID    string `bson:"id,omitempty" json:"id"`
+	Name  string `bson:"name,omitempty" json:"name,omitempty"`
+	MinMg int64  `bson:"min_wt,omitempty" json:"minMg"`
+	MaxMg int64  `bson:"max_wt,omitempty" json:"maxMg"`
+}
+
 // RackItem is product weight at one touch kept on a rack; on an imitation metal's rack, weight and
 // pieces at touch 0.
 type RackItem struct {
@@ -788,6 +797,8 @@ type Record struct {
 	// Products: the steps of making them (see process.go), changed only through /records/products/:id/processes
 	// and by the works that do them.
 	Processes []Process `bson:"prc,omitempty" json:"processes,omitempty"`
+	// Products: informational weight ranges for grouping generated barcode pieces by net weight.
+	WeightRanges []WeightRange `bson:"w_rng,omitempty" json:"weightRanges,omitempty"`
 	// Customers and employees: fine in the metals the company added (Settings.Metals), by name; Gold and
 	// Silver have their own fields above.
 	OpeningFine map[string]int64 `bson:"op_fx,omitempty" json:"openingFine,omitempty"`

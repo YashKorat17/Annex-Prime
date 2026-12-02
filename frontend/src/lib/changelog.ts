@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.45', date: '2026-12-02',
+  changes: [
+   'Storage videos now reliably create 3 quality copies (original, medium 720p, low 360p) even when uploaded without a browser MIME type or with odd dimensions, and stream in bounded chunks after measuring internet speed on the initial chunk.',
+   'Generate Code (Print label) auto-generate now requires the scale to return to zero before generating the next label, with a Generate / Wait for 0 status badge.',
+   'Products can define informational weight ranges; generated weighed labels are automatically grouped into their matching weight range and removed automatically when scanned on an invoice (or manually from the product page).',
+  ],
+ },
+ {
   version: '1.44', date: '2026-12-01',
   changes: [
    'Fixed duplicate Self (Company) employees being created and cleaned up existing duplicates.',

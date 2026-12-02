@@ -169,6 +169,7 @@
  // Products: the retail price a retail bill starts a line with (RetailPriceEditor).
  let retailForm=$state(retailRows(start.retail));
  let onProfile=$state(!!start.onProfile);
+ let weightRanges=$state<{id:string;name:string;min:number|undefined;max:number|undefined}[]>((start.weightRanges??[]).map(w=>({id:w.id,name:w.name??'',min:w.minMg?toUnit(w.minMg,unitOf(settingsOf(company),start.metal||metal)):0,max:w.maxMg?toUnit(w.maxMg,unitOf(settingsOf(company),start.metal||metal)):undefined})));
  // The product's category, picked in a searchable list (Combobox) and sent with the form.
  let productCategory=$state(untrack(()=>start.category??''));
  let categories=$derived([...(store?.categories??[]),...[start.category,...newCats].filter((c,i,all)=>c&&all.indexOf(c)===i&&!(store?.categories??[]).some(x=>x.toLowerCase()===c.toLowerCase()))]);
@@ -781,6 +782,9 @@
    // Catalog: public (on every shopping link's site, which prices it by its own rules) or not. What it held for links before sites stays as stored.
    r.sell={...(start.sell??{}),noLinks:!sellLinks};
    r.onProfile=onProfile;r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
+   const wr=weightRanges.filter(x=>x.name.trim()||x.min!==undefined||x.max!==undefined).map(x=>({id:x.id,name:x.name.trim(),minMg:fromUnit(x.min,wUnit),maxMg:fromUnit(x.max,wUnit)}));
+   if(wr.some(x=>x.minMg<0||x.maxMg<0||(x.maxMg>0&&x.maxMg<x.minMg))){formError='Weight range: maximum must be at least the minimum.';return}
+   r.weightRanges=wr;
 }
   if(kind==='racks'){
    r.rackQty=rackQty;r.box=isBox;
@@ -1041,6 +1045,19 @@
      {#each images as image,i (image)}<div class="relative"><button type="button" class="block cursor-zoom-in rounded" aria-label={`See product image ${i+1} full size`} onclick={()=>viewImages(images,i,'Product photos')}><img loading="lazy" decoding="async" src={imageSrc(image)} alt={`Product image ${i+1}`} class="size-20 rounded border object-cover"/></button><button type="button" class="absolute -top-2 -right-2 rounded-full border bg-white p-0.5" aria-label={`Remove image ${i+1}`} onclick={()=>images.splice(i,1)}><X class="size-3"/></button></div>{/each}
      {#if images.length<8}<label class="text-muted-foreground grid size-20 cursor-pointer place-items-center rounded border border-dashed hover:bg-muted"><ImagePlus class="size-5"/><span class="sr-only">Add images</span><input type="file" accept="image/*" multiple class="sr-only" onchange={upload} disabled={uploading}/></label>{/if}
     </div>{#if uploading}<span class="label tabular-nums" aria-live="polite">Uploading {Math.min(upDone+1,upAll)} of {upAll}…</span>{/if}
+   </section>
+   <section class="form-card md:col-span-2">{@render head(Scale,'Weight ranges (informational)',`Group generated barcode pieces by net weight (${wUnit}). Used only for your information; never affects stock or billing.`)}
+    <div class="grid gap-2">
+     {#each weightRanges as wr, i (wr.id)}
+      <div class="grid grid-cols-[1fr_7rem_7rem_auto] items-end gap-2">
+       <label class="field"><span class="label">Name (optional)</span><Input maxlength={80} placeholder="e.g. Small, 0–5 g" bind:value={wr.name}/></label>
+       <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wr.min}/></label>
+       <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wr.max}/></label>
+       <Button type="button" variant="ghost" size="icon" aria-label="Remove weight range" onclick={()=>weightRanges.splice(i,1)}><Trash2/></Button>
+      </div>
+     {/each}
+     <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>weightRanges.push({id:crypto.randomUUID(),name:'',min:undefined,max:undefined})}><Plus data-icon="inline-start"/>Add weight range</Button>
+    </div>
    </section>
    <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/>
    </section>

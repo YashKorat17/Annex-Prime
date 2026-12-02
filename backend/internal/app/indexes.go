@@ -158,6 +158,9 @@ func indexModels() map[string][]docdb.IndexModel {
 		"signins": {{Keys: bson.D{{Key: "lk", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(riskLogTTL / time.Second))}},
 		// Blocks (block.go): the root console lists them newest first; start-up reads the ones still running.
 		"blocked_devices": {{Keys: bson.D{{Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "lift_at", Value: 1}, {Key: "until", Value: 1}}}},
+		// Generated product labels (labels.go): unique tag per company for instant scan removal,
+		// plus product + newest-first and product + net-weight indexes for weight-range views.
+		"product_labels": {{Keys: key("tag", 1), Options: unique()}, {Keys: key("pro_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "net", 1)}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are

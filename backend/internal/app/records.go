@@ -1026,6 +1026,13 @@ func (a *App) createRecord(c *gin.Context) {
 	r.QRCode = strings.TrimSpace(r.QRCode)
 	if kind != "products" {
 		r.StockGroups = nil
+		r.WeightRanges = nil
+	} else {
+		var e error
+		if r.WeightRanges, e = cleanWeightRanges(r.WeightRanges); e != nil {
+			operationError(c, e)
+			return
+		}
 	}
 	if kind != "racks" {
 		r.RackItems, r.RackQty, r.Box = nil, "", false
@@ -1466,6 +1473,9 @@ func (a *App) updateRecord(c *gin.Context) {
 				return e
 			}
 			if r.Retail, e = cleanRetailPrice(in.Retail); e != nil {
+				return e
+			}
+			if r.WeightRanges, e = cleanWeightRanges(in.WeightRanges); e != nil {
 				return e
 			}
 			r.OnProfile = in.OnProfile

@@ -589,7 +589,14 @@ func typeOf(t string) string {
 // postInvoice applies an issued invoice: stock moves at each touch (and on or off each line's rack),
 // and the party's closing amount and fine move by the invoice totals, both signed by the invoice type.
 func (a *App) postInvoice(ctx context.Context, c *gin.Context, r Record) (*PartyBalance, error) {
-	return a.applyInvoice(ctx, c, r, 1)
+	b, err := a.applyInvoice(ctx, c, r, 1)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.consumeProductLabels(ctx, tenant(c), r.Lines); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // unpostInvoice reverses an issued invoice before it is edited or deleted: stock goes back at each

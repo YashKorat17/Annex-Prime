@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -87,6 +88,7 @@ func (a *App) storageRoutes(api *gin.RouterGroup) {
 	s.POST("/uploads/:id/finish", a.finishStorageUpload)
 	s.DELETE("/uploads/:id", a.cancelStorageUpload)
 	s.PATCH("/:id", a.updateStorageItem)
+	s.GET("/:id", a.getStorageItem)
 	s.DELETE("/:id", a.deleteStorageItem)
 	s.GET("/:id/file", a.downloadStorageFile)
 	s.POST("/:id/share", a.shareStorageItem)
@@ -351,14 +353,7 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 	if len(ext) > 16 {
 		ext = ""
 	}
-	mimeType := fh.Header.Get("Content-Type")
-	if mimeType == "" || mimeType == "application/octet-stream" {
-		if guessed := mime.TypeByExtension(ext); guessed != "" {
-			mimeType = guessed
-		} else {
-			mimeType = "application/octet-stream"
-		}
-	}
+	mimeType := storageMimeType(name, fh.Header.Get("Content-Type"))
 	src, err := fh.Open()
 	if err != nil {
 		fail(c, 400, "Could not read the uploaded file")
@@ -415,6 +410,13 @@ func (a *App) uploadStorageFile(c *gin.Context) {
 	ok(c, 201, "File uploaded", item)
 }
 
+var storageExtMime = map[string]string{
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+	".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".3gp": "video/3gpp", ".ts": "video/mp2t",
+	".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg",
+	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".pdf": "application/pdf",
+}
+
 func storageMimeType(name, rawMime string) string {
 	ext := strings.ToLower(filepath.Ext(name))
 	if len(ext) > 16 {
@@ -422,7 +424,9 @@ func storageMimeType(name, rawMime string) string {
 	}
 	mimeType := strings.TrimSpace(rawMime)
 	if mimeType == "" || mimeType == "application/octet-stream" {
-		if guessed := mime.TypeByExtension(ext); guessed != "" {
+		if guessed := storageExtMime[ext]; guessed != "" {
+			mimeType = guessed
+		} else if guessed := mime.TypeByExtension(ext); guessed != "" {
 			mimeType = guessed
 		} else {
 			mimeType = "application/octet-stream"
@@ -829,8 +833,29 @@ func fillStorageMeta(item *StorageItem) {
 	item.Qualities = q
 }
 
+var transcodingJobs sync.Map
+
+// getStorageItem: GET /api/storage/:id returns one item's metadata and kicks off missing video transcoding.
+func (a *App) getStorageItem(c *gin.Context) {
+	ctx, tid, id := c.Request.Context(), tenant(c), c.Param("id")
+	var item StorageItem
+	if err := a.files.Collection("storage_items").FindOne(ctx, bson.M{"_id": id, "tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&item); err != nil {
+		dbError(c, err)
+		return
+	}
+	if item.Type == "file" && strings.HasPrefix(item.Mime, "video/") && item.MedPath == "" && item.LowPath == "" {
+		go a.transcodeStorageVideo(item.ID, tid, item.Path, item.CreatedAt)
+	}
+	fillStorageMeta(&item)
+	ok(c, 200, "Item", item)
+}
+
 // transcodeStorageVideo creates medium (720p) and low (360p) MP4 copies in the background when ffmpeg is available.
 func (a *App) transcodeStorageVideo(id, tid, rel string, now time.Time) {
+	if _, busy := transcodingJobs.LoadOrStore(id, struct{}{}); busy {
+		return
+	}
+	defer transcodingJobs.Delete(id)
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return
@@ -843,7 +868,8 @@ func (a *App) transcodeStorageVideo(id, tid, rel string, now time.Time) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-i", src,
-			"-vf", fmt.Sprintf("scale='min(%s,iw)':-2", scale),
+			"-vf", fmt.Sprintf("scale='trunc(min(%s,iw)/2)*2':-2", scale),
+			"-pix_fmt", "yuv420p",
 			"-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
 			"-c:a", "aac", "-b:a", abitrate, "-movflags", "+faststart", dst)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -907,7 +933,61 @@ func (a *App) serveStorageFile(c *gin.Context, item StorageItem, inline bool, qu
 		disp = "inline"
 	}
 	c.Header("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disp, strings.ReplaceAll(item.Name, `"`, "")))
+	c.Header("Accept-Ranges", "bytes")
+	// Stream inline videos in bounded chunks so big files open fast and never stall a request for the whole file.
+	if inline && strings.HasPrefix(contentType, "video/") {
+		if rng := c.GetHeader("Range"); strings.HasPrefix(rng, "bytes=") {
+			if start, end, openEnd, ok := parseByteRange(rng, stat.Size()); ok {
+				chunkSize := int64(2 << 20)
+				if quality == "low" {
+					chunkSize = 1 << 20
+				} else if quality == "medium" {
+					chunkSize = 1536 << 10
+				}
+				if qChunk, err := strconv.ParseInt(c.Query("chunk"), 10, 64); err == nil && qChunk > 0 {
+					chunkSize = min(max(qChunk, 128<<10), 4<<20)
+				} else if start == 0 && openEnd {
+					chunkSize = min(chunkSize, 512<<10)
+				}
+				if openEnd || end-start+1 > 4<<20 {
+					end = min(stat.Size()-1, start+chunkSize-1)
+				}
+				if _, err := f.Seek(start, io.SeekStart); err == nil {
+					length := end - start + 1
+					c.Header("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, stat.Size()))
+					c.Header("Content-Length", strconv.FormatInt(length, 10))
+					c.Status(http.StatusPartialContent)
+					_, _ = io.CopyN(c.Writer, f, length)
+					return
+				}
+			}
+		}
+	}
 	http.ServeContent(c.Writer, c.Request, item.Name, stat.ModTime(), f)
+}
+
+func parseByteRange(header string, size int64) (start, end int64, openEnd, ok bool) {
+	spec := strings.TrimPrefix(header, "bytes=")
+	if spec == "" || strings.Contains(spec, ",") {
+		return 0, 0, false, false
+	}
+	sPart, ePart, found := strings.Cut(spec, "-")
+	if !found || sPart == "" {
+		return 0, 0, false, false
+	}
+	s, err := strconv.ParseInt(strings.TrimSpace(sPart), 10, 64)
+	if err != nil || s < 0 || s >= size {
+		return 0, 0, false, false
+	}
+	eStr := strings.TrimSpace(ePart)
+	if eStr == "" {
+		return s, size - 1, true, true
+	}
+	e, err := strconv.ParseInt(eStr, 10, 64)
+	if err != nil || e < s {
+		return 0, 0, false, false
+	}
+	return s, min(e, size-1), false, true
 }
 
 // downloadStorageFile: GET /api/storage/:id/file?inline=1&quality=original|medium|low streams or downloads a file.

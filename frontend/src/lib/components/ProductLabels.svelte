@@ -20,7 +20,7 @@
  import { labelCode, newLabelTag } from '$lib/scan';
  import { layoutLabelsPDF, layoutSvg, type LabelLayout, type LabelVars } from '$lib/layoutlabel';
  import { beep } from '$lib/tone';
- import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, type DeviceInput, type ERPRecord, type WeightUnit } from '$lib/types';
+ import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, type DeviceInput, type ERPRecord, type ProductLabel, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
  // Print label (a product's page, or a list's Print label): QR labels for products, a table of them, printed together or each at once.
@@ -34,7 +34,7 @@
  type Mode = 'weight' | 'plain';
  type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
- type Row = { key: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; printed: PrintState; stocked: boolean };
+ type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; printed: PrintState; stocked: boolean };
 
  const prefsKey = 'annexprime-label-maker';
  type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
@@ -156,18 +156,34 @@
   const row: Row = { ...draft, key: crypto.randomUUID(), tag: draft.mode === 'weight' ? nextTag : '' };
   rows.push(row);
   nextTag = newLabelTag();
+  if (prefs.mode === 'weight' && live !== null && live > 0) armed = false;
   if (auto) beep();
+  if (row.mode === 'weight' && row.tag && row.netMg > 0) {
+   void api<Reply<ProductLabel>>('/labels', 'POST', {
+    productId: row.productId, tag: row.tag, touchBps: row.touchBps,
+    grossMg: row.grossMg, bagMg: row.bagMg, netMg: row.netMg, size: row.size
+   }).then(res => {
+    const target = rows.find(x => x.key === row.key);
+    if (target) target.labelId = res.data.id;
+   }).catch(() => { /* keep label in table even if offline */ });
+  }
   // Auto-print: every label added, by the scale or by hand, goes to the label printer at once.
   if (prefs.autoPrint) { if (instantReason) toast.error(`Not printed: Instant Print is off (${instantReason})`, { id: 'auto-print-off' }); else void instant([row], true); }
   if (prefs.mode !== 'weight') size = '';
  }
- function remove(key: string) { rows = rows.filter(r => r.key !== key); }
+ function remove(key: string) {
+  const row = rows.find(r => r.key === key);
+  if (row?.labelId) void api(`/labels/${row.labelId}`, 'DELETE').catch(() => {});
+  rows = rows.filter(r => r.key !== key);
+ }
 
  // The scale: shared stream, F9/F10 settings, auto-deduction, and ~1 second steady auto-add.
+ // Once a label is generated, it stays disarmed until the scale returns to zero (0) before the next piece can generate.
  let live = $derived(scale.deductedWeightMg());
  let follow = $state(true);
  let steadyTimer: ReturnType<typeof setTimeout> | null = null;
- let armed = true, lastAdded = -1, steadyTarget = -1;
+ let armed = $state(true);
+ let lastAdded = -1, steadyTarget = -1;
  function resetSteady() {
   if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
   armed = true;
@@ -180,7 +196,8 @@
   if (raw === null) return;
   const mg = roundPrecMg(scale.applyDeduction(raw), wUnit, prec);
   if (follow) gross = Number((mg / mgPer(wUnit)).toFixed(prec));
-  if (!armed && mg !== lastAdded) armed = true;
+  // Mandatory zero first: only re-arm after the scale comes back to zero.
+  if (!armed && (raw <= 0 || mg <= 0)) armed = true;
   if (!prefs.auto || !armed || mg <= bagMg) {
    if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
    steadyTarget = mg;
@@ -335,12 +352,16 @@
         <label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={prefs.bag} onfocus={() => (bagFocused = true)}/></label>
         <div class="field"><span class="label">Net ({wUnit})</span><div class="flex h-9 items-center rounded-md bg-muted px-2.5 font-medium tabular-nums">{w(netMg)}</div></div>
        </div>
-       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <label class="flex items-center gap-2"><Checkbox bind:checked={follow}/>Gross follows the scale</label>
-        <label class="flex items-center gap-2"><Checkbox bind:checked={prefs.auto}/>Add by itself when steady for</label>
-        <Input type="number" min="0.5" max="10" step="0.5" class="h-8 w-16" aria-label="Steady seconds" bind:value={prefs.steadySec}/><span class="label -ml-2">sec</span>
-        {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
-       </div>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+         <label class="flex items-center gap-2"><Checkbox bind:checked={follow}/>Gross follows the scale</label>
+         <label class="flex items-center gap-2"><Checkbox bind:checked={prefs.auto}/>Add by itself when steady for</label>
+         <Input type="number" min="0.5" max="10" step="0.5" class="h-8 w-16" aria-label="Steady seconds" bind:value={prefs.steadySec}/><span class="label -ml-2">sec</span>
+         {#if prefs.auto}
+          {#if armed}<Badge class="bg-emerald-600 text-white hover:bg-emerald-600">Generate</Badge>
+          {:else}<Badge variant="outline" class="border-amber-400 text-amber-700">Wait for 0</Badge>{/if}
+         {/if}
+         {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
+        </div>
       </div>
      {:else}
       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">

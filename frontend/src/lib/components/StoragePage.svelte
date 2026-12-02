@@ -25,6 +25,9 @@
  let sharing = $state<StorageItem | null>(null);
  let preview = $state<StorageItem | null>(null);
  let videoQuality = $state<VideoQuality>('original');
+ let videoChunk = $state<number>(512 * 1024);
+ let probingSpeed = $state(false);
+ let measuredMbps = $state<number | null>(null);
  let imageQuality = $state<'original'|'low'>('original');
  let uploadProgress = $state<{ name: string; index: number; total: number; percent: number } | null>(null);
  let downloadProgress = $state<{ name: string; loaded: number; total: number; percent: number } | null>(null);
@@ -36,14 +39,32 @@
  const isVideo = (m?: string) => !!m?.startsWith('video/');
  const isAudio = (m?: string) => !!m?.startsWith('audio/');
  const isPdf = (m?: string) => m === 'application/pdf';
- const fileUrl = (id: string, inline = false, quality?: string) => {
+ const fileUrl = (id: string, inline = false, quality?: string, chunk?: number) => {
   const qs = new URLSearchParams();
   if (inline) qs.set('inline', '1');
   if (quality && quality !== 'original') qs.set('quality', quality);
+  if (chunk && chunk > 0) qs.set('chunk', String(chunk));
   const s = qs.toString();
   return `/api/storage/${id}/file${s ? `?${s}` : ''}`;
  };
  const shareUrl = (tok: string) => `${location.origin}/share/${tok}`;
+
+ function pickBySpeed(item: StorageItem, mbps: number): { quality: VideoQuality; chunk: number } {
+  const q = item.qualities ?? ['original'];
+  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
+  let want: VideoQuality = 'original';
+  let chunk = 2 * 1024 * 1024;
+  if (conn?.saveData || mbps < 2) {
+   want = 'low';
+   chunk = 256 * 1024;
+  } else if (mbps < 6 || (item.size > 150 * 1024 * 1024 && mbps < 10)) {
+   want = 'medium';
+   chunk = 768 * 1024;
+  }
+  if (want === 'low' && q.includes('low')) return { quality: 'low', chunk };
+  if ((want === 'low' || want === 'medium') && q.includes('medium')) return { quality: 'medium', chunk };
+  return { quality: 'original', chunk };
+ }
 
  function detectConnectionQuality(item: StorageItem): VideoQuality {
   const q = item.qualities ?? ['original'];
@@ -56,10 +77,66 @@
   return 'original';
  }
 
- function openPreview(item: StorageItem) {
+ let previewToken = 0;
+ async function openPreview(item: StorageItem) {
+  const token = ++previewToken;
   preview = item;
   imageQuality = 'original';
-  videoQuality = isVideo(item.mime) ? detectConnectionQuality(item) : 'original';
+  measuredMbps = null;
+  if (!isVideo(item.mime)) {
+   probingSpeed = false;
+   videoQuality = 'original';
+   return;
+  }
+  videoQuality = detectConnectionQuality(item);
+  videoChunk = videoQuality === 'low' ? 256 * 1024 : videoQuality === 'medium' ? 768 * 1024 : 2 * 1024 * 1024;
+  probingSpeed = true;
+  let current = item;
+  try {
+   const res = await api<Reply<StorageItem>>(`/storage/${item.id}`);
+   if (token !== previewToken || preview?.id !== item.id) return;
+   current = res.data;
+   preview = current;
+   data = { ...data, items: data.items.map(x => x.id === current.id ? current : x) };
+  } catch { /* keep existing item */ }
+  // Load an initial 256 KB chunk to measure real internet speed before streaming the rest.
+  try {
+   const q = current.qualities ?? ['original'];
+   const probeQuality: VideoQuality = q.includes('low') ? 'low' : q.includes('medium') ? 'medium' : 'original';
+   const t0 = performance.now();
+   const r = await fetch(fileUrl(current.id, true, probeQuality), { headers: { Range: 'bytes=0-262143' }, credentials: 'same-origin' });
+   if (r.ok || r.status === 206) {
+    const buf = await r.arrayBuffer();
+    const sec = Math.max(0.01, (performance.now() - t0) / 1000);
+    const mbps = (buf.byteLength * 8) / (sec * 1_000_000);
+    if (token === previewToken && preview?.id === current.id) {
+     measuredMbps = Number(mbps.toFixed(1));
+     const picked = pickBySpeed(current, mbps);
+     videoQuality = picked.quality;
+     videoChunk = picked.chunk;
+    }
+   }
+  } catch { /* fall back to navigator.connection */ }
+  if (token === previewToken) probingSpeed = false;
+  // If 720p/360p copies are still transcoding in the background, refresh qualities while open.
+  if ((current.qualities?.length ?? 1) < 3) {
+   const poll = async () => {
+    for (let i = 0; i < 20; i++) {
+     await new Promise(r => setTimeout(r, 3000));
+     if (token !== previewToken || preview?.id !== current.id) return;
+     try {
+      const r = await api<Reply<StorageItem>>(`/storage/${current.id}`);
+      if (token !== previewToken || preview?.id !== current.id) return;
+      if ((r.data.qualities?.length ?? 1) > (preview?.qualities?.length ?? 1)) {
+       preview = r.data;
+       data = { ...data, items: data.items.map(x => x.id === r.data.id ? r.data : x) };
+       if ((r.data.qualities?.length ?? 1) >= 3) return;
+      }
+     } catch { return; }
+    }
+   };
+   void poll();
+  }
  }
 
  async function makeLowImage(file: File): Promise<Blob | null> {
@@ -489,11 +566,15 @@
       </div>
      {/if}
     {:else if isVideo(p.mime)}
-     {#key videoQuality}
-      <video src={fileUrl(p.id, true, videoQuality)} controls class="max-h-[70vh] w-full rounded-md bg-black"><track kind="captions"/></video>
-     {/key}
+     {#if probingSpeed}
+      <div class="flex h-48 items-center justify-center rounded-md bg-black/90 text-sm text-white/80">Loading initial chunk &amp; checking internet speed…</div>
+     {:else}
+      {#key `${videoQuality}:${videoChunk}`}
+       <video src={fileUrl(p.id, true, videoQuality, videoChunk)} controls class="max-h-[70vh] w-full rounded-md bg-black"><track kind="captions"/></video>
+      {/key}
+     {/if}
      <div class="flex flex-wrap items-center gap-1.5 text-xs">
-      <span class="label">Quality (auto by internet):</span>
+      <span class="label">Quality (auto by internet{measuredMbps !== null ? ` · ${measuredMbps} Mbps` : ''}):</span>
       {#each (p.qualities ?? ['original']) as q (q)}
        <Button size="sm" variant={videoQuality === q ? 'default' : 'outline'} class="capitalize" onclick={() => videoQuality = q as VideoQuality}>{q}</Button>
       {/each}
