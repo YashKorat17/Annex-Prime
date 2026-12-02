@@ -176,6 +176,16 @@
   try { if (what === 'instant') await instant(list); else { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else { printInBrowser(document, filename); mark(list, 'yes'); } } }
   catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
+ function saveLabelToRange(row: Row) {
+  if (row.mode !== 'weight' || !row.tag || row.netMg <= 0 || row.labelId) return;
+  void api<Reply<ProductLabel>>('/labels', 'POST', {
+   productId: row.productId, tag: row.tag, touchBps: row.touchBps,
+   grossMg: row.grossMg, bagMg: row.bagMg, netMg: row.netMg, size: row.size
+  }).then(res => {
+   const target = rows.find(x => x.key === row.key);
+   if (target) target.labelId = res.data.id;
+  }).catch(() => { /* keep label in table even if offline */ });
+ }
  function add(auto = false) {
   if (problem) { if (!auto) toast.error(problem); return; }
   const row: Row = { ...draft, key: crypto.randomUUID(), tag: draft.mode === 'weight' ? nextTag : '' };
@@ -183,16 +193,8 @@
   nextTag = newLabelTag();
   if (prefs.mode === 'weight' && live !== null && live > 0) armed = false;
   if (auto) beep();
-  if (row.mode === 'weight' && row.tag && row.netMg > 0) {
-   void api<Reply<ProductLabel>>('/labels', 'POST', {
-    productId: row.productId, tag: row.tag, touchBps: row.touchBps,
-    grossMg: row.grossMg, bagMg: row.bagMg, netMg: row.netMg, size: row.size
-   }).then(res => {
-    const target = rows.find(x => x.key === row.key);
-    if (target) target.labelId = res.data.id;
-   }).catch(() => { /* keep label in table even if offline */ });
-  }
-  // Auto-add to stock: when enabled, immediately add weighed (or imitation piece) label to product stock.
+  // Auto-add to stock: when enabled, immediately add weighed (or imitation piece) label to product stock
+  // and store weighed barcodes according to their weight range.
   if (prefs.autoStock && canStock && picked.id) {
    const canAutoStock = row.mode === 'weight' && row.netMg > 0 && (imit || row.touchBps > 0);
    const canImitPlain = row.mode === 'plain' && imit && row.copies > 0;
@@ -204,7 +206,10 @@
      reason: `Generate barcode: ${row.tag || row.name}`
     }).then(() => {
      const target = rows.find(x => x.key === row.key);
-     if (target) target.stocked = true;
+     if (target) {
+      target.stocked = true;
+      saveLabelToRange(target);
+     }
     }).catch(e => toast.error((e as Error).message || 'Could not add to stock'));
    }
   }
@@ -335,7 +340,13 @@
    for (const s of stockRows) {
     const p = products.find(x => x.id === s.productId); if (!p) continue;
     await store.action(p, 'stock', { delta: fromUnit(s.weight, s.unit), pieces: s.imit ? s.pieces : 0, touchBps: s.imit ? 0 : Math.round((s.touch || 0) * 100), reason: `Print label: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
-    for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) row.stocked = true; }
+    for (const key of s.keys) {
+     const row = rows.find(x => x.key === key);
+     if (row) {
+      row.stocked = true;
+      saveLabelToRange(row);
+     }
+    }
     done++;
    }
    toast.success(done === 1 ? `Added to the stock of ${stockRows[0].name}` : `Added to the stock of ${done} products`);

@@ -347,9 +347,14 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
         didParseCell: ({ section, column, cell }) => { if (section === 'head' && column.index) cell.styles.halign = 'right'; },
       });
       const subtotal = (record.lines || []).reduce((sum, line) => sum + line.amountPaise, 0);
+      const totalWeightMg = (record.lines || []).reduce((sum, line) => sum + (line.weightMg || 0), 0);
+      const totalNetMg = (record.lines || []).reduce((sum, line) => sum + (line.netWeightMg || line.weightMg || 0), 0);
+      const weightRows: [string, string][] = noWeight ? [] : style === 'full' && !imitation
+        ? [...(totalWeightMg > 0 ? [[`Total weight (${unit})`, wu(totalWeightMg)] as [string, string]] : []), ...(totalNetMg > 0 && totalNetMg !== totalWeightMg ? [[`Total net (${unit})`, wu(totalNetMg)] as [string, string]] : [])]
+        : (totalNetMg > 0 ? [[`Total weight (${style === 'full' ? unit : 'g'})`, style === 'full' ? wu(totalNetMg) : weight(totalNetMg)]] : []);
       const fine = Object.entries(fineByMetal(record.lines || [])).filter(([, mg]) => mg);
       const fineUnit = (m: string) => style === 'full' ? unitOf(settingsOf(company), m) : 'g';
-      const totals = [...fine.map(([m, mg]) => [`Fine ${m.toLowerCase()} (${fineUnit(m)})`, weightIn(mg, fineUnit(m))]),
+      const totals = [...weightRows, ...fine.map(([m, mg]) => [`Fine ${m.toLowerCase()} (${fineUnit(m)})`, weightIn(mg, fineUnit(m))]),
         ['Subtotal', amount(subtotal)], ...(record.discountPaise ? [['Discount', `- ${amount(record.discountPaise)}`]] : []), ...(record.noTax ? [['Tax', 'Without tax']] : gstRows(record.lines || [], record.igst).map(x => [x.label, amount(x.paise)])), ['Total (INR)', amount(record.amountPaise)]];
       if (record.kind === 'invoices' || record.kind === 'retail') {
         const paid = record.kind === 'retail' ? retailPaid(record) : billPaid(record, records);

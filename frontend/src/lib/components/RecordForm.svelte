@@ -3,6 +3,7 @@
  import { tick, untrack, onMount, onDestroy } from 'svelte';
  import { toast } from 'svelte-sonner';
  import * as Tabs from '$lib/components/ui/tabs';
+ import * as Dialog from '$lib/components/ui/dialog';
  import { Store, Plus, Trash2, ImagePlus, TriangleAlert, Diff, X, Save, Banknote, Coins, Scissors, UserRound, MapPin, Scale, ShieldCheck, Gem, Percent, Package, Layers, Images, StickyNote, ReceiptText, Wallet, ScanLine, Pencil, Network, Search, HardHat, Hammer, HandCoins, Workflow, Printer, Zap, FileDown, Phone, Mail, CheckCircle2, Sparkles, Check } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -348,6 +349,42 @@
  let total=$derived(subtotal-discountPaise+tax);
  let lineFine=$derived(fineByMetal(lines)[recordMetal]??0);
  let netTotal=$derived(lines.reduce((s,x)=>s+x.netWeightMg,0));
+ let weightCheckOpen = $state(false);
+ let portCheckMg = $state<number | null>(null);
+ let portCheckError = $state('');
+ let weightCheckUnit = $derived<WeightUnit>(entry === 'full' ? wUnit : 'g');
+ let weightCheckMatch = $derived(portCheckMg !== null && Math.abs(portCheckMg - netTotal) <= 10);
+ function openWeightCheck() {
+  portCheckMg = null;
+  portCheckError = '';
+  weightCheckOpen = true;
+ }
+ function fetchPortTotalWeight() {
+  const r = scale.readF9();
+  if (r.error || r.field === 'pieces' || r.weightMg === undefined) {
+   portCheckMg = null;
+   portCheckError = r.error || 'No live weight reading from port';
+   toast.error(portCheckError);
+   return;
+  }
+  if (Math.abs(r.weightMg - netTotal) > 10) {
+   portCheckMg = null;
+   portCheckError = `Weight mismatch: Real total is ${unitWeight(netTotal, weightCheckUnit)}, port gave ${unitWeight(r.weightMg, weightCheckUnit)}. Removed.`;
+   toast.error(portCheckError);
+   return;
+  }
+  portCheckMg = r.weightMg;
+  portCheckError = '';
+  toast.success(`Total weight matched: ${unitWeight(r.weightMg, weightCheckUnit)}`, { duration: 1500 });
+ }
+ function confirmWeightCheck() {
+  if (!weightCheckMatch) {
+   fetchPortTotalWeight();
+   return;
+  }
+  weightCheckOpen = false;
+  toast.success('Total weight verified');
+ }
  let docSign=$derived(invoiceSign[invType]??1);
  let projected=$derived(customer?basePaise+docSign*total:0);
  // Shown from the moment the party is chosen, and it follows each line added. It warns; the bill can still be saved.
@@ -684,7 +721,7 @@
   if(e.key==='F2'&&hit(isDocument,()=>focusField('input[aria-label="Product"]')))return;
   if(e.key==='F4'&&hit(isDocument||kind==='payments',()=>focusField('input[aria-label="Customer"],input[aria-label="Supplier"],input[aria-label="Vendor"]')))return;
   if(e.key==='F8'&&hit(isDocument,()=>pairing=!pairing))return;
-  if(e.key==='F9'&&hit(hasScaleBar,applyScaleWeight))return;
+  if(e.key==='F9'&&hit(hasScaleBar,()=>weightCheckOpen?fetchPortTotalWeight():applyScaleWeight()))return;
   if(!e.altKey||e.ctrlKey||e.metaKey)return;
   if((e.code==='KeyW'||e.key==='w'||e.key==='W')&&hit(hasScaleBar,applyScaleWeight))return;
   if(e.code==='KeyS'&&!e.shiftKey&&hit(true,()=>formEl?.requestSubmit()))return;
@@ -1269,7 +1306,8 @@
      {#each draftPrice as t, i (i)}<p class="flex items-start gap-1.5 text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>{t}</p>{/each}
      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted px-3 py-2"><span class="label tabular-nums">{#if !draft}{entry==='tax'?'Amount = qty × rate':entry==='retail'?'Rate fine = fine rate × (touch + wstg) · Amount = qty × rate fine + qty × labour':imit?'Net = weight − total bag weight · stock moves by net weight and pieces':'Net = weight − total bag weight · Fine = net × (touch + wastage)'}{:else if entry==='tax'}{unitWeight(draft.netWeightMg,'g')} × {money(draft.ratePaise)} / g = {money(draft.amountPaise)}{draft.taxBps?` · GST ${percent(draft.taxBps)}`:''}{:else if entry==='retail'}{draft.retailUnit==='fixed'?`${draft.pieces} × ${money(draft.ratePaise)} a piece`:`${unitWeight(draft.netWeightMg,'g')} × ${money(retailRate(draft))} / g + ${draft.retailUnit==='pc'?`${draft.pieces} × ${money(draft.ratePaise)} a piece`:`labour ${money(retailLabour(draft))}`}`} = {money(draft.amountPaise)}{:else}Weight {unitWeight(draft.weightMg,wUnit)}{draft.bagCount?` − ${draft.bagCount} bag${draft.bagCount>1?'s':''} · ${unitWeight(draft.bagWeightMg,wUnit)}`:''} · Net {unitWeight(draft.netWeightMg,wUnit)}{imit?` · ${draft.pieces} pcs`:` · Fine ${unitWeight(draft.fineMg,wUnit)}`} · Amount {money(draft.amountPaise)}{/if}{#if draft?.stockTouchBps} · billed at {percent(draft.touchBps)}, stock at {percent(draft.stockTouchBps)}{/if}</span><div class="flex gap-2">{#if editIndex>=0}<Button type="button" size="sm" variant="ghost" onclick={clearLine}>Cancel</Button><Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Pencil data-icon="inline-start"/>Update line {editIndex+1}</Button>{:else}<Button type="button" size="sm" onclick={addLine} title="Enter or Alt+L"><Plus data-icon="inline-start"/>Add line</Button>{/if}</div></div>
     </section>
-    <section class="form-card">{@render head(Layers,`Lines (${lines.length})`)}
+    <section class="form-card"><div class="flex flex-wrap items-center justify-between gap-2">{@render head(Layers,`Lines (${lines.length})`)}
+     {#if lines.length && !byPiece && hasFeature('printing')}<Button type="button" size="sm" variant="outline" onclick={openWeightCheck}><Scale data-icon="inline-start"/>Check total weight</Button>{/if}</div>
      {#if picked.length}<div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted/50 p-2" role="group" aria-label="Change the selected lines">
       <span class="self-center text-sm font-medium">{picked.length} selected</span>
       {#if entry!=='tax'&&!imit}<label class="field w-28"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" placeholder="Same" bind:value={bulkWst}/></label>{/if}
@@ -1440,3 +1478,29 @@
  {/if}
 </form>
 {#if priceAsk}<ProcessPrices {company} {records} step={priceAsk.step} product={priceAsk.product} customerId={priceAsk.customerId} customerName={priceAsk.customerName} workId={start.id} diff={workType==='diff'} rows={priceAsk.rows} mg={priceAsk.mg} amountPaise={priceAsk.amountPaise} start={{own:procOwn,gramRatePaise:procGram,pieces:procPieces,pieceRatePaise:procPieceRate}} done={priceAsk.done}/>{/if}
+<Dialog.Root bind:open={weightCheckOpen}>
+ <Dialog.Content class="sm:max-w-md">
+  <Dialog.Header>
+   <Dialog.Title class="flex items-center gap-2"><Scale class="size-4"/>Check total weight</Dialog.Title>
+   <Dialog.Description>Press F9 to get the live weight from the port and verify it against the real total of the invoice product table.</Dialog.Description>
+  </Dialog.Header>
+  <div class="grid gap-3">
+   <div class="grid grid-cols-2 gap-3">
+    <div class="field"><span class="label">Real total ({weightCheckUnit})</span><div class="flex h-9 items-center rounded-md border bg-muted px-3 font-medium tabular-nums">{unitWeight(netTotal, weightCheckUnit)}</div></div>
+    <div class="field"><span class="label">Port weight ({weightCheckUnit})</span><div class={['flex h-9 items-center rounded-md border px-3 font-medium tabular-nums', weightCheckMatch ? 'border-emerald-500 bg-emerald-50 text-emerald-700' : portCheckError ? 'border-destructive bg-destructive/10 text-destructive' : 'bg-muted/40 text-muted-foreground']}>{portCheckMg !== null ? unitWeight(portCheckMg, weightCheckUnit) : 'Press F9'}</div></div>
+   </div>
+   {#if weightCheckMatch}
+    <p class="flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700"><CheckCircle2 class="size-4 shrink-0"/>Both weights match.</p>
+   {:else if portCheckError}
+    <p class="flex items-center gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert"><TriangleAlert class="size-4 shrink-0"/>{portCheckError}</p>
+   {/if}
+  </div>
+  <Dialog.Footer class="flex-wrap justify-between gap-2 sm:justify-between">
+   <Button type="button" variant="outline" onclick={fetchPortTotalWeight}><Scale data-icon="inline-start"/>Get weight (F9)</Button>
+   <div class="flex gap-2">
+    <Button type="button" variant="ghost" onclick={() => weightCheckOpen = false}>Cancel</Button>
+    <Button type="button" onclick={confirmWeightCheck} disabled={!weightCheckMatch}><Check data-icon="inline-start"/>OK</Button>
+   </div>
+  </Dialog.Footer>
+ </Dialog.Content>
+</Dialog.Root>

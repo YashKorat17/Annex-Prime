@@ -12,6 +12,8 @@ export interface ScalePrefs {
 }
 
 const STORAGE_KEY = 'annexprime:scale-settings';
+// A scale reading older than this is treated as stale (e.g. port hung or unplugged) so F9 never inserts an old weight.
+const LIVE_TIMEOUT_MS = 5000;
 
 function loadPrefs(): ScalePrefs {
   const base: ScalePrefs = { f9Field: 'weight', deductionG: 0 };
@@ -46,12 +48,31 @@ function numFrom(v?: { numericValue?: number; trimmedValue?: string } | null): n
 class ScaleController {
   prefs = $state<ScalePrefs>(loadPrefs());
   lastInput = $state<DeviceInput | null>(null);
+  lastReceivedAt = $state<number>(0);
+  now = $state<number>(Date.now());
   connected = $state(false);
   portBusy = $state(false);
 
   private listeners = 0;
   private stopStream: (() => void) | null = null;
+  private ticker: ReturnType<typeof setInterval> | null = null;
   private subscribers = new Set<(d: DeviceInput) => void>();
+
+  private hasOpenOnlinePort(deviceId?: string): boolean {
+    if (!printing.devices.length) return true;
+    if (deviceId) {
+      const match = printing.devices.find(d => d.id === deviceId);
+      if (match) return !!(match.connected && match.online && match.portConfig?.open);
+    }
+    return printing.devices.some(d => d.connected && d.online && d.portConfig?.open);
+  }
+
+  /** True only when the live stream is connected, the COM port is open/online, and a reading arrived recently. */
+  get isLive(): boolean {
+    if (!this.connected || !this.lastInput || this.lastReceivedAt <= 0) return false;
+    if (this.now - this.lastReceivedAt > LIVE_TIMEOUT_MS) return false;
+    return this.hasOpenOnlinePort(this.lastInput.deviceId);
+  }
 
   savePrefs() {
     try {
@@ -70,48 +91,57 @@ class ScaleController {
     return Math.max(0, mg - this.deductMg);
   }
 
-  rawWeightMg(d: DeviceInput | null = this.lastInput): number | null {
-    if (!d) return null;
-    const fromVal = d.values?.find(v => v.field === 'weight');
+  rawWeightMg(d?: DeviceInput | null): number | null {
+    const src = d === undefined ? (this.isLive ? this.lastInput : null) : d;
+    if (!src) return null;
+    const fromVal = src.values?.find(v => v.field === 'weight');
     if (fromVal) {
       const n = numFrom(fromVal);
-      if (n !== null) return unitToMg(n, fromVal.unit || d.unit);
+      if (n !== null) return unitToMg(n, fromVal.unit || src.unit);
     }
-    if ((d.unit || '').toLowerCase() === 'pcs') return null;
-    const n = numFrom(d);
-    return n !== null ? unitToMg(n, d.unit) : null;
+    if ((src.unit || '').toLowerCase() === 'pcs') return null;
+    const n = numFrom(src);
+    return n !== null ? unitToMg(n, src.unit) : null;
   }
 
-  deductedWeightMg(d: DeviceInput | null = this.lastInput): number | null {
+  deductedWeightMg(d?: DeviceInput | null): number | null {
     const raw = this.rawWeightMg(d);
     return raw === null ? null : this.applyDeduction(raw);
   }
 
-  unitWeightMg(d: DeviceInput | null = this.lastInput): number | null {
-    if (!d?.values?.length) return null;
-    const u = d.values.find(v => v.field === 'unitWeight');
+  unitWeightMg(d?: DeviceInput | null): number | null {
+    const src = d === undefined ? (this.isLive ? this.lastInput : null) : d;
+    if (!src?.values?.length) return null;
+    const u = src.values.find(v => v.field === 'unitWeight');
     if (!u) return null;
     const n = numFrom(u);
-    return n !== null ? unitToMg(n, u.unit || d.unit) : null;
+    return n !== null ? unitToMg(n, u.unit || src.unit) : null;
   }
 
-  piecesCount(d: DeviceInput | null = this.lastInput): number | null {
-    if (!d) return null;
-    const p = d.values?.find(v => v.field === 'pieces');
+  piecesCount(d?: DeviceInput | null): number | null {
+    const src = d === undefined ? (this.isLive ? this.lastInput : null) : d;
+    if (!src) return null;
+    const p = src.values?.find(v => v.field === 'pieces');
     if (p) {
       const n = numFrom(p);
       if (n !== null && n >= 0) return Math.round(n);
     }
-    if ((d.unit || '').toLowerCase() === 'pcs') {
-      const n = numFrom(d);
+    if ((src.unit || '').toLowerCase() === 'pcs') {
+      const n = numFrom(src);
       if (n !== null && n >= 0) return Math.round(n);
     }
     return null;
   }
 
   readF9(): { field: ScaleField; weightMg?: number; rawWeightMg?: number; pieces?: number; error?: string } {
+    if (!this.connected) return { field: this.prefs.f9Field, error: 'Scale live stream is disconnected' };
+    if (printing.devices.length > 0 && !this.hasOpenOnlinePort(this.lastInput?.deviceId)) {
+      return { field: this.prefs.f9Field, error: 'Scale COM port is closed or offline' };
+    }
     const d = this.lastInput;
-    if (!d) return { field: this.prefs.f9Field, error: 'No reading received from the scale port yet' };
+    if (!d || !this.isLive) {
+      return { field: this.prefs.f9Field, error: 'Scale weight is not live (no recent reading from port)' };
+    }
     const pcs = this.piecesCount(d);
     if (this.prefs.f9Field === 'pieces') {
       if (pcs === null || pcs <= 0) return { field: 'pieces', error: 'Scale reading does not include pieces (pcs)' };
@@ -132,13 +162,21 @@ class ScaleController {
     untrack(() => {
       this.listeners++;
       if (this.listeners === 1 && hasFeature('printing') && !this.stopStream) {
+        this.now = Date.now();
+        this.ticker = setInterval(() => { this.now = Date.now(); }, 500);
         this.stopStream = listenDeviceInput(
           data => {
             this.lastInput = data;
+            this.lastReceivedAt = Date.now();
+            this.now = this.lastReceivedAt;
             for (const cb of this.subscribers) cb(data);
           },
           conn => {
             this.connected = conn;
+            if (!conn) {
+              this.lastInput = null;
+              this.lastReceivedAt = 0;
+            }
           },
         );
         if (!printing.devices.length) {
@@ -154,10 +192,18 @@ class ScaleController {
       released = true;
       if (onData) this.subscribers.delete(onData);
       this.listeners = Math.max(0, this.listeners - 1);
-      if (this.listeners === 0 && this.stopStream) {
-        this.stopStream();
-        this.stopStream = null;
+      if (this.listeners === 0) {
+        if (this.ticker) {
+          clearInterval(this.ticker);
+          this.ticker = null;
+        }
+        if (this.stopStream) {
+          this.stopStream();
+          this.stopStream = null;
+        }
         this.connected = false;
+        this.lastInput = null;
+        this.lastReceivedAt = 0;
       }
     };
   }

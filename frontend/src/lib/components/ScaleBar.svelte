@@ -7,6 +7,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { printing } from '$lib/printready.svelte';
  import { scale, type ScaleField } from '$lib/scale.svelte';
+ import { desktop } from '$lib/desktop';
  import { hasFeature, toUnit, unitWeight, type WeightUnit } from '$lib/types';
 
  let {
@@ -96,7 +97,7 @@
 
   <div class="ml-auto flex items-center gap-1">
    {#if onF9}
-    <Button type="button" size="xs" variant="secondary" class="h-6 gap-1 px-2 text-xs font-medium" disabled={!scale.lastInput} onclick={onF9} title={`Insert ${f9Label[scale.prefs.f9Field].toLowerCase()} (F9)`}>
+    <Button type="button" size="xs" variant="secondary" class="h-6 gap-1 px-2 text-xs font-medium" disabled={!scale.isLive} onclick={onF9} title={`Insert ${f9Label[scale.prefs.f9Field].toLowerCase()} (F9)`}>
      {f9Label[scale.prefs.f9Field]} (F9)
     </Button>
    {/if}
@@ -165,7 +166,14 @@
     {/if}
    </div>
   </div>
-  <Dialog.Footer>
+  <Dialog.Footer class="flex-wrap justify-between gap-2 sm:justify-between">
+   {#if desktop}
+    <Button type="button" variant="outline" onclick={() => desktop?.settings('scale')}>
+     <Settings2 class="size-4" />Desktop Device Settings
+    </Button>
+   {:else}
+    <span></span>
+   {/if}
    <Button type="button" onclick={() => { scale.savePrefs(); settingsOpen = false; }}>Done</Button>
   </Dialog.Footer>
  </Dialog.Content>
