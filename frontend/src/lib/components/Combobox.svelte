@@ -14,7 +14,7 @@
  // among equally close matches, and in the list before anything is typed, the most wanted go first.
  let {options, value=$bindable(''), placeholder='Search…', label, onchange, search, free, typed, code, shape, rank}: {options:Option[];value?:string;placeholder?:string;label:string;onchange?:(value:string)=>void;search?:(q:string)=>Promise<string[]>;free?:(text:string,fromBlur?:boolean)=>void;typed?:string;code?:(text:string)=>boolean;shape?:(text:string)=>string;rank?:(value:string)=>number}=$props();
  const freeValue='free';
- let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);
+ let query=$state('');let open=$state(false);let ranked=$state<string[]>([]);let pending=$state(false);let pendingFree=$state('');let dirty=$state(false);
  // Only the newest search's answer counts; an older, slower one is ignored.
  let asked=0;
  $effect(()=>{const q=query.trim(),ask=!!q&&!!search;ranked=[];pending=ask;if(!ask)return;const n=++asked;const t=setTimeout(()=>search!(q).then(ids=>{if(n===asked)ranked=ids}).catch(()=>{}).finally(()=>{if(n===asked)pending=false}),150);return()=>clearTimeout(t)});
@@ -45,13 +45,14 @@
  function setOpen(v:boolean){if(v&&shortcut)return;open=v}
  // The list also closes when focus moves on to another field (a shortcut can move it there), not only on a click outside.
  let wrap=$state<HTMLDivElement|null>(null);let list=$state<HTMLElement|null>(null);
- function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(to&&!wrap?.contains(to)&&!list?.contains(to)){if(free&&freeText){const q=query.trim();value='';free(q,true);query=''}if(open)open=false}}
+ function commitPending(){if(!dirty||!free)return;const q=pendingFree.trim();dirty=false;pendingFree='';query='';if(q!==(selected?.label??'')){value='';free(q,true)}}
+ function left(e:FocusEvent){const to=e.relatedTarget as Node|null;if(to&&!wrap?.contains(to)&&!list?.contains(to)){commitPending();if(open)open=false}}
 
  function onInputKeyDown(e: KeyboardEvent) {
   if ((e.altKey || e.ctrlKey || e.metaKey) && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { shortcut = true; queueMicrotask(() => { shortcut = false; }); }
   if (e.key === 'Enter' && !e.shiftKey && !e.altKey && code) {
    const text = query.trim() || box?.value?.trim() || '';
-   if (text && code(text)) { e.preventDefault(); e.stopPropagation(); open = false; query = ''; if (box) box.value = ''; return; }
+   if (text && code(text)) { e.preventDefault(); e.stopPropagation(); open = false; query = ''; pendingFree = ''; dirty = false; if (box) box.value = ''; return; }
   }
   if ((e.key === 'Enter' && (e.shiftKey || e.altKey)) || ((e.code === 'KeyU' || e.key === 'u' || e.key === 'U') && e.altKey && !e.ctrlKey)) {
    const text = query.trim() || box?.value?.trim() || typed || '';
@@ -59,6 +60,8 @@
     e.preventDefault();
     e.stopPropagation();
     value = '';
+    dirty = false;
+    pendingFree = '';
     free(text);
     open = false;
     query = '';
@@ -69,15 +72,17 @@
   const text = query.trim() || box?.value?.trim() || typed || '';
   if (free && text) {
    value = '';
+   dirty = false;
+   pendingFree = '';
    free(text);
    open = false;
    query = '';
   }
  }
 </script>
-<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim();query='';if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o)query=''}}>
+<Combobox.Root type="single" bind:value bind:open={() => open, setOpen} items={options} inputValue={selected?.label??typed??''} onValueChange={v=>{const q=query.trim()||pendingFree.trim();query='';pendingFree='';dirty=false;if(v===freeValue){value='';free?.(q);return}onchange?.(v)}} onOpenChangeComplete={o=>{if(!o){commitPending();query=''}}}>
  <div class="relative" bind:this={wrap}>
-  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
+  <Combobox.Input bind:ref={box} aria-label={label} {placeholder} class={['border-input h-9 w-full rounded-md border bg-white pr-8 pl-2.5 text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/30', freeText && 'pr-28']} oninput={e=>{query=e.currentTarget.value;pendingFree=query;dirty=true;open=true}} onkeydown={onInputKeyDown} onblur={left}/>
   {#if freeText}
    <button type="button" class="absolute top-1.5 right-8 flex h-6 items-center gap-1 rounded bg-muted px-1.5 text-xs font-medium text-foreground hover:bg-muted/80" title="Use typed custom name (Shift+Enter or Alt+U)" onclick={e=>{e.preventDefault();e.stopPropagation();applyFree()}}>
     <span class="max-w-20 truncate">Use “{freeText}”</span>

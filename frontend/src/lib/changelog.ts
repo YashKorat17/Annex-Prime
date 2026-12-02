@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.48', date: '2026-12-02',
+  changes: [
+   'Custom product names typed on a work now always persist when leaving the field or closing the dropdown, even if the name matches an existing product or the dropdown closes before blur.',
+  ],
+ },
+ {
   version: '1.47', date: '2026-12-02',
   changes: [
    'Typing a custom product name on a work (not in your products list) now saves automatically when you move to the weight field or save, so both database products and custom products work together without validation errors; ticking Remove the weight from stock removes stock only for database products.',
