@@ -1478,6 +1478,8 @@ func (a *App) updateRecord(c *gin.Context) {
 			if r.WeightRanges, e = cleanWeightRanges(in.WeightRanges); e != nil {
 				return e
 			}
+			// Drop the cached per-range piece summary so it re-buckets against the updated weight ranges on next read.
+			_, _ = a.col("product_label_counts").DeleteOne(ctx, bson.M{"_id": summaryID(tenant(c), r.ID), "tid": tenant(c)})
 			r.OnProfile = in.OnProfile
 			// Stock groups and the product's own group stay as stored: range groups replaced them both.
 			if r.QRCode == "" {

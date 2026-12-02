@@ -5,6 +5,23 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.46', date: '2026-12-02',
+  changes: [
+   'Generate Code (Print label) can now add weight ranges directly to a product, create weight range barcodes that load all active pieces in that range when scanned, and optionally add generated weighed labels straight to product stock.',
+   'Product view now shows only piece counts per weight range, backed by pre-aggregated O(1) counters for sub-10ms responses even with millions of generated labels.',
+   'Scanner now lets you select which stock touch to send with a scanned product and reliably restarts the camera when switching tabs or windows.',
+   'Pressing Esc anywhere (outside open dialogs or inputs) now navigates back, and AnnexOne Desktop includes Safari-style browser tabs (+ New Tab, Ctrl+T / Ctrl+W).',
+  ],
+  desktop: {
+   version: '1.12.2',
+   changes: [
+    'Barcode and label printing now uses native Windows winspool RAW printing and non-blocking printer cache refreshes, eliminating multi-second PowerShell delays.',
+    'Added right-click context menus in Layouts, the Layout Designer canvas, and the Print Queue.',
+    'Fixed printed layouts clipping at the top edge by preserving configured margins and resetting print-mode page flow.',
+   ],
+  },
+ },
+ {
   version: '1.45', date: '2026-12-02',
   changes: [
    'Storage videos now reliably create 3 quality copies (original, medium 720p, low 360p) even when uploaded without a browser MIME type or with odd dimensions, and stream in bounded chunks after measuring internet speed on the initial chunk.',

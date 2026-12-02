@@ -26,13 +26,13 @@
  import PrintMenuButton from './PrintMenuButton.svelte';
  import ScaleBar from './ScaleBar.svelte';
  import { scale } from '$lib/scale.svelte';
- import { searchRecords } from '$lib/api';
+ import { api, searchRecords } from '$lib/api';
  import { instantOff } from '$lib/printroute';
  import { route } from '$lib/router.svelte';
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type Stock, hasFeature, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
+ import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type Stock, hasFeature, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
@@ -618,7 +618,7 @@
   if(s.weightMg&&!byPiece)lineWeight=entry==='full'?toUnit(s.weightMg,wUnit):s.weightMg/1000;
   if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg){lineRateType='piece';fillRate()}}}
  // A label code typed by a barcode scanner into the product box (its code with *T, *W or *Q parts) fills the line as a scan does.
- function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.weightMg&&!hit.pieces))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined});return true}
+ function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.weightMg&&!hit.pieces&&!hit.rangeId))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined,rangeId:hit.rangeId||undefined});return true}
  // A box sells whole: scanning or picking it on a bill that takes stock out adds every line it holds, each taken off the box, at the product's
  // sale wastage and the rate last billed for that product (its sale rate on With Tax lines). Lines of a precious metal's box counted in pieces
  // alone wait in the scan queue for their weight. The API removes the box once a bill sells everything in it.
@@ -645,6 +645,26 @@
   if(!s.productId){nextRack=s.rackId;lineRack=s.rackId;rackAuto=false;formError='';return}
   const p=products.find(x=>x.id===s.productId);
   if(!p||p.metal!==recordMetal){formError=p?`${p.name} is ${p.metal}; this ${kindLabels[kind].one.toLowerCase()} is ${recordMetal}.`:'The scanned product is not available.';return}
+  // Weight range barcode: fetch every active generated label in that weight range and add them all at once.
+  if(s.rangeId){
+   formError='';
+   void api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(p.id)}&rangeId=${encodeURIComponent(s.rangeId)}&limit=500`).then(res=>{
+    const items=(res.data??[]).filter(l=>l.tag&&lineTag!==l.tag&&!lines.some(x=>x.tag===l.tag)&&!scanQueue.some(q=>q.tag===l.tag));
+    if(!items.length){toast.info(`No active pieces in that weight range of ${p.name}`);return}
+    for(const l of items){
+     const touch=l.touchBps||s.touchBps||(p.stocks[0]?.touchBps??0);
+     if(imit||touch>0){
+      const rateType=entry==='retail'?'retail':entry==='tax'?'qty':'weight';
+      lines.push({...priceLine(p,{rackId:s.rackId||nextRack,touchBps:imit?0:touch,stockTouchBps:imit?0:touch,weightMg:l.netMg,bags:[],wastageBps:entry==='tax'||imit?0:p.saleWastageBps,rateType,pieces:1,ratePaise:entry==='tax'?p.saleRatePaise:lastRate(p.id,rateType),fineRatePaise:entry==='retail'?Math.round((lineFineRate||0)*100):0,hsn:entry==='tax'?p.hsn:'',taxBps:entry==='tax'?p.taxBps:0}),tag:l.tag});
+     }else{
+      scanQueue.push({productId:p.id,rackId:s.rackId||'',touchBps:s.touchBps,weightMg:l.netMg,pieces:1,tag:l.tag});
+     }
+    }
+    if(scanQueue.length&&!lineProduct){const next=scanQueue.shift();if(next)loadScan(next)}
+    toast.success(`Added ${items.length} piece${items.length===1?'':'s'} from weight range`);
+   }).catch(e=>toast.error((e as Error).message));
+   return;
+  }
   // One label goes on a bill once: its ID (*N) on a line, waiting, or in the line entry is a second scan of the same piece.
   if(s.tag&&(lineTag===s.tag||lines.some(l=>l.tag===s.tag)||scanQueue.some(q=>q.tag===s.tag))){formError=`Label ${s.tag} of ${p.name} is on this ${kindLabels[kind].one.toLowerCase()} already.`;toast.error(formError,{id:'label-twice'});return}
   if(!s.tag&&s.weightMg&&lines.some(l=>l.productId===s.productId&&l.netWeightMg===s.weightMg&&(!s.touchBps||l.touchBps===s.touchBps)))toast.warning(`A ${p.name} of the same weight is on this bill already. Check it is another piece.`,{id:'label-same'});

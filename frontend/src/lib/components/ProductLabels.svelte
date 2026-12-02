@@ -20,7 +20,7 @@
  import { labelCode, newLabelTag } from '$lib/scan';
  import { layoutLabelsPDF, layoutSvg, type LabelLayout, type LabelVars } from '$lib/layoutlabel';
  import { beep } from '$lib/tone';
- import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, type DeviceInput, type ERPRecord, type ProductLabel, type WeightUnit } from '$lib/types';
+ import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, type DeviceInput, type ERPRecord, type ProductLabel, type WeightRange, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
  // Print label (a product's page, or a list's Print label): QR labels for products, a table of them, printed together or each at once.
@@ -31,18 +31,18 @@
  // Print with: AnnexOne's own label (a PDF at the label size below), or any layout from AnnexOne Desktop.
  // touchAt: opened from one touch of the product's stock (its Barcode button), the labels start at that touch and carry it in their code.
  let { open = $bindable(false), product, store, touchAt = 0 }: { open?: boolean; product: ERPRecord; store: WorkspaceStore; touchAt?: number } = $props();
- type Mode = 'weight' | 'plain';
+ type Mode = 'weight' | 'plain' | 'range';
  type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
- type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; printed: PrintState; stocked: boolean };
+ type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean };
 
  const prefsKey = 'annexprime-label-maker';
- type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
+ type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
  const loadPrefs = (): Prefs => {
-  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
+  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, autoStock: false, symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
   try {
    const raw = JSON.parse(localStorage.getItem(prefsKey) || '{}');
-   const mode: Mode = raw.mode === 'plain' ? 'plain' : 'weight';
+   const mode: Mode = raw.mode === 'plain' ? 'plain' : raw.mode === 'range' ? 'range' : 'weight';
    const precision: Precision = raw.precision === 0 || raw.precision === 1 || raw.precision === 2 || raw.precision === 3 ? raw.precision : 2;
    const steadySec = typeof raw.steadySec === 'number' && raw.steadySec >= 0.5 && raw.steadySec <= 10 ? raw.steadySec : 1;
    return { ...base, ...raw, mode, precision, steadySec };
@@ -79,21 +79,46 @@
  let grossMg = $derived(roundPrecMg(fromUnit(gross, wUnit), wUnit, prec));
  let bagMg = $derived(roundPrecMg(fromUnit(prefs.bag || undefined, wUnit), wUnit, prec));
  let netMg = $derived(roundPrecMg(Math.max(0, grossMg - bagMg), wUnit, prec));
+ let productRanges = $derived(picked.weightRanges ?? []);
+ let selectedRangeId = $state('');
+ $effect(() => { void pickedId; untrack(() => { selectedRangeId = productRanges[0]?.id ?? ''; }); });
+ let selectedRange = $derived(productRanges.find(w => w.id === selectedRangeId) ?? productRanges[0]);
+ let wrOpen = $state(false);
+ let wrName = $state('');
+ let wrMin = $state<number | undefined>();
+ let wrMax = $state<number | undefined>();
+ let wrBusy = $state(false);
+ async function saveWeightRange() {
+  if (!picked.id || wrBusy) return;
+  const minMg = fromUnit(wrMin, wUnit), maxMg = fromUnit(wrMax, wUnit);
+  if (maxMg > 0 && maxMg < minMg) { toast.error('Max weight must be at least min weight'); return; }
+  if (!wrName.trim() && minMg === 0 && maxMg === 0) { toast.error('Enter a range name or weight'); return; }
+  wrBusy = true;
+  try {
+   const res = await api<Reply<WeightRange[]>>('/labels/weight-range', 'POST', { productId: picked.id, name: wrName.trim(), minMg, maxMg });
+   picked.weightRanges = res.data ?? [];
+   selectedRangeId = picked.weightRanges[picked.weightRanges.length - 1]?.id ?? '';
+   wrName = ''; wrMin = undefined; wrMax = undefined; wrOpen = false;
+   toast.success('Weight range added to product');
+  } catch (e) { toast.error((e as Error).message); } finally { wrBusy = false; }
+ }
+ const rangeText = (wr: WeightRange) => `${wr.name ? `${wr.name} (` : ''}${grams(wr.minMg)} – ${wr.maxMg ? grams(wr.maxMg) : '∞'}${wr.name ? ')' : ''}`;
  const w = (mg: number, u: WeightUnit = wUnit, dec: Precision = prec) => fmtPrec(mg, u, dec);
- const code = (r: Pick<Row, 'code' | 'touchBps' | 'netMg' | 'mode' | 'tag'>) => labelCode(r.code, { touchBps: r.mode === 'plain' && !prefs.showTouch ? 0 : r.touchBps, weightMg: r.mode === 'weight' ? r.netMg : 0, tag: r.mode === 'weight' ? r.tag : '' });
+ const code = (r: Pick<Row, 'code' | 'touchBps' | 'netMg' | 'mode' | 'tag' | 'rangeId'>) => labelCode(r.code, { touchBps: (r.mode === 'plain' || r.mode === 'range') && !prefs.showTouch ? 0 : r.touchBps, weightMg: r.mode === 'weight' ? r.netMg : 0, tag: r.mode === 'weight' ? r.tag : '', rangeId: r.mode === 'range' ? r.rangeId : '' });
  function linesOf(r: Row): string[] {
   const u = unitOf(settings, r.metal), d = r.precision ?? prec;
   const out = [r.code];
-  if (r.touchBps && (r.mode !== 'plain' || prefs.showTouch)) out.push(`Touch ${percent(r.touchBps)}`);
+  if (r.touchBps && (r.mode === 'weight' || prefs.showTouch)) out.push(`Touch ${percent(r.touchBps)}`);
   if (r.mode === 'weight') { out.push(`G ${w(r.grossMg, u, d)}${r.bagMg ? ` · Bag ${w(r.bagMg, u, d)}` : ''}`); out.push(`Net ${w(r.netMg, u, d)}`); }
-  if (r.size && (r.mode !== 'plain' || prefs.showSize)) out.push(`Size ${r.size}`);
+  if (r.mode === 'range' && r.rangeLabel) out.push(`Range ${r.rangeLabel}`);
+  if (r.size && (r.mode === 'weight' || prefs.showSize)) out.push(`Size ${r.size}`);
   return out;
  }
  const specOf = (r: Row): ProductLabelSpec => ({ qr: code(r), name: r.name, lines: linesOf(r), copies: r.copies, symbol: prefs.symbolImage ? { image: prefs.symbolImage } : prefs.symbolText.trim() ? { text: prefs.symbolText.trim() } : undefined });
  // The label being made now, as it would print; its ID is drawn when it is added (the preview shows the one it will get).
  let nextTag = $state(newLabelTag());
- let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, printed: 'no', stocked: false });
- let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : '');
+ let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, rangeId: prefs.mode === 'range' ? selectedRange?.id : undefined, rangeLabel: prefs.mode === 'range' && selectedRange ? rangeText(selectedRange) : undefined, printed: 'no', stocked: false });
+ let problem = $derived(!picked.id ? 'Pick a product' : prefs.mode === 'range' && !selectedRange ? 'Pick or add a weight range' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : '');
 
  // Layouts: show ALL non-hidden layouts (product & non-preset first, then all other layouts).
  let layouts = $state<LabelLayout[]>([]);
@@ -140,7 +165,7 @@
   mark(list, 'busy');
   try {
    let msg = '';
-   if (layout) { for (const r of list) { msg = await instantLayoutLabel(store.company, r.productId, layout.id, jobData(r), r.copies, `Label · ${r.name}${r.tag ? ` · ${r.tag}` : ''}`); mark([r], 'yes'); } }
+   if (layout) { const msgs = await Promise.all(list.map(async r => { const m = await instantLayoutLabel(store.company, r.productId, layout.id, jobData(r), r.copies, `Label · ${r.name}${r.tag ? ` · ${r.tag}` : ''}`); mark([r], 'yes'); return m; })); msg = msgs[msgs.length - 1] ?? ''; }
    else { msg = await instantPrint(store.company, product, () => build(list), list.length === 1 ? `Label · ${list[0].name}` : `${list.reduce((n, r) => n + r.copies, 0)} labels`, 1); mark(list, 'yes'); }
    if (!quiet) toast.success(list.length > 1 && layout ? `${list.length} labels sent to the printer` : msg);
   } catch (e) { mark(list.filter(r => rows.find(x => x.key === r.key)?.printed === 'busy'), 'failed'); toast.error((e as Error).message || 'Could not send the labels to the printer'); }
@@ -166,6 +191,22 @@
     const target = rows.find(x => x.key === row.key);
     if (target) target.labelId = res.data.id;
    }).catch(() => { /* keep label in table even if offline */ });
+  }
+  // Auto-add to stock: when enabled, immediately add weighed (or imitation piece) label to product stock.
+  if (prefs.autoStock && canStock && picked.id) {
+   const canAutoStock = row.mode === 'weight' && row.netMg > 0 && (imit || row.touchBps > 0);
+   const canImitPlain = row.mode === 'plain' && imit && row.copies > 0;
+   if (canAutoStock || canImitPlain) {
+    void store.action(picked, 'stock', {
+     delta: row.mode === 'weight' ? row.netMg : 0,
+     pieces: imit ? (row.mode === 'weight' ? 1 : row.copies) : 0,
+     touchBps: imit ? 0 : row.touchBps,
+     reason: `Generate barcode: ${row.tag || row.name}`
+    }).then(() => {
+     const target = rows.find(x => x.key === row.key);
+     if (target) target.stocked = true;
+    }).catch(e => toast.error((e as Error).message || 'Could not add to stock'));
+   }
   }
   // Auto-print: every label added, by the scale or by hand, goes to the label printer at once.
   if (prefs.autoPrint) { if (instantReason) toast.error(`Not printed: Instant Print is off (${instantReason})`, { id: 'auto-print-off' }); else void instant([row], true); }
@@ -317,6 +358,7 @@
     <ToggleGroup.Root type="single" variant="outline" value={prefs.mode} onValueChange={v => { if (v) prefs.mode = v as Mode; }} class="flex-wrap justify-start" aria-label="What the label holds">
      <ToggleGroup.Item value="weight" class="px-3"><Scale/>With weight</ToggleGroup.Item>
      <ToggleGroup.Item value="plain" class="px-3"><Tag/>Without weight</ToggleGroup.Item>
+     <ToggleGroup.Item value="range" class="px-3"><PackagePlus/>Weight range</ToggleGroup.Item>
     </ToggleGroup.Root>
     <div class="flex items-center gap-2 text-xs">
      <span class="label">Precision</span>
@@ -363,6 +405,26 @@
          {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
         </div>
       </div>
+     {:else if prefs.mode === 'range'}
+      <div class="grid gap-3 rounded-md border p-3">
+       <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="font-medium">Weight range barcode</span>
+        {#if canStock}<Button type="button" size="sm" variant="outline" onclick={() => wrOpen = !wrOpen}><Plus data-icon="inline-start"/>{wrOpen ? 'Cancel' : 'Add weight range'}</Button>{/if}
+       </div>
+       {#if productRanges.length}
+        <label class="field"><span class="label">Weight range</span>
+         <NativeSelect class="w-full" bind:value={selectedRangeId} aria-label="Weight range">
+          {#each productRanges as wr (wr.id)}<option value={wr.id}>{rangeText(wr)}</option>{/each}
+         </NativeSelect>
+        </label>
+       {:else}<p class="label">This product has no weight ranges yet. Add one above to generate a weight range barcode.</p>{/if}
+       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
+        <label class="field w-28"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
+        {#if !imit}<label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showTouch}/>Touch</label>{/if}
+        <label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showSize}/>Size</label>
+       </div>
+       <p class="label">Scanning this barcode loads every active piece inside this weight range at once.</p>
+      </div>
      {:else}
       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
        <label class="field w-28"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
@@ -370,6 +432,22 @@
        <label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showSize}/>Size</label>
       </div>
       <p class="label">The code, name and QR code{prefs.showTouch && !imit ? ', with the touch' : ''}; no weight, bags or net weight.</p>
+     {/if}
+
+     {#if canStock && prefs.mode !== 'range'}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+       <span class="label">Weight ranges: {productRanges.length ? productRanges.map(rangeText).join(', ') : 'none'}</span>
+       <Button type="button" size="sm" variant="outline" onclick={() => wrOpen = !wrOpen}><Plus data-icon="inline-start"/>{wrOpen ? 'Cancel' : 'Add weight range'}</Button>
+      </div>
+     {/if}
+
+     {#if wrOpen && canStock}
+      <div class="grid grid-cols-[1fr_6.5rem_6.5rem_auto] items-end gap-2 rounded-md border bg-muted/30 p-3">
+       <label class="field"><span class="label">Range name (optional)</span><Input maxlength={80} placeholder="e.g. 50-60 g" bind:value={wrName}/></label>
+       <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wrMin}/></label>
+       <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wrMax}/></label>
+       <Button type="button" size="sm" disabled={wrBusy} onclick={saveWeightRange}>{wrBusy ? 'Saving…' : 'Save'}</Button>
+      </div>
      {/if}
 
      <div class="grid gap-3 sm:grid-cols-[10rem_1fr]">
@@ -383,11 +461,19 @@
       </div>
      </div>
 
-     <!-- Auto-print: on its own, so a label added by hand prints at once too. -->
-     <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoPrint && 'border-emerald-300 bg-emerald-50/60']}>
-      <Checkbox class="mt-1" bind:checked={prefs.autoPrint}/>
-      <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Zap class="size-4"/>Auto-print</span><span class="label">{instantReason ? `Instant Print is off (${instantReason}): labels are added to the table and print with Print all.` : 'Each label prints on AnnexOne Desktop’s label printer as soon as it is added to the table; its row then shows Printed.'}</span></span>
-     </label>
+     <!-- Auto-print and Add to stock: on their own, so each label added prints or stocks at once. -->
+     <div class="grid gap-2 sm:grid-cols-2">
+      <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoPrint && 'border-emerald-300 bg-emerald-50/60']}>
+       <Checkbox class="mt-1" bind:checked={prefs.autoPrint}/>
+       <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Zap class="size-4"/>Auto-print</span><span class="label">{instantReason ? `Instant Print is off (${instantReason}): labels are added to the table and print with Print all.` : 'Each label prints on AnnexOne Desktop’s label printer as soon as it is added.'}</span></span>
+      </label>
+      {#if canStock}
+       <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoStock && 'border-emerald-300 bg-emerald-50/60']}>
+        <Checkbox class="mt-1" bind:checked={prefs.autoStock}/>
+        <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><PackagePlus class="size-4"/>Add to stock also</span><span class="label">Yes: automatically adds each generated weighed label to the product’s stock.</span></span>
+       </label>
+      {/if}
+     </div>
     </div>
 
     <!-- The label as it prints: a Desktop layout drawn to its own size, or AnnexOne's label to the label size. -->
@@ -439,7 +525,7 @@
         <Table.Cell class="text-right tabular-nums">{r.mode === 'weight' && r.bagMg ? w(r.bagMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
         <Table.Cell class="text-right font-medium tabular-nums">{r.mode === 'weight' ? w(r.netMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
         <Table.Cell>{r.size || '—'}</Table.Cell>
-        <Table.Cell>{r.mode === 'weight' ? 'Weighed' : 'Code only'}</Table.Cell>
+        <Table.Cell>{r.mode === 'weight' ? 'Weighed' : r.mode === 'range' ? 'Weight range' : 'Code only'}</Table.Cell>
         <Table.Cell><div class="flex flex-wrap gap-1">
          {#if r.printed === 'yes'}<Badge class="bg-emerald-600 text-white hover:bg-emerald-600"><Check/>Printed</Badge>
          {:else if r.printed === 'busy'}<Badge variant="outline">Printing…</Badge>

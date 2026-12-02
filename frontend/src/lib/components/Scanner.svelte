@@ -48,7 +48,7 @@
   if (p) { beep(); pair = p; open = false; remember(code); note(`Paired with ${p.label}`); return; }
   if (!pair) { beep(false); note('Scan the pairing code on the invoice or rack page first.', false); return; }
   const hit = findLabel(code, records), r = hit?.record;
-  extra = hit ? { touchBps: hit.touchBps, weightMg: hit.weightMg || undefined, pieces: hit.pieces || undefined, tag: hit.tag || undefined } : {};
+  extra = hit ? { touchBps: hit.touchBps || (r?.kind === 'products' && r.stocks.length === 1 ? r.stocks[0].touchBps : 0), weightMg: hit.weightMg || undefined, pieces: hit.pieces || undefined, tag: hit.tag || undefined, rangeId: hit.rangeId || undefined } : {};
   if (!r) { beep(false); note(`No product or rack has the code “${code}”.`, false); return; }
   if (r.kind === 'racks' && pair.target === 'rack') { beep(false); note(`${r.name} is a rack; scan products for it.`, false); return; }
   beep(); show(r);
@@ -81,7 +81,7 @@
     <div class="grid gap-3">
      {#if photo}<button type="button" class="block w-full cursor-zoom-in rounded-md" aria-label={`See the photos of ${found.name} full size`} onclick={()=>viewImages(found?.images??[],Math.max(0,found?.images.indexOf(photo)??0),found?.name)}><img loading="lazy" decoding="async" src={imageSrc(photo)} alt={found.name} class="max-h-56 w-full rounded-md border object-contain"/></button>{:else}<div class="grid h-28 place-items-center rounded-md border bg-muted text-muted-foreground"><Package class="size-8"/></div>{/if}
      <div class="flex items-center justify-between gap-2"><span class="label">In stock</span><span class="font-semibold tabular-nums">{qtyLabel(stockTotal(found), piecesOf(found.stocks))}</span></div>
-     {#if found.stocks.length}<div class="flex flex-wrap gap-1.5">{#each found.stocks as s}<span class="rounded border px-1.5 py-0.5 text-xs tabular-nums">{stockChip(s)}</span>{/each}</div>{/if}
+     {#if found.stocks.length}<div class="grid gap-1.5"><span class="label">Select stock to send</span><div class="flex flex-wrap gap-1.5">{#each found.stocks as s}<button type="button" class={['rounded border px-2 py-1 text-xs tabular-nums transition-colors', extra.touchBps === s.touchBps ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-muted']} onclick={() => extra = { ...extra, touchBps: s.touchBps }}>{stockChip(s)}</button>{/each}</div></div>{/if}
      <Button size="lg" disabled={sending} onclick={()=>void send({ productId: found!.id, ...extra }, found!.name)}><Send data-icon="inline-start"/>{sending ? 'Sending…' : `Send to ${pair?.label ?? 'the page'}`}</Button>
     </div>
    {:else if found.box}

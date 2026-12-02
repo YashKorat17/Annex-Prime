@@ -47,6 +47,8 @@ export type BulkEdit = { ids: string[]; public?: boolean; onProfile?: boolean; c
 export interface RangeGroup { id: string; name: string; metal: Metal; parent?: string; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds?: string[] | null; productMins?: Record<string, number> | null }
 export interface WeightRange { id: string; name?: string; minMg: number; maxMg: number }
 export interface ProductLabel { id: string; productId: string; tag: string; rangeId?: string; touchBps?: number; grossMg?: number; bagMg?: number; netMg: number; size?: string; by?: string; createdAt: string }
+export interface LabelRangeCount { pieces: number; netMg: number }
+export interface ProductLabelSummary { productId: string; total: LabelRangeCount; ranges: Record<string, LabelRangeCount> }
 export interface ERPRecord {
  id: string; kind: Kind; code: string; name: string; businessName: string; email: string; phones: string[]; address: string; city: string; state: string; gstin: string;
  // A customer's AnnexOne username; it or their GSTIN sends them their invoices, a GSTIN only to the company confirmed in aesOk.
