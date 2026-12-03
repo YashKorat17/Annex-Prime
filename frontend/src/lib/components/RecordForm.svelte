@@ -106,6 +106,8 @@
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
  const fromCustomer=(c?:ERPRecord)=>({name:c?.name??'',businessName:c?.businessName??'',phones:c?.phones.join(', ')??'',city:c?.city??'',state:c?.state??''});
  const startCustomer=(()=>records.find(x=>x.id===start.customerId))();
+ let payParty=$state<'customer'|'vendor'>(startInvoice?.type==='purchase'?'vendor':start.id&&start.direction==='paid'&&startCustomer&&!plays(startCustomer,'vendor')?'customer':'vendor');
+ let payFlow=$derived(direction==='received'?'received':payParty==='customer'?'paid-customer':'paid-vendor');
  let shopper=$state((()=>kind==='retail'?{name:start.name,businessName:start.businessName,phones:start.phones.join(', '),city:start.city,state:start.state??''}:fromCustomer(startCustomer))());
  // A retail bill remembers the counter's earlier buyers (lib/retailbuyers.ts): typing a name or number suggests them, picking one fills
  // the buyer, and a full number already billed fills the name, city and state still empty. The buyer's earlier bills show under the boxes.
@@ -180,7 +182,7 @@
  let basePaise=$derived(customer?amountOf(customer,recordMetal)-(own?.customerId===customer.id?own.paise:0):0);
  let baseFine=$derived(customer?fineOf(customer,recordMetal)-(own?.customerId===customer.id?own.fineMg:0):0);
  // Sales and money received pick customers (and both); purchases and money paid pick vendors (and both). The one already chosen stays.
- let customerOptions=$derived(customers.filter(c=>forEmployee||c.id===customerId||c.id===start.customerId||plays(c,isVendor?'vendor':'customer')).map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:isSelfEmployee(c)?' · Company':''),hint:[c.phones[0],c.code,owed(amountOf(c,recordMetal),money)].filter(Boolean).join(' · '),text:`${c.name} ${isSelfEmployee(c)?'company ':''}${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.gstin} ${c.address} ${c.city}`,exact:[c.code],searchOnly:isSelfEmployee(c)})));
+ let customerOptions=$derived(customers.filter(c=>forEmployee||c.id===customerId||c.id===start.customerId||plays(c,isVendor?'vendor':'customer')).map(c=>({value:c.id,label:c.name+(c.businessName?` · ${c.businessName}`:isSelfEmployee(c)?' · Company':''),hint:[c.phones[0],c.code,owed(amountOf(c,recordMetal),money),!imit&&fineOf(c,recordMetal)?owed(fineOf(c,recordMetal),grams):''].filter(Boolean).join(' · '),text:`${c.name} ${isSelfEmployee(c)?'company ':''}${c.businessName} ${c.phones.join(' ')} ${c.code} ${c.gstin} ${c.address} ${c.city}`,exact:[c.code],searchOnly:isSelfEmployee(c)})));
  const option=(p:ERPRecord)=>({value:p.id,label:`${p.name} · ${p.metal}`,hint:`${p.code}${p.category?` · ${p.category}`:''} · ${qtyLabel(stockTotal(p),piecesOf(p.stocks))} in stock`,text:`${p.name} ${p.code} ${p.qrCode} ${p.category} ${p.hsn} ${p.metal}`,exact:[p.qrCode,p.code]});
  // Product pickers also ask the API's vector search, so misspelt names ("paayal") still find products.
  const productSearch=(q:string)=>searchRecords(q,'products').then(rows=>rows.map(x=>x.id));
@@ -190,7 +192,7 @@
  let productOptions=$derived(metalProducts.map(option));
  let rackOptions=$derived(metalProducts.map(option));
  // Received money links to a sales invoice, money paid to a vendor links to a purchase invoice, both of this metal.
- let payable=$derived(records.filter(x=>x.kind==='invoices'&&x.customerId===customerId&&x.metal===recordMetal&&due(x)>0&&['issued','partial','paid'].includes(x.status)&&(direction==='paid'?['purchase']:['sales','retail']).includes(x.type||'sales')));
+ let payable=$derived(records.filter(x=>x.kind==='invoices'&&x.customerId===customerId&&x.metal===recordMetal&&due(x)>0&&['issued','partial','paid'].includes(x.status)&&(direction==='paid'?(payParty==='vendor'?['purchase']:[]):['sales','retail']).includes(x.type||'sales')));
  let invoice=$derived(payable.find(x=>x.id===invoiceId));
  let product=$derived(metalProducts.find(x=>x.id===lineProduct));
  let isRetail=$derived(kind==='retail'||(kind==='invoices'&&invType==='retail'));
@@ -400,7 +402,7 @@
    case 'debit fine':return `Debit fine limit exceeded by ${grams(-fine-l.debitFineMg)}: you would owe ${who} ${grams(-fine)} fine ${recordMetal.toLowerCase()}; the limit is ${grams(l.debitFineMg)}.`;
   }
   return ''});
- let isVendor=$derived(((kind==='invoices'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'));
+ let isVendor=$derived(((kind==='invoices'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'&&payParty==='vendor'));
  // Purchases and sales returns bring stock in, so their lines are stored on a rack; the rest take it off one.
  let stockIn=$derived(docSign<0);
  // When taking stock out for a chosen product on an invoice, show only racks that hold that product;
@@ -737,7 +739,7 @@
   }
   const mode=({Digit1:'cash',Digit2:'fine',Digit3:'cut'} as Record<string,PayPart['mode']>)[e.code];
   if(mode&&hit(kind==='payments'&&(!imit||mode==='cash'),()=>void addRow(mode)))return;
-  if(e.code==='KeyR'&&e.shiftKey&&hit(kind==='payments',()=>{direction=direction==='paid'?'received':'paid';invoiceId='';linkChosen=false}))return;
+  if(e.code==='KeyR'&&e.shiftKey&&hit(kind==='payments',()=>{const next=payFlow==='received'?'paid-vendor':payFlow==='paid-vendor'?'paid-customer':'received';direction=next==='received'?'received':'paid';payParty=next==='paid-vendor'?'vendor':'customer';invoiceId='';linkChosen=false}))return;
   if(e.code==='KeyR'&&e.shiftKey)hit(kind==='commodities'&&!start.paymentId,()=>formEl?.querySelector<HTMLInputElement>('input[name="direction"]:not(:checked)')?.click());
  }
  // Alt+C on a retail line: the price typed in Fine rate is for the line's touch + wastage; it becomes the 100% fine rate.
@@ -815,7 +817,7 @@
   if(hasMetal)r.metal=recordMetal;
   for(const key of ['name','businessName','email','address','city','state','gstin','username','category','group','purity','hsn','qrCode','method','date','dueDate','notes'] as const)if(f.has(key))r[key]=s(key);
   for(const key of ['openingPaise','creditLimitPaise','debitLimitPaise','saleRatePaise','purchaseRatePaise','ratePaise','amountPaise','taxBps','saleWastageBps','purchaseWastageBps'] as const)if(f.has(key))r[key]=scaled(key,100);
-  for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
+  for(const key of ['openingFineGoldMg','openingFineSilverMg','minStockMg','weightMg','returnMg','netMg','fineMg'] as const)if(f.has(key))r[key]=scaled(key,mgPer(wUnit));
   if(f.has('phones'))r.phones=s('phones').split(',').map(x=>x.trim()).filter(Boolean);
   if(kind==='expenses')r.direction=flow;
   // A state is picked from the list, or left blank (the API checks it again).
@@ -862,6 +864,7 @@
   if(r.email&&!validEmail(r.email)){formError='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in, etc.).';return}
   if(['invoices','estimates','payments','orders'].includes(kind)){if(!customerId&&!isRetail){formError=`Choose a ${isVendor?'vendor':'customer'} from the list.`;return}r.customerId=customerId}
   if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
+  if(kind==='wages'&&!r.amountPaise&&!r.fineMg){formError='Enter an amount or a weight.';return}
   if(kind==='works'){
    const returnMg=workNum.returnMg??0;
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
@@ -1345,8 +1348,8 @@
  {:else if kind==='payments'}
   <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
    <div class="@container grid min-w-0 gap-4">
-    <section class="form-card">{@render head(Wallet,direction==='paid'?'Paid to vendor':'Received from customer')}
-     <ToggleGroup.Root type="single" variant="outline" size="sm" value={direction} onValueChange={v=>{if(!v)return;direction=v as typeof direction;invoiceId='';linkChosen=false}} aria-label="Payment direction">{#each [['received','Received from customer'],['paid','Paid to vendor']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
+    <section class="form-card">{@render head(Wallet,direction==='received'?'Received from customer':payParty==='customer'?'Paid to customer':'Paid to vendor')}
+     <ToggleGroup.Root type="single" variant="outline" size="sm" value={payFlow} onValueChange={v=>{if(!v)return;direction=v==='received'?'received':'paid';payParty=v==='paid-vendor'?'vendor':'customer';invoiceId='';linkChosen=false}} aria-label="Payment direction">{#each [['received','Received from customer'],['paid-vendor','Paid to vendor'],['paid-customer','Paid to customer']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
      <div class="grid gap-3 @md:grid-cols-[minmax(0,1fr)_11rem]">
       <div class="field"><span class="label">{isVendor?'Vendor':'Customer'}: search by name, business, phone or code</span><Combobox label={isVendor?'Vendor':'Customer'} placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={()=>{invoiceId='';linkChosen=false}}/></div>
       <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
@@ -1461,10 +1464,12 @@
    {#if openNow&&markDone&&processId}<p class="text-sm text-amber-900">This work is unfinished, so its step stays in process for now; it finishes when the work is saved finished.</p>{/if}
   </section>
  {:else if kind==='wages'}
+  {@const empHasWeight=!imit&&customer&&(!!fineOf(customer,recordMetal)||!!fineOf(customer,recordMetal,true)||!!start.fineMg||(customer.templateIds?.length?customer.templateIds.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff')))}
   <section class="form-card">{@render head(HandCoins,'Pay money','The payment takes off what you owe the employee. Paying more leaves it as their advance.')}
    {@render employeeField()}
-   <div class="grid gap-3 sm:grid-cols-3">
-    <label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0.01" max={10000000000} step="0.01" required bind:value={wageAmount}/></label>
+   <div class={['grid gap-3',empHasWeight?'sm:grid-cols-4':'sm:grid-cols-3']}>
+    <label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0" max={10000000000} step="0.01" required={!empHasWeight} bind:value={wageAmount}/></label>
+    {#if empHasWeight}<label class="field"><span class="label">Weight ({wUnit})</span><Input name="fineMg" type="number" step={unitStep(wUnit)} placeholder="0.000" value={start.fineMg?toUnit(start.fineMg,wUnit):undefined}/></label>{/if}
     <label class="field"><span class="label">Method</span><NativeSelect class="w-full" name="method" value={start.method}>{#each payMethods as m (m)}<option>{m}</option>{/each}</NativeSelect></label>
     <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
    </div>

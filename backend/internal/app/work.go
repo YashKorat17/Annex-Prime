@@ -176,13 +176,16 @@ func bothWork(r *Record, step, gStep int64) error {
 	return nil
 }
 
-// diffWork: difference + rate. fine = roundFine(weight − return weight, step); amount = roundFine(weight, gStep) × rate per gram.
+// diffWork: difference + rate. fine = roundFine(weight − return weight, step) once return weight is entered (0 while open); amount = roundFine(weight, gStep) × rate per gram.
 func diffWork(r *Record, step, gStep int64) (err error) {
 	normalizeRate(&r.RatePaise, &r.RateMilli)
 	if err = weighed(r, true); err != nil {
 		return err
 	}
-	r.FineMg, r.NetMg = roundFine(r.WeightMg-r.ReturnMg, step), 0
+	r.FineMg, r.NetMg = 0, 0
+	if r.ReturnMg > 0 {
+		r.FineMg = roundFine(r.WeightMg-r.ReturnMg, step)
+	}
 	r.AmountPaise, err = perGramMilli(roundFine(r.WeightMg, gStep), rateMilliOf(r.RatePaise, r.RateMilli))
 	return err
 }
@@ -378,6 +381,8 @@ func (a *App) postWork(ctx context.Context, c *gin.Context, r Record, dir int64)
 	var fineMg int64
 	if r.Kind == "works" && r.Type == "diff" {
 		metal, fineMg = r.Metal, dir*r.FineMg
+	} else if r.Kind == "wages" && r.FineMg != 0 {
+		metal, fineMg = r.Metal, -dir*r.FineMg
 	}
 	return a.postParty(ctx, c, "employees", r.CustomerID, r.Code+label+strings.ToLower(singular[r.Kind]), metal, map[string]int64{"works": -1, "wages": 1}[r.Kind]*dir*r.AmountPaise, fineMg)
 }

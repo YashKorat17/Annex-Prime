@@ -236,7 +236,11 @@ export function buildEmployeeStatement(employee: ERPRecord, records: ERPRecord[]
     if (to && r.date > to) continue;
     if (!Number.isSafeInteger(r.amountPaise)) throw new Error(`Invalid amount on ${r.code}.`);
     const work = r.kind === 'works';
-    const fine = work && r.type === 'diff' && (!activeMetal || !r.metal || r.metal === activeMetal) ? r.fineMg ?? 0 : 0;
+    const fine = work && r.type === 'diff' && (!activeMetal || !r.metal || r.metal === activeMetal)
+      ? r.fineMg ?? 0
+      : !work && (!activeMetal || !r.metal || r.metal === activeMetal)
+        ? -(r.fineMg ?? 0)
+        : 0;
     balance += work ? -r.amountPaise : r.amountPaise;
     balanceFine += fine;
     if (i <= cut || (from && r.date < from)) { openingPaise = balance; openingFine = balanceFine; continue; }

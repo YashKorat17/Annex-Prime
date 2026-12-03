@@ -187,7 +187,7 @@ export const workTypes: Record<WorkType,WorkTypeDef> = {
  both: { label:'Pieces × rate + net weight × rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.net,wf.diff,{key:'pieceRows',label:'Pieces × rate',type:'pieces'},wf.rate,wf.amount,wf.comment],
   price:(w,metal)=>worked(w,{amountPaise:w.pieceRows.reduce((s,p)=>s+perPiece(p.pieces,p.ratePaise,p.rateMilli),0)+perGram(roundFine(w.netMg??0,gramFineStep(metal)),w.ratePaise,w.rateMilli)}) },
  diff: { label:'Difference + rate', fields:[wf.date,wf.name,wf.items,{...wf.weight,need:true},wf.ret,wf.rate,{key:'fineMg',label:'Fine (weight − return)',type:'grams',unit:'g',worked:true},{...wf.amount,label:'Amount (weight × rate)'},wf.comment],
-  price:(w,metal)=>worked(w,{netMg:0,diffMg:0,fineMg:roundFine(w.weightMg-(w.returnMg??0),fineStep(metal)),amountPaise:perGram(roundFine(w.weightMg,gramFineStep(metal)),w.ratePaise,w.rateMilli)}) },
+  price:(w,metal)=>worked(w,{netMg:0,diffMg:0,fineMg:w.returnMg?roundFine(w.weightMg-w.returnMg,fineStep(metal)):0,amountPaise:perGram(roundFine(w.weightMg,gramFineStep(metal)),w.ratePaise,w.rateMilli)}) },
 };
 // An affiliate partner's commission entries are works of their own kind: a group of their own in work tables and statements.
 export const commissionWork: WorkTypeDef = { label:'Affiliate commission', fields:[wf.date,{...wf.name,label:'Commission on'},wf.amount], price:w=>worked(w,{}) };

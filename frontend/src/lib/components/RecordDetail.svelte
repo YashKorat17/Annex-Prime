@@ -319,8 +319,8 @@
    {#if r.affiliateId}{@const p=records.find(x=>x.id===r.affiliateId)}<div><dt>Affiliate partner</dt><dd>{#if p}<a class="hover:underline" href={`/employees/${p.id}`}>{p.name}</a>{:else}A removed partner{/if} · {money(r.affiliatePaise??0)}{r.affiliateBps?` (${percent(r.affiliateBps)})`:''}</dd></div>{/if}
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}{#if r.type==='diff'&&!imit} · {owed(r.balance.afterFineMg,grams)}{/if}</dd></div>{/if}</dl>{/if}
  {:else if r.kind==='wages'}
-  <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div><div><dt>Method</dt><dd>{r.method}</dd></div>
-   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}</dd></div>{/if}</dl>
+  <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div>{#if r.fineMg&&!imit}<div><dt>Weight</dt><dd>{grams(r.fineMg)}</dd></div>{/if}<div><dt>Method</dt><dd>{r.method}</dd></div>
+   {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}{#if r.fineMg&&!imit} · {owed(r.balance.afterFineMg,grams)}{/if}</dd></div>{/if}</dl>
  {:else if r.kind==='products'}
   {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}><img loading="lazy" decoding="async" src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></button>{/each}</div>{/if}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">

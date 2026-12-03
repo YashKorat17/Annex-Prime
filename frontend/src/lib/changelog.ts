@@ -10,6 +10,9 @@ export const changelog: Release[] = [
    'Pages open much faster: smaller initial app download, in-memory compressed static assets, tuned TCP/HTTP keepalive connections, and instant first paint.',
    'Database lookups, categories, lists, and saves run faster at scale using covered index scans, singleflight list caching, record-level locking, and background workers for audit logs, live updates, and events (with Kafka removed).',
    'Typing names now lets you capitalize any letter in any word instead of forcing every letter after the first to lowercase.',
+   'Difference + rate works no longer add the whole given weight to the employee’s weight balance before a return weight is entered; Fine (weight − return) is 0 while open and is stored only once return weight is entered.',
+   'Employee work payments now include a Weight field when the employee tracks weight, updating their weight balance alongside Amount.',
+   'Payments now include a Paid to customer option alongside Received from customer and Paid to vendor, so fine weight or money owed to a customer can be paid directly.',
   ],
  },
  {

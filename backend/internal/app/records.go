@@ -467,8 +467,11 @@ func validateRecord(r Record) error {
 	if r.Kind == "commodities" && r.Direction != "check" && (r.WeightMg <= 0 || (r.Direction != "in" && r.Direction != "out")) {
 		return businessError("Choose add or remove, and a weight greater than zero")
 	}
-	if (r.Kind == "expenses" || r.Kind == "wages") && r.AmountPaise <= 0 {
+	if r.Kind == "expenses" && r.AmountPaise <= 0 {
 		return businessError("Amount must be greater than zero")
+	}
+	if r.Kind == "wages" && (r.AmountPaise < 0 || abs(r.FineMg) > maxWeight || (r.AmountPaise == 0 && r.FineMg == 0)) {
+		return businessError("Enter an amount or a weight")
 	}
 	// Expenses & Incomes: an entry is money spent (Direction "", or "expense") or money that came in ("income").
 	if r.Kind == "expenses" && r.Direction != "" && r.Direction != "income" {
@@ -1467,7 +1470,7 @@ func (a *App) updateRecord(c *gin.Context) {
 					}
 				}
 			} else {
-				r.AmountPaise, r.Method = in.AmountPaise, in.Method
+				r.AmountPaise, r.Method, r.FineMg = in.AmountPaise, in.Method, in.FineMg
 			}
 			if r.Balance, e = a.postWork(ctx, c, r, 1); e != nil {
 				return e
