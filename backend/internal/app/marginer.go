@@ -92,6 +92,8 @@ func (a *App) saveMarginers(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	unlock := a.lockRecord(c.Param("id"))
+	defer unlock()
 	var after Record
 	err = a.tx(c.Request.Context(), func(ctx context.Context) error {
 		before, e := a.getRecord(ctx, tenant(c), "products", c.Param("id"))

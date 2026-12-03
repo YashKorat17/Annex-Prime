@@ -91,30 +91,58 @@ func (h *liveHub) leave(key string, page chan string) {
 
 func (h *liveHub) close() { _ = h.sub.Close() }
 
-// changed tells a company's open pages that a list changed. tab is the page that made the change; it
-// shows the change already. A missed announcement costs a stale list until the next reload, so it is only logged.
+type liveMsg struct {
+	tid, area, tab string
+}
+
+// changed invalidates local caches immediately and enqueues Redis list-version bump + pub/sub publish in background workers.
 func (a *App) changed(tid, area, tab string) {
 	if tid == "" {
 		return
 	}
 	if area == "all" {
-		a.lists.clear() // a restore: records may come back as they were, with older stamps
+		a.lists.clear()
+		a.hotCompanies.clear()
+		a.hotCategories.clear()
+	} else {
+		a.lists.bump(tid)
+		a.hotCompanies.forget(tid)
 	}
-	payload, _ := json.Marshal(map[string]string{"area": area, "tab": tab})
+	msg := liveMsg{tid: tid, area: area, tab: tab}
+	select {
+	case a.liveQ <- msg:
+	default:
+		a.spawn("live publish", func() { a.publishChanged(msg) })
+	}
+}
+
+func (a *App) liveWorker() {
+	for {
+		select {
+		case <-a.quit:
+			return
+		case msg := <-a.liveQ:
+			a.publishChanged(msg)
+		}
+	}
+}
+
+func (a *App) publishChanged(msg liveMsg) {
+	payload, _ := json.Marshal(map[string]string{"area": msg.area, "tab": msg.tab})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if !intelQuiet[area] {
+	if !intelQuiet[msg.area] {
 		pipe := a.redis.TxPipeline()
-		pipe.Incr(ctx, a.listVerKey(tid))
-		pipe.Expire(ctx, a.listVerKey(tid), 30*24*time.Hour)
-		pipe.Publish(ctx, a.liveKey(tid), payload)
+		pipe.Incr(ctx, a.listVerKey(msg.tid))
+		pipe.Expire(ctx, a.listVerKey(msg.tid), 30*24*time.Hour)
+		pipe.Publish(ctx, a.liveKey(msg.tid), payload)
 		if _, err := pipe.Exec(ctx); err != nil {
-			log.Printf("live update for %s failed: %v", tid, err)
+			log.Printf("live update for %s failed: %v", msg.tid, err)
 		}
 		return
 	}
-	if err := a.redis.Publish(ctx, a.liveKey(tid), payload).Err(); err != nil {
-		log.Printf("live update for %s failed: %v", tid, err)
+	if err := a.redis.Publish(ctx, a.liveKey(msg.tid), payload).Err(); err != nil {
+		log.Printf("live update for %s failed: %v", msg.tid, err)
 	}
 }
 

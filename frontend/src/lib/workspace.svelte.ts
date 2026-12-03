@@ -1,4 +1,4 @@
-import { api, sendFile, setAuth, loadWorkspace, loadChanges, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
+import { api, clearSessionHint, sendFile, setAuth, loadWorkspace, loadChanges, searchRecords, sessionEnded, prepareImage, tabId, getPrintingDevices, type AuthResponse, type ListCursors, type Reply } from './api';
 import { prove, deviceKey, publicKey } from './devicekey';
 import { printing } from './printready.svelte';
 import type { LogoFit } from './logofit';
@@ -88,17 +88,19 @@ export class WorkspaceStore {
  // Why the workspace last failed to load; blank once a load works. A list that fails (a server older than this
  // page, a busy or restarting server) keeps the person signed in: the page says so and loads again later.
  loadError = $state('');
+ recordsLoaded = $state(false);
+ private knownAuth: { company: Company; firms: Firm[] } | null = null;
  // Opening the app: only the API's "not signed in" (401) shows the sign-in page. Any other failure is thrown,
  // so the page can say the server is not answering and offer to try again.
  async init() {
   let auth: AuthResponse;
   try { auth = await api<AuthResponse>('/auth/me'); }
-  catch (e) { if ((e as { status?: number }).status === 401) return; throw e; }
+  catch (e) { if ((e as { status?: number }).status === 401) { clearSessionHint(); return; } throw e; }
   await this.authenticate(auth);
  }
  // The plan's access is set before the person, so the first page already hides what the plan leaves out. A suspended account loads
  // nothing more: its page says why and offers to report a problem.
- async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; if (auth.user.role === 'owner') quiet(this.loadPrivacyRequests()); else this.privacyRequests = []; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); await this.refresh().catch(() => { /* loadError says why */ }); }
+ async authenticate(auth: AuthResponse) { setAuth(auth); this.access = auth.access ?? null; setAccess(this.access); this.user = auth.user; this.root = !!auth.root; this.firms = auth.firms ?? []; this.unlocking = (auth.resume && this.firms.find(f => f.id === auth.resume)) || null; this.setCompany(auth.company); this.listen(); if (this.master) return; this.knownAuth = { company: auth.company, firms: this.firms }; if (auth.user.role === 'owner') quiet(this.loadPrivacyRequests()); else this.privacyRequests = []; if (this.access?.suspended) return; quiet(this.loadCategories()); if (canRead(auth.user.role, 'expenses') && hasFeature('reminders')) quiet(this.loadReminders()); void this.refresh().catch(() => { /* loadError says why */ }); }
  // The page starts afresh in the company: its own records, metals, live updates and lists. Every switch asks first (unlock): the
  // company's M-Pin on this device, signed with the device key, or the account's password for the registered company and for a
  // company not on this device yet. Opened with the password while not on this device, the company goes on to Devices to add its M-Pin.
@@ -219,10 +221,13 @@ export class WorkspaceStore {
      this.data = { records: merged(this.data.records, delta.changed, delta.gone), team: delta.team, audit: delta.audit };
      this.cursors = delta.cursors; this.firms = delta.firms; this.setCompany(delta.company);
     } else {
-     const { company, firms, cursors: next, ...data } = await loadWorkspace(role);
+     const known = this.knownAuth;
+     this.knownAuth = null;
+     const { company, firms, cursors: next, ...data } = await loadWorkspace(role, known ?? undefined);
      if (!this.user) return;
      this.data = data; this.cursors = next; this.wholeAt = Date.now(); this.firms = firms; this.setCompany(company);
     }
+    this.recordsLoaded = true;
     this.loadError = '';
     if (hasFeature('printing')) quiet(this.loadPrintingDevices());
    } catch (e) { if (this.user) this.loadError = (e as Error).message; throw e; }
@@ -242,7 +247,7 @@ export class WorkspaceStore {
   if (any && !this.onlineCheck) this.onlineCheck = setInterval(() => { if (this.user && document.visibilityState === 'visible') void this.loadPrintingDevices(); }, 30000);
   else if (!any && this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; }
  }
- signedOut() { if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
+ signedOut() { clearSessionHint(); if (this.onlineCheck) { clearInterval(this.onlineCheck); this.onlineCheck = null; } this.knownAuth = null; this.recordsLoaded = false; this.cursors = null; this.loadError = ''; this.root = false; this.firms = []; this.unlocking = null; this.events?.close(); this.events = null; this.opened.clear(); this.user = null; this.data = { records:[], team:[], audit:[] }; this.devices = null; this.printingDevices = printing.devices = []; this.backups = []; this.aes = []; this.aesMatches = []; this.aesJobs = []; this.notices = []; this.archivedNotices = []; this.tickets = []; this.reminders = []; this.planners = []; this.problems = []; this.access = null; setAccess(null); this.setCompany(noCompany()); try { sessionStorage.removeItem(metalKey); } catch { /* no storage */ } }
  // A tab told its session ended asks the browser first. Signing in again in another tab (password or M-Pin) replaces this
  // browser's session and ends the old one, which this tab still held: it carries on in the new session instead of asking to
  // sign in. Only the API's "not signed in" (401) signs it out; a busy or restarting server keeps it as it is. Many calls

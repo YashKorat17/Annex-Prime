@@ -3,7 +3,6 @@
 // way. A layout places elements in millimetres from its top left corner (backend printing.go LayoutElement): text with {{key}}
 // variables, a field (label, value, suffix), a QR code, a barcode (CODE128 and the like, JsBarcode), a line, a box or an image.
 import QRCode from 'qrcode';
-import JsBarcode from 'jsbarcode';
 import type { jsPDF } from 'jspdf';
 
 export interface LayoutElement { id: string; type: string; field?: string; label?: string; value?: string; suffix?: string; x: number; y: number; width: number; height: number; fontSize?: number; fontWeight?: string; align?: string; rotate?: number; stroke?: number; upper?: boolean; barcodeType?: string; showValue?: boolean }
@@ -25,9 +24,10 @@ const barFormat = (t?: string) => { const k = (t ?? '').toUpperCase().replace(/[
 const height = (l: LabelLayout) => l.heightMm || 25;
 
 /** A barcode as an SVG drawing (its bars as rects), or '' when the text cannot be encoded in its type. */
-export function barcodeSvg(text: string, type?: string, showValue = false): string {
+export async function barcodeSvg(text: string, type?: string, showValue = false): Promise<string> {
  if (!text) return '';
  try {
+  const { default: JsBarcode } = await import('jsbarcode');
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   JsBarcode(svg, text, { format: barFormat(type), displayValue: showValue, margin: 0, height: 60, fontSize: 14, textMargin: 1 });
   svg.setAttribute('preserveAspectRatio', 'none');
@@ -35,8 +35,8 @@ export function barcodeSvg(text: string, type?: string, showValue = false): stri
  } catch { return ''; }
 }
 
-function barcodePng(text: string, type?: string, showValue = false): string {
- try { const canvas = document.createElement('canvas'); JsBarcode(canvas, text, { format: barFormat(type), displayValue: showValue, margin: 0, height: 80, width: 3, fontSize: 18 }); return canvas.toDataURL('image/png'); } catch { return ''; }
+async function barcodePng(text: string, type?: string, showValue = false): Promise<string> {
+ try { const { default: JsBarcode } = await import('jsbarcode'); const canvas = document.createElement('canvas'); JsBarcode(canvas, text, { format: barFormat(type), displayValue: showValue, margin: 0, height: 80, width: 3, fontSize: 18 }); return canvas.toDataURL('image/png'); } catch { return ''; }
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -58,7 +58,7 @@ export async function layoutSvg(l: LabelLayout, vars: LabelVars): Promise<string
    const side = Math.min(box.w, box.h), src = await QRCode.toDataURL(t, { margin: 0, width: 240 }).catch(() => '');
    if (src) parts.push(`<image href="${src}" x="${box.x + (box.w - side) / 2}" y="${box.y + (box.h - side) / 2}" width="${side}" height="${side}" style="image-rendering:pixelated"${turn}/>`);
   } else if (e.type === 'barcode') {
-   const t = codeText(e, vars), svg = barcodeSvg(t, e.barcodeType, e.showValue);
+   const t = codeText(e, vars), svg = await barcodeSvg(t, e.barcodeType, e.showValue);
    if (svg) parts.push(`<svg x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" viewBox="${/viewBox="([^"]+)"/.exec(svg)?.[1] ?? '0 0 100 60'}" preserveAspectRatio="none">${svg.replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg>`);
   } else if (e.type === 'line') {
    const s = e.stroke || 0.3;
@@ -93,7 +93,7 @@ export async function layoutLabelsPDF(l: LabelLayout, labels: { vars: LabelVars;
      const side = Math.min(box.w, box.h), src = await QRCode.toDataURL(t, { margin: 0, width: 300 }).catch(() => '');
      if (src) doc.addImage(src, 'PNG', box.x + (box.w - side) / 2, box.y + (box.h - side) / 2, side, side);
     } else if (e.type === 'barcode') {
-     const src = barcodePng(codeText(e, vars), e.barcodeType, e.showValue);
+     const src = await barcodePng(codeText(e, vars), e.barcodeType, e.showValue);
      if (src) doc.addImage(src, 'PNG', box.x, box.y, box.w, box.h);
     } else if (e.type === 'line') {
      doc.setLineWidth(e.stroke || 0.3);

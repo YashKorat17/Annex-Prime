@@ -89,7 +89,8 @@ func indexModels() map[string][]docdb.IndexModel {
 		"post_likes": {{Keys: one("pid")}},
 		"post_tags":  {{Keys: key("n", -1, "tag", 1)}},
 		// Follows (follows.go): who a business follows (a) and who follows it (b), newest first.
-		"follows":  {{Keys: bson.D{{Key: "a", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "b", Value: 1}, {Key: "at", Value: -1}}}},
+		"follows":    {{Keys: bson.D{{Key: "a", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "b", Value: 1}, {Key: "at", Value: -1}}}},
+		"biz_blocks": {{Keys: one("a")}, {Keys: one("b")}},
 		"profiles": {{Keys: one("private"), Options: options.Index().SetPartialFilterExpression(bson.M{"private": true})}},
 		// Uploads in parts: a company's open ones, and the clean-up of old ones.
 		"post_uploads":    {{Keys: one("tid")}, {Keys: one("at")}},
@@ -166,8 +167,12 @@ func indexModels() map[string][]docdb.IndexModel {
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the
 	// index holds the list's whole sort, _id too, or MongoDB would sort every record for each page. Codes are
 	// unique within a company. The app's delta loads read what changed since a time (u_at, see changedSince).
+	live := docdb.IndexModel{
+		Keys:    key("c_at", -1, "_id", 1),
+		Options: options.Index().SetName("live_1").SetPartialFilterExpression(bson.M{"is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}),
+	}
 	for _, kind := range recordKinds {
-		indexes[kind] = []docdb.IndexModel{{Keys: key("code", 1), Options: unique()}, {Keys: key("c_at", -1, "_id", 1)}, {Keys: key("u_at", 1)}}
+		indexes[kind] = []docdb.IndexModel{{Keys: key("code", 1), Options: unique()}, {Keys: key("c_at", -1, "_id", 1)}, {Keys: key("u_at", 1)}, live}
 	}
 	// party: the documents that always have a party (customer or employee). Any other record may carry one too,
 	// and deleting a customer or employee counts every record that points at it, so those index it where filled.
@@ -196,7 +201,7 @@ func indexModels() map[string][]docdb.IndexModel {
 		"customers": {partyIfAny, names, {Keys: one("gstin"), Options: filled("gstin")}, {Keys: one("uname"), Options: filled("uname")}, {Keys: key("gstin", 1), Options: filled("gstin")}, {Keys: key("phones", 1)}, phoned},
 		// A shop lists one metal's products by group and name, and shows a photo only of a product it lists.
 		// Deleting a customer counts the process steps made for them (see process.go).
-		"products": {partyIfAny, names, qr, qrFind, phoned, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}, {Keys: key("prc.emp_ids", 1), Options: filled("prc.emp_ids")}},
+		"products": {partyIfAny, names, qr, qrFind, phoned, {Keys: key("c", 1, "grp", 1, "name", 1)}, {Keys: key("cat", 1), Options: options.Index().SetName("tid_1_cat_live").SetPartialFilterExpression(bson.M{"is_delete": bson.M{"$ne": true}, "cat": bson.M{"$gt": ""}})}, {Keys: key("imgs", 1)}, minimum, {Keys: key("st_grp.min_wt", 1)}, {Keys: key("prc.cus_id", 1), Options: filled("prc.cus_id")}, {Keys: key("prc.emp_id", 1), Options: filled("prc.emp_id")}, {Keys: key("prc.emp_ids", 1), Options: filled("prc.emp_ids")}},
 		"racks":    {partyIfAny, names, qr, qrFind, {Keys: key("r_items.pro_id", 1)}, minimum},
 		// A shop's top sellers count the bills of its products over the last year.
 		"invoices": {party, {Keys: key("lines.pro_id", 1, "date", 1)}, settled, reached, signed, {Keys: key("date", 1)}, partner},
@@ -208,7 +213,7 @@ func indexModels() map[string][]docdb.IndexModel {
 		"payments":    {party, settled, reached, signed},
 		"expenses":    {partyIfAny},
 		"commodities": {partyIfAny, {Keys: key("pay_id", 1), Options: filled("pay_id")}, {Keys: key("c", 1, "date", 1)}},
-		"employees":   {partyIfAny, names},
+		"employees":   {partyIfAny, names, {Keys: key("e_type", 1), Options: options.Index().SetPartialFilterExpression(bson.M{"e_type": "self"})}},
 		// A product's step counts the works that name it (see releaseProcess).
 		// A bill's or work's affiliate commission entry is a work found by its source (aff_src, see affiliate.go).
 		// Unfinished works (open) are found across companies by the hourly late-work check, and by company for Works;

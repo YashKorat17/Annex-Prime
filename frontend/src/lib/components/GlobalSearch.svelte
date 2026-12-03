@@ -4,7 +4,6 @@
  import { Button } from '$lib/components/ui/button';
  import { Input } from '$lib/components/ui/input';
  import * as Dialog from '$lib/components/ui/dialog';
- import QrScanner from './QrScanner.svelte';
  import { go } from '$lib/router.svelte';
  import { menu, apps, settingsTabsFor, searchPages, type MenuItem } from '$lib/menu';
  import { canWrite, dateLabel, kindLabels, kindPath, kinds, metalKinds, money, processHref, selfCustomer, selfLabel, type ERPRecord, type User } from '$lib/types';
@@ -65,7 +64,7 @@
 
 <Dialog.Root bind:open><Dialog.Content class="gap-3 sm:max-w-2xl"><Dialog.Header><Dialog.Title>Search</Dialog.Title><Dialog.Description>Pages, settings, customers, products, racks, invoices and every other record, in both metals. Scan a QR label to open it.</Dialog.Description></Dialog.Header>
  <div class="flex gap-2"><div class="relative flex-1"><Search class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"/><Input class="pl-8" aria-label="Search everything" placeholder="Page, name, code, QR code, phone, GSTIN…" bind:value={q} oninput={()=>active=0} onkeydown={key}/></div><Button variant="outline" onclick={()=>scanning=!scanning}><ScanLine data-icon="inline-start"/>{scanning?'Stop':'Scan'}</Button></div>
- {#if scanning}<QrScanner onscan={scanned}/>{/if}
+ {#if scanning}{#await import('./QrScanner.svelte') then { default: QrScanner }}<QrScanner onscan={scanned}/>{/await}{/if}
  <ul class="-mx-2 grid max-h-[55vh] content-start gap-0.5 overflow-y-auto px-2" aria-label="Results">
   {#each hits as h,i (h.key)}
    {#if i===0||hits[i-1].group!==h.group}<li class="label px-2 pt-2 pb-1 font-medium tracking-wide uppercase">{h.group}</li>{/if}

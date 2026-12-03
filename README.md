@@ -189,9 +189,9 @@ Profiles are public to every business on AnnexOne, and to nobody outside it. **P
 
 **Caching**: the app keeps Redis. EVCache (Netflix's Java client over memcached) has no Go client, no pub/sub (the live streams, scanning and printing ride on Redis channels), no sets or transactions, and keeps nothing across a restart (sessions would sign out), so it would not suit this app.
 
-## Events (Apache Kafka)
+## Events (Background Workers)
 
-With `USE_KAFKA=yes` the app's events go through Kafka (`backend/internal/app/kafka.go`), one topic a kind, each kept a week: `annexprime.posts` (a post published or deleted, a story seen), `annexprime.reels` (a reel watched or sent on: its ranking and the viewer's taste), `annexprime.social` (follows), `annexprime.chat` (messages, reads, reactions, unsends), `annexprime.aes` (invoices, payments and purchase orders sent through the Annex Ecosystem, and their notices) and `annexprime.security` (sign-outs). Without Kafka, or while it is down, the same handlers run inside the API.
+Async app events run inside the API via a pool of background workers (`backend/internal/app/events.go`): post updates (`post.published`, `post.deleted`, `story.seen`), reel watch/share ranking (`reel.watched`, `reel.shared`), follows (`follow.created`, `follow.removed`), chat notifications (`chat.message`, `chat.read`, `chat.reacted`, `chat.unsent`), AES delivery notices (`aes.shared`, `aes.delivered`, `aes.withdrawn`), and security sign-out emails (`devices.signed-out`).
 
 ## Product categories
 

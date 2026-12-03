@@ -57,12 +57,12 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	cluster.SerialConsistency = gocql.LocalSerial
 	cluster.Timeout = 10 * time.Second
 	cluster.ConnectTimeout = 8 * time.Second
-	cluster.NumConns = max(16, min(runtime.NumCPU()*4, 32))
-	cluster.MaxPreparedStmts = 4096
-	cluster.MaxRoutingKeyInfo = 4096
-	cluster.PageSize = 512
-	cluster.SocketKeepalive = 30 * time.Second
-	cluster.WriteCoalesceWaitTime = 200 * time.Microsecond
+	cluster.NumConns = max(24, min(runtime.NumCPU()*4, 48))
+	cluster.MaxPreparedStmts = 8192
+	cluster.MaxRoutingKeyInfo = 8192
+	cluster.PageSize = 1024
+	cluster.SocketKeepalive = 15 * time.Second
+	cluster.WriteCoalesceWaitTime = 100 * time.Microsecond
 	cluster.PoolConfig.HostSelectionPolicy = gocql.TokenAwareHostPolicy(gocql.RoundRobinHostPolicy())
 	cluster.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 2}
 
@@ -184,31 +184,89 @@ func (iv *IndexView) CreateMany(ctx context.Context, models []IndexModel) ([]str
 	if len(added) == 0 {
 		return names, nil
 	}
-	// Backfill existing documents into x_<col> and u_<col> for newly added indexes!
-	iter := iv.col.client.session.Query(fmt.Sprintf(`SELECT k, doc FROM %s`, tbls.dTable)).WithContext(ctx).PageSize(500).Iter()
+	// Backfill existing documents into x_<col> and u_<col> concurrently for newly added indexes!
+	type backfillRow struct {
+		k, raw []byte
+	}
+	rowsCh := make(chan backfillRow, 512)
+	g, gctx := errgroup.WithContext(ctx)
+	for range 24 {
+		g.Go(func() error {
+			type pendingX struct {
+				idKey []byte
+				e     indexEntry
+			}
+			var batchBuf []pendingX
+			flush := func() error {
+				if len(batchBuf) == 0 {
+					return nil
+				}
+				if len(batchBuf) == 1 {
+					p := batchBuf[0]
+					err := iv.col.client.session.Query(tbls.qWriteX, p.e.i, nonNilBytes(p.e.p), nonNilBytes(p.e.c), p.idKey).WithContext(gctx).Exec()
+					batchBuf = batchBuf[:0]
+					return err
+				}
+				b := iv.col.client.session.Batch(gocql.UnloggedBatch).WithContext(gctx)
+				for _, p := range batchBuf {
+					b.Query(tbls.qWriteX, p.e.i, nonNilBytes(p.e.p), nonNilBytes(p.e.c), p.idKey)
+				}
+				batchBuf = batchBuf[:0]
+				return iv.col.client.session.ExecuteBatch(b)
+			}
+			for r := range rowsCh {
+				var doc bson.D
+				if bson.Unmarshal(r.raw, &doc) != nil {
+					continue
+				}
+				xEntries, uEntries := buildDocIndexEntries(doc, r.k, added)
+				ttl := docTTLSeconds(doc, nextDefs)
+				if len(uEntries) > 0 {
+					if _, err := iv.col.client.claimUniqueKeys(gctx, tbls, r.k, nil, uEntries, ttl); err != nil {
+						return err
+					}
+				}
+				if len(xEntries) == 0 {
+					continue
+				}
+				if ttl > 0 || len(xEntries) > 8 {
+					if err := flush(); err != nil {
+						return err
+					}
+					if err := iv.col.client.writeIndexEntries(gctx, tbls, r.k, nil, xEntries, ttl); err != nil {
+						return err
+					}
+					continue
+				}
+				for _, xe := range xEntries {
+					batchBuf = append(batchBuf, pendingX{idKey: r.k, e: xe})
+					if len(batchBuf) >= 24 {
+						if err := flush(); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			return flush()
+		})
+	}
+	iter := iv.col.client.session.Query(fmt.Sprintf(`SELECT k, doc FROM %s`, tbls.dTable)).WithContext(ctx).PageSize(1000).Iter()
 	var k, raw []byte
+scanLoop:
 	for iter.Scan(&k, &raw) {
 		if len(raw) == 0 {
 			continue
 		}
-		var doc bson.D
-		if bson.Unmarshal(raw, &doc) != nil {
-			continue
+		select {
+		case <-gctx.Done():
+			break scanLoop
+		case rowsCh <- backfillRow{k: slices.Clone(k), raw: slices.Clone(raw)}:
 		}
-		xEntries, uEntries := buildDocIndexEntries(doc, k, added)
-		ttl := docTTLSeconds(doc, nextDefs)
-		if len(uEntries) > 0 {
-			if _, err := iv.col.client.claimUniqueKeys(ctx, tbls, k, nil, uEntries, ttl); err != nil {
-				_ = iter.Close()
-				return nil, err
-			}
-		}
-		if len(xEntries) > 0 {
-			if err := iv.col.client.writeIndexEntries(ctx, tbls, k, nil, xEntries, ttl); err != nil {
-				_ = iter.Close()
-				return nil, err
-			}
-		}
+	}
+	close(rowsCh)
+	if err := g.Wait(); err != nil {
+		_ = iter.Close()
+		return nil, err
 	}
 	if err := iter.Close(); err != nil {
 		return nil, err
@@ -333,11 +391,15 @@ func (c *Collection) readByID(ctx context.Context, idKey []byte, tbls colTables,
 }
 
 func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) ([]*storedRow, error) {
+	return c.readByIDsWithOpts(ctx, idKeys, tbls, defs, hasTTL, needRaw, true)
+}
+
+func (c *Collection) readByIDsWithOpts(ctx context.Context, idKeys [][]byte, tbls colTables, defs []*indexDef, hasTTL, needRaw, needDoc bool) ([]*storedRow, error) {
 	if len(idKeys) == 0 {
 		return nil, nil
 	}
 	// Fast path single-document lookups directly without errgroup, map, or IN scatter-gather.
-	if len(idKeys) == 1 {
+	if len(idKeys) == 1 && needDoc {
 		r, err := c.readByID(ctx, idKeys[0], tbls, defs, hasTTL, needRaw)
 		if err != nil || r == nil {
 			return nil, err
@@ -354,7 +416,7 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls c
 			if op, ok := tx.getOverlay(c.ks, c.name, k); ok {
 				if !op.IsDelete && len(op.NewRaw) > 0 {
 					var doc bson.D
-					if bson.Unmarshal(op.NewRaw, &doc) == nil {
+					if !needDoc || bson.Unmarshal(op.NewRaw, &doc) == nil {
 						results[i] = &storedRow{idKey: k, raw: op.NewRaw, doc: doc, ver: op.ExpectVer}
 					}
 				}
@@ -363,7 +425,7 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls c
 			if tr, ok := tx.getRead(c.ks, c.name, k); ok {
 				if tr != nil && len(tr.raw) > 0 {
 					var doc bson.D
-					if bson.Unmarshal(tr.raw, &doc) == nil {
+					if !needDoc || bson.Unmarshal(tr.raw, &doc) == nil {
 						var keptRaw []byte
 						if needRaw {
 							keptRaw = tr.raw
@@ -394,23 +456,24 @@ func (c *Collection) batchReadByIDs(ctx context.Context, idKeys [][]byte, tbls c
 						continue
 					}
 					var doc bson.D
-					if bson.Unmarshal(raw, &doc) != nil {
-						continue
-					}
-					if hasTTL && isDocExpired(doc, defs) {
-						continue
+					if needDoc || hasTTL {
+						if bson.Unmarshal(raw, &doc) != nil {
+							continue
+						}
+						if hasTTL && isDocExpired(doc, defs) {
+							continue
+						}
 					}
 					kCopy := slices.Clone(k)
-					rawClone := slices.Clone(raw)
+					var rawClone []byte
+					if tx != nil || needRaw {
+						rawClone = slices.Clone(raw)
+					}
 					if tx != nil {
 						tx.putRead(c.ks, c.name, kCopy, rawClone, ver)
 					}
-					var rCopy []byte
-					if needRaw {
-						rCopy = rawClone
-					}
 					mu.Lock()
-					byKey[string(kCopy)] = &storedRow{idKey: kCopy, raw: rCopy, doc: doc, ver: ver}
+					byKey[string(kCopy)] = &storedRow{idKey: kCopy, raw: rawClone, doc: doc, ver: ver}
 					mu.Unlock()
 				}
 				return iter.Close()
@@ -453,14 +516,21 @@ func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryP
 		}
 		rows = filterRows(rows, filterNode)
 	case planIndex:
-		rows, err = c.execIndexPlan(ctx, filterNode, plan, need, tbls, defs, hasTTL, needRaw)
+		rows, err = c.execIndexPlan(ctx, filterNode, plan, need, tbls, defs, hasTTL, needRaw, true)
 		if err != nil {
 			return nil, err
 		}
 	case planOrUnion:
 		seen := map[string]bool{}
 		for _, br := range plan.branches {
-			sub, err := c.execPlan(ctx, filterNode, br, nil, 0, 0, tbls, defs, hasTTL, needRaw)
+			brLimit := int64(0)
+			if len(sortSpec) == 0 && need > 0 {
+				brLimit = need - int64(len(rows))
+				if brLimit <= 0 {
+					break
+				}
+			}
+			sub, err := c.execPlan(ctx, filterNode, br, nil, 0, brLimit, tbls, defs, hasTTL, needRaw)
 			if err != nil {
 				return nil, err
 			}
@@ -470,6 +540,9 @@ func (c *Collection) execPlan(ctx context.Context, filterNode node, plan *queryP
 					seen[sk] = true
 					rows = append(rows, r)
 				}
+			}
+			if len(sortSpec) == 0 && need > 0 && int64(len(rows)) >= need {
+				break
 			}
 		}
 	case planScan:
@@ -572,7 +645,7 @@ func (c *Collection) mergeTxOverlay(tx *txState, rows []*storedRow, filterNode n
 	return out
 }
 
-func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *queryPlan, need int64, tbls colTables, defs []*indexDef, hasTTL, needRaw bool) ([]*storedRow, error) {
+func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *queryPlan, need int64, tbls colTables, defs []*indexDef, hasTTL, needRaw, needDoc bool) ([]*storedRow, error) {
 	buildRangeCQL := func(limitRows int64) (string, []any) {
 		var sb stringsBuilder
 		sb.WriteString(`SELECT c, id FROM `)
@@ -597,37 +670,48 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 		return sb.String(), args
 	}
 
-	// Single partition + (sortExact or unordered) + need > 0: stream index entries in batches until we collect `need` verified docs!
-	if len(plan.partitions) == 1 && (plan.sortExact || plan.unordered) && need > 0 {
+	// Single partition + (sortExact or unordered or !needDoc): stream index entries in batches until we collect `need` verified docs (or all when need==0)!
+	if len(plan.partitions) == 1 && (plan.sortExact || plan.unordered || !needDoc) {
+		hasLimit := need > 0
 		cqlLimit := int64(0)
-		if plan.indexOnly && !hasTTL {
+		if hasLimit && plan.indexOnly && !hasTTL {
 			cqlLimit = need
 		}
 		cql, baseArgs := buildRangeCQL(cqlLimit)
 		baseArgs[1] = plan.partitions[0]
-		pageSize := int(min(max(need*2, 16), 2000))
+		pageSize := 1000
+		if hasLimit {
+			pageSize = int(min(max(need*2, 16), 2000))
+		}
 		iter := c.client.session.Query(cql, baseArgs...).WithContext(ctx).PageSize(pageSize).Iter()
 		defer iter.Close()
 		var out []*storedRow
 		seen := map[string]bool{}
 		// For single-doc lookups (FindOne / UpdateOne / Count Limit 1), read 1 doc first via readByID, then widen if filtered out.
-		batchCap := int(min(max(need, 32), 512))
-		if need == 1 {
-			batchCap = 1
+		batchCap := 256
+		if hasLimit {
+			batchCap = int(min(max(need, 32), 512))
+			if need == 1 {
+				batchCap = 1
+			}
 		}
 		batchIDs := make([][]byte, 0, min(batchCap, 512))
 		flush := func() error {
 			if len(batchIDs) == 0 {
 				return nil
 			}
-			fetched, err := c.batchReadByIDs(ctx, batchIDs, tbls, defs, hasTTL, needRaw)
+			fetched, err := c.readByIDsWithOpts(ctx, batchIDs, tbls, defs, hasTTL, needRaw, needDoc)
 			batchIDs = batchIDs[:0]
 			if err != nil {
 				return err
 			}
-			for _, r := range fetched {
-				if filterNode.match(r.doc) {
-					out = append(out, r)
+			if !needDoc && plan.indexOnly && !hasTTL {
+				out = append(out, fetched...)
+			} else {
+				for _, r := range fetched {
+					if filterNode.match(r.doc) {
+						out = append(out, r)
+					}
 				}
 			}
 			if batchCap < 256 {
@@ -647,12 +731,12 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 				if err := flush(); err != nil {
 					return nil, err
 				}
-				if int64(len(out)) >= need {
+				if hasLimit && int64(len(out)) >= need {
 					break
 				}
 			}
 		}
-		if int64(len(out)) < need {
+		if !hasLimit || int64(len(out)) < need {
 			if err := flush(); err != nil {
 				return nil, err
 			}
@@ -660,7 +744,7 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 		if err := iter.Close(); err != nil {
 			return nil, err
 		}
-		if int64(len(out)) > need {
+		if hasLimit && int64(len(out)) > need {
 			out = out[:need]
 		}
 		return out, nil
@@ -684,9 +768,12 @@ func (c *Collection) execIndexPlan(ctx context.Context, filterNode node, plan *q
 	}
 	for pi, pKey := range plan.partitions {
 		g.Go(func() error {
-			cql, args := buildRangeCQL(0)
+			cqlLimit := int64(0)
+			if perPartLimit > 0 {
+				cqlLimit = perPartLimit * 4
+			}
+			cql, args := buildRangeCQL(cqlLimit)
 			args[1] = pKey
-			_ = perPartLimit
 			iter := c.client.session.Query(cql, args...).WithContext(gctx).PageSize(500).Iter()
 			var cBytes, idBytes []byte
 			var hits []idxHit
@@ -883,19 +970,45 @@ func (c *Collection) Find(ctx context.Context, filter any, opts ...options.Liste
 		return nil, err
 	}
 	plan := planQuery(n, sortSpec, defs)
-	rows, err := c.execPlan(ctx, n, plan, sortSpec, skip, limit, tbls, defs, hasTTL, false)
+	keepRaw := len(proj) == 0
+	var rows []*storedRow
+	rawOnly := keepRaw && plan.kind == planIndex && plan.indexOnly && len(plan.partitions) == 1 && !hasTTL && txFromContext(ctx) == nil && (plan.sortExact || len(sortSpec) == 0)
+	if rawOnly {
+		need := int64(0)
+		if limit > 0 {
+			need = skip + limit
+		}
+		rows, err = c.execIndexPlan(ctx, n, plan, need, tbls, defs, hasTTL, true, false)
+		if err == nil && skip > 0 {
+			if skip >= int64(len(rows)) {
+				rows = nil
+			} else {
+				rows = rows[skip:]
+			}
+		}
+		if err == nil && limit > 0 && int64(len(rows)) > limit {
+			rows = rows[:limit]
+		}
+	} else {
+		rows, err = c.execPlan(ctx, n, plan, sortSpec, skip, limit, tbls, defs, hasTTL, keepRaw)
+	}
 	if err != nil {
 		return nil, err
 	}
 	docs := make([]bson.D, len(rows))
+	var raws [][]byte
+	if keepRaw {
+		raws = make([][]byte, len(rows))
+	}
 	for i, r := range rows {
 		if len(proj) > 0 {
 			docs[i] = projectDoc(r.doc, proj)
 		} else {
 			docs[i] = r.doc
+			raws[i] = r.raw
 		}
 	}
-	return &Cursor{docs: docs, idx: -1}, nil
+	return &Cursor{docs: docs, raws: raws, idx: -1}, nil
 }
 
 func (c *Collection) FindOne(ctx context.Context, filter any, opts ...options.Lister[options.FindOneOptions]) *SingleResult {
@@ -923,6 +1036,9 @@ func (c *Collection) FindOne(ctx context.Context, filter any, opts ...options.Li
 	}
 	if len(cur.docs) == 0 {
 		return &SingleResult{err: ErrNoDocuments}
+	}
+	if len(cur.raws) > 0 && len(cur.raws[0]) > 0 {
+		return &SingleResult{raw: cur.raws[0]}
 	}
 	raw, err := marshal(cur.docs[0])
 	return &SingleResult{raw: raw, err: err}
@@ -953,7 +1069,7 @@ func (c *Collection) CountDocuments(ctx context.Context, filter any, opts ...opt
 
 	// Fast path: index-only count (no d_<col> reads!) when filter is fully covered by a single-partition index.
 	if plan.kind == planIndex && plan.indexOnly && txFromContext(ctx) == nil && len(plan.partitions) == 1 {
-		if len(plan.cLo) == 0 && len(plan.cHi) == 0 && limit == 0 && plan.idx.name == "_tid" {
+		if len(plan.cLo) == 0 && len(plan.cHi) == 0 && limit == 0 && (plan.idx.name == "_tid" || plan.idx.name == "live_1") {
 			var cnt int64
 			err := c.client.session.Query(tbls.qCountTid, plan.idx.name, plan.partitions[0]).WithContext(ctx).Scan(&cnt)
 			if err == nil {
@@ -1042,6 +1158,115 @@ func (c *Collection) Distinct(ctx context.Context, fieldName string, filter any)
 		return &DistinctResult{err: err}
 	}
 	plan := planQuery(n, nil, defs)
+	if plan.kind == planIndex && !hasTTL && txFromContext(ctx) == nil && len(plan.partitions) == 1 && len(plan.idx.fields) == 2 && plan.idx.fields[1].path == fieldName && !plan.idx.fields[1].desc && plan.idx.partial != nil {
+		// Check if every constraint in filter other than field 0 is implied by the partial index itself: then x_<col>.c holds exact distinct values!
+		byField, _ := collectConstraints(n)
+		allCovered := len(byField) > 0
+		partialMap := map[string][]op{}
+		for _, pc := range conjuncts(plan.idx.partial) {
+			if pn, ok := pc.(*pathNode); ok {
+				partialMap[pn.path] = pn.ops
+			}
+		}
+		for path, ops := range byField {
+			if path == plan.idx.fields[0].path {
+				continue
+			}
+			pOps := partialMap[path]
+			if len(pOps) == 0 {
+				allCovered = false
+				break
+			}
+			for _, qo := range ops {
+				ok := false
+				for _, req := range pOps {
+					if opImplied(req, []op{qo}) {
+						ok = true
+						break
+					}
+				}
+				if !ok {
+					allCovered = false
+					break
+				}
+			}
+			if !allCovered {
+				break
+			}
+		}
+		if allCovered {
+			cql := fmt.Sprintf(`SELECT c FROM %s WHERE i = ? AND p = ?`, tbls.xTable)
+			args := []any{plan.idx.name, plan.partitions[0]}
+			if len(plan.cLo) > 0 {
+				cql += ` AND c >= ?`
+				args = append(args, plan.cLo)
+			}
+			if len(plan.cHi) > 0 {
+				cql += ` AND c < ?`
+				args = append(args, plan.cHi)
+			}
+			iter := c.client.session.Query(cql, args...).WithContext(ctx).PageSize(2000).Iter()
+			var cBytes, prev []byte
+			var vals bson.A
+			for iter.Scan(&cBytes) {
+				if len(cBytes) == 0 || bytes.Equal(cBytes, prev) {
+					continue
+				}
+				if s, ok := decodeTextKey(cBytes); ok {
+					prev = slices.Clone(cBytes)
+					vals = append(vals, s)
+				}
+			}
+			if err := iter.Close(); err != nil {
+				return &DistinctResult{err: err}
+			}
+			return &DistinctResult{vals: vals}
+		}
+	}
+	if plan.kind == planIndex && plan.indexOnly && !hasTTL && txFromContext(ctx) == nil && bytes.IndexByte([]byte(fieldName), '.') < 0 && len(plan.partitions) == 1 {
+		rows, err := c.execIndexPlan(ctx, n, plan, 0, tbls, defs, false, true, false)
+		if err != nil {
+			return &DistinctResult{err: err}
+		}
+		seen := map[string]struct{}{}
+		var vals bson.A
+		for _, r := range rows {
+			rv := bson.Raw(r.raw).Lookup(fieldName)
+			if rv.Type == 0 || rv.Type == bson.TypeNull {
+				continue
+			}
+			if rv.Type == bson.TypeString {
+				s := rv.StringValue()
+				if _, dup := seen[s]; !dup {
+					seen[s] = struct{}{}
+					vals = append(vals, s)
+				}
+				continue
+			}
+			if rv.Type == bson.TypeArray {
+				var arr bson.A
+				if rv.Unmarshal(&arr) == nil {
+					for _, v := range arr {
+						k := string(eqPrefix(v))
+						if _, dup := seen[k]; !dup {
+							seen[k] = struct{}{}
+							vals = append(vals, v)
+						}
+					}
+				}
+				continue
+			}
+			var v any
+			if rv.Unmarshal(&v) == nil {
+				k := string(eqPrefix(v))
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					vals = append(vals, v)
+				}
+			}
+		}
+		return &DistinctResult{vals: vals}
+	}
 	rows, err := c.execPlan(ctx, n, plan, nil, 0, 0, tbls, defs, hasTTL, false)
 	if err != nil {
 		return &DistinctResult{err: err}
@@ -1322,6 +1547,10 @@ func (c *Collection) updateMatching(ctx context.Context, filter, update any, ups
 	if err != nil {
 		return nil, err
 	}
+	prepUpd, err := prepareUpdate(update, arrayFilters)
+	if err != nil {
+		return nil, err
+	}
 	res := &UpdateResult{}
 
 	for attempt := 0; attempt < 6; attempt++ {
@@ -1340,7 +1569,7 @@ func (c *Collection) updateMatching(ctx context.Context, filter, update any, ups
 			}
 			// Build new doc from equality fields in filter + update!
 			seed := upsertSeedFromFilter(fd)
-			newDoc, err := applyUpdate(seed, update, fd, arrayFilters, true)
+			newDoc, err := applyPreparedUpdate(seed, prepUpd, fd, true)
 			if err != nil {
 				return nil, err
 			}
@@ -1367,7 +1596,7 @@ func (c *Collection) updateMatching(ctx context.Context, filter, update any, ups
 		retry := false
 		res = &UpdateResult{}
 		for _, r := range rows {
-			newDoc, err := applyUpdate(r.doc, update, fd, arrayFilters, false)
+			newDoc, err := applyPreparedUpdate(r.doc, prepUpd, fd, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1900,6 +2129,7 @@ func (c *Collection) BulkWrite(ctx context.Context, models []WriteModel, opts ..
 type Cursor struct {
 	Current bson.Raw
 	docs    []bson.D
+	raws    [][]byte
 	idx     int
 	err     error
 }
@@ -1911,6 +2141,10 @@ func (c *Cursor) Next(context.Context) bool {
 	c.idx++
 	if c.idx >= len(c.docs) {
 		return false
+	}
+	if c.idx < len(c.raws) && len(c.raws[c.idx]) > 0 {
+		c.Current = c.raws[c.idx]
+		return true
 	}
 	raw, err := marshal(c.docs[c.idx])
 	if err != nil {
@@ -1926,11 +2160,15 @@ func (c *Cursor) Decode(val any) error {
 		return errorf("cursor has no current document")
 	}
 	if c.Current == nil {
-		raw, err := marshal(c.docs[c.idx])
-		if err != nil {
-			return err
+		if c.idx < len(c.raws) && len(c.raws[c.idx]) > 0 {
+			c.Current = c.raws[c.idx]
+		} else {
+			raw, err := marshal(c.docs[c.idx])
+			if err != nil {
+				return err
+			}
+			c.Current = raw
 		}
-		c.Current = raw
 	}
 	return decodeInto(c.Current, val)
 }
@@ -1964,11 +2202,64 @@ func (c *Cursor) All(ctx context.Context, results any) error {
 	if c.err != nil {
 		return c.err
 	}
-	arr := make(bson.A, len(c.docs))
-	for i, d := range c.docs {
-		arr[i] = d
+	rv := reflect.ValueOf(results)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errorf("results must be a non-nil pointer")
 	}
-	return decodeArrayInto(arr, results)
+	dest := rv.Elem()
+	if dest.Kind() != reflect.Slice {
+		arr := make(bson.A, len(c.docs))
+		for i, d := range c.docs {
+			arr[i] = d
+		}
+		return decodeArrayInto(arr, results)
+	}
+	n := len(c.docs)
+	sliceType := dest.Type()
+	elemType := sliceType.Elem()
+	out := reflect.MakeSlice(sliceType, n, n)
+	if n == 0 {
+		dest.Set(out)
+		return nil
+	}
+	if elemType == reflect.TypeFor[bson.D]() {
+		for i, d := range c.docs {
+			if d == nil && i < len(c.raws) && len(c.raws[i]) > 0 {
+				var dec bson.D
+				_ = bson.Unmarshal(c.raws[i], &dec)
+				d = dec
+			}
+			out.Index(i).Set(reflect.ValueOf(d))
+		}
+		dest.Set(out)
+		return nil
+	}
+	isPtr := elemType.Kind() == reflect.Pointer
+	for i := 0; i < n; i++ {
+		var raw bson.Raw
+		if i < len(c.raws) && len(c.raws[i]) > 0 {
+			raw = c.raws[i]
+		} else {
+			var err error
+			raw, err = marshal(c.docs[i])
+			if err != nil {
+				return err
+			}
+		}
+		if isPtr {
+			elem := reflect.New(elemType.Elem())
+			if err := decodeInto(raw, elem.Interface()); err != nil {
+				return err
+			}
+			out.Index(i).Set(elem)
+		} else {
+			if err := decodeInto(raw, out.Index(i).Addr().Interface()); err != nil {
+				return err
+			}
+		}
+	}
+	dest.Set(out)
+	return nil
 }
 
 func (c *Cursor) Err() error         { return c.err }

@@ -38,7 +38,7 @@ func (a *App) Router() *gin.Engine {
 		_ = r.SetTrustedProxies([]string{})
 	}
 	// hostGate first: master.<DOMAIN> is the root console's own service (master.go), the same port, another API.
-	r.Use(recoverPanic(), a.hostGate, a.admit, a.requestGuard, a.blockedDevice, logSlow, gzipJSON)
+	r.Use(recoverPanic(), a.hostGate, a.admit, a.requestGuard, a.blockedDevice, logSlow, a.gzipJSON)
 	r.GET("/api/status", a.status)
 	r.GET("/robots.txt", a.robots)
 	r.GET("/sitemap.xml", a.sitemap)
@@ -146,7 +146,7 @@ func isDesktop(p string) bool { return strings.HasPrefix(asDesktop(p), desktopAP
 // publicRoutes: pages people outside the company open: customer care, payment links and the public site. Nothing here reads a
 // team session.
 func (a *App) publicRoutes(r *gin.Engine) {
-	open := r.Group("/api/public", a.rateLimit("public", 600, time.Minute))
+	open := r.Group("/api/public", a.localRateLimit("public", 600, time.Minute))
 	// The public site (the app's /plans and /downloads): plans root left on, and the installers in DOWNLOAD_DIR.
 	open.GET("/plans", a.sitePlans)
 	open.GET("/site", a.siteInfo)

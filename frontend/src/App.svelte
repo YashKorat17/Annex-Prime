@@ -6,14 +6,12 @@
  import { Input } from '$lib/components/ui/input';
  import { NativeSelect } from '$lib/components/ui/native-select';
  import { Toaster } from '$lib/components/ui/sonner';
- import SuccessBurst from '$lib/components/SuccessBurst.svelte';
- import { celebrate } from '$lib/success.svelte';
  import { toast } from 'svelte-sonner';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Alert from '$lib/components/ui/alert';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { WorkspaceStore } from '$lib/workspace.svelte';
- import { onSignedOut, type Reply } from '$lib/api';
+ import { hasSessionHint, onSignedOut, type Reply } from '$lib/api';
  import { route, go, goBack, canGoBack } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
@@ -21,61 +19,65 @@
  import { accessLabel, featureLabels, fullAi, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase, patterns } from '$lib/validate';
- import { afterSave, deliveryRow, type AfterSave } from '$lib/rowmenu';
+ import type { AfterSave } from '$lib/rowmenu';
  import { tabBar } from '$lib/menu';
  import { outside, closeOnTabOut } from '$lib/outside';
- import Sidebar from '$lib/components/Sidebar.svelte';
- import FirmUnlock from '$lib/components/FirmUnlock.svelte';
- import AuthPage from '$lib/components/AuthPage.svelte';
- import Dashboard from '$lib/components/Dashboard.svelte';
- import Records from '$lib/components/Records.svelte';
- import RecordForm from '$lib/components/RecordForm.svelte';
- import RecordDetail from '$lib/components/RecordDetail.svelte';
- import CustomerStatement from '$lib/components/CustomerStatement.svelte';
- import EmployeeStatement from '$lib/components/EmployeeStatement.svelte';
- import ActivityLog from '$lib/components/ActivityLog.svelte';
- import Team from '$lib/components/Team.svelte';
- import SettingsPage from '$lib/components/SettingsPage.svelte';
- import GlobalSearch from '$lib/components/GlobalSearch.svelte';
- import McxRates from '$lib/components/McxRates.svelte';
- import { fillMcxRate } from '$lib/mcx';
- import RackAlerts from '$lib/components/RackAlerts.svelte';
- import PrintOptionsDialog from '$lib/components/PrintOptionsDialog.svelte';
- import ImageViewer from '$lib/components/ImageViewer.svelte';
- import Notices from '$lib/components/Notices.svelte';
- import Aes from '$lib/components/Aes.svelte';
- import CareDesk from '$lib/components/CareDesk.svelte';
- import StoragePage from '$lib/components/StoragePage.svelte';
- import Scanner from '$lib/components/Scanner.svelte';
- import MarginerPage from '$lib/components/MarginerPage.svelte';
- import ProcessesPage from '$lib/components/ProcessesPage.svelte';
- import ProcessPage from '$lib/components/ProcessPage.svelte';
- import AppsPage from '$lib/components/AppsPage.svelte';
- import RemindersPage from '$lib/components/RemindersPage.svelte';
- import PlannerPage from '$lib/components/PlannerPage.svelte';
- import RetailPage from '$lib/components/RetailPage.svelte';
- import AiInsights from '$lib/components/AiInsights.svelte';
- import Predictions from '$lib/components/Predictions.svelte';
- import ChangelogPage from '$lib/components/ChangelogPage.svelte';
+ import { lazy } from '$lib/lazy.svelte';
+ import { celebrate, success } from '$lib/success.svelte';
+ import { printAsk } from '$lib/printoptions.svelte';
+ import { imageView } from '$lib/imageview.svelte';
  import { appVersion } from '$lib/api';
  import { masterUrl } from '$lib/site';
- import ReportProblem from '$lib/components/ReportProblem.svelte';
- import Site from '$lib/components/site/Site.svelte';
- import SitePlans from '$lib/components/site/Plans.svelte';
- import SiteDownloads from '$lib/components/site/Downloads.svelte';
- import SiteLegal from '$lib/components/site/Legal.svelte';
- import ProfilePage from '$lib/components/posts/ProfilePage.svelte';
- import ReelsPage from '$lib/components/posts/ReelsPage.svelte';
- import ChatPage from '$lib/components/chat/ChatPage.svelte';
  import { chatUnread, loadUnread } from '$lib/chat.svelte';
- import TagPage from '$lib/components/posts/TagPage.svelte';
- import StoryViewer from '$lib/components/posts/StoryViewer.svelte';
- import { loadStories, stories } from '$lib/posts.svelte';
+ import { loadStories, stories, viewer } from '$lib/posts.svelte';
+ // Route and modal components load dynamically on first use so the initial landing/shell chunk stays minimal.
+ const SidebarView = lazy(() => import('$lib/components/Sidebar.svelte'));
+ const FirmUnlockView = lazy(() => import('$lib/components/FirmUnlock.svelte'));
+ const AuthPageView = lazy(() => import('$lib/components/AuthPage.svelte'));
+ const DashboardView = lazy(() => import('$lib/components/Dashboard.svelte'));
+ const RecordsView = lazy(() => import('$lib/components/Records.svelte'));
+ const RecordFormView = lazy(() => import('$lib/components/RecordForm.svelte'));
+ const RecordDetailView = lazy(() => import('$lib/components/RecordDetail.svelte'));
+ const CustomerStatementView = lazy(() => import('$lib/components/CustomerStatement.svelte'));
+ const EmployeeStatementView = lazy(() => import('$lib/components/EmployeeStatement.svelte'));
+ const ActivityLogView = lazy(() => import('$lib/components/ActivityLog.svelte'));
+ const TeamView = lazy(() => import('$lib/components/Team.svelte'));
+ const SettingsPageView = lazy(() => import('$lib/components/SettingsPage.svelte'));
+ const GlobalSearchView = lazy(() => import('$lib/components/GlobalSearch.svelte'));
+ const McxRatesView = lazy(() => import('$lib/components/McxRates.svelte'));
+ const RackAlertsView = lazy(() => import('$lib/components/RackAlerts.svelte'));
+ const SuccessBurstView = lazy(() => import('$lib/components/SuccessBurst.svelte'));
+ const PrintOptionsView = lazy(() => import('$lib/components/PrintOptionsDialog.svelte'));
+ const ImageViewerView = lazy(() => import('$lib/components/ImageViewer.svelte'));
+ const NoticesView = lazy(() => import('$lib/components/Notices.svelte'));
+ const AesView = lazy(() => import('$lib/components/Aes.svelte'));
+ const CareDeskView = lazy(() => import('$lib/components/CareDesk.svelte'));
+ const StoragePageView = lazy(() => import('$lib/components/StoragePage.svelte'));
+ const ScannerView = lazy(() => import('$lib/components/Scanner.svelte'));
+ const MarginerPageView = lazy(() => import('$lib/components/MarginerPage.svelte'));
+ const ProcessesPageView = lazy(() => import('$lib/components/ProcessesPage.svelte'));
+ const ProcessPageView = lazy(() => import('$lib/components/ProcessPage.svelte'));
+ const AppsPageView = lazy(() => import('$lib/components/AppsPage.svelte'));
+ const RemindersPageView = lazy(() => import('$lib/components/RemindersPage.svelte'));
+ const PlannerPageView = lazy(() => import('$lib/components/PlannerPage.svelte'));
+ const RetailPageView = lazy(() => import('$lib/components/RetailPage.svelte'));
+ const AiInsightsView = lazy(() => import('$lib/components/AiInsights.svelte'));
+ const PredictionsView = lazy(() => import('$lib/components/Predictions.svelte'));
+ const ChangelogPageView = lazy(() => import('$lib/components/ChangelogPage.svelte'));
+ const ReportProblemView = lazy(() => import('$lib/components/ReportProblem.svelte'));
+ const SiteView = lazy(() => import('$lib/components/site/Site.svelte'));
+ const SitePlansView = lazy(() => import('$lib/components/site/Plans.svelte'));
+ const SiteDownloadsView = lazy(() => import('$lib/components/site/Downloads.svelte'));
+ const SiteLegalView = lazy(() => import('$lib/components/site/Legal.svelte'));
+ const ProfilePageView = lazy(() => import('$lib/components/posts/ProfilePage.svelte'));
+ const ReelsPageView = lazy(() => import('$lib/components/posts/ReelsPage.svelte'));
+ const ChatPageView = lazy(() => import('$lib/components/chat/ChatPage.svelte'));
+ const TagPageView = lazy(() => import('$lib/components/posts/TagPage.svelte'));
+ const StoryViewerView = lazy(() => import('$lib/components/posts/StoryViewer.svelte'));
  const store=new WorkspaceStore();
- let ready=$state(false);let busy=$state(false);
- // Why the app could not open (the server not answering), before anyone is known to be signed in: a retry, not the sign-in page.
+ let ready=$state(!hasSessionHint()&&!isWorkspacePath(route.path));let busy=$state(false);
  let startError=$state('');
- function start(){startError='';ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
+ function start(){startError='';if(hasSessionHint()||isWorkspacePath(route.path))ready=false;store.init().catch(e=>startError=(e as Error).message).finally(()=>ready=true)}
  let menu=$state(false);let collapsed=$state(false);
  // The account menu at the top right; it closes on a press outside (see outside.ts), so a tap on its items works on iPads too.
  let account=$state<HTMLDetailsElement>();
@@ -83,6 +85,9 @@
  const phone=new MediaQuery('(max-width: 639.98px)');
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
  let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);
+ let searchEver=$state(false);let ratesEver=$state(false);let reportEver=$state(false);
+ $effect(()=>{if(searchOpen)searchEver=true});
+ $effect(()=>{if(ratesOpen)ratesEver=true});
  // Companies: an owner's account runs up to 5, each with its own GSTIN and books. Settings → Companies registers another; the sidebar switches.
  async function chooseFirm(id:string){if(id===store.company.id)return;try{await store.switchFirm(id)}catch(e){toast.error((e as Error).message)}}
  // Every address and what it shows is in routes.ts: the public site, signing in, and the workspace's pages.
@@ -106,6 +111,7 @@
  let planLocked=$derived.by(()=>{const v=view;const f='kind' in v?kindFeatures[v.kind]??'':v.page==='process'?'processes':pageFeatures['/'+v.page]??'';return hasFeature(f)?'':f});
  // A suspended account (root console) opens Customer care alone, to report a problem; every other page says why.
  let reporting=$state(false);
+ $effect(()=>{if(reporting)reportEver=true});
  let isAdmin=$derived(!!user&&['owner','admin'].includes(user.role));
  // Signed out: the site's pages (/, /plans, /downloads, /privacy, /terms), the sign-in pages, and for a workspace page the
  // sign-in page first (it comes back after); any other address is the site's "not found", not a sign-in.
@@ -155,7 +161,7 @@
    // Alt+Shift+G and Alt+Shift+S: the MCX Gold or Silver rate into the field being typed in, a gram or a kilogram as the
    // metal's weight unit is set (fillMcxRate). Save PDF keeps Ctrl+Shift+S.
    if(e.shiftKey&&(e.code==='KeyG'||e.code==='KeyS')){e.preventDefault();e.stopImmediatePropagation();const m=e.code==='KeyG'?'Gold':'Silver',u=unitOf(settingsOf(store.company),m);
-    void fillMcxRate(m,u,e.target).then(r=>toast.success(`MCX ${m.toLowerCase()} ₹${Number(r.value).toLocaleString('en-IN',{minimumFractionDigits:2})} / ${u}${r.put?' put in the field':''} · expiry ${dateLabel(r.expiry)}`,{duration:r.put?1800:5000})).catch(err=>toast.error((err as Error).message));return}
+    void import('$lib/mcx').then(({fillMcxRate})=>fillMcxRate(m,u,e.target)).then(r=>toast.success(`MCX ${m.toLowerCase()} ₹${Number(r.value).toLocaleString('en-IN',{minimumFractionDigits:2})} / ${u}${r.put?' put in the field':''} · expiry ${dateLabel(r.expiry)}`,{duration:r.put?1800:5000})).catch(err=>toast.error((err as Error).message));return}
    // Alt+N: a new record of this module; Alt+I, P, O, M: invoices, payments, orders, metal stock.
    const to=({KeyI:'/invoices',KeyP:'/payments',KeyO:'/orders',KeyM:gates.metalStock?'/metal-stock':''} as Record<string,string>)[e.code];
    const fresh='kind' in view&&canWrite(store.user.role,view.kind)?view.kind:newKind;
@@ -184,13 +190,13 @@
  // after: Save & Print, Save & Instant Print or Save & PDF on an invoice or payment, done once it is saved.
  async function save(r:ERPRecord|ERPRecord[],after?:AfterSave){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
   // A saved invoice or retail bill that hands goods over offers its delivery slip (Settings → Printing → Delivery slip).
-  const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true})}};
+  const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void import('$lib/rowmenu').then(({deliveryRow})=>deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true}))}};
   await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply},'Saved',slip);
   // The success animation plays over the page while it moves on (run threw, and this never ran, if the save failed).
   celebrate(editing?'Saved':'Created');
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
   go(saved?.type==='retail'?`/${kindPath(kind)}/${saved.id}?pay=1`:editing?`/${kindPath(kind)}/${view.id}`:route.query.has('employee')?`/employees/${saved?.customerId}`:`/${kindPath(kind)}`);
-  const done=saved;if(done&&after)void afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after)}
+  const done=saved;if(done&&after)void import('$lib/rowmenu').then(({afterSave})=>afterSave(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true},after))}
  async function action(name:'issue'|'convert'|'stock'|'shift'|'status'|'archive',payload?:unknown,target?:ERPRecord){const r=target||record;if(!r)return;
   const reply=await store.action(r,name,payload).catch(e=>{toast.error((e as Error).message);throw e});toast.success(reply.message);
   if(name==='issue'||name==='convert')celebrate(name==='issue'?'Issued':'Converted');
@@ -212,19 +218,19 @@
 
 <Toaster position={phone.current?'top-center':'bottom-right'} closeButton/>
 <!-- The success animation after a save (celebrate in lib/success.svelte.ts). -->
-<SuccessBurst/>
+{#if success.n>0&&SuccessBurstView.current}{@const C=SuccessBurstView.current}<C/>{/if}
 <!-- A statement's Instant Print asks its page here first (askPrintOptions). -->
-<PrintOptionsDialog/>
+{#if printAsk.current&&PrintOptionsView.current}{@const C=PrintOptionsView.current}<C/>{/if}
 <!-- A product's photos full screen, from any thumbnail (viewImages). -->
-<ImageViewer/>
+{#if imageView.current&&ImageViewerView.current}{@const C=ImageViewerView.current}<C/>{/if}
 {#if !ready}<div class="grid min-h-dvh place-items-center"><div class="flex items-center gap-2.5"><img src="/brand.svg" alt="" class="size-7 animate-pulse"/><span class="label">Loading AnnexOne…</span></div></div>
 {:else if !user&&startError&&!authMode&&!sitePage}<div class="grid min-h-dvh place-items-center p-4"><div class="grid max-w-sm justify-items-center gap-3 text-center"><img src="/brand.svg" alt="" class="size-7"/><p class="font-medium">AnnexOne could not open</p><p class="label">{startError}</p><div class="flex gap-2"><Button onclick={start}>Try again</Button><Button variant="outline" href="/login">Sign in</Button></div></div></div>
 {:else if !user}
- {#if authMode}<AuthPage mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>
- {:else if sitePage}<Site page={sitePage}/>
- {:else if !isWorkspacePath(route.path)}<Site page="missing"/>{/if}
+ {#if authMode}{@const C=AuthPageView.current}{#if C}<C mode={authMode} authenticate={async auth=>{startError='';await store.authenticate(auth);toast.success(auth.message||`Signed in to ${auth.company.name}`)}}/>{/if}
+ {:else if sitePage}{@const C=SiteView.current}{#if C}<C page={sitePage}/>{/if}
+ {:else if !isWorkspacePath(route.path)}{@const C=SiteView.current}{#if C}<C page="missing"/>{/if}{/if}
 {:else}
-<Sidebar {user} company={store.company} firms={store.firms} choose={chooseFirm} collapsed={narrowSide} open={menu} close={()=>menu=false} {logout}/>
+{#if SidebarView.current}{@const C=SidebarView.current}<C {user} company={store.company} firms={store.firms} choose={chooseFirm} collapsed={narrowSide} open={menu} close={()=>menu=false} {logout}/>{/if}
 <!-- Phones and tablets (below lg): the sidebar is a drawer, a tab bar sits at the bottom and lists add with a round button. -->
 <div class={['flex min-h-dvh flex-col transition-[padding] duration-200',narrowSide?'lg:pl-16':'lg:pl-64']}>
  <header class="no-print sticky top-0 z-20 flex h-(--header-h) items-center gap-1.5 border-b bg-white/95 px-2 pt-(--safe-top) backdrop-blur sm:gap-2 sm:px-4 lg:px-6">
@@ -240,8 +246,8 @@
    {:else}<ToggleGroup.Root type="single" variant="outline" size="sm" value={store.metal} onValueChange={v=>{if(v)chooseMetal(v as Metal)}} aria-label="Commodity">{#each store.settings.metals.map(x=>x.name) as m (m)}<ToggleGroup.Item value={m} title={`Work in ${m.toLowerCase()}`} class="px-2 text-xs font-semibold sm:px-2.5 sm:text-sm"><span class={['metal-dot',m.toLowerCase()]}></span><span class="sm:hidden">{m.slice(0,1)}</span><span class="hidden sm:inline">{m}</span></ToggleGroup.Item>{/each}</ToggleGroup.Root>{/if}
    <Button variant="outline" onclick={()=>searchOpen=true} aria-label="Search"><Search data-icon="inline-start"/><span class="hidden sm:inline">Search</span><kbd class="label hidden lg:inline">Ctrl K</kbd></Button>
    {#if newKind}<Button href={`/${kindPath(newKind)}/new`} class="hidden lg:inline-flex"><Plus data-icon="inline-start"/>New {kindLabels[newKind].one.toLowerCase()}</Button>{/if}
-   <RackAlerts records={store.view} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>
-   <Notices {store}/>
+   {#if RackAlertsView.current}{@const C=RackAlertsView.current}<C records={store.view} company={store.company} writable={canWrite(user.role,'racks')} remove={r=>action('archive',undefined,r)}/>{/if}
+   {#if NoticesView.current}{@const C=NoticesView.current}<C {store}/>{/if}
    <details class="relative hidden sm:block" use:outside={()=>{if(account)account.open=false}} bind:this={account} onfocusout={closeOnTabOut}>
     <summary class="grid size-9 cursor-pointer list-none place-items-center rounded-full border bg-muted text-xs font-semibold [&::-webkit-details-marker]:hidden" aria-label="Account menu">{user.name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()}</summary>
     <div class="absolute right-0 mt-2 w-60 rounded-md border bg-white p-1 shadow-lg">
@@ -261,45 +267,47 @@
   {:else if planLocked}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{featureLabels[planLocked]??planLocked} is not in your plan</p><p class="label">Your account is on {store.access?.plan??'a plan'}, which does not include it. Ask AnnexOne to change your plan; your data is kept.</p><div class="flex flex-wrap justify-center gap-2"><Button href="/">Go to overview</Button><Button variant="outline" href="/care?tab=problems">Ask AnnexOne</Button></div></div>
   {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
-  {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}<SitePlans access={store.access} signedIn/>{:else if view.site==='downloads'}<SiteDownloads root={!!user.root}/>{:else}<div class="mx-auto max-w-3xl"><SiteLegal page={view.site}/></div>{/if}</div>
-  {:else if view.page==='overview'}<Dashboard records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>
-  {:else if view.page==='list'&&view.kind==='retail'}<RetailPage {store}/>
-  {:else if view.page==='list'}{#key view.kind}<Records kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}
+  {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{@const C=SitePlansView.current}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{@const C=SiteDownloadsView.current}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{@const C=SiteLegalView.current}<C page={view.site}/>{/if}</div>{/if}</div>
+  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>{/if}
+  {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{@const C=RetailPageView.current}<C {store}/>{/if}
+  {:else if view.page==='list'}{#if RecordsView.current}{@const C=RecordsView.current}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}
    {@const v=view}
    <div class={['mx-auto grid gap-3',['invoices','retail','estimates','orders','payments'].includes(v.kind)?'max-w-6xl':'max-w-4xl']}>
     <Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(v.id?`/${kindPath(v.kind)}/${v.id}`:listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
     {#if !canWrite(user.role,v.kind)}<p>Your role does not allow this action.</p>
+    {:else if v.id&&!record&&!store.recordsLoaded}<p class="label py-8 text-center">Loading…</p>
     {:else if v.id&&!record}<p>This record was not found. It may have been deleted.</p>
-    {:else}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<RecordForm kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
+    {:else if RecordFormView.current}{@const C=RecordFormView.current}{#key `${v.kind}/${v.id}/${v.invoice}/${store.metal}/${route.query.has('retail')}`}<C kind={v.kind} records={store.records} company={store.company} metal={store.metal} {busy} submit={save} editing={!!record} addImage={(f:File)=>store.addImage(f)} addCustomer={async c=>(await store.create('customers',c)).data} findBusiness={q=>store.findAes(q)} initial={record||(v.invoice?{invoiceId:v.invoice} as ERPRecord:undefined)} {store}/>{/key}{/if}
    </div>
   {:else if view.page==='detail'}
    {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(listHome.href)}><ArrowLeft data-icon="inline-start"/>Back</Button>
-    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#key record.id}<RecordDetail {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}</section></div>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{@const C=RecordDetailView.current}{#key record.id}<C {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
+   {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
-  {:else if view.page==='profile'}{#key view.tid}<ProfilePage {store} tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}
-  {:else if view.page==='tag'}{#key view.tag}<TagPage tag={view.tag} changes={store.changes.posts??0}/>{/key}
-  {:else if view.page==='reels'}<ReelsPage canFollow={canWrite(user.role,'posts')}/>
-  {:else if view.page==='chat'}{#key store.company.id}<ChatPage with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}
-  {:else if view.page==='aes'}<Aes {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>
-  {:else if view.page==='care'}<CareDesk {store}/>
-  {:else if view.page==='storage'}<StoragePage/>
-  {:else if view.page==='ai'}{#key `${store.company.id}/${store.metal}`}<AiInsights {store}/>{/key}
-  {:else if view.page==='predictions'}{#if fullAi(user)}{#key `${store.company.id}/${store.metal}`}<Predictions {store}/>{/key}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are for the root account and the people it lets in.</p>{/if}
-  {:else if view.page==='scanner'}<Scanner records={store.records}/>
-  {:else if view.page==='marginer'}<MarginerPage {store} writable={canWrite(user.role,'products')}/>
-  {:else if view.page==='processes'}<ProcessesPage {store} writable={canWrite(user.role,'products')}/>
-  {:else if view.page==='process'}{#key `${view.product}/${view.customer}`}<ProcessPage {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}
-  {:else if view.page==='apps'}<AppsPage {user}/>
-  {:else if view.page==='planner'}<PlannerPage {store} writable={canWrite(user.role,'planner')}/>
-  {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}<RemindersPage {store} writable={canWrite(user.role,'expenses')}/>{:else}<p>Your role does not allow this.</p>{/if}
+  {:else if view.page==='profile'}{#if ProfilePageView.current}{@const C=ProfilePageView.current}{#key view.tid}<C {store} tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}{/if}
+  {:else if view.page==='tag'}{#if TagPageView.current}{@const C=TagPageView.current}{#key view.tag}<C tag={view.tag} changes={store.changes.posts??0}/>{/key}{/if}
+  {:else if view.page==='reels'}{#if ReelsPageView.current}{@const C=ReelsPageView.current}<C canFollow={canWrite(user.role,'posts')}/>{/if}
+  {:else if view.page==='chat'}{#if ChatPageView.current}{@const C=ChatPageView.current}{#key store.company.id}<C with={view.with} changes={store.changes.chat??0} me={store.company.id}/>{/key}{/if}
+  {:else if view.page==='aes'}{#if AesView.current}{@const C=AesView.current}<C {store} id={view.bill} writable={canWrite(user.role,'invoices')}/>{/if}
+  {:else if view.page==='care'}{#if CareDeskView.current}{@const C=CareDeskView.current}<C {store}/>{/if}
+  {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C/>{/if}
+  {:else if view.page==='ai'}{#if AiInsightsView.current}{@const C=AiInsightsView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
+  {:else if view.page==='predictions'}{#if fullAi(user)}{#if PredictionsView.current}{@const C=PredictionsView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are for the root account and the people it lets in.</p>{/if}
+  {:else if view.page==='scanner'}{#if ScannerView.current}{@const C=ScannerView.current}<C records={store.records}/>{/if}
+  {:else if view.page==='marginer'}{#if MarginerPageView.current}{@const C=MarginerPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}
+  {:else if view.page==='processes'}{#if ProcessesPageView.current}{@const C=ProcessesPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}
+  {:else if view.page==='process'}{#if ProcessPageView.current}{@const C=ProcessPageView.current}{#key `${view.product}/${view.customer}`}<C {store} productId={view.product} customer={view.customer} writable={canWrite(user.role,'products')} worksWritable={canWrite(user.role,'works')}/>{/key}{/if}
+  {:else if view.page==='apps'}{#if AppsPageView.current}{@const C=AppsPageView.current}<C {user}/>{/if}
+  {:else if view.page==='planner'}{#if PlannerPageView.current}{@const C=PlannerPageView.current}<C {store} writable={canWrite(user.role,'planner')}/>{/if}
+  {:else if view.page==='reminders'}{#if canRead(user.role,'expenses')}{#if RemindersPageView.current}{@const C=RemindersPageView.current}<C {store} writable={canWrite(user.role,'expenses')}/>{/if}{:else}<p>Your role does not allow this.</p>{/if}
   <!-- The root console and backups are the master console's own service (master.<DOMAIN>, backend master.go); this address has neither. -->
   {:else if (view.page==='backups'||view.page==='root')&&user.root}<div class="grid max-w-xl gap-2 rounded-lg border p-5"><p class="font-medium">The root console moved to its own address</p><p class="label">The root console and backups open only on the master console, with its own sign-in.</p><div><Button size="sm" href={masterUrl}>Open the master console</Button></div></div>
   {:else if view.page==='backups'}<p>Only the root account of AnnexOne can use backups.</p>
-  {:else if view.page==='team'}{#if isAdmin}<Team users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{:else}<p>Ask your company owner to manage team access.</p>{/if}
-  {:else if view.page==='activity'}<ActivityLog events={store.data.audit} live canRead={isAdmin}/>
-  {:else if view.page==='settings'}<SettingsPage {store} canEdit={isAdmin} {logout}/>
-  {:else if view.page==='changelog'}<ChangelogPage/>
+  {:else if view.page==='team'}{#if isAdmin}{#if TeamView.current}{@const C=TeamView.current}<C users={store.data.team} current={user} add={()=>teamOpen=true} toggle={(u:User)=>run(()=>store.toggleUser(u))} {busy}/>{/if}{:else}<p>Ask your company owner to manage team access.</p>{/if}
+  {:else if view.page==='activity'}{#if ActivityLogView.current}{@const C=ActivityLogView.current}<C events={store.data.audit} live canRead={isAdmin}/>{/if}
+  {:else if view.page==='settings'}{#if SettingsPageView.current}{@const C=SettingsPageView.current}<C {store} canEdit={isAdmin} {logout}/>{/if}
+  {:else if view.page==='changelog'}{#if ChangelogPageView.current}{@const C=ChangelogPageView.current}<C/>{/if}
   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="text-4xl font-semibold">404</p><p>This page does not exist.</p><Button href="/">Go to overview</Button></div>{/if}
  </main>{/key}
  <footer class="no-print hidden border-t border-zinc-200/70 bg-transparent px-4 py-3 md:px-6 lg:block">
@@ -317,16 +325,16 @@
  {#if newKind}<a class="fab no-print" href={`/${kindPath(newKind)}/new`} aria-label={`New ${kindLabels[newKind].one.toLowerCase()}`} title={`New ${kindLabels[newKind].one.toLowerCase()}`}><Plus class="size-6"/></a>{/if}
 {/if}
 
-<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if record?.kind==='customers'}<CustomerStatement customer={record} company={store.company} records={store.records} metal={store.metal}/>{:else if record?.kind==='employees'}<EmployeeStatement employee={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
+<Dialog.Root bind:open={statementOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-4xl"><Dialog.Header><Dialog.Title>Account statement</Dialog.Title><Dialog.Description>{record?.kind==='employees'?'Opening balance, works, work payments and running balance.':'Opening amount, invoices, payments and running balance.'}</Dialog.Description></Dialog.Header>{#if statementOpen&&record?.kind==='customers'&&CustomerStatementView.current}{@const C=CustomerStatementView.current}<C customer={record} company={store.company} records={store.records} metal={store.metal}/>{:else if statementOpen&&record?.kind==='employees'&&EmployeeStatementView.current}{@const C=EmployeeStatementView.current}<C employee={record} company={store.company} records={store.records} metal={store.metal}/>{/if}</Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={teamOpen}><Dialog.Content class="sm:max-w-md"><Dialog.Header><Dialog.Title>Add team member</Dialog.Title><Dialog.Description>Share the initial password with them privately. They can change it with “Forgot password”.</Dialog.Description></Dialog.Header><form class="grid gap-4" onsubmit={addMember}><label class="grid gap-1.5"><span class="label">Full name</span><Input name="name" required minlength={2} maxlength={100} oninput={titleCase}/></label><label class="grid gap-1.5"><span class="label">Email</span><Input name="email" type="email" required maxlength={254}/></label><label class="grid gap-1.5"><span class="label">Username (they sign in with it; it cannot change later)</span><Input name="username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="off" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/></label><label class="grid gap-1.5"><span class="label">Role</span><NativeSelect class="w-full" name="role"><option value="staff">Staff: customers, estimates, orders</option><option value="accountant">Accountant: sales, finance</option><option value="manager">Manager: all business modules</option><option value="viewer">Viewer: read only</option>{#if user.role==='owner'}<option value="admin">Administrator: business and team</option>{/if}</NativeSelect></label><label class="grid gap-1.5"><span class="label">Initial password (8–72 characters)</span><Input name="password" type="password" required minlength={8} maxlength={72} autocomplete="new-password"/></label><Button type="submit" disabled={busy}>{busy?'Adding…':'Add member'}</Button></form></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={keysOpen}><Dialog.Content class="max-h-[92vh] overflow-y-auto sm:max-w-lg"><Dialog.Header><Dialog.Title>Keyboard shortcuts</Dialog.Title><Dialog.Description>Alt shortcuts work anywhere; F keys and Alt S on a form.</Dialog.Description></Dialog.Header>
  {#each shortcuts as [group,rows]}<section class="grid gap-1"><h3 class="label font-medium tracking-wide uppercase">{group}</h3><dl class="grid gap-1">{#each rows as [keys,what]}<div class="flex items-center justify-between gap-3 border-b py-1 last:border-0"><dt>{what}</dt><dd class="flex shrink-0 gap-1">{#each keys.split(' ') as k}<kbd class="rounded border bg-muted px-1.5 py-0.5 text-xs font-medium">{k.replaceAll('_',' ')}</kbd>{/each}</dd></div>{/each}</dl></section>{/each}
 </Dialog.Content></Dialog.Root>
 <!-- Stories play full screen over any page: the overview's row, the customer list's rings and profiles open them. -->
-<StoryViewer/>
-<GlobalSearch {store} {user} bind:open={searchOpen}/>
-<McxRates bind:open={ratesOpen}/>
-<FirmUnlock {store}/>
+{#if viewer.ring>=0&&StoryViewerView.current}{@const C=StoryViewerView.current}<C/>{/if}
+{#if searchEver&&GlobalSearchView.current}{@const C=GlobalSearchView.current}<C {store} {user} bind:open={searchOpen}/>{/if}
+{#if ratesEver&&McxRatesView.current}{@const C=McxRatesView.current}<C bind:open={ratesOpen}/>{/if}
+{#if store.unlocking&&FirmUnlockView.current}{@const C=FirmUnlockView.current}<C {store}/>{/if}
 <!-- Private company login request when "Selected devices" is active and an unselected device enters valid credentials. -->
 {#if user.role==='owner'&&store.privacyRequests.length>0}{@const req=store.privacyRequests[0]}
 <Dialog.Root open={true} onOpenChange={()=>{/* stays open until Block or Accept is chosen */}}>
@@ -353,5 +361,5 @@
 <Dialog.Root open={!user.username&&!store.access?.suspended} onOpenChange={()=>{/* stays open until a username is saved */}}><Dialog.Content class="sm:max-w-md" showCloseButton={false} interactOutsideBehavior="ignore" escapeKeydownBehavior="ignore"><Dialog.Header><Dialog.Title>Choose your username</Dialog.Title><Dialog.Description>Every account needs one: you sign in with it, and other businesses find you by it. It cannot change later, and only one account can hold it.</Dialog.Description></Dialog.Header>
  <form class="grid gap-3" onsubmit={saveUsername}><Input bind:value={username} aria-label="Username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/>{#if usernameError}<p class="text-destructive text-sm" role="alert">{usernameError}</p>{/if}<div class="flex flex-wrap gap-2"><Button type="submit" disabled={busy}>{busy?'Saving…':'Save username'}</Button><Button type="button" variant="ghost" onclick={logout}>Log out</Button></div></form>
 </Dialog.Content></Dialog.Root>
-<ReportProblem {store} bind:open={reporting}/>
+{#if reportEver&&ReportProblemView.current}{@const C=ReportProblemView.current}<C {store} bind:open={reporting}/>{/if}
 {/if}

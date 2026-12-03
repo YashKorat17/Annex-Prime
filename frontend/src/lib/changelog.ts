@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.51', date: '2026-12-03',
+  changes: [
+   'Pages open much faster: smaller initial app download, in-memory compressed static assets, tuned TCP/HTTP keepalive connections, and instant first paint.',
+   'Database lookups, categories, lists, and saves run faster at scale using covered index scans, singleflight list caching, record-level locking, and background workers for audit logs, live updates, and events (with Kafka removed).',
+   'Typing names now lets you capitalize any letter in any word instead of forcing every letter after the first to lowercase.',
+  ],
+ },
+ {
   version: '1.50', date: '2026-12-02',
   changes: [
    'Saving invoices and other records is much faster, and busy periods queue smoothly instead of timing out.',

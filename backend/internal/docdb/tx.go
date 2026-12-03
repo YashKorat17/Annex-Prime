@@ -57,6 +57,11 @@ func txFromContext(ctx context.Context) *txState {
 	return nil
 }
 
+// InTx reports whether ctx carries an active multi-statement transaction.
+func InTx(ctx context.Context) bool {
+	return txFromContext(ctx) != nil
+}
+
 func overlayKey(ks, col string, idKey []byte) string {
 	return ks + "." + col + "|" + string(idKey)
 }
@@ -184,17 +189,42 @@ func (c *Client) applySingleOp(ctx context.Context, op *txOp) error {
 		}
 	}
 
-	// 1. Claim new unique keys first (only ones not already held by old document).
-	claimedU, err := c.claimUniqueKeys(ctx, tbls, op.IDKey, op.OldU, op.NewU, op.TTLSec)
-	if err != nil {
-		return err
-	}
+	var claimed []indexEntry
+	if op.IsInsert {
+		// On inserts, claim unique keys and write secondary index rows concurrently before inserting d_<col>.
+		var wg sync.WaitGroup
+		var claimErr, writeErr error
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			claimed, claimErr = c.claimUniqueKeys(ctx, tbls, op.IDKey, op.OldU, op.NewU, op.TTLSec)
+		}()
+		writeErr = c.writeIndexEntries(ctx, tbls, op.IDKey, op.OldX, op.NewX, op.TTLSec)
+		wg.Wait()
+		if claimErr != nil {
+			if writeErr == nil {
+				c.deleteIndexEntries(ctx, tbls, op.IDKey, diffIndexEntries(op.NewX, nil))
+			}
+			return claimErr
+		}
+		if writeErr != nil {
+			c.releaseUniqueKeys(ctx, tbls, op.IDKey, claimed)
+			return writeErr
+		}
+	} else {
+		// 1. Claim new unique keys first (only ones not already held by old document).
+		claimed, err = c.claimUniqueKeys(ctx, tbls, op.IDKey, op.OldU, op.NewU, op.TTLSec)
+		if err != nil {
+			return err
+		}
 
-	// 2. Write new index entries BEFORE updating d_<col> so queries never miss the document.
-	if err := c.writeIndexEntries(ctx, tbls, op.IDKey, op.OldX, op.NewX, op.TTLSec); err != nil {
-		c.releaseUniqueKeys(ctx, tbls, op.IDKey, claimedU)
-		return err
+		// 2. Write new index entries BEFORE updating d_<col> so queries never miss the document.
+		if err := c.writeIndexEntries(ctx, tbls, op.IDKey, op.OldX, op.NewX, op.TTLSec); err != nil {
+			c.releaseUniqueKeys(ctx, tbls, op.IDKey, claimed)
+			return err
+		}
 	}
+	claimedU := claimed
 
 	// 3. Apply CAS on d_<col>.
 	var applied bool
@@ -240,9 +270,22 @@ func (c *Client) applySingleOp(ctx context.Context, op *txOp) error {
 		return err
 	}
 
-	// 4. Clean up stale index entries and stale unique keys after d_<col> committed.
-	c.deleteIndexEntries(ctx, tbls, op.IDKey, diffIndexEntries(op.OldX, op.NewX))
-	c.releaseUniqueKeys(ctx, tbls, op.IDKey, diffUniqueEntries(op.OldU, op.NewU))
+	// 4. Clean up stale index entries and stale unique keys after d_<col> committed (concurrently when both exist).
+	delX := diffIndexEntries(op.OldX, op.NewX)
+	relU := diffUniqueEntries(op.OldU, op.NewU)
+	if len(delX) > 0 && len(relU) > 0 {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.deleteIndexEntries(ctx, tbls, op.IDKey, delX)
+		}()
+		c.releaseUniqueKeys(ctx, tbls, op.IDKey, relU)
+		wg.Wait()
+	} else {
+		c.deleteIndexEntries(ctx, tbls, op.IDKey, delX)
+		c.releaseUniqueKeys(ctx, tbls, op.IDKey, relU)
+	}
 	return nil
 }
 
@@ -428,8 +471,21 @@ func (c *Client) finishCommittedTx(ctx context.Context, coordKS, txID string, op
 		if err != nil {
 			return err
 		}
-		c.deleteIndexEntries(qctx, tbls, op.IDKey, diffIndexEntries(op.OldX, op.NewX))
-		c.releaseUniqueKeys(qctx, tbls, op.IDKey, diffUniqueEntries(op.OldU, op.NewU))
+		delX := diffIndexEntries(op.OldX, op.NewX)
+		relU := diffUniqueEntries(op.OldU, op.NewU)
+		if len(delX) > 0 && len(relU) > 0 {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c.deleteIndexEntries(qctx, tbls, op.IDKey, delX)
+			}()
+			c.releaseUniqueKeys(qctx, tbls, op.IDKey, relU)
+			wg.Wait()
+		} else {
+			c.deleteIndexEntries(qctx, tbls, op.IDKey, delX)
+			c.releaseUniqueKeys(qctx, tbls, op.IDKey, relU)
+		}
 		return nil
 	}
 	if len(ops) == 1 {
@@ -518,8 +574,8 @@ func (c *Client) claimUniqueKeys(ctx context.Context, tbls colTables, idKey []by
 	if len(toClaim) == 0 {
 		return nil, nil
 	}
-	var claimed []indexEntry
-	for _, u := range toClaim {
+	if len(toClaim) == 1 {
+		u := toClaim[0]
 		m := map[string]any{}
 		var applied bool
 		var err error
@@ -529,17 +585,50 @@ func (c *Client) claimUniqueKeys(ctx context.Context, tbls colTables, idKey []by
 			applied, err = c.session.Query(tbls.qClaimU, u.i, u.uk, idKey).WithContext(ctx).MapScanCAS(m)
 		}
 		if err != nil {
-			c.releaseUniqueKeys(ctx, tbls, idKey, claimed)
 			return nil, err
 		}
 		curID, _ := m["id"].([]byte)
 		if !applied && !bytes.Equal(curID, idKey) {
-			c.releaseUniqueKeys(ctx, tbls, idKey, claimed)
 			return nil, dupError(u.i)
 		}
 		if applied {
-			claimed = append(claimed, u)
+			return []indexEntry{u}, nil
 		}
+		return nil, nil
+	}
+	var claimMu sync.Mutex
+	var claimed []indexEntry
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(8)
+	for _, u := range toClaim {
+		u := u
+		g.Go(func() error {
+			m := map[string]any{}
+			var applied bool
+			var err error
+			if ttlSec > 0 {
+				applied, err = c.session.Query(tbls.qClaimUTTL, u.i, u.uk, idKey, ttlSec).WithContext(gctx).MapScanCAS(m)
+			} else {
+				applied, err = c.session.Query(tbls.qClaimU, u.i, u.uk, idKey).WithContext(gctx).MapScanCAS(m)
+			}
+			if err != nil {
+				return err
+			}
+			curID, _ := m["id"].([]byte)
+			if !applied && !bytes.Equal(curID, idKey) {
+				return dupError(u.i)
+			}
+			if applied {
+				claimMu.Lock()
+				claimed = append(claimed, u)
+				claimMu.Unlock()
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		c.releaseUniqueKeys(ctx, tbls, idKey, claimed)
+		return nil, err
 	}
 	return claimed, nil
 }
@@ -604,7 +693,18 @@ func (c *Client) writeIndexEntries(ctx context.Context, tbls colTables, idKey []
 	if len(toWrite) == 1 {
 		return execOne(ctx, toWrite[0])
 	}
-	// Group by partition (i, p) so each ScyllaDB unlogged batch hits a single partition without coordinator overhead.
+	if len(toWrite) <= 32 {
+		b := c.session.Batch(gocql.UnloggedBatch).WithContext(ctx)
+		for _, e := range toWrite {
+			if ttlSec > 0 {
+				b.Query(tbls.qWriteXTTL, e.i, nonNilBytes(e.p), nonNilBytes(e.c), idKey, ttlSec)
+			} else {
+				b.Query(tbls.qWriteX, e.i, nonNilBytes(e.p), nonNilBytes(e.c), idKey)
+			}
+		}
+		return c.session.ExecuteBatch(b)
+	}
+	// Group by partition (i, p) so large batches hit each ScyllaDB partition together.
 	groups := groupByIndexPartition(toWrite)
 	execGroup := func(qctx context.Context, part []indexEntry) error {
 		if len(part) == 1 {
@@ -650,6 +750,14 @@ func (c *Client) deleteIndexEntries(ctx context.Context, tbls colTables, idKey [
 	if len(toDel) == 1 {
 		e := toDel[0]
 		_ = c.session.Query(tbls.qDeleteX, e.i, nonNilBytes(e.p), nonNilBytes(e.c), idKey).WithContext(ctx).Exec()
+		return
+	}
+	if len(toDel) <= 32 {
+		b := c.session.Batch(gocql.UnloggedBatch).WithContext(ctx)
+		for _, e := range toDel {
+			b.Query(tbls.qDeleteX, e.i, nonNilBytes(e.p), nonNilBytes(e.c), idKey)
+		}
+		_ = c.session.ExecuteBatch(b)
 		return
 	}
 	groups := groupByIndexPartition(toDel)

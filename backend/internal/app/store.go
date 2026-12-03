@@ -18,6 +18,7 @@ import (
 	"annexprime/backend/internal/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"annexprime/backend/internal/docdb/options"
+	"sync"
 )
 
 // Each kind of record has a collection of its own, named after it: customers, products, racks, invoices,
@@ -152,14 +153,29 @@ func (a *App) findRecords(ctx context.Context, kind string, filter any, opts ...
 	return rows, err
 }
 
-// readCompany reads a company by its ID.
+// readCompany reads a company by its ID, serving non-transaction reads from a 64-shard hot cache.
 func (a *App) readCompany(ctx context.Context, id string, into *Company) error {
+	fixRangeGroups := func(c *Company) {
+		for i := range c.RangeGroups {
+			if c.RangeGroups[i].ProductIDs == nil {
+				c.RangeGroups[i].ProductIDs = []string{}
+			}
+		}
+	}
+	inTx := docdb.InTx(ctx)
+	if !inTx {
+		if raw, ok := a.hotCompanies.get(id); ok && bson.Unmarshal(raw, into) == nil {
+			fixRangeGroups(into)
+			return nil
+		}
+	}
 	if err := a.db.Collection("companies").FindOne(ctx, bson.M{"_id": id}).Decode(into); err != nil {
 		return err
 	}
-	for i := range into.RangeGroups {
-		if into.RangeGroups[i].ProductIDs == nil {
-			into.RangeGroups[i].ProductIDs = []string{}
+	fixRangeGroups(into)
+	if !inTx {
+		if raw, err := bson.Marshal(into); err == nil {
+			a.hotCompanies.put(id, raw)
 		}
 	}
 	return nil
@@ -355,16 +371,31 @@ func partyKind(r Record) string {
 // invoice reached. One query per collection, reading the name alone. A name that cannot be read stays
 // blank: it only labels a record, so the reply still goes out.
 func (a *App) withNames(ctx context.Context, rows []Record) {
+	if len(rows) == 0 {
+		return
+	}
 	type ref struct{ tid, id string }
+	resolved := map[string]map[ref]string{}
 	want := map[string]map[ref]string{}
 	ask := func(kind, tid, id string) {
 		if id == "" {
 			return
 		}
+		if resolved[kind] == nil {
+			resolved[kind] = map[ref]string{}
+		}
+		k := ref{tid, id}
+		if _, done := resolved[kind][k]; done {
+			return
+		}
+		if rawName, cached := a.hotNames.get(kind + "|" + tid + "|" + id); cached {
+			resolved[kind][k] = string(rawName)
+			return
+		}
 		if want[kind] == nil {
 			want[kind] = map[ref]string{}
 		}
-		want[kind][ref{tid, id}] = ""
+		want[kind][k] = ""
 	}
 	for _, r := range rows {
 		ask(partyKind(r), r.TenantID, r.CustomerID)
@@ -377,46 +408,59 @@ func (a *App) withNames(ctx context.Context, rows []Record) {
 		}
 		ask("companies", "", r.AESTo)
 	}
-	for kind, refs := range want {
-		ids, tids := make([]string, 0, len(refs)), make([]string, 0, len(refs))
-		seenIDs := make(map[string]bool, len(refs))
-		for k := range refs {
-			if !seenIDs[k.id] {
-				seenIDs[k.id] = true
-				ids = append(ids, k.id)
-			}
-			tids = append(tids, k.tid)
+	if len(want) > 0 {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for kind, refs := range want {
+			kind, refs := kind, refs
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ids, tids := make([]string, 0, len(refs)), make([]string, 0, len(refs))
+				seenIDs := make(map[string]bool, len(refs))
+				for k := range refs {
+					if !seenIDs[k.id] {
+						seenIDs[k.id] = true
+						ids = append(ids, k.id)
+					}
+					tids = append(tids, k.tid)
+				}
+				filter := bson.M{"_id": bson.M{"$in": ids}}
+				if kind != "companies" {
+					tids = slices.Compact(slices.Sorted(slices.Values(tids)))
+					if len(tids) == 1 {
+						filter["tid"] = tids[0]
+					} else {
+						filter["tid"] = bson.M{"$in": tids}
+					}
+				}
+				cur, err := a.col(kind).Find(ctx, filter, options.Find().SetProjection(bson.M{"name": 1, "tid": 1}))
+				var found []struct {
+					ID   string `bson:"_id"`
+					TID  string `bson:"tid"`
+					Name string `bson:"name"`
+				}
+				if err == nil {
+					err = cur.All(ctx, &found)
+				}
+				if err != nil {
+					log.Printf("reading %s names failed: %v", kind, err)
+					return
+				}
+				mu.Lock()
+				for _, f := range found {
+					if kind == "companies" {
+						f.TID = ""
+					}
+					resolved[kind][ref{f.TID, f.ID}] = f.Name
+					a.hotNames.put(kind+"|"+f.TID+"|"+f.ID, []byte(f.Name))
+				}
+				mu.Unlock()
+			}()
 		}
-		filter := bson.M{"_id": bson.M{"$in": ids}}
-		if kind != "companies" {
-			tids = slices.Compact(slices.Sorted(slices.Values(tids)))
-			if len(tids) == 1 {
-				filter["tid"] = tids[0]
-			} else {
-				filter["tid"] = bson.M{"$in": tids}
-			}
-		}
-		cur, err := a.col(kind).Find(ctx, filter, options.Find().SetProjection(bson.M{"name": 1, "tid": 1}))
-		var found []struct {
-			ID   string `bson:"_id"`
-			TID  string `bson:"tid"`
-			Name string `bson:"name"`
-		}
-		if err == nil {
-			err = cur.All(ctx, &found)
-		}
-		if err != nil {
-			log.Printf("reading %s names failed: %v", kind, err)
-			continue
-		}
-		for _, f := range found {
-			if kind == "companies" {
-				f.TID = ""
-			}
-			refs[ref{f.TID, f.ID}] = f.Name
-		}
+		wg.Wait()
 	}
-	name := func(kind, tid, id string) string { return want[kind][ref{tid, id}] }
+	name := func(kind, tid, id string) string { return resolved[kind][ref{tid, id}] }
 	for i := range rows {
 		r := &rows[i]
 		r.Rev = revOf(*r)

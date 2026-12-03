@@ -72,6 +72,9 @@ func (a *App) aesCompany(ctx context.Context, username, gstin string) (Company, 
 // the party is not on AnnexOne, is the seller itself, or one of the two has turned this off. sure says
 // it may go now; otherwise a GSTIN found it and the seller has not confirmed that company.
 func (a *App) aesTarget(ctx context.Context, tid string, party Record) (Company, bool, error) {
+	if party.Username == "" && party.GSTIN == "" {
+		return Company{}, false, nil
+	}
 	var from Company
 	if err := a.readCompany(ctx, tid, &from); err != nil {
 		return Company{}, false, err
@@ -187,19 +190,19 @@ func (a *App) shareInvoice(ctx context.Context, tid string, r *Record) error {
 	return nil
 }
 
-// emitShared sends aes.shared for a saved invoice, payment or purchase order (kafka.go, topicAES), so the company it
+// emitShared sends aes.shared for a saved invoice, payment or purchase order (events.go), so the company it
 // reached, and any it left, hear of it (shareNotice) once the request has answered.
 func (a *App) emitShared(was string, r Record) {
 	if (r.Kind != "invoices" && r.Kind != "payments" && r.Kind != "orders") || (was == "" && r.AESTo == "") {
 		return
 	}
-	a.emit(topicAES, Event{Type: "aes.shared", TID: r.TenantID, ID: r.ID, Kind: r.Kind, Code: r.Code, To: r.AESTo, Was: was, Deleted: r.IsDelete})
+	a.emit(Event{Type: "aes.shared", TID: r.TenantID, ID: r.ID, Kind: r.Kind, Code: r.Code, To: r.AESTo, Was: was, Deleted: r.IsDelete})
 }
 
 // emitDelivered sends aes.delivered: n invoices reached a company at once (deliver).
 func (a *App) emitDelivered(to string, n int64) {
 	if n > 0 && to != "" {
-		a.emit(topicAES, Event{Type: "aes.delivered", TID: to, To: to, Count: int(n)})
+		a.emit(Event{Type: "aes.delivered", TID: to, To: to, Count: int(n)})
 	}
 }
 
@@ -1013,7 +1016,7 @@ func (a *App) decideMatch(c *gin.Context) {
 	a.emitDelivered(to.ID, sent)
 	if taken > 0 {
 		tid := tenant(c)
-		a.emit(topicAES, Event{Type: "aes.withdrawn", TID: tid, To: in.CompanyID, Count: int(taken)})
+		a.emit(Event{Type: "aes.withdrawn", TID: tid, To: in.CompanyID, Count: int(taken)})
 	}
 	ok(c, 200, map[bool]string{true: "Their invoices go to them now", false: "Nothing goes to this business"}[in.Send], nil)
 }

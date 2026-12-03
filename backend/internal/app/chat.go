@@ -32,7 +32,7 @@ import (
 //
 // Text is kept sealed with AES-256-GCM under a key derived from the server's key (MPIN_KEY), bound to its message,
 // so a database copy alone does not read it. Sending stores the message; the fan-out (both companies' pages, the
-// other's notice) goes through an event (kafka.go, topicChat), as do reads, reactions and unsends.
+// other's notice) goes through an event (events.go), as do reads, reactions and unsends.
 
 const (
 	maxChatText    = 4000
@@ -366,9 +366,11 @@ func (a *App) listChats(c *gin.Context) {
 		if m, found := byID[ch.Last]; found {
 			s.Last = &m
 		}
-		if s.Unread, err = a.unreadIn(ctx, ch, me); err != nil {
-			dbError(c, err)
-			return
+		if rAt, read := ch.Read[me]; !read || ch.At.After(rAt) {
+			if s.Unread, err = a.unreadIn(ctx, ch, me); err != nil {
+				dbError(c, err)
+				return
+			}
 		}
 		out = append(out, s)
 	}
@@ -470,11 +472,11 @@ func (a *App) newMessage(c *gin.Context, ch Chat, other string, m ChatMessage) b
 		dbError(c, err)
 		return false
 	}
-	a.emit(topicChat, Event{Type: "chat.message", TID: m.From, UID: m.By, ID: m.ID, To: other, Chat: ch.ID, Kind: m.Kind, First: first})
+	a.emit(Event{Type: "chat.message", TID: m.From, UID: m.By, ID: m.ID, To: other, Chat: ch.ID, Kind: m.Kind, First: first})
 	if m.Post != "" {
 		var p Post
 		if a.mart.Collection("posts").FindOne(ctx, bson.M{"_id": m.Post}, options.FindOne().SetProjection(bson.M{"tid": 1, "kind": 1, "tags": 1})).Decode(&p) == nil && p.Kind == "reel" && p.TenantID != m.From {
-			a.emit(topicReels, Event{Type: "reel.shared", EventID: uuid.NewString(), TID: p.TenantID, ID: p.ID, Tags: p.Tags, ViewerTID: m.From, ViewerUID: m.By})
+			a.emit(Event{Type: "reel.shared", EventID: uuid.NewString(), TID: p.TenantID, ID: p.ID, Tags: p.Tags, ViewerTID: m.From, ViewerUID: m.By})
 		}
 	}
 	return true
@@ -653,7 +655,7 @@ func (a *App) readChat(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.emit(topicChat, Event{Type: "chat.read", TID: me, To: other, Chat: ch.ID})
+	a.emit(Event{Type: "chat.read", TID: me, To: other, Chat: ch.ID})
 	c.Status(204)
 }
 
@@ -711,7 +713,7 @@ func (a *App) reactMessage(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.emit(topicChat, Event{Type: "chat.reacted", TID: me, To: other, Chat: m.Chat, ID: m.ID})
+	a.emit(Event{Type: "chat.reacted", TID: me, To: other, Chat: m.Chat, ID: m.ID})
 	c.Status(204)
 }
 
@@ -735,7 +737,7 @@ func (a *App) unsendMessage(c *gin.Context) {
 	}
 	a.dropChatFiles(m)
 	_ = a.auditChange(c.Request.Context(), c, "unsent message", "chat", m.ID, fmt.Sprintf("%s message", m.Kind), nil, nil)
-	a.emit(topicChat, Event{Type: "chat.unsent", TID: m.From, To: other, Chat: m.Chat, ID: m.ID})
+	a.emit(Event{Type: "chat.unsent", TID: m.From, To: other, Chat: m.Chat, ID: m.ID})
 	ok(c, 200, "Unsent", nil)
 }
 

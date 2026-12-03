@@ -34,11 +34,6 @@ type Config struct {
 	// Redis and Qdrant run only in production with USE_REDIS / USE_QDRANT=yes; otherwise the API keeps
 	// sessions in its own memory and searches ScyllaDB directly.
 	Redis, Qdrant bool
-	// Kafka (USE_KAFKA=yes) carries the app's events (kafka.go) through Apache Kafka at KafkaBrokers,
-	// signed in with KafkaUser and KafkaPassword; off, the API handles them itself.
-	Kafka                    bool
-	KafkaBrokers             []string
-	KafkaUser, KafkaPassword string
 	// CareEmail gets a copy of reports of fraud or misused data, since the business may be what they are about.
 	CareEmail string
 	// RootEmail (ROOT_EMAIL, yashkorat17@gmail.com unless set) picks the root account of the whole server: the first
@@ -116,10 +111,6 @@ func LoadConfig() (Config, error) {
 	c.Production = production
 	c.Redis = production && envYes("USE_REDIS")
 	c.Qdrant = production && envYes("USE_QDRANT")
-	// Unlike Redis and Qdrant, Kafka may run in development too, to try the events path; it is off unless asked for.
-	c.Kafka = envYes("USE_KAFKA")
-	c.KafkaBrokers = cleanList(strings.Split(env("KAFKA_BROKERS", "127.0.0.1:9092"), ","))
-	c.KafkaUser, c.KafkaPassword = os.Getenv("KAFKA_USER"), os.Getenv("KAFKA_PASSWORD")
 	// Development works on its own copy of the data (scripts/Start.ps1 copies MONGODB_DATABASE into it
 	// once), with its own search collection and backups, so trying things never touches the business's records.
 	if !production {
@@ -152,10 +143,6 @@ func LoadConfig() (Config, error) {
 	// Qdrant holds every record's words, so one reachable from elsewhere must ask for a key.
 	if c.Qdrant && c.QdrantKey == "" && !loopbackURI(c.QdrantURL) {
 		return c, fmt.Errorf("production requires QDRANT_API_KEY for a Qdrant that is not on 127.0.0.1")
-	}
-	// Kafka holds the app's events (who saw which story, who signed out where), so it must ask for a password.
-	if c.Kafka && (c.KafkaUser == "" || c.KafkaPassword == "" || len(c.KafkaBrokers) == 0) {
-		return c, fmt.Errorf("USE_KAFKA needs KAFKA_BROKERS, KAFKA_USER and KAFKA_PASSWORD")
 	}
 	// Without SMTP, development prints sign-up and reset codes in the API terminal; production must email them.
 	if production && (c.SMTPHost == "" || c.SMTPFrom == "") {

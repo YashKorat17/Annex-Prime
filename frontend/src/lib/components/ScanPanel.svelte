@@ -2,7 +2,6 @@
  import QRCode from 'qrcode';
  import { Smartphone, Camera } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
- import QrScanner from './QrScanner.svelte';
  import RackItems from './RackItems.svelte';
  import { uid, type ERPRecord } from '$lib/types';
  import { pairCode, findLabel, listenScans, type Scan, type PairTarget } from '$lib/scan';
@@ -47,7 +46,7 @@
   {#if qr}<img src={qr} alt="Pairing QR code" class="size-36"/>{/if}
   <div class="grid max-w-xs gap-1"><strong>{connected ? `${devices.length} device${devices.length === 1 ? '' : 's'} connected` : 'Connecting…'}</strong>{#if devices.length}<span class="label">{[...new Set(devices.map(d => d.by))].join(', ')}</span>{/if}<span class="label">On the phone open <b>Scanner</b> in the sidebar and scan this code first. Then every product{target === 'doc' ? ' or rack' : ''} it scans appears here.</span></div>
  </div>{/if}
- {#if camera}<div class="w-full max-w-sm"><QrScanner continuous onscan={scanned}/></div>{/if}
+ {#if camera}<div class="w-full max-w-sm">{#await import('./QrScanner.svelte') then { default: QrScanner }}<QrScanner continuous onscan={scanned}/>{/await}</div>{/if}
  {#if error}<p class="text-destructive w-full" role="alert">{error}</p>{/if}
  {#if rack}<div class="w-full"><RackItems {rack} {records} {metal} close={() => rack = undefined} onpick={(productId, touchBps) => onscan({ productId, rackId: rack!.id, touchBps })} onrack={() => { onscan({ productId: '', rackId: rack!.id, touchBps: 0 }); rack = undefined; }}/></div>{/if}
 </div>

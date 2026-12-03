@@ -23,16 +23,25 @@ const (
 
 // categories is the company's list, in its order: the saved one, or the categories of its products, sorted.
 func (a *App) categories(ctx context.Context, tid string) []string {
-	var co struct {
-		Categories []string `bson:"cats"`
-		Saved      bool     `bson:"cats_set"`
+	type cachedCats struct {
+		List []string `bson:"l"`
 	}
-	_ = a.db.Collection("companies").FindOne(ctx, bson.M{"_id": tid}).Decode(&co)
-	if co.Saved || len(co.Categories) > 0 {
-		return append([]string{}, co.Categories...)
+	if raw, ok := a.hotCategories.get(tid); ok {
+		var wrap cachedCats
+		if bson.Unmarshal(raw, &wrap) == nil {
+			return append([]string{}, wrap.List...)
+		}
+	}
+	var co Company
+	if a.readCompany(ctx, tid, &co) == nil && (co.CategoriesSet || len(co.Categories) > 0) {
+		out := append([]string{}, co.Categories...)
+		if raw, err := bson.Marshal(cachedCats{List: out}); err == nil {
+			a.hotCategories.put(tid, raw)
+		}
+		return out
 	}
 	used := []string{}
-	_ = a.col("products").Distinct(ctx, "cat", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}}).Decode(&used)
+	_ = a.col("products").Distinct(ctx, "cat", bson.M{"tid": tid, "is_delete": bson.M{"$ne": true}, "cat": bson.M{"$gt": ""}}).Decode(&used)
 	out := []string{}
 	for _, c := range used {
 		if c = cleanCategory(c); c != "" && categoryOf(out, c) == "" {
@@ -40,6 +49,9 @@ func (a *App) categories(ctx context.Context, tid string) []string {
 		}
 	}
 	slices.SortFunc(out, func(x, y string) int { return strings.Compare(strings.ToLower(x), strings.ToLower(y)) })
+	if raw, err := bson.Marshal(cachedCats{List: out}); err == nil {
+		a.hotCategories.put(tid, raw)
+	}
 	return out
 }
 
@@ -77,6 +89,8 @@ func (a *App) pickCategory(ctx context.Context, tid, name string) (string, error
 	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"cats": list, "cats_set": true}}); err != nil {
 		return "", err
 	}
+	a.hotCompanies.forget(tid)
+	a.hotCategories.forget(tid)
 	return name, nil
 }
 
@@ -121,6 +135,8 @@ func (a *App) saveCategories(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.hotCompanies.forget(tid)
+	a.hotCategories.forget(tid)
 	if err := a.auditChange(ctx, c, "changed categories", "companies", tid, strings.Join(list, ", "), map[string]any{"categories": before}, map[string]any{"categories": list}); err != nil {
 		dbError(c, err)
 		return

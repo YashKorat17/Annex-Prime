@@ -96,6 +96,33 @@ func textPrefix(s string) []byte {
 	return b[:len(b)-2]
 }
 
+// decodeTextKey recovers an uninverted UTF-8 string encoded by appendKey/appendText.
+func decodeTextKey(c []byte) (string, bool) {
+	if len(c) < 3 || c[0] != 4 {
+		return "", false
+	}
+	out := make([]byte, 0, len(c)-3)
+	for i := 1; i < len(c); i++ {
+		b := c[i]
+		if b == 0 {
+			if i+1 >= len(c) {
+				return "", false
+			}
+			if c[i+1] == 0 {
+				return string(out), true
+			}
+			if c[i+1] == 0xFF {
+				out = append(out, 0)
+				i++
+				continue
+			}
+			return "", false
+		}
+		out = append(out, b)
+	}
+	return "", false
+}
+
 // appendNumber writes a number as its nearest float (ordered bits), the integer's difference from that float, and
 // its type: equal numbers of any type share their first 17 bytes, and integers past 2^53 still sort exactly.
 func appendNumber(b []byte, v any) []byte {

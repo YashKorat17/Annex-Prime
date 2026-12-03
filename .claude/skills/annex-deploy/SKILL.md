@@ -27,7 +27,7 @@ cd backend && docker run --rm -v "$PWD":/src -v annex-gocache:/go -w /src golang
 
 - `docker build -t <name>-test .` from the worktree.
 - A docker network; `mongo:9.0 --replSet rs0` (then `rs.initiate()`); the app on `127.0.0.1:18090` (another port if
-  taken) with `APP_ENV=development USE_REDIS=no USE_QDRANT=no USE_KAFKA=no COOKIE_SECURE=false` and a fixed `MPIN_KEY`.
+  taken) with `APP_ENV=development USE_REDIS=no USE_QDRANT=no COOKIE_SECURE=false` and a fixed `MPIN_KEY`.
 - Sign-up codes appear in `docker logs` ("Your AnnexOne code: NNNNNN"); register with an address on a real domain.
 - Playwright (`playwright-core`, Chromium in `/root/.cache/ms-playwright`): desktop Chrome userAgent (the headless one
   is refused at sign-in), `http://localhost:<port>`, `waitUntil: 'load'` (SSE never idles), move between pages with
@@ -60,6 +60,5 @@ cd /root/Annex-Prime && docker compose -f compose.production.yaml up -d --no-bui
 ```
 
 Then confirm: `docker compose -f compose.production.yaml ps`, `curl -s https://one.anxme.in/api/status` →
-`{"status":"ok"}`, and `docker compose -f compose.production.yaml logs --since 2m app` shows no errors (Kafka
-"connection refused" for ~30 s after a start is normal). The Caddyfile is bind-mounted: after editing it,
+`{"status":"ok"}`, and `docker compose -f compose.production.yaml logs --since 2m app` shows no errors. The Caddyfile is bind-mounted: after editing it,
 `docker compose -f compose.production.yaml restart caddy`.

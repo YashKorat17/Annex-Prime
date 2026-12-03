@@ -18,7 +18,7 @@ func main() {
 		log.Fatal(err)
 	}
 	// Migrations and index builds run here; a database that is down still fails at once (server selection takes 8 s).
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	a, err := app.New(ctx, cfg)
 	cancel()
 	if err != nil {

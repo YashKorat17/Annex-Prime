@@ -302,6 +302,16 @@ func collectConstraints(n node) (map[string][]op, []*orNode) {
 		switch x := c.(type) {
 		case *pathNode:
 			byField[x.path] = append(byField[x.path], x.ops...)
+			for _, o := range x.ops {
+				if o.kind == opElemMatch && o.sub != nil {
+					for _, sc := range conjuncts(o.sub) {
+						if sn, ok := sc.(*pathNode); ok {
+							p := x.path + "." + sn.path
+							byField[p] = append(byField[p], sn.ops...)
+						}
+					}
+				}
+			}
 		case orNode:
 			cp := x
 			ors = append(ors, &cp)
@@ -348,22 +358,37 @@ func planQuery(n node, sortSpec bson.D, defs []*indexDef) *queryPlan {
 	// 2. Score all indexes against top-level conjuncts + sortSpec.
 	best, bestScore := pickBestIndex(byField, sortSpec, defs)
 
-	// 3. If no strong equality/partition index was found and there is an $or, try $or union of indexed branches.
-	if (best == nil || bestScore < 10) && len(ors) > 0 {
-		// Pick the smallest $or and check if every branch has a non-scan plan.
+	// 3. If no clustering index was found (none or _tid-only) and there is an $or, try $or union combining outer filters.
+	if (best == nil || best.idx == nil || best.idx.name == "_tid" || (bestScore < 75 && len(best.cLo) == 0 && len(best.cHi) == 0)) && len(ors) > 0 {
+		topConj := conjuncts(n)
 		for _, or := range ors {
+			baseNodes := make([]node, 0, len(topConj))
+			skipped := false
+			for _, tc := range topConj {
+				if !skipped {
+					if on, ok := tc.(orNode); ok && len(on) == len(*or) {
+						skipped = true
+						continue
+					}
+				}
+				baseNodes = append(baseNodes, tc)
+			}
 			branches := make([]*queryPlan, 0, len(*or))
 			okUnion := true
 			for _, branch := range *or {
-				// Combine outer non-or conjuncts with branch? No, simply plan branch with outer constraints!
-				bp := planQuery(andNode{branch}, sortSpec, defs)
-				if bp.kind == planScan {
+				comb := make([]node, len(baseNodes)+1)
+				copy(comb, baseNodes)
+				comb[len(baseNodes)] = branch
+				bp := planQuery(andNode(comb), sortSpec, defs)
+				selective := bp.kind == planByID || bp.kind == planOrUnion || (bp.kind == planIndex && bp.idx != nil && bp.idx.name != "_tid")
+				if bp.kind == planEmpty {
+					continue
+				}
+				if !selective {
 					okUnion = false
 					break
 				}
-				if bp.kind != planEmpty {
-					branches = append(branches, bp)
-				}
+				branches = append(branches, bp)
 			}
 			if okUnion {
 				if len(branches) == 0 {
@@ -488,6 +513,10 @@ func opImplied(req op, qOps []op) bool {
 						return true
 					}
 				}
+			}
+		case opNe:
+			if qo.kind == opNe && equal(qo.val, req.val) {
+				return true
 			}
 		}
 	}
@@ -640,10 +669,22 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 			score += 40
 		}
 	}
+	if def.partial != nil {
+		score += 10
+	}
 
-	// Check if every field in byField is covered by the equality prefix (for index-only count).
+	// Check if every field in byField is covered by the equality prefix or guaranteed identically by def.partial.
 	indexOnly := false
-	if len(partitions) == 1 && !hasRange && len(byField) <= eqFields {
+	if len(partitions) == 1 && !hasRange {
+		var partialPaths map[string][]op
+		if def.partial != nil {
+			partialPaths = map[string][]op{}
+			for _, pc := range conjuncts(def.partial) {
+				if pn, ok := pc.(*pathNode); ok {
+					partialPaths[pn.path] = pn.ops
+				}
+			}
+		}
 		allCovered := true
 		for path, ops := range byField {
 			found := false
@@ -656,6 +697,23 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 					}
 					break
 				}
+			}
+			if !found && len(partialPaths[path]) > 0 {
+				allImplied := true
+				for _, qo := range ops {
+					qoCovered := false
+					for _, req := range partialPaths[path] {
+						if opImplied(req, []op{qo}) {
+							qoCovered = true
+							break
+						}
+					}
+					if !qoCovered {
+						allImplied = false
+						break
+					}
+				}
+				found = allImplied
 			}
 			if !found {
 				allCovered = false

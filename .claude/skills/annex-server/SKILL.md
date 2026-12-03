@@ -57,7 +57,7 @@ func (a *App) payRetail(c *gin.Context) {
 - Lists page by cursor (`?limit=&after=`) and deltas (`?since=` cursor → changed + `gone`), see `records.go`.
 - `listcache.go` holds first pages; a save of a kind (or the parties/products/racks it names) must bump its `u_at`
   so the cache and deltas see it — go through the existing save helpers rather than raw `UpdateOne` where one exists.
-- Kafka topics `annexprime.*` (`kafka.go`) are optional; the app falls back to in-process handling.
+- Async events (`events.go`) run on a bounded in-process background worker pool.
 
 ## Uploads and files
 

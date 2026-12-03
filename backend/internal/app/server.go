@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"io"
+	"io/fs"
 
 	"log"
 	"net/http"
@@ -56,12 +57,21 @@ type App struct {
 	// started is when this API started; statusLast is /api/status's last answer (status.go).
 	started    time.Time
 	statusLast statusCache
-	// kafka carries events (kafka.go); nil when USE_KAFKA is off, and the API handles them itself.
-	kafka *kafkaBus
-	// hotUsers and hotAccess keep the signed-in person and the company's plan for a moment (hot.go).
-	hotUsers, hotAccess *hotCache
+	// eventQ carries background events handled by worker goroutines (events.go).
+	eventQ  chan Event
+	eventWG sync.WaitGroup
+	// hotUsers, hotAccess, hotCompanies, hotBlocks, hotSessions, hotAuditCount, hotCategories, hotOwners, hotNames cache frequent reads across 64 shards (hot.go).
+	hotUsers, hotAccess, hotCompanies, hotBlocks, hotSessions, hotAuditCount, hotCategories, hotOwners, hotNames *hotCache
 	// lists holds the first page of whole lists as sent, while they stay as they were (listcache.go).
 	lists *listCache
+	// hotSite caches public site flags lock-free (site.go).
+	hotSite atomic.Pointer[cachedSiteFlags]
+	// auditGen bumps atomically whenever new audit entries commit, keeping hotAuditCount exact.
+	auditGen atomic.Uint64
+	// selfEmpSeen remembers companies whose Self employee is confirmed present (records.go).
+	selfEmpSeen sync.Map
+	// staticCache holds pre-compressed frontend assets in memory so static requests do zero disk/gzip work.
+	staticCache map[string]*staticEntry
 	// seats are the heavy reads running now, heavySeats at most (admit.go).
 	seats chan struct{}
 	// lanes are the light reads running now (admit.go).
@@ -72,10 +82,17 @@ type App struct {
 	searches chan struct{}
 	// auditQ buffers committed transaction audit entries for background persistence outside 2PC.
 	auditQ chan []Audit
+	// liveQ buffers Redis pub/sub and list-version invalidation off request hot paths.
+	liveQ chan liveMsg
+	// logQ buffers JSONL activity-log appends to a background writer.
+	logQ    chan []Audit
+	logDone chan struct{}
 	// tenantLocks serializes concurrent transactions for the same company to prevent LWT conflict storms.
 	tenantLocks [2048]sync.Mutex
-	// userGroup and accessGroup coalesce concurrent cold-cache reads for the same user or tenant.
-	userGroup, accessGroup singleflight.Group
+	// recordLocks serializes concurrent mutations targeting the same record ID so Scylla LWTs never contend on hot records.
+	recordLocks [2048]sync.Mutex
+	// userGroup, accessGroup, and listGroup coalesce concurrent cold-cache reads for the same user, tenant, or list page.
+	userGroup, accessGroup, listGroup singleflight.Group
 	// dflt is the default plan as last read, at dfltAt (plans.go defaultPlan).
 	dfltMu sync.Mutex
 	dflt   *Plan
@@ -171,7 +188,41 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		return nil, err
 	}
-	a := &App{cfg: cfg, scylla: m, db: m.Database(cfg.Database), mart: m.Database(cfg.MartDatabase), files: m.Database(cfg.FilesDatabase), redis: r, memory: memory, live: newLiveHub(r), index: newSearchIndex(cfg), indexQ: make(chan []Record, 256), auditQ: make(chan []Audit, 16384), streamN: map[string]int{}, quit: quit, started: time.Now(), hotUsers: newHotCache(), hotAccess: newHotCache(), lists: newListCache(), seats: make(chan struct{}, heavySeats), lanes: make(chan struct{}, lanes), writeLanes: make(chan struct{}, writeLanes), searches: make(chan struct{}, searchSeats)}
+	a := &App{
+		cfg:           cfg,
+		scylla:        m,
+		db:            m.Database(cfg.Database),
+		mart:          m.Database(cfg.MartDatabase),
+		files:         m.Database(cfg.FilesDatabase),
+		redis:         r,
+		memory:        memory,
+		live:          newLiveHub(r),
+		index:         newSearchIndex(cfg),
+		indexQ:        make(chan []Record, 256),
+		eventQ:        make(chan Event, 16384),
+		auditQ:        make(chan []Audit, 16384),
+		liveQ:         make(chan liveMsg, 16384),
+		logQ:          make(chan []Audit, 16384),
+		logDone:       make(chan struct{}),
+		streamN:       map[string]int{},
+		quit:          quit,
+		started:       time.Now(),
+		hotUsers:      newHotCache(),
+		hotAccess:     newHotCache(),
+		hotCompanies:  newHotCache(),
+		hotBlocks:     newHotCacheTTL(2*time.Second, 65536),
+		hotSessions:   newHotCacheTTL(2*time.Second, 65536),
+		hotAuditCount: newHotCacheTTL(5*time.Second, 65536),
+		hotCategories: newHotCache(),
+		hotOwners:     newHotCacheTTL(30*time.Second, 200000),
+		hotNames:      newHotCacheTTL(15*time.Second, 200000),
+		lists:         newListCache(),
+		staticCache:   loadStaticCache(cfg.StaticDir),
+		seats:         make(chan struct{}, heavySeats),
+		lanes:         make(chan struct{}, lanes),
+		writeLanes:    make(chan struct{}, writeLanes),
+		searches:      make(chan struct{}, searchSeats),
+	}
 	a.mail = a.sendMail
 	if a.pinSecret, a.pinSecretID, err = loadPinSecret(cfg); err != nil {
 		a.Close()
@@ -198,13 +249,14 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
 	a.ensureSelfEmployees(ctx)
-	if err = a.startKafka(); err != nil {
-		a.Close()
-		return nil, err
-	}
-	for range 8 {
+	a.startEventWorkers()
+	for range 16 {
 		go safely("audit writer", a.auditWorker)
 	}
+	for range 8 {
+		go safely("live publisher", a.liveWorker)
+	}
+	go safely("activity log file", a.logWorker)
 	go safely("search index", a.indexWorker)
 	go safely("search sync", a.syncSearchIndex)
 	go safely("search heal", a.healSearchIndex)
@@ -252,7 +304,37 @@ func (a *App) Close() {
 				break drainAudit
 			}
 		}
-		a.closeKafka()
+	drainLive:
+		for {
+			select {
+			case msg := <-a.liveQ:
+				a.publishChanged(msg)
+			default:
+				break drainLive
+			}
+		}
+		select {
+		case <-a.logDone:
+		case <-time.After(3 * time.Second):
+		}
+		evDone := make(chan struct{})
+		go func() {
+			a.eventWG.Wait()
+			close(evDone)
+		}()
+		select {
+		case <-evDone:
+		case <-time.After(5 * time.Second):
+		}
+	drainEvents:
+		for {
+			select {
+			case e := <-a.eventQ:
+				a.handleEvent(e)
+			default:
+				break drainEvents
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = a.scylla.Disconnect(ctx)
@@ -305,7 +387,6 @@ func (a *App) static(c *gin.Context) {
 		c.Redirect(http.StatusMovedPermanently, "/")
 		return
 	}
-	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(clean))
 	// Only plain names inside the folder are files. On Windows path.Clean does not see "..\" or a drive,
 	// so such a path would climb out to .env; ServeFile happens to refuse it, and this no longer relies on that.
 	plain := !strings.ContainsAny(p, "\\:\x00") && !strings.Contains(clean, "/.") && (clean == "/" || filepath.IsLocal(filepath.FromSlash(clean[1:])))
@@ -317,12 +398,149 @@ func (a *App) static(c *gin.Context) {
 	if clean == "/master.html" && !a.onMaster(c) {
 		plain = false
 	}
+	if a.staticCache != nil {
+		target := clean
+		if !plain || (a.onMaster(c) && clean == "/index.html") || clean == "/" {
+			target = "/" + page
+		}
+		ent, ok := a.staticCache[target]
+		if !ok && !strings.HasPrefix(target, "/assets/") {
+			ent, ok = a.staticCache["/"+page]
+		}
+		if ok {
+			if ent.immutable {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			c.Header("Content-Type", ent.contentType)
+			c.Header("ETag", ent.etag)
+			if match := c.GetHeader("If-None-Match"); match != "" && match == ent.etag {
+				c.Status(http.StatusNotModified)
+				return
+			}
+			if len(ent.gz) > 0 && strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") && c.GetHeader("Range") == "" {
+				c.Header("Content-Encoding", "gzip")
+				c.Header("Vary", "Accept-Encoding")
+				c.Header("Content-Length", strconv.Itoa(len(ent.gz)))
+				c.Writer.WriteHeader(http.StatusOK)
+				if c.Request.Method != http.MethodHead {
+					_, _ = c.Writer.Write(ent.gz)
+				}
+				return
+			}
+			c.Header("Content-Length", strconv.Itoa(len(ent.raw)))
+			c.Writer.WriteHeader(http.StatusOK)
+			if c.Request.Method != http.MethodHead {
+				_, _ = c.Writer.Write(ent.raw)
+			}
+			return
+		}
+	}
+	file := filepath.Join(a.cfg.StaticDir, filepath.FromSlash(clean))
 	if info, err := os.Stat(file); !plain || err != nil || info.IsDir() || (a.onMaster(c) && clean == "/index.html") {
 		file = filepath.Join(a.cfg.StaticDir, page)
 	} else if strings.HasPrefix(p, "/assets/") {
 		c.Header("Cache-Control", "public, max-age=31536000, immutable") // Vite names these by content hash
 	}
 	http.ServeFile(c.Writer, c.Request, file)
+}
+
+type staticEntry struct {
+	contentType string
+	etag        string
+	raw         []byte
+	gz          []byte
+	immutable   bool
+}
+
+func loadStaticCache(dir string) map[string]*staticEntry {
+	if dir == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil
+	}
+	m := map[string]*staticEntry{}
+	_ = filepath.WalkDir(abs, func(fpath string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(abs, fpath)
+		if err != nil {
+			return nil
+		}
+		raw, err := os.ReadFile(fpath)
+		if err != nil {
+			return nil
+		}
+		webPath := "/" + filepath.ToSlash(rel)
+		ext := strings.ToLower(path.Ext(webPath))
+		var h uint64 = 14695981039346656037
+		for _, b := range raw {
+			h ^= uint64(b)
+			h *= 1099511628211
+		}
+		ent := &staticEntry{
+			contentType: staticContentType(ext),
+			etag:        fmt.Sprintf(`"%d-%x"`, len(raw), h),
+			raw:         raw,
+			immutable:   strings.HasPrefix(webPath, "/assets/"),
+		}
+		switch ext {
+		case ".html", ".js", ".mjs", ".css", ".svg", ".json", ".wasm", ".txt", ".xml", ".ttf":
+			if len(raw) >= 512 {
+				var buf bytes.Buffer
+				if zw, zerr := gzip.NewWriterLevel(&buf, gzip.BestCompression); zerr == nil {
+					_, _ = zw.Write(raw)
+					_ = zw.Close()
+					if buf.Len() < len(raw) {
+						ent.gz = buf.Bytes()
+					}
+				}
+			}
+		}
+		m[webPath] = ent
+		return nil
+	})
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func staticContentType(ext string) string {
+	switch ext {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".wasm":
+		return "application/wasm"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff2":
+		return "font/woff2"
+	case ".ttf":
+		return "font/ttf"
+	case ".txt":
+		return "text/plain; charset=utf-8"
+	case ".xml":
+		return "application/xml; charset=utf-8"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // allowedOrigin admits changes from an APP_ORIGIN origin and from the page's own address: outside production
@@ -495,10 +713,16 @@ func (w *gzipWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+var gwPool = sync.Pool{New: func() any { return new(gzipWriter) }}
+
 // gzipJSON compresses API JSON, and the frontend's scripts, styles and pages, for browsers that accept
 // gzip. Images, fonts, files and backups are already compressed or streamed, so they pass through untouched.
-func gzipJSON(c *gin.Context) {
+func (a *App) gzipJSON(c *gin.Context) {
 	p := c.Request.URL.Path
+	if a.staticCache != nil && !strings.HasPrefix(p, "/api/") && p != "/robots.txt" && p != "/sitemap.xml" {
+		c.Next()
+		return
+	}
 	text := strings.HasPrefix(p, "/api/") || slices.Contains([]string{"", ".js", ".css", ".html", ".svg", ".json", ".ttf"}, path.Ext(p))
 	if !text || !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") || c.GetHeader("Range") != "" || strings.HasPrefix(p, "/api/images/") || strings.HasPrefix(p, "/api/backups/") || strings.HasPrefix(p, "/api/scan/") || p == "/api/live" || strings.HasSuffix(p, "/live") || strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/stream") || strings.HasSuffix(p, "/file") || strings.Contains(p, "/images/") || strings.Contains(p, "/media/") {
 		c.Next()
@@ -506,7 +730,8 @@ func gzipJSON(c *gin.Context) {
 	}
 	c.Header("Content-Encoding", "gzip")
 	c.Header("Vary", "Accept-Encoding")
-	w := &gzipWriter{ResponseWriter: c.Writer}
+	w := gwPool.Get().(*gzipWriter)
+	*w = gzipWriter{ResponseWriter: c.Writer, small: w.small[:0]}
 	c.Writer = w
 	// A handler that panics leaves its held reply unsent: the recovery's 500 goes out plain instead.
 	defer func() {
@@ -514,6 +739,10 @@ func gzipJSON(c *gin.Context) {
 			c.Writer = w.ResponseWriter
 			w.Header().Del("Content-Encoding")
 			w.Header().Del("Content-Length")
+			w.ResponseWriter = nil
+			w.gz = nil
+			w.held = nil
+			gwPool.Put(w)
 			panic(r)
 		}
 	}()
@@ -523,6 +752,16 @@ func gzipJSON(c *gin.Context) {
 	} else if !w.Written() || w.Status() == 204 {
 		w.Header().Del("Content-Encoding")
 	}
+	c.Writer = w.ResponseWriter
+	w.ResponseWriter = nil
+	w.gz = nil
+	w.held = nil
+	if cap(w.small) <= gzipMin {
+		w.small = w.small[:0]
+	} else {
+		w.small = nil
+	}
+	gwPool.Put(w)
 }
 func fail(c *gin.Context, status int, message string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": message})
@@ -567,6 +806,7 @@ func (a *App) tx(ctx context.Context, fn func(context.Context) error) error {
 	if err == nil {
 		a.keepLogs(batch...)
 		if len(batch) > 0 {
+			a.auditGen.Add(1)
 			cp := slices.Clone(batch)
 			select {
 			case a.auditQ <- cp:
@@ -612,6 +852,13 @@ func (a *App) lockTenant(tid string) func() {
 		h *= 16777619
 	}
 	mu := &a.tenantLocks[h%uint32(len(a.tenantLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// lockRecord serializes concurrent updates/deletes on the same record ID to avoid CAS retry storms.
+func (a *App) lockRecord(id string) func() {
+	mu := &a.recordLocks[hotShardIdx(id)%len(a.recordLocks)]
 	mu.Lock()
 	return mu.Unlock
 }

@@ -10,6 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"annexprime/backend/internal/docdb"
 	"annexprime/backend/internal/docdb/options"
+	"golang.org/x/sync/errgroup"
 	"maps"
 	"math"
 	"regexp"
@@ -37,9 +38,13 @@ func (a *App) ensureSelfEmployee(ctx context.Context, tid string) error {
 	if tid == "" {
 		return nil
 	}
+	if _, seen := a.selfEmpSeen.Load(tid); seen {
+		return nil
+	}
 	filter := bson.M{"tid": tid, "e_type": "self", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}}
 	_, err := a.findRecord(ctx, "employees", filter)
 	if err == nil {
+		a.selfEmpSeen.Store(tid, struct{}{})
 		return nil
 	}
 	if !errors.Is(err, docdb.ErrNoDocuments) {
@@ -48,6 +53,7 @@ func (a *App) ensureSelfEmployee(ctx context.Context, tid string) error {
 	a.selfMu.Lock()
 	defer a.selfMu.Unlock()
 	if _, err := a.findRecord(ctx, "employees", filter); err == nil {
+		a.selfEmpSeen.Store(tid, struct{}{})
 		return nil
 	} else if !errors.Is(err, docdb.ErrNoDocuments) {
 		return err
@@ -69,6 +75,7 @@ func (a *App) ensureSelfEmployee(ctx context.Context, tid string) error {
 	if _, err = a.col("employees").InsertOne(ctx, r); err != nil {
 		return err
 	}
+	a.selfEmpSeen.Store(tid, struct{}{})
 	a.indexRecords(r)
 	a.changed(tid, "records", "")
 	return nil
@@ -88,6 +95,9 @@ func (a *App) ensureSelfEmployees(ctx context.Context) {
 	}
 	now := time.Now().UTC()
 	for tid, list := range byTid {
+		if len(list) >= 1 {
+			a.selfEmpSeen.Store(tid, struct{}{})
+		}
 		if len(list) <= 1 {
 			continue
 		}
@@ -120,6 +130,9 @@ func (a *App) ensureSelfEmployees(ctx context.Context) {
 // document's metal (partyIn).
 func (a *App) sameBook(ctx context.Context, tid string, party Record, m Metal) error {
 	if party.Kind == "customers" {
+		if m == "" || slices.Contains(party.Metals, m) {
+			return nil
+		}
 		return a.partyIn(ctx, tid, party.ID, m)
 	}
 	if isSelfEmployee(party) {
@@ -252,6 +265,9 @@ func (a *App) listRecords(c *gin.Context) {
 	}
 	if page < 1 || page > 500 || limit < 1 || limit > 200 {
 		fail(c, 400, "Page must be 1–500 and limit 1–200")
+		return
+	}
+	if page == 1 && q == "" && a.heldPagedPage(c, kind, filter, page, limit) {
 		return
 	}
 	if !a.takeSeat(c) {
@@ -1271,6 +1287,8 @@ func (a *App) createRecord(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.hotOwners.put(kind+"|_id|"+r.ID, []byte(r.TenantID))
+	a.hotNames.put(kind+"|"+r.TenantID+"|"+r.ID, []byte(r.Name))
 	a.indexRecords(append(extra, r)...)
 	a.emitShared("", r)
 	a.spawn("customer check", func() { a.askCustomer(r) })
@@ -1297,6 +1315,8 @@ func (a *App) updateRecord(c *gin.Context) {
 		badBody(c, "Invalid update", err)
 		return
 	}
+	unlock := a.lockRecord(c.Param("id"))
+	defer unlock()
 	var saved Record
 	var extra []Record
 	var reached Company // a customer whose new username or GSTIN sent its invoices somewhere
@@ -1684,6 +1704,7 @@ func (a *App) updateRecord(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	a.hotNames.forget(kind + "|" + tenant(c) + "|" + saved.ID)
 	a.indexRecords(append(extra, saved)...)
 	a.emitShared(wasTo, saved)
 	a.emitDelivered(reached.ID, sent)
@@ -1816,6 +1837,9 @@ func (a *App) bulkUpdate(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	for _, s := range saved {
+		a.hotNames.forget(kind + "|" + s.TenantID + "|" + s.ID)
+	}
 	a.indexRecords(saved...)
 	a.withNames(c.Request.Context(), saved)
 	ok(c, 200, fmt.Sprintf("%d %s%s updated", len(saved), one, map[bool]string{true: "", false: "s"}[len(saved) == 1]), saved)
@@ -1829,6 +1853,8 @@ func (a *App) archiveRecord(c *gin.Context) {
 	if !requireWrite(c, kind) {
 		return
 	}
+	unlock := a.lockRecord(c.Param("id"))
+	defer unlock()
 	var deleted Record
 	var extra []Record
 	message, seller := "", ""
@@ -1918,29 +1944,43 @@ func (a *App) archiveRecord(c *gin.Context) {
 					uses[doc] = bson.M{"lines.pro_id": r.ID}
 				}
 				uses["racks"] = bson.M{"r_items.pro_id": r.ID}
-			} else {
-				for _, k := range recordKinds {
-					uses[k] = bson.M{"cus_id": r.ID}
-				}
-				if kind == "customers" { // process steps made for them (products' own party is cus_id too) and works charged to them
-					uses["products"] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}}
-					uses["works"] = bson.M{"prc_cus": r.ID}
+				if kind == "customers" { // only documents that can hold a customer's ID or process steps
+					uses = map[string]bson.M{
+						"invoices":  {"cus_id": r.ID},
+						"estimates": {"cus_id": r.ID},
+						"orders":    {"cus_id": r.ID},
+						"payments":  {"cus_id": r.ID},
+						"products":  {"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}},
+						"works":     {"prc_cus": r.ID},
+					}
 				}
 				if kind == "employees" { // process steps given to them, and bills and works they are the affiliate partner of
+					for _, k := range recordKinds {
+						uses[k] = bson.M{"cus_id": r.ID}
+					}
 					uses["products"] = bson.M{"$or": bson.A{bson.M{"prc.emp_id": r.ID}, bson.M{"prc.emp_ids": r.ID}}}
 					for _, k := range affiliateKinds {
 						uses[k] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"aff_id": r.ID}}}
 					}
 				}
 			}
+			g, gctx := errgroup.WithContext(ctx)
+			g.SetLimit(8)
 			for k, used := range uses {
-				n, e := a.col(k).CountDocuments(ctx, merge(bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, used), options.Count().SetLimit(1))
-				if e != nil {
-					return e
-				}
-				if n > 0 {
-					return businessError("This record is used by business documents and must be retained")
-				}
+				k, used := k, used
+				g.Go(func() error {
+					n, e := a.col(k).CountDocuments(gctx, merge(bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, used), options.Count().SetLimit(1))
+					if e != nil {
+						return e
+					}
+					if n > 0 {
+						return businessError("This record is used by business documents and must be retained")
+					}
+					return nil
+				})
+			}
+			if e := g.Wait(); e != nil {
+				return e
 			}
 		}
 		before := r
@@ -1975,6 +2015,12 @@ func (a *App) archiveRecord(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
+	t := deleted.TenantID
+	if t == "" {
+		t = seller
+	}
+	a.hotNames.forget(kind + "|" + t + "|" + deleted.ID)
+	a.hotOwners.forget(kind + "|_id|" + deleted.ID)
 	a.indexRecords(append(extra, deleted)...)
 	a.emitShared(deleted.AESTo, deleted)
 	a.changed(seller, "records", "")

@@ -23,7 +23,7 @@ import (
 // AnnexOne and what is watched to the end; reels it watched sink, and no business fills the screen. The ranking is
 // worked out once a visit and kept in Redis, so paging through it is stable; a new visit ranks again.
 //
-// A reel watched sends reel.watched (kafka.go, topicReels): its heat and whole views go up, and the viewer's taste learns.
+// A reel watched sends reel.watched (events.go): its heat and whole views go up, and the viewer's taste learns.
 
 const (
 	pageOfReels  = 6
@@ -210,7 +210,7 @@ func (a *App) watchReel(c *gin.Context) {
 		if len(p.Media) > 0 {
 			length = p.Media[0].Length
 		}
-		a.emit(topicReels, Event{Type: "reel.watched", EventID: uuid.NewString(), TID: p.TenantID, ID: p.ID, Tags: p.Tags, ViewerTID: tenant(c), ViewerUID: actor(c).ID,
+		a.emit(Event{Type: "reel.watched", EventID: uuid.NewString(), TID: p.TenantID, ID: p.ID, Tags: p.Tags, ViewerTID: tenant(c), ViewerUID: actor(c).ID,
 			Seconds: in.Seconds, Length: length, Whole: in.Whole})
 	}
 	c.Status(204)

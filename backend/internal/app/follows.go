@@ -27,7 +27,7 @@ import (
 // Who sees a profile: every business on AnnexOne, unless the profile is private (profiles.private, Edit profile). A
 // private profile shows only to its network (customers and suppliers on AnnexOne) and to the businesses it follows:
 // following back opens it. Following, unfollowing and the profile's settings take write access to posts; the
-// follow and its notice go through an event (kafka.go, topicSocial).
+// follow and its notice go through an event (events.go).
 
 const (
 	maxBio      = 300
@@ -313,7 +313,7 @@ func (a *App) follow(c *gin.Context) {
 	}
 	if res.UpsertedCount > 0 {
 		_ = a.auditChange(ctx, c, "followed", "posts", to, card.Name, nil, nil)
-		a.emit(topicSocial, Event{Type: "follow.created", TID: me, UID: u.ID, ID: to})
+		a.emit(Event{Type: "follow.created", TID: me, UID: u.ID, ID: to})
 	}
 	back, _ := a.mart.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(to, me)})
 	ok(c, 200, "Following "+card.Name, relation{Following: true, FollowsMe: back > 0})
@@ -332,7 +332,7 @@ func (a *App) unfollow(c *gin.Context) {
 	}
 	if res.DeletedCount > 0 {
 		_ = a.auditChange(ctx, c, "unfollowed", "posts", to, "", nil, nil)
-		a.emit(topicSocial, Event{Type: "follow.removed", TID: me, UID: actor(c).ID, ID: to})
+		a.emit(Event{Type: "follow.removed", TID: me, UID: actor(c).ID, ID: to})
 	}
 	back, _ := a.mart.Collection("follows").CountDocuments(ctx, bson.M{"_id": followID(to, me)})
 	ok(c, 200, "Unfollowed", relation{Following: false, FollowsMe: back > 0})
@@ -351,7 +351,7 @@ func (a *App) removeFollower(c *gin.Context) {
 	}
 	if res.DeletedCount > 0 {
 		_ = a.auditChange(ctx, c, "removed follower", "posts", from, "", nil, nil)
-		a.emit(topicSocial, Event{Type: "follow.removed", TID: from, ID: me})
+		a.emit(Event{Type: "follow.removed", TID: from, ID: me})
 	}
 	ok(c, 200, "Removed", nil)
 }

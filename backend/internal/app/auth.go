@@ -150,27 +150,35 @@ func (a *App) overLimit(c *gin.Context, scope string, n int64, max int, duration
 	return true
 }
 
-// localRateLimit is rateLimit counted in this process instead of Redis, for the limit every signed-in request passes
-// (240 a minute a person): one Redis call fewer on each, a fifth of a light request's work under load. The API runs as
-// one process, so the count is the same; run several behind one address and this goes back to rateLimit.
+// localRateLimit is rateLimit counted in this process instead of Redis across 64 sharded buckets, for the limit
+// every signed-in request passes (240 a minute a person). Sharding keeps 10k concurrent requests off one lock.
 func (a *App) localRateLimit(scope string, max int, duration time.Duration) gin.HandlerFunc {
-	var mu sync.Mutex
-	window, counts := int64(0), map[string]int64{}
+	type shard struct {
+		mu     sync.Mutex
+		window int64
+		counts map[string]int64
+	}
+	var shards [hotShards]shard
+	for i := range shards {
+		shards[i].counts = map[string]int64{}
+	}
+	durSec := int64(duration.Seconds())
 	return func(c *gin.Context) {
 		identity := c.ClientIP()
 		if s, ok := c.Get("session"); ok {
 			v := s.(Session)
 			identity = v.TenantID + ":" + v.UserID
 		}
-		w := time.Now().Unix() / int64(duration.Seconds())
-		mu.Lock()
-		if w != window {
-			window = w
-			clear(counts)
+		w := time.Now().Unix() / durSec
+		sh := &shards[hotShardIdx(identity)]
+		sh.mu.Lock()
+		if w != sh.window {
+			sh.window = w
+			clear(sh.counts)
 		}
-		counts[identity]++
-		n := counts[identity]
-		mu.Unlock()
+		sh.counts[identity]++
+		n := sh.counts[identity]
+		sh.mu.Unlock()
 		if a.overLimit(c, scope, n, max, duration) {
 			return
 		}
@@ -266,7 +274,14 @@ func (a *App) authenticate(c *gin.Context) {
 	if time.Since(s.Seen) > time.Minute {
 		s.Seen, s.IP = time.Now().UTC(), c.ClientIP()
 		if seen, e := json.Marshal(s); e == nil {
-			_ = swapScript.Run(c.Request.Context(), a.redis, []string{key}, data, seen).Err()
+			prev := append([]byte(nil), data...)
+			k := key
+			a.hotSessions.forget(k)
+			a.spawn("session seen", func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = swapScript.Run(ctx, a.redis, []string{k}, prev, seen).Err()
+			})
 		}
 	}
 	// The session works in the account's own company or one of its firms (see firms.go). The person comes from
@@ -378,6 +393,7 @@ func (a *App) endSessions(ctx context.Context, userID, keep string) error {
 	if len(keys) == 0 {
 		return nil
 	}
+	a.hotSessions.forget(keys...)
 	return a.redis.Del(ctx, keys...).Err()
 }
 func (a *App) register(c *gin.Context) {
@@ -1497,6 +1513,7 @@ func (a *App) logout(c *gin.Context) {
 			fail(c, 503, "Could not end session; please retry")
 			return
 		}
+		a.hotSessions.forget(key)
 		_ = a.redis.SRem(c.Request.Context(), userSessionsKey(u.ID), key).Err()
 	}
 	if err := a.auditChange(c.Request.Context(), c, "signed out", "users", u.ID, u.Name+" signed out", map[string]any{"signedIn": true}, map[string]any{"signedIn": false}); err != nil {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -42,6 +43,7 @@ func (a *App) saveAudit(ctx context.Context, e Audit) error {
 	if _, err := a.db.Collection("audit").InsertOne(ctx, e); err != nil {
 		return err
 	}
+	a.auditGen.Add(1)
 	a.keepLogs(e)
 	return nil
 }
@@ -68,16 +70,98 @@ type logLine struct {
 	Changes   []AuditChange `json:"changes,omitempty"`
 }
 
-var logMu sync.Mutex
-
-// keepLogs appends entries to their day's file. MongoDB already has them, so a failure is only logged.
-// ponytail: opens the file per entry under one lock; keep a handle per day if writes ever queue up.
+// keepLogs queues activity-log lines onto a background buffered file writer so requests do not wait on file opens/closes.
 func (a *App) keepLogs(events ...Audit) {
 	if len(events) == 0 {
 		return
 	}
-	logMu.Lock()
-	defer logMu.Unlock()
+	cp := slices.Clone(events)
+	select {
+	case a.logQ <- cp:
+	default:
+		a.writeLogLines(cp)
+	}
+}
+
+type dayLogWriter struct {
+	f *os.File
+	w *bufio.Writer
+}
+
+func (a *App) logWorker() {
+	defer close(a.logDone)
+	files := map[string]*dayLogWriter{}
+	closeAll := func() {
+		for day, dl := range files {
+			_ = dl.w.Flush()
+			_ = dl.f.Close()
+			delete(files, day)
+		}
+	}
+	defer closeAll()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	dirReady := false
+	writeBatch := func(events []Audit) {
+		if len(events) == 0 {
+			return
+		}
+		if !dirReady {
+			if err := os.MkdirAll(a.cfg.LogDir, 0o700); err != nil {
+				log.Printf("activity log file: %v", err)
+				return
+			}
+			dirReady = true
+		}
+		for _, e := range events {
+			line, err := json.Marshal(logLine{ID: e.ID, At: e.At, CompanyID: e.TenantID, Actor: e.Actor, ActorID: e.ActorID, Email: e.ActorEmail, Role: e.ActorRole, Action: e.Action, Entity: e.Entity, RecordID: e.RecordID, Detail: e.Detail, IP: e.IP, Agent: e.UserAgent, Method: e.Method, Path: e.Path, RequestID: e.RequestID, Changes: e.Changes})
+			if err != nil {
+				log.Printf("activity log file: %v", err)
+				continue
+			}
+			day := e.At.In(istZone).Format("2006-01-02")
+			dl := files[day]
+			if dl == nil {
+				if len(files) >= 4 {
+					closeAll()
+				}
+				f, err := os.OpenFile(filepath.Join(a.cfg.LogDir, day+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				if err != nil {
+					log.Printf("activity log file: %v", err)
+					continue
+				}
+				dl = &dayLogWriter{f: f, w: bufio.NewWriterSize(f, 64*1024)}
+				files[day] = dl
+			}
+			_, _ = dl.w.Write(line)
+			_ = dl.w.WriteByte('\n')
+		}
+	}
+	for {
+		select {
+		case <-a.quit:
+			for {
+				select {
+				case b := <-a.logQ:
+					writeBatch(b)
+				default:
+					return
+				}
+			}
+		case b := <-a.logQ:
+			writeBatch(b)
+		case <-ticker.C:
+			for _, dl := range files {
+				_ = dl.w.Flush()
+			}
+		}
+	}
+}
+
+func (a *App) writeLogLines(events []Audit) {
+	if len(events) == 0 {
+		return
+	}
 	if err := os.MkdirAll(a.cfg.LogDir, 0o700); err != nil {
 		log.Printf("activity log file: %v", err)
 		return
@@ -85,17 +169,13 @@ func (a *App) keepLogs(events ...Audit) {
 	for _, e := range events {
 		line, err := json.Marshal(logLine{ID: e.ID, At: e.At, CompanyID: e.TenantID, Actor: e.Actor, ActorID: e.ActorID, Email: e.ActorEmail, Role: e.ActorRole, Action: e.Action, Entity: e.Entity, RecordID: e.RecordID, Detail: e.Detail, IP: e.IP, Agent: e.UserAgent, Method: e.Method, Path: e.Path, RequestID: e.RequestID, Changes: e.Changes})
 		if err != nil {
-			log.Printf("activity log file: %v", err)
 			continue
 		}
 		f, err := os.OpenFile(filepath.Join(a.cfg.LogDir, e.At.In(istZone).Format("2006-01-02")+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
-			log.Printf("activity log file: %v", err)
 			return
 		}
-		if _, err = f.Write(append(line, '\n')); err != nil {
-			log.Printf("activity log file: %v", err)
-		}
+		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
 	}
 }

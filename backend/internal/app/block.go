@@ -161,6 +161,7 @@ func (a *App) block(ctx context.Context, c *gin.Context, kind, id string, points
 	if _, err = a.db.Collection("blocked_devices").InsertOne(ctx, b); err != nil {
 		log.Printf("suspicious: keeping the block of %s failed: %v", b.IP, err)
 	}
+	a.hotBlocks.clear()
 	_ = a.redis.Del(ctx, a.strikeKey(short, id), a.strikeWhyKey(short, id)).Err()
 	log.Printf("blocked: %s %s (%s) at %s with %d points: %s", kind, b.Device, b.User, b.IP, points, strings.Join(reasons, "; "))
 	if kind == "device" && who.ID != "" {
@@ -202,6 +203,7 @@ func (a *App) endDeviceSessions(ctx context.Context, userID, device string) erro
 	pipe := a.redis.TxPipeline()
 	pipe.Del(ctx, keys...)
 	pipe.SRem(ctx, userSessionsKey(userID), keys)
+	a.hotSessions.forget(keys...)
 	_, err = pipe.Exec(ctx)
 	return err
 }
@@ -215,15 +217,31 @@ func (a *App) blockedDevice(c *gin.Context) {
 		return
 	}
 	dev := deviceOf(c)
-	keys := []string{a.blockKey("client", clientOf(c)), a.blockKey("dev", cmpOr(dev, "-")), riskKey("known", cmpOr(dev, "-"))}
-	// The session comes in the same call, so authenticate needs no Redis call of its own (one round trip fewer a request).
+	clientIP := clientOf(c)
+	bCacheKey := clientIP + "|" + dev
 	token, _ := sessionToken(c)
-	if len(token) == 64 {
+	hasTok := len(token) == 64
+
+	// Fast path: check sharded local RAM caches before hitting Redis over the network.
+	_, bOK := a.hotBlocks.get(bCacheKey)
+	if bOK {
+		if !hasTok {
+			c.Next()
+			return
+		}
+		if sRaw, sOK := a.hotSessions.get(sessionKey(token)); sOK {
+			c.Set("prefetched", prefetched{key: sessionKey(token), raw: sRaw})
+			c.Next()
+			return
+		}
+	}
+
+	keys := []string{a.blockKey("client", clientIP), a.blockKey("dev", cmpOr(dev, "-")), riskKey("known", cmpOr(dev, "-"))}
+	if hasTok {
 		keys = append(keys, sessionKey(token))
 	}
 	vals, err := a.redis.MGet(c.Request.Context(), keys...).Result()
 	if err != nil {
-		// Redis down: the rate limits and sessions refuse the call anyway.
 		c.Next()
 		return
 	}
@@ -231,6 +249,7 @@ func (a *App) blockedDevice(c *gin.Context) {
 		p := prefetched{key: keys[3]}
 		if v, ok := vals[3].(string); ok {
 			p.raw = []byte(v)
+			a.hotSessions.put(keys[3], p.raw)
 		}
 		c.Set("prefetched", p)
 	}
@@ -239,6 +258,7 @@ func (a *App) blockedDevice(c *gin.Context) {
 		c.AbortWithStatusJSON(403, gin.H{"error": "This device is blocked after suspicious activity. Try again later, or ask AnnexOne to lift the block.", "blocked": true})
 		return
 	}
+	a.hotBlocks.put(bCacheKey, []byte{1})
 	c.Next()
 }
 

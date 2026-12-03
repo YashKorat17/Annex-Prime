@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"sort"
 	"strconv"
@@ -170,10 +171,24 @@ func (a *App) listAudit(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	total, err := a.db.Collection("audit").CountDocuments(c.Request.Context(), filter)
-	if err != nil {
-		dbError(c, err)
-		return
+	var total int64
+	if int64(len(rows)) < limit {
+		total = (page-1)*limit + int64(len(rows))
+	} else {
+		countKey := fmt.Sprintf("audit:%d:%s:%s:%s:%s:%s:%s:%s", a.auditGen.Load(), tenant(c), c.Query("actorId"), c.Query("entity"), c.Query("recordId"), c.Query("action"), c.Query("from"), c.Query("to"))
+		if rawCnt, cached := a.hotAuditCount.get(countKey); cached && len(rawCnt) > 0 {
+			if v, err := strconv.ParseInt(string(rawCnt), 10, 64); err == nil {
+				total = v
+				c.JSON(200, gin.H{"data": rows, "total": total, "page": page, "limit": limit})
+				return
+			}
+		}
+		total, err = a.db.Collection("audit").CountDocuments(c.Request.Context(), filter)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		a.hotAuditCount.put(countKey, []byte(strconv.FormatInt(total, 10)))
 	}
 	c.JSON(200, gin.H{"data": rows, "total": total, "page": page, "limit": limit})
 }

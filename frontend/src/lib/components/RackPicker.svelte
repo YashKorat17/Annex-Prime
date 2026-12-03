@@ -2,7 +2,6 @@
  import { Camera, X } from '@lucide/svelte';
  import { Button } from '$lib/components/ui/button';
  import Combobox from './Combobox.svelte';
- import QrScanner from './QrScanner.svelte';
  import { beep } from '$lib/tone';
  import { toast } from 'svelte-sonner';
  import { qtyLabel, type ERPRecord } from '$lib/types';
@@ -26,6 +25,6 @@
   {#if value}<Button type="button" variant="ghost" size="icon" aria-label="No rack" title="No rack" onclick={()=>pick('')}><X/></Button>{/if}
   <Button type="button" variant={camera?'default':'outline'} size="icon" aria-label={camera?'Stop scanning the rack':'Scan the rack'} title={camera?'Stop scanning':'Scan the rack’s QR label'} onclick={()=>{camera=!camera;error=''}}><Camera/></Button>
  </div>
- {#if camera}<div class="w-full max-w-xs"><QrScanner continuous onscan={scanned}/></div>{/if}
+ {#if camera}<div class="w-full max-w-xs">{#await import('./QrScanner.svelte') then { default: QrScanner }}<QrScanner continuous onscan={scanned}/>{/await}</div>{/if}
  {#if error}<p class="text-destructive text-sm" role="alert">{error}</p>{/if}
 </div>

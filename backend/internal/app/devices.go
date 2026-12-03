@@ -227,6 +227,7 @@ func (a *App) removeDevice(c *gin.Context) {
 		fail(c, 503, "The device could not be signed out; try again")
 		return
 	}
+	a.hotSessions.forget(key)
 	_ = a.redis.SRem(c.Request.Context(), userSessionsKey(u.ID), key).Err()
 	// Signed out from another device, it loses its M-Pin too, or the M-Pin would sign it straight back in.
 	// Signing itself out keeps it.
@@ -290,7 +291,7 @@ func (a *App) setMainDevice(c *gin.Context) {
 // signOutAll signs the person out of every device at once: every browser and phone, every computer running AnnexOne
 // Desktop with their sign-in, and the M-Pins of every other device, so none signs straight back in. {keepThis: true}
 // keeps this device signed in. Once there is a main device, only it may do this, as with signing out one other device.
-// The person hears of it by email (the devices.signed-out event, kafka.go).
+// The person hears of it by email (the devices.signed-out event, events.go).
 func (a *App) signOutAll(c *gin.Context) {
 	var in struct {
 		KeepThis bool `json:"keepThis"`
@@ -351,7 +352,7 @@ func (a *App) signOutAll(c *gin.Context) {
 	for _, f := range companies {
 		a.changed(f.ID, "devices", "")
 	}
-	a.emit(topicSecurity, Event{Type: "devices.signed-out", UID: u.ID, TID: u.TenantID, Email: u.Email, Name: u.Name, Device: deviceName(s.Agent), IP: c.ClientIP(), Count: others, Kept: in.KeepThis})
+	a.emit(Event{Type: "devices.signed-out", UID: u.ID, TID: u.TenantID, Email: u.Email, Name: u.Name, Device: deviceName(s.Agent), IP: c.ClientIP(), Count: others, Kept: in.KeepThis})
 	if !in.KeepThis {
 		c.SetSameSite(http.SameSiteStrictMode)
 		c.SetCookie("annexprime_session", "", -1, "/api", "", a.cfg.SecureCookies, true)

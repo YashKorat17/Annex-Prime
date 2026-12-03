@@ -283,6 +283,7 @@ func (a *App) createFirm(c *gin.Context) {
 		return
 	}
 	a.forgetUser(ctx, u.ID)
+	a.hotCompanies.forget(firm.ID)
 	// Invoices other businesses made toward its GSTIN wait for it, as for a newly registered company.
 	a.claimed(ctx, firm)
 	a.linkAnnexUserByPhone(ctx, firm, firm.Username)
@@ -390,6 +391,7 @@ func (a *App) deleteFirm(c *gin.Context) {
 		return
 	}
 	a.forgetUser(ctx, u.ID)
+	a.hotCompanies.forget(company.ID)
 	a.spawn("firm deletion", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
@@ -410,10 +412,12 @@ func (a *App) deleteFirm(c *gin.Context) {
 func (a *App) saveSession(ctx context.Context, c *gin.Context, s Session) error {
 	data, err := json.Marshal(s)
 	if err == nil {
-		err = a.redis.SetArgs(ctx, c.GetString("sessionKey"), data, redis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
-	}
-	if err == nil {
-		c.Set("session", s)
+		key := c.GetString("sessionKey")
+		err = a.redis.SetArgs(ctx, key, data, redis.SetArgs{KeepTTL: true, Mode: "XX"}).Err()
+		if err == nil {
+			a.hotSessions.forget(key)
+			c.Set("session", s)
+		}
 	}
 	return err
 }
@@ -519,6 +523,7 @@ func (a *App) switchFirm(c *gin.Context) {
 		log.Printf("switch: could not remember the company of %s: %v", u.ID, err)
 	}
 	a.forgetUser(ctx, u.ID)
+	a.hotCompanies.forget(company.ID)
 	if err := a.auditChange(ctx, c, "switched firm", "companies", id, u.Name+" started working in "+company.Name, nil, map[string]any{"companyId": id}); err != nil {
 		dbError(c, err)
 		return

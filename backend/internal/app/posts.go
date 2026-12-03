@@ -41,7 +41,7 @@ import (
 // storyPart is split into parts of storyPart, as Instagram does, each its own story playing its part of the one file.
 //
 // Posting takes write access to posts (owners, admins and managers); anyone of the company reads. A new post
-// reaches the network's open pages through an event (kafka.go), as does a story seen, which its owner counts, and a
+// reaches the network's open pages through an event (events.go), as does a story seen, which its owner counts, and a
 // reel watched, which ranks it and teaches the viewer's taste.
 
 const (
@@ -773,7 +773,7 @@ func (a *App) createPost(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.emit(topicPosts, Event{Type: "post.published", TID: p.TenantID, UID: u.ID, ID: posts[0].ID, Kind: kind, Tags: p.Tags})
+	a.emit(Event{Type: "post.published", TID: p.TenantID, UID: u.ID, ID: posts[0].ID, Kind: kind, Tags: p.Tags})
 	message := map[string]string{"image": "Posted", "reel": "Reel posted", "story": "Added to your story for 24 hours"}[kind]
 	if len(posts) > 1 {
 		message = fmt.Sprintf("Added to your story as %d parts for 24 hours", len(posts))
@@ -837,7 +837,7 @@ func (a *App) editPost(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.emit(topicPosts, Event{Type: "post.published", TID: p.TenantID, UID: actor(c).ID, ID: p.ID, Kind: p.Kind, Tags: p.Tags})
+	a.emit(Event{Type: "post.published", TID: p.TenantID, UID: actor(c).ID, ID: p.ID, Kind: p.Kind, Tags: p.Tags})
 	ok(c, 200, "Caption saved", p.shown(p.TenantID))
 }
 
@@ -889,7 +889,7 @@ func (a *App) deletePost(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	a.emit(topicPosts, Event{Type: "post.deleted", TID: p.TenantID, UID: actor(c).ID, ID: p.ID, Kind: p.Kind})
+	a.emit(Event{Type: "post.deleted", TID: p.TenantID, UID: actor(c).ID, ID: p.ID, Kind: p.Kind})
 	ok(c, 200, "Deleted", nil)
 }
 
@@ -958,7 +958,7 @@ func (a *App) seePost(c *gin.Context) {
 		return
 	}
 	if p.TenantID != tenant(c) {
-		a.emit(topicPosts, Event{Type: "story.seen", TID: p.TenantID, ID: p.ID, Kind: p.Kind, ViewerTID: tenant(c), ViewerUID: actor(c).ID})
+		a.emit(Event{Type: "story.seen", TID: p.TenantID, ID: p.ID, Kind: p.Kind, ViewerTID: tenant(c), ViewerUID: actor(c).ID})
 	}
 	c.Status(204)
 }
@@ -1019,7 +1019,7 @@ func (a *App) postViews(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("Seen by %d", len(out)), out)
 }
 
-// postChanged handles post.published and post.deleted (kafka.go): the company's hashtag counts are counted again,
+// postChanged handles post.published and post.deleted (events.go): the company's hashtag counts are counted again,
 // and the open pages of every business in its network hear of it, so their story rings and feeds load it.
 func (a *App) postChanged(ctx context.Context, e Event) error {
 	var counts []tagCount
@@ -1106,7 +1106,7 @@ func (a *App) expireStories() {
 		}
 		if !done[s.TenantID] {
 			done[s.TenantID] = true
-			a.emit(topicPosts, Event{Type: "post.deleted", TID: s.TenantID, ID: s.ID, Kind: "story"})
+			a.emit(Event{Type: "post.deleted", TID: s.TenantID, ID: s.ID, Kind: "story"})
 		}
 	}
 }

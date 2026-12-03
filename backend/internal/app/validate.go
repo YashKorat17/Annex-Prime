@@ -61,12 +61,12 @@ var (
 	hsnPattern     = regexp.MustCompile(`^[0-9]{4,8}$`)
 )
 
-// titleWords is how every name is stored: single spaces, each word with only its first letter
-// capital ("SILVER payal" → "Silver Payal").
+// titleWords is how every name is stored: single spaces, each word starting with a capital letter
+// while keeping any capitals typed ("silver payal" → "Silver Payal", "RK gold" → "RK Gold").
 func titleWords(s string) string {
 	words := strings.Fields(s)
 	for i, w := range words {
-		r := []rune(strings.ToLower(w))
+		r := []rune(w)
 		r[0] = unicode.ToUpper(r[0])
 		words[i] = string(r)
 	}

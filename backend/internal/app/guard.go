@@ -191,6 +191,19 @@ func stripOwners(raw []byte) ([]byte, bool) {
 	if len(body) == 0 || (body[0] != '{' && body[0] != '[') {
 		return raw, false
 	}
+	// Fast path: if neither any protected key nor unicode escape appears in raw JSON, skip decode+marshal entirely.
+	maybe := bytes.Contains(body, []byte("\\u"))
+	if !maybe {
+		for _, k := range ownerKeys {
+			if bytes.Contains(body, []byte(k)) {
+				maybe = true
+				break
+			}
+		}
+	}
+	if !maybe {
+		return raw, false
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var parsed any
@@ -289,6 +302,7 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 			coll = c.Param("kind")
 		}
 		filter := bson.M{cmpOr(o.field, "_id"): id}
+		ownerKey := ""
 		switch o.who {
 		case "uid":
 			filter["uid"] = s.UserID
@@ -296,6 +310,11 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 			filter["tid"], filter["dev"] = s.TenantID, printerOf(c).ID
 		default:
 			filter["tid"] = s.TenantID
+			ownerKey = coll + "|" + cmpOr(o.field, "_id") + "|" + id
+			if rawTid, cached := a.hotOwners.get(ownerKey); cached && string(rawTid) == s.TenantID {
+				c.Next()
+				return
+			}
 		}
 		err := a.col(coll).FindOne(c.Request.Context(), filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 		if errors.Is(err, docdb.ErrNoDocuments) {
@@ -306,6 +325,9 @@ func (a *App) ownData(o owner) gin.HandlerFunc {
 		if err != nil {
 			dbError(c, err)
 			return
+		}
+		if ownerKey != "" {
+			a.hotOwners.put(ownerKey, []byte(s.TenantID))
 		}
 		c.Next()
 	}

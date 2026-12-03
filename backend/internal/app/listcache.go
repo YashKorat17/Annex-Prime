@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"annexprime/backend/internal/docdb"
@@ -19,19 +20,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Whole lists, held. Opening the app loads every list whole: for a company of 3,000 records that is 800 bills read,
-// decoded, written as JSON and compressed, some 200 ms of the server for the bills alone, and the same again on each
-// device, tab and reload while nothing changed. The first page of each list is kept here as sent (compressed), and a
-// request is served it while the list is as it was: no record of its kind, nor of the parties, products and racks
-// whose names it shows, was saved, added, deleted or settled since. Two index-only probes a kind tell (listStamp): how
-// many records the company keeps, and when one was last saved, from the (tid, u_at) index.
-//
-// A list whose newest save is younger than syncOverlap is not kept, as a save may still be committing; a restore drops
-// them all (changed "all"); none is served past listHoldFor, for a change made around the API's own saves. A reply
-// served from here carries the cursor of when it was read, so the app's next delta brings anything since.
 const (
 	listHoldFor   = 10 * time.Minute
 	listHoldBytes = 256 << 20
+	listShards    = 64
+	localStampTTL = 250 * time.Millisecond
 )
 
 type heldList struct {
@@ -40,61 +33,163 @@ type heldList struct {
 	at         time.Time
 }
 
-type listCache struct {
+type listShard struct {
 	mu    sync.Mutex
-	m     map[string]*list.Element // key → element of order holding a *heldList
-	order *list.List               // most recently served first
+	m     map[string]*list.Element
+	order *list.List
 	bytes int
 }
 
-func newListCache() *listCache { return &listCache{m: map[string]*list.Element{}, order: list.New()} }
+type localStamp struct {
+	gen      uint64
+	redisVal string
+	until    time.Time
+}
+
+type stampShard struct {
+	mu sync.RWMutex
+	m  map[string]*localStamp
+}
+
+// listCache holds pre-compressed first pages sharded 64-way plus a fast local lver stamp cache
+// so hot record list endpoints avoid global lock contention and duplicate Redis RTTs.
+type listCache struct {
+	shards    [listShards]listShard
+	stamps    [listShards]stampShard
+	clearGen  atomic.Uint64
+	perShardB int
+}
+
+func newListCache() *listCache {
+	l := &listCache{perShardB: max(1<<20, listHoldBytes/listShards)}
+	for i := range l.shards {
+		l.shards[i].m = map[string]*list.Element{}
+		l.shards[i].order = list.New()
+		l.stamps[i].m = map[string]*localStamp{}
+	}
+	return l
+}
+
+func (l *listCache) shardFor(key string) *listShard {
+	return &l.shards[hotShardIdx(key)]
+}
+
+func (l *listCache) stampShardFor(tid string) *stampShard {
+	return &l.stamps[hotShardIdx(tid)]
+}
 
 func (l *listCache) get(key, stamp string) []byte {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	el, ok := l.m[key]
+	s := l.shardFor(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	el, ok := s.m[key]
 	if !ok {
 		return nil
 	}
 	h := el.Value.(*heldList)
 	if h.stamp != stamp || time.Since(h.at) > listHoldFor {
-		l.drop(el)
+		s.drop(el)
 		return nil
 	}
-	l.order.MoveToFront(el)
+	s.order.MoveToFront(el)
 	return h.gz
 }
 
 func (l *listCache) put(key, stamp string, gz []byte) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if el, ok := l.m[key]; ok {
-		l.drop(el)
+	s := l.shardFor(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if el, ok := s.m[key]; ok {
+		s.drop(el)
 	}
-	l.m[key] = l.order.PushFront(&heldList{key: key, stamp: stamp, gz: gz, at: time.Now()})
-	l.bytes += len(gz)
-	for l.bytes > listHoldBytes && l.order.Len() > 0 {
-		l.drop(l.order.Back())
+	s.m[key] = s.order.PushFront(&heldList{key: key, stamp: stamp, gz: gz, at: time.Now()})
+	s.bytes += len(gz)
+	for s.bytes > l.perShardB && s.order.Len() > 0 {
+		s.drop(s.order.Back())
 	}
 }
 
-// drop takes an element out; the caller holds mu.
-func (l *listCache) drop(el *list.Element) {
+func (s *listShard) drop(el *list.Element) {
 	h := el.Value.(*heldList)
-	l.order.Remove(el)
-	delete(l.m, h.key)
-	l.bytes -= len(h.gz)
+	s.order.Remove(el)
+	delete(s.m, h.key)
+	s.bytes -= len(h.gz)
+}
+
+func (l *listCache) bump(tid string) {
+	st := l.stampShardFor(tid)
+	st.mu.Lock()
+	entry := st.m[tid]
+	if entry == nil {
+		entry = &localStamp{}
+		st.m[tid] = entry
+	}
+	entry.gen++
+	entry.redisVal = ""
+	entry.until = time.Time{}
+	st.mu.Unlock()
+}
+
+func (l *listCache) currentGen(tid string) uint64 {
+	cg := l.clearGen.Load()
+	st := l.stampShardFor(tid)
+	st.mu.RLock()
+	entry := st.m[tid]
+	var g uint64
+	if entry != nil {
+		g = entry.gen
+	}
+	st.mu.RUnlock()
+	return cg ^ g
+}
+
+func (l *listCache) cachedStamp(tid string) (string, uint64, bool) {
+	cg := l.clearGen.Load()
+	now := time.Now()
+	st := l.stampShardFor(tid)
+	st.mu.RLock()
+	entry := st.m[tid]
+	if entry != nil && entry.redisVal != "" && now.Before(entry.until) {
+		val, g := entry.redisVal, cg^entry.gen
+		st.mu.RUnlock()
+		return val, g, true
+	}
+	st.mu.RUnlock()
+	return "", 0, false
+}
+
+func (l *listCache) storeStamp(tid, val string, genBefore uint64) {
+	cg := l.clearGen.Load()
+	st := l.stampShardFor(tid)
+	st.mu.Lock()
+	entry := st.m[tid]
+	if entry == nil {
+		entry = &localStamp{}
+		st.m[tid] = entry
+	}
+	if (cg ^ entry.gen) == genBefore {
+		entry.redisVal = val
+		entry.until = time.Now().Add(localStampTTL)
+	}
+	st.mu.Unlock()
 }
 
 func (l *listCache) clear() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	clear(l.m)
-	l.order.Init()
-	l.bytes = 0
+	l.clearGen.Add(1)
+	for i := range l.shards {
+		s := &l.shards[i]
+		s.mu.Lock()
+		clear(s.m)
+		s.order.Init()
+		s.bytes = 0
+		s.mu.Unlock()
+		st := &l.stamps[i]
+		st.mu.Lock()
+		clear(st.m)
+		st.mu.Unlock()
+	}
 }
 
-// nameSources are the kinds whose names a list of kind shows (withNames): its party, its lines' products and racks.
 func nameSources(kind string) []string {
 	switch kind {
 	case "invoices", "retail", "estimates", "orders":
@@ -113,15 +208,21 @@ var byUpdated = bson.D{{Key: "tid", Value: 1}, {Key: "u_at", Value: 1}}
 
 func (a *App) listVerKey(tid string) string { return "annexprime:" + a.cfg.Database + ":lver:" + tid }
 
-// listStamp returns the company's current list version from Redis (bumped on every record/company mutation),
-// sparing ScyllaDB full-partition COUNT(*) scans on every list open; falls back to u_at probes if Redis misses.
-func (a *App) listStamp(ctx context.Context, tid, kind string) (string, time.Time, error) {
+func (a *App) listStamp(ctx context.Context, tid, kind string) (string, uint64, time.Time, error) {
+	if cached, gen, ok := a.lists.cachedStamp(tid); ok {
+		return cached, gen, time.Time{}, nil
+	}
+	gen := a.lists.currentGen(tid)
 	if v, err := a.redis.Get(ctx, a.listVerKey(tid)).Result(); err == nil && v != "" {
-		return "v:" + v, time.Time{}, nil
+		stamp := "v:" + v
+		a.lists.storeStamp(tid, stamp, gen)
+		return stamp, gen, time.Time{}, nil
 	} else if errors.Is(err, redis.Nil) {
 		_ = a.redis.SetNX(ctx, a.listVerKey(tid), "1", 30*24*time.Hour).Err()
 		if v, err2 := a.redis.Get(ctx, a.listVerKey(tid)).Result(); err2 == nil && v != "" {
-			return "v:" + v, time.Time{}, nil
+			stamp := "v:" + v
+			a.lists.storeStamp(tid, stamp, gen)
+			return stamp, gen, time.Time{}, nil
 		}
 	}
 	sources := append([]string{kind}, nameSources(kind)...)
@@ -147,69 +248,115 @@ func (a *App) listStamp(ctx context.Context, tid, kind string) (string, time.Tim
 	newest := time.Time{}
 	for i := range sources {
 		if errs[i] != nil {
-			return "", newest, errs[i]
+			return "", gen, newest, errs[i]
 		}
 		if lasts[i].After(newest) {
 			newest = lasts[i]
 		}
 	}
-	return fmt.Sprint(parts), newest, nil
+	return fmt.Sprint(parts), gen, newest, nil
 }
 
-// heldFirstPage answers the first page of a whole list (after=, no search) from the held copy when the list is as it
-// was, else reads it and keeps it. false: it did not answer (no compression asked for, or the probes failed), and the
-// caller reads the list as before.
-func (a *App) heldFirstPage(c *gin.Context, kind string, filter bson.M, limit int64) bool {
+type errBusy struct{}
+
+func (errBusy) Error() string { return "busy" }
+
+func (a *App) sendHeldList(c *gin.Context, key, kind string, limit int64, build func(cursor int64) (gin.H, error)) bool {
 	gw, gzipped := c.Writer.(*gzipWriter)
 	if !gzipped {
 		return false
 	}
 	ctx, tid := c.Request.Context(), tenant(c)
-	key := tid + "|" + kind + "|" + strconv.FormatInt(limit, 10)
-	// The seat comes first: on a busy server a refused request should cost nothing, and the probes are reads too.
-	if !a.takeSeat(c) {
-		return true
-	}
-	// The seat covers the reading, not the sending: a reply to a phone far away takes round trips to arrive.
-	leave := sync.OnceFunc(a.leaveSeat)
-	defer leave()
 	cursor := syncCursor(time.Now())
-	stamp, newest, err := a.listStamp(ctx, tid, kind)
+	stamp, gen, newest, err := a.listStamp(ctx, tid, kind)
 	if err != nil {
 		return false
 	}
 	if gz := a.lists.get(key, stamp); gz != nil {
-		leave()
 		gw.sendCompressed(gz)
 		return true
 	}
-	rows, next, err := a.pageAfter(ctx, kind, filter, "", limit)
+	res, err, _ := a.listGroup.Do(key+"|"+stamp, func() (any, error) {
+		if gz := a.lists.get(key, stamp); gz != nil {
+			return gz, nil
+		}
+		select {
+		case a.seats <- struct{}{}:
+		default:
+			t := time.NewTimer(heavyWait)
+			select {
+			case a.seats <- struct{}{}:
+				t.Stop()
+			case <-t.C:
+				return nil, errBusy{}
+			}
+		}
+		defer a.leaveSeat()
+		body, berr := build(cursor)
+		if berr != nil {
+			return nil, berr
+		}
+		raw, merr := json.Marshal(body)
+		if merr != nil {
+			return nil, merr
+		}
+		var buf bytes.Buffer
+		z := gzipPool.Get().(*gzip.Writer)
+		z.Reset(&buf)
+		_, _ = z.Write(raw)
+		_ = z.Close()
+		gzipPool.Put(z)
+		gz := buf.Bytes()
+		if a.lists.currentGen(tid) == gen && (newest.IsZero() || time.Since(newest) > syncOverlap) {
+			a.lists.put(key, stamp, gz)
+		}
+		return gz, nil
+	})
 	if err != nil {
+		if _, busy := err.(errBusy); busy {
+			c.Header("Retry-After", "2")
+			fail(c, 503, "The server is busy; trying again in a moment")
+			return true
+		}
 		operationError(c, err)
 		return true
 	}
-	a.withNames(ctx, rows)
-	raw, err := json.Marshal(gin.H{"message": fmt.Sprintf("%d %s found", len(rows), kind), "data": rows, "next": next, "limit": limit, "cursor": cursor})
-	if err != nil {
-		return false
-	}
-	var buf bytes.Buffer
-	z := gzipPool.Get().(*gzip.Writer)
-	z.Reset(&buf)
-	_, _ = z.Write(raw)
-	_ = z.Close()
-	gzipPool.Put(z)
-	gz := buf.Bytes()
-	stampAfter, _, errAfter := a.listStamp(ctx, tid, kind)
-	if errAfter == nil && stampAfter == stamp && (newest.IsZero() || time.Since(newest) > syncOverlap) {
-		a.lists.put(key, stamp, gz)
-	}
-	leave()
-	gw.sendCompressed(gz)
+	gw.sendCompressed(res.([]byte))
 	return true
 }
 
-// sendCompressed sends a reply compressed already, past the gzip this writer would add.
+func (a *App) heldFirstPage(c *gin.Context, kind string, filter bson.M, limit int64) bool {
+	ctx, tid := c.Request.Context(), tenant(c)
+	key := tid + "|" + kind + "|" + strconv.FormatInt(limit, 10)
+	return a.sendHeldList(c, key, kind, limit, func(cursor int64) (gin.H, error) {
+		rows, next, err := a.pageAfter(ctx, kind, filter, "", limit)
+		if err != nil {
+			return nil, err
+		}
+		a.withNames(ctx, rows)
+		return gin.H{"message": fmt.Sprintf("%d %s found", len(rows), kind), "data": rows, "next": next, "limit": limit, "cursor": cursor}, nil
+	})
+}
+
+func (a *App) heldPagedPage(c *gin.Context, kind string, filter bson.M, page, limit int64) bool {
+	ctx, tid := c.Request.Context(), tenant(c)
+	key := fmt.Sprintf("%s|p|%s|%d|%d", tid, kind, page, limit)
+	return a.sendHeldList(c, key, kind, limit, func(_ int64) (gin.H, error) {
+		rows, err := a.findRecords(ctx, kind, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}, {Key: "_id", Value: 1}}).SetSkip((page-1)*limit).SetLimit(limit))
+		if err != nil {
+			return nil, err
+		}
+		a.withNames(ctx, rows)
+		total := (page-1)*limit + int64(len(rows))
+		if int64(len(rows)) == limit {
+			if total, err = a.col(kind).CountDocuments(ctx, filter); err != nil {
+				return nil, err
+			}
+		}
+		return gin.H{"message": fmt.Sprintf("%d %s found", total, kind), "data": rows, "total": total, "page": page, "limit": limit}, nil
+	})
+}
+
 func (w *gzipWriter) sendCompressed(gz []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(gz)))

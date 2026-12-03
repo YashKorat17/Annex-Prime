@@ -62,6 +62,10 @@ func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, d
 // moveStock adds or removes weight and pieces at one touch of a product (pieces only on an imitation
 // metal, whose stock sits at touch 0); false means not enough stock.
 func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, delta, pcs int64) (bool, error) {
+	return a.moveStockKnown(ctx, tid, productID, nil, touchBps, delta, pcs)
+}
+
+func (a *App) moveStockKnown(ctx context.Context, tid, productID string, curProduct *Record, touchBps, delta, pcs int64) (bool, error) {
 	col := a.col("products")
 	base := bson.M{"_id": productID, "tid": tid, "is_delete": bson.M{"$ne": true}}
 	changedAt := time.Now().UTC().Truncate(time.Millisecond)
@@ -89,6 +93,12 @@ func (a *App) moveStock(ctx context.Context, tid, productID string, touchBps, de
 		res, e := col.UpdateOne(ctx, filter, bson.M{"$inc": inc, "$set": set})
 		if e != nil || res.ModifiedCount != 1 {
 			return false, e
+		}
+		if curProduct != nil {
+			cur := stockAt(*curProduct, touchBps)
+			if cur.WeightMg+delta > 0 || cur.Pieces+pcs > 0 {
+				return true, nil
+			}
 		}
 		return true, a.dropEmptyStock(ctx, tid, productID)
 	}
@@ -540,6 +550,7 @@ func (a *App) moveMetal(ctx context.Context, tid string, metal Metal, delta int6
 	if res.MatchedCount != 1 {
 		return businessError("Not enough " + string(metal) + " in metal stock")
 	}
+	a.hotCompanies.forget(tid)
 	return nil
 }
 
@@ -641,7 +652,7 @@ func (a *App) applyInvoice(ctx context.Context, c *gin.Context, r Record, dir in
 			pcs = line.Pieces
 		}
 		touch := line.stockTouch()
-		ok, e := a.moveStock(ctx, tenant(c), product.ID, touch, -sign*net, -sign*pcs)
+		ok, e := a.moveStockKnown(ctx, tenant(c), product.ID, &product, touch, -sign*net, -sign*pcs)
 		if e != nil {
 			return nil, e
 		}

@@ -1,5 +1,5 @@
 # AnnexOne on a real server (a Linux machine with Docker): the app, ScyllaDB,
-# Redis, Qdrant, Apache Kafka (the app's events) and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
+# Redis, Qdrant and Caddy, which serves HTTPS with a free, automatically renewed certificate for DOMAIN.
 # 1. Point DOMAIN's DNS at the server, and master.DOMAIN too (the root account's master console), and open ports 80 and 443.
 #    DOMAIN_MART is AnnexMart's old address (annexmart.anxme.in), which Caddy only sends on to DOMAIN.
 # 2. Copy the project and its .env to the server (scripts/Start.ps1 fills every setting and makes the secrets once),
@@ -31,11 +31,6 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env}
-      # Events (backend kafka.go): posts and stories reaching the network, stories seen, sign-outs everywhere.
-      USE_KAFKA: "yes"
-      KAFKA_BROKERS: kafka:9092
-      KAFKA_USER: annexprime
-      KAFKA_PASSWORD: ${KAFKA_PASSWORD:?Set KAFKA_PASSWORD in .env}
       SMTP_HOST: ${SMTP_HOST:?Production emails verification codes; set SMTP_* in .env}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -52,18 +47,27 @@ services:
       GOGC: "200"
       GOMEMLIMIT: 3GiB
     volumes: [app_data:/data]
+    ulimits:
+      nofile: { soft: 524288, hard: 524288 }
+    sysctls:
+      net.core.somaxconn: "65535"
+      net.ipv4.tcp_max_syn_backlog: "16384"
+      net.ipv4.ip_local_port_range: "10240 65535"
+      net.ipv4.tcp_tw_reuse: "1"
+      net.ipv4.tcp_fin_timeout: "15"
+      net.ipv4.tcp_slow_start_after_idle: "0"
     security_opt: [no-new-privileges:true]
     depends_on:
       scylla: { condition: service_healthy }
       redis: { condition: service_healthy }
-      # Not waited for: the app dials Kafka again until it answers and handles events itself meanwhile.
-      kafka: { condition: service_started }
     networks: [internal]
   scylla:
     image: scylladb/scylla:2026.4.0
     restart: unless-stopped
     command: [--smp, "2", --memory, 1536M, --overprovisioned, "1", --developer-mode, "1"]
     mem_limit: 4g
+    ulimits:
+      nofile: { soft: 524288, hard: 524288 }
     healthcheck:
       test: [CMD-SHELL, "cqlsh -e 'SELECT now() FROM system.local' >/dev/null 2>&1"]
       interval: 15s
@@ -80,6 +84,8 @@ services:
     restart: unless-stopped
     command: [redis-server, --appendonly, "yes", --maxmemory, 256mb, --maxmemory-policy, volatile-lru, --requirepass, "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     mem_limit: 512m
+    ulimits:
+      nofile: { soft: 524288, hard: 524288 }
     security_opt: [no-new-privileges:true]
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
@@ -102,49 +108,20 @@ services:
       QDRANT__TELEMETRY_DISABLED: "true"
     volumes: [qdrant_data:/qdrant/storage]
     networks: [internal]
-  # Apache Kafka in KRaft mode (no ZooKeeper), one broker that is its own controller, on the private network only. Clients
-  # sign in (SASL PLAIN, user annexprime, KAFKA_PASSWORD); the controller's own port is for the broker alone. A week of
-  # events is kept (topic retention, kafka.go); the heap stays small and mem_limit caps the container.
-  kafka:
-    image: apache/kafka:4.3.2
-    restart: unless-stopped
-    mem_limit: 1g
-    security_opt: [no-new-privileges:true]
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: SASL_PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: SASL_PLAINTEXT://kafka:9092
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,SASL_PLAINTEXT:SASL_PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: SASL_PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
-      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
-      # The image turns __ into _ in a setting's name: listener.name.sasl_plaintext.plain.sasl.jaas.config.
-      KAFKA_LISTENER_NAME_SASL__PLAINTEXT_PLAIN_SASL_JAAS_CONFIG: org.apache.kafka.common.security.plain.PlainLoginModule required username="annexprime" password="${KAFKA_PASSWORD:?Set KAFKA_PASSWORD in .env}" user_annexprime="${KAFKA_PASSWORD}";
-      # The image insists on KAFKA_OPTS once SASL is on; the login is configured per listener above.
-      KAFKA_OPTS: -Djava.awt.headless=true
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-      KAFKA_HEAP_OPTS: -Xmx512m -Xms256m
-    healthcheck:
-      test: [CMD-SHELL, "bash -c '</dev/tcp/localhost/9092'"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 20s
-    volumes: [kafka_data:/var/lib/kafka/data]
-    networks: [internal]
   caddy:
     image: caddy:2.11-alpine
     restart: unless-stopped
     # 443/udp carries HTTP/3.
     ports: ["80:80", "443:443", "443:443/udp"]
+    ulimits:
+      nofile: { soft: 524288, hard: 524288 }
+    sysctls:
+      net.core.somaxconn: "65535"
+      net.ipv4.tcp_max_syn_backlog: "16384"
+      net.ipv4.ip_local_port_range: "10240 65535"
+      net.ipv4.tcp_tw_reuse: "1"
+      net.ipv4.tcp_fin_timeout: "15"
+      net.ipv4.tcp_slow_start_after_idle: "0"
     security_opt: [no-new-privileges:true]
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
@@ -162,6 +139,5 @@ volumes:
   scylla_data:
   redis_data:
   qdrant_data:
-  kafka_data:
   caddy_data:
   caddy_config:

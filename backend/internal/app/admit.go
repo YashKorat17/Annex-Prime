@@ -18,9 +18,9 @@ import (
 // Sixteen a processor: a heavy read of a list not in memory mostly waits on the disk, and with fewer the disk and
 // processors sat idle while requests queued (measured on the 40,000-company test database: 8 seats served 50 lists a
 // second, unlimited 360 before every request slowed down).
-var heavySeats = 16 * runtime.GOMAXPROCS(0)
+var heavySeats = max(192, 32*runtime.GOMAXPROCS(0))
 
-const heavyWait = 4 * time.Second
+const heavyWait = 10 * time.Second
 
 // takeSeat waits for a seat for a heavy read; false: it answered 503 (or the request ended) and the caller stops.
 // The caller gives the seat back with leaveSeat.
@@ -69,7 +69,7 @@ func (a *App) searchSeated(c *gin.Context) {
 }
 
 // searchSeats is how many searches run at once.
-var searchSeats = max(2, runtime.GOMAXPROCS(0))
+var searchSeats = max(32, 4*runtime.GOMAXPROCS(0))
 
 // seated is takeSeat for a whole route.
 func (a *App) seated(c *gin.Context) {
@@ -85,14 +85,14 @@ func (a *App) seated(c *gin.Context) {
 // together: each holds memory and a place in the Redis and MongoDB queues, the server does less work a second, and they
 // outlast their time together. Queued, each runs at full speed and the last is answered in seconds. Heavy reads have
 // their seats instead; streams, media, uploads and every change pass straight through.
-var lanes = min(256, 64*runtime.GOMAXPROCS(0))
+var lanes = max(4096, 512*runtime.GOMAXPROCS(0))
 
 const laneWait = 8 * time.Second
 
-// Write admission: mutating requests queue here so 10,000 concurrent saves do not flood ScyllaDB's connection pool at once.
-var writeLanes = min(36, 6*runtime.GOMAXPROCS(0))
+// Write admission: mutating requests queue here so burst load uses available DB/CPU concurrency without flooding Scylla.
+var writeLanes = max(192, 32*runtime.GOMAXPROCS(0))
 
-const writeWait = 12 * time.Second
+const writeWait = 10 * time.Second
 
 func (a *App) admit(c *gin.Context) {
 	p := c.Request.URL.Path

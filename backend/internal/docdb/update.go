@@ -7,34 +7,35 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// applyUpdate applies a MongoDB update document (or update pipeline) to doc (nil when inserting via upsert).
-// filter is used to resolve positional '$' array element matches; arrayFilters resolves '$[elem]'.
-func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isInsert bool) (bson.D, error) {
+type preparedUpdate struct {
+	pipe    bson.A
+	ops     []preparedUpdateOp
+	afNodes map[string]node
+}
+
+type preparedUpdateOp struct {
+	op   string
+	spec bson.D
+}
+
+func prepareUpdate(update any, arrayFilters []any) (*preparedUpdate, error) {
 	if pipe, ok := update.(bson.A); ok {
-		return applyUpdatePipeline(doc, pipe)
+		return &preparedUpdate{pipe: pipe}, nil
 	}
-	// Check if update was passed as []bson.M / []any slice before normal()
 	if rawArr, ok := update.([]bson.M); ok {
 		a := make(bson.A, len(rawArr))
 		for i, m := range rawArr {
 			a[i] = m
 		}
-		return applyUpdatePipeline(doc, a)
+		return &preparedUpdate{pipe: a}, nil
 	}
 	if rawArr, ok := update.([]any); ok {
-		return applyUpdatePipeline(doc, bson.A(rawArr))
+		return &preparedUpdate{pipe: bson.A(rawArr)}, nil
 	}
-
 	u, err := normalDoc(update)
 	if err != nil {
 		return nil, err
 	}
-	out := bson.D{}
-	if doc != nil {
-		out = cloneDoc(doc)
-	}
-
-	// Compile array filters by identifier name ("t" -> node).
 	afNodes := map[string]node{}
 	for _, af := range arrayFilters {
 		afd, err := normalDoc(af)
@@ -44,14 +45,12 @@ func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isIn
 		if len(afd) == 0 {
 			continue
 		}
-		// Array filter keys look like "t.type": "multi" -> strip "t." to test against each array element.
 		ident, _, _ := strings.Cut(afd[0].Key, ".")
 		subDoc := make(bson.D, 0, len(afd))
 		for _, e := range afd {
 			if rest, ok := strings.CutPrefix(e.Key, ident+"."); ok {
 				subDoc = append(subDoc, bson.E{Key: rest, Value: e.Value})
 			} else if e.Key == ident {
-				// scalar array filter (not used here, kept safe)
 				subDoc = append(subDoc, bson.E{Key: "", Value: e.Value})
 			}
 		}
@@ -61,7 +60,7 @@ func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isIn
 		}
 		afNodes[ident] = n
 	}
-
+	ops := make([]preparedUpdateOp, 0, len(u))
 	for _, opEntry := range u {
 		if !strings.HasPrefix(opEntry.Key, "$") {
 			return nil, errorf("update operator must start with $: %s", opEntry.Key)
@@ -70,7 +69,33 @@ func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isIn
 		if err != nil {
 			return nil, err
 		}
-		switch opEntry.Key {
+		ops = append(ops, preparedUpdateOp{op: opEntry.Key, spec: spec})
+	}
+	return &preparedUpdate{ops: ops, afNodes: afNodes}, nil
+}
+
+// applyUpdate applies a MongoDB update document (or update pipeline) to doc (nil when inserting via upsert).
+// filter is used to resolve positional '$' array element matches; arrayFilters resolves '$[elem]'.
+func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isInsert bool) (bson.D, error) {
+	prep, err := prepareUpdate(update, arrayFilters)
+	if err != nil {
+		return nil, err
+	}
+	return applyPreparedUpdate(doc, prep, filter, isInsert)
+}
+
+func applyPreparedUpdate(doc bson.D, prep *preparedUpdate, filter bson.D, isInsert bool) (bson.D, error) {
+	if prep.pipe != nil {
+		return applyUpdatePipeline(doc, prep.pipe)
+	}
+	out := bson.D{}
+	if doc != nil {
+		out = cloneDoc(doc)
+	}
+	afNodes := prep.afNodes
+	for _, opEntry := range prep.ops {
+		spec := opEntry.spec
+		switch opEntry.op {
 		case "$set":
 			for _, f := range spec {
 				if err := setFieldPath(&out, f.Key, f.Value, filter, afNodes); err != nil {
@@ -95,7 +120,7 @@ func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isIn
 				incVal(&out, strings.Split(f.Key, "."), f.Value, filter, afNodes, nil)
 			}
 		case "$min", "$max":
-			isMin := opEntry.Key == "$min"
+			isMin := opEntry.op == "$min"
 			for _, f := range spec {
 				minMaxVal(&out, strings.Split(f.Key, "."), f.Value, isMin)
 			}
@@ -118,7 +143,7 @@ func applyUpdate(doc bson.D, update any, filter bson.D, arrayFilters []any, isIn
 				}
 			}
 		default:
-			return nil, errorf("unknown update operator %s", opEntry.Key)
+			return nil, errorf("unknown update operator %s", opEntry.op)
 		}
 	}
 	return out, nil

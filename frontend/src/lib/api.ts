@@ -110,17 +110,20 @@ export function sendPart(path: string, part: Blob, progress: (loaded: number) =>
   request.send(part);
  });
 }
-export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; }
+const sessionHintKey = 'anx_signed';
+export const hasSessionHint = () => { try { return localStorage.getItem(sessionHintKey) === '1'; } catch { return false; } };
+export const clearSessionHint = () => { try { localStorage.removeItem(sessionHintKey); } catch { /* no storage */ } };
+export function setAuth(auth: AuthResponse) { csrf = auth.csrfToken; firm = auth.company.id; try { localStorage.setItem(sessionHintKey, '1'); } catch { /* no storage */ } }
 // cursors: where each list's next delta starts (the API's cursor of its last load), by kind.
 export type ListCursors = Partial<Record<Kind, number>>;
 type ListReply = Reply<ERPRecord[]> & { cursor?: number; gone?: string[]; full?: boolean };
 // The team, the activity log and the signed-in person come with every load, alongside the lists, not after them: from far
 // away (India to a server in Europe) each wait in turn is a round trip.
-const extras = (role: string) => { const admin = ['owner','admin'].includes(role); return Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[] as User[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[] as Workspace['audit']}), api<AuthResponse>('/auth/me')]); };
-export async function loadWorkspace(role: string): Promise<Workspace & { company: Company; firms: Firm[]; cursors: ListCursors }> {
+const extras = (role: string, known?: { company: Company; firms: Firm[] }) => { const admin = ['owner','admin'].includes(role); return Promise.all([admin ? api<Reply<User[]>>('/team?limit=200') : Promise.resolve({data:[] as User[]}), admin ? api<Reply<Workspace['audit']>>('/audit') : Promise.resolve({data:[] as Workspace['audit']}), known ? Promise.resolve(known as AuthResponse) : api<AuthResponse>('/auth/me')]); };
+export async function loadWorkspace(role: string, known?: { company: Company; firms: Firm[] }): Promise<Workspace & { company: Company; firms: Firm[]; cursors: ListCursors }> {
  // Every list API sends 15 rows unless asked for more (limit). Records come in pages of 2000, each starting where the one before
  // ended (after/next): no page re-reads the records before it and none needs a count, so most lists load in one request.
- const [lists, [team, audit, me]] = await Promise.all([Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = '', cursor = 0; while (true) { const result = await api<ListReply>(`/records/${kind}?limit=2000&after=${encodeURIComponent(after)}`); cursor ||= result.cursor ?? 0; rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return { kind, rows, cursor }; })), extras(role)]);
+ const [lists, [team, audit, me]] = await Promise.all([Promise.all(kinds.filter(kind => canRead(role, kind)).map(async kind => { const rows: ERPRecord[] = []; let after = '', cursor = 0; while (true) { const result = await api<ListReply>(`/records/${kind}?limit=2000&after=${encodeURIComponent(after)}`); cursor ||= result.cursor ?? 0; rows.push(...result.data); if (!result.next || !result.data.length) break; after = result.next; } return { kind, rows, cursor }; })), extras(role, known)]);
  const cursors: ListCursors = {};
  for (const l of lists) if (l.cursor) cursors[l.kind] = l.cursor;
  return { records:lists.flatMap(l => l.rows).map(normalize), team:team.data, audit:audit.data, company:me.company, firms:me.firms ?? [], cursors };

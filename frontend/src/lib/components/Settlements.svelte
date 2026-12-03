@@ -11,6 +11,7 @@
  import TableMenu from './TableMenu.svelte';
  import { recordHref } from '$lib/rowmenu';
  import { askPrintOptions } from '$lib/printoptions.svelte';
+ import { printDocument, instantPrint } from '$lib/printroute';
  // Settled data: one party's settlements, or those of all customers or employees. What each closed shows only here,
  // as PDFs: the period's statement, and each document on its own.
  let {store,type,party,writable}:{store:WorkspaceStore;type:Settlement['type'];party?:ERPRecord;writable:boolean}=$props();
@@ -31,11 +32,11 @@
  const printSettled=async(s:Settlement,instant=false)=>{
   const options=instant?await askPrintOptions(store.company,`Settled statement · ${s.code}`,customers?'statement':'employee'):undefined;
   if(options===null)return;
-  await step(async()=>{if(options){const [{instantSettlement},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);toast.success(await instantSettlement(s,who,docs,store.company,store.metal,options))}else{const [{printDocument},{build}]=await Promise.all([import('$lib/printroute'),settledPDF(s)]);await printDocument(build)}});
+  await step(async()=>{if(options){const [{instantSettlement},{party:who,docs}]=await Promise.all([import('$lib/pdf'),store.settled(s.id)]);toast.success(await instantSettlement(s,who,docs,store.company,store.metal,options))}else{const {build}=await settledPDF(s);await printDocument(build)}});
  };
  const settleMenu=(s:Settlement)=>[{label:'Open',icon:FolderOpen,run:()=>show(s)},{label:'View '+(customers?'customer':'employee'),icon:Eye,href:`/${type}/${s.customerId}`},{label:'Print',icon:Printer,run:()=>printSettled(s),separator:true},{label:'Instant Print',icon:Zap,run:()=>printSettled(s,true)},{label:'Statement PDF',icon:FileDown,run:()=>statement(s)},writable&&{label:'Undo settlement',icon:Undo2,danger:true,separator:true,run:()=>undoing=s}];
  const docBook=()=>[opened!.party,...opened!.docs];
- const printDoc=(x:ERPRecord,instant=false)=>step(async()=>{const [{printDocument,instantPrint},{buildRecordPDF}]=await Promise.all([import('$lib/printroute'),import('$lib/pdf')]);const build=()=>buildRecordPDF(x,store.company,docBook(),store.metal);if(instant)toast.success(await instantPrint(store.company,x,build,undefined,undefined,()=>import('$lib/layoutvars').then(m=>m.recordVars(x,store.company,docBook(),store.metal))));else await printDocument(build)});
+ const printDoc=(x:ERPRecord,instant=false)=>step(async()=>{const {buildRecordPDF}=await import('$lib/pdf');const build=()=>buildRecordPDF(x,store.company,docBook(),store.metal);if(instant)toast.success(await instantPrint(store.company,x,build,undefined,undefined,()=>import('$lib/layoutvars').then(m=>m.recordVars(x,store.company,docBook(),store.metal))));else await printDocument(build)});
  const docMenu=(x:ERPRecord)=>[{label:'Print',icon:Printer,run:()=>printDoc(x)},{label:'Instant Print',icon:Zap,run:()=>printDoc(x,true)},{label:'Download PDF',icon:FileDown,run:()=>docPDF(x)}];
  const undo=()=>step(async()=>{toast.success((await store.undoSettlement(undoing!)).message);undoing=null;await load()});
  const detail=(x:ERPRecord)=>x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:x.kind==='payments'?`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`:x.kind==='works'?`${x.name} · ${workDetail(x)}`:`Paid · ${x.method}`;

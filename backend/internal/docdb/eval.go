@@ -1009,15 +1009,19 @@ func stageProject(docs []bson.D, spec bson.D) ([]bson.D, error) {
 		}
 		return out, nil
 	}
+	splitKeys := make([][]string, len(spec))
+	for j, e := range spec {
+		splitKeys[j] = strings.Split(e.Key, ".")
+	}
 	out := make([]bson.D, len(docs))
 	for i, d := range docs {
-		row := bson.D{}
+		row := make(bson.D, 0, len(spec)+1)
 		if includeID {
 			if id, ok := lookup(d, "_id"); ok {
 				row = append(row, bson.E{Key: "_id", Value: id})
 			}
 		}
-		for _, e := range spec {
+		for j, e := range spec {
 			if e.Key == "_id" {
 				if hasID && !includeID {
 					continue
@@ -1040,7 +1044,7 @@ func stageProject(docs []bson.D, spec bson.D) ([]bson.D, error) {
 					setTopField(&row, e.Key, v)
 				}
 			} else if truthy(e.Value) {
-				copyPath(&row, d, strings.Split(e.Key, "."))
+				copyPath(&row, d, splitKeys[j])
 			}
 		}
 		out[i] = row

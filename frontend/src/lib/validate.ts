@@ -1,6 +1,6 @@
 // Same rules as the API (backend/internal/app/validate.go), checked before a form is sent.
-// Every name is stored with single spaces and only each word's first letter capital: "SILVER payal" → "Silver Payal".
-const titleWord = (w: string) => { const [first = '', ...rest] = w; return first.toUpperCase() + rest.join('').toLowerCase(); };
+// Every name is stored with single spaces and each word starting with a capital while keeping typed capitals: "silver payal" → "Silver Payal", "RK gold" → "RK Gold".
+const titleWord = (w: string) => { const [first = '', ...rest] = w; return first.toUpperCase() + rest.join(''); };
 export const titleWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).map(titleWord).join(' ');
 // A group inside a group: "shop/front counter" → "Shop / Front Counter". Mirrors the API's groupPath.
 export const groupPath = (s: string) => s.split('/').map(titleWords).filter(Boolean).join(' / ');

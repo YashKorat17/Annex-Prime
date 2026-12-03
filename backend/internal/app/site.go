@@ -46,15 +46,25 @@ type SiteFlags struct {
 	PlansPage bool `bson:"plans" json:"plansPage"`
 }
 
+type cachedSiteFlags struct {
+	flags SiteFlags
+	until time.Time
+}
+
 func (a *App) siteFlags(ctx context.Context) SiteFlags {
+	if c := a.hotSite.Load(); c != nil && time.Now().Before(c.until) {
+		return c.flags
+	}
 	var f SiteFlags
-	_ = a.db.Collection("meta").FindOne(ctx, bson.M{"_id": "site"}).Decode(&f)
+	if a.db.Collection("meta").FindOne(ctx, bson.M{"_id": "site"}).Decode(&f) == nil || true {
+		a.hotSite.Store(&cachedSiteFlags{flags: f, until: time.Now().Add(15 * time.Second)})
+	}
 	return f
 }
 
 // siteInfo: GET /api/public/site, the site's switches, for anyone.
 func (a *App) siteInfo(c *gin.Context) {
-	c.Header("Cache-Control", "no-cache")
+	c.Header("Cache-Control", "public, max-age=5")
 	ok(c, 200, "Site", a.siteFlags(c.Request.Context()))
 }
 
@@ -71,6 +81,7 @@ func (a *App) saveSiteFlags(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	a.hotSite.Store(&cachedSiteFlags{flags: in, until: time.Now().Add(15 * time.Second)})
 	words := "The Plans page is hidden"
 	if in.PlansPage {
 		words = "The Plans page is shown"
