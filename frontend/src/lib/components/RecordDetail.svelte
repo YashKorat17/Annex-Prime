@@ -278,7 +278,7 @@
    {@render settledTab()}
   </Tabs.Root>
  {:else if r.kind==='employees'}
-  {@const showWeight=!imit&&(!!fineOf(r,metal)||!!fineOf(r,metal,true)||works.some(w=>w.type==='diff')||(r.templateIds?.length?r.templateIds.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff')))}
+  {@const showWeight=!imit&&(!!fineOf(r,metal)||!!fineOf(r,metal,true)||works.some(w=>w.type==='diff')||wages.some(w=>!!w.fineMg)||(r.templateIds?.length?r.templateIds.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff')))}
   <div class={['grid gap-3',showWeight?'sm:grid-cols-4':'sm:grid-cols-3']}>
    {@render stat('Balance',owed(r.closingPaise,money),`Opening ${owed(r.openingPaise,money)}`)}
    {#if showWeight}{@render stat(`Weight (${metal.toLowerCase()})`,owed(fineOf(r,metal),grams),`Opening ${owed(fineOf(r,metal,true),grams)}`)}{/if}
@@ -294,8 +294,8 @@
    {@render partyTabs([['open',`Works${isAffiliate(r)?' and commissions':''} (${works.length})`],['paid',`Work payments (${wages.length})`],['processes',`Processes (${employeeSteps.length})`],['settled','Settled data']])}
    <Tabs.Content value="open"><WorkTable rows={works}/></Tabs.Content>
    <Tabs.Content value="processes"><ProcessJobs {store} rows={employeeSteps} writable={canWrite(store.user?.role??'','products')}/></Tabs.Content>
-   <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead><tbody>
-    {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}</td><td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan="4" class="label">No payments since the last settlement.</td></tr>{/each}
+   <Tabs.Content value="paid"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Reference</th><th>Date</th><th>Method</th>{#if showWeight}<th class="num">Weight</th>{/if}<th class="num">Amount</th></tr></thead><tbody>
+    {#each wages as x (x.id)}<tr><td><a class="font-medium hover:underline" href={`/wages/${x.id}`}>{x.code}</a></td><td class="whitespace-nowrap">{dateLabel(x.date)}</td><td>{x.method}</td>{#if showWeight}<td class="num">{x.fineMg?grams(x.fineMg):'—'}</td>{/if}<td class="num">{money(x.amountPaise)}</td></tr>{:else}<tr><td colspan={showWeight?5:4} class="label">No payments since the last settlement.</td></tr>{/each}
    </tbody></Table.Root></div></Tabs.Content>
    {@render settledTab()}
   </Tabs.Root>

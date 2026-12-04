@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.52', date: '2026-12-04',
+  changes: [
+   'Work payments now keep their entered Weight on save so paying weight always removes it from the employee’s weight balance, statement, detail view, list, and PDF.',
+   'Reconciled existing unfinished Difference + rate works (clearing whole-weight balances stored before return) and restored missing weights on earlier work payments.',
+   'Employee work and payment forms now show Weight now and Weight after saving alongside the rupee balance.',
+  ],
+ },
+ {
   version: '1.51', date: '2026-12-03',
   changes: [
    'Pages open much faster: smaller initial app download, in-memory compressed static assets, tuned TCP/HTTP keepalive connections, and instant first paint.',

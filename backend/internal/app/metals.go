@@ -144,7 +144,7 @@ func qtyLabel(mg, pcs int64) string {
 // customer has no fine in it. A precious metal's stock is weight at a touch, without pieces. A rack counts
 // weight, pieces or both (rackRules), at a touch on a precious metal.
 func purityRules(s Settings, r *Record) error {
-	if r.Kind == "customers" {
+	if r.Kind == "customers" || r.Kind == "employees" {
 		for m := range r.OpeningFine {
 			if isImitation(s, Metal(m)) {
 				delete(r.OpeningFine, m)
@@ -190,6 +190,15 @@ func purityRules(s Settings, r *Record) error {
 	case "payments":
 		if imitation && slices.ContainsFunc(r.Parts, func(p PayPart) bool { return p.Mode != "cash" }) {
 			return businessError(string(r.Metal) + " has no fine, so its payments take cash rows only")
+		}
+	case "wages":
+		if imitation && r.FineMg != 0 {
+			return businessError(string(r.Metal) + " has no fine, so work payments take an amount only")
+		}
+		if !imitation && r.FineMg != 0 {
+			if r.FineMg = roundFine(r.FineMg, fineStep(s, r.Metal)); r.FineMg == 0 && r.AmountPaise == 0 {
+				return businessError("Weight is less than the smallest fine " + string(r.Metal) + " keeps (" + fineText(fineStep(s, r.Metal)) + ", Settings → Metal and weights)")
+			}
 		}
 	}
 	return nil

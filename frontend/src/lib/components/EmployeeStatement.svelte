@@ -9,7 +9,7 @@
  import { buildEmployeeStatement } from '$lib/statement';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import { instantOff } from '$lib/printroute';
- import { dateLabel, today, grams, money, owed, workDetail, type Company, type ERPRecord } from '$lib/types';
+ import { dateLabel, today, grams, signedGrams, money, owed, workDetail, type Company, type ERPRecord } from '$lib/types';
  // An employee's account for a period: the balances, their work added up template by template, and every work and work payment with
  // the running balance. A work's line gives its figures in one line, without its products (on the work's own page). Works credit the
  // employee (owed to them, payable) and payments debit them, as on the employee's page.
@@ -49,8 +49,9 @@
  {#if result.error || exportError}<Alert.Root variant="destructive"><Alert.Description>{result.error || exportError}</Alert.Description></Alert.Root>{/if}
  {#if result.statement}
   {@const s = result.statement}
+  {@const hasWeight = !!(s.openingFine || s.fineMg || s.paidFineMg || s.closingFine)}
   <div class="grid grid-cols-2 gap-4 rounded-lg border bg-muted p-4 sm:grid-cols-4">
-   {#each [['Opening balance', owed(s.openingPaise, money), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Work done', money(s.workPaise), `${count(s.works)} work${s.works === 1 ? '' : 's'}${s.open ? `, ${s.open} unfinished` : ''}`], ['Paid', money(s.paidPaise), `${count(s.wages)} payment${s.wages === 1 ? '' : 's'}`], ['Closing balance', owed(s.closingPaise, money), s.closingPaise < 0 ? 'Owed to the employee' : s.closingPaise > 0 ? 'Advance with the employee' : 'Nothing due'], ...(s.openingFine || s.fineMg || s.closingFine ? [['Opening weight', owed(s.openingFine, grams), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Difference weight', grams(s.fineMg), 'From difference + rate works'], ['Closing weight', owed(s.closingFine, grams), s.closingFine > 0 ? 'With the employee' : s.closingFine < 0 ? 'Returned extra' : 'Nil']] : [])] as [label, value, note] (label)}
+   {#each [['Opening balance', owed(s.openingPaise, money), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Work done', money(s.workPaise), `${count(s.works)} work${s.works === 1 ? '' : 's'}${s.open ? `, ${s.open} unfinished` : ''}`], ['Paid', money(s.paidPaise), `${count(s.wages)} payment${s.wages === 1 ? '' : 's'}`], ['Closing balance', owed(s.closingPaise, money), s.closingPaise < 0 ? 'Owed to the employee' : s.closingPaise > 0 ? 'Advance with the employee' : 'Nothing due'], ...(hasWeight ? [['Opening weight', owed(s.openingFine, grams), from ? `Before ${dateLabel(from)}` : 'At the last settlement'], ['Difference weight', grams(s.fineMg), 'From difference + rate works'], ['Paid weight', grams(s.paidFineMg), 'Removed by payments'], ['Closing weight', owed(s.closingFine, grams), s.closingFine > 0 ? 'With the employee' : s.closingFine < 0 ? 'Returned extra' : 'Nil']] : [])] as [label, value, note] (label)}
     <div class="grid min-w-0 gap-1"><span class="label">{label}</span><strong use:fit class="text-lg font-semibold tabular-nums break-words">{value}</strong><span class="label">{note}</span></div>
    {/each}
   </div>
@@ -61,15 +62,15 @@
   </section>{/if}
   <section class="grid gap-2"><h4 class="font-medium">Account</h4>
    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Date</th><th>Reference / particulars</th><th class="num">Weight</th><th class="num">Pieces</th><th class="num">Work</th><th class="num">Paid</th><th class="num">Balance</th></tr></thead><tbody>
-    <tr class="font-medium"><td></td><td>Opening balance</td><td></td><td></td><td></td><td></td><td class="num whitespace-nowrap">{owed(s.openingPaise, money)}</td></tr>
+    <tr class="font-medium"><td></td><td>Opening balance</td><td></td><td></td><td></td><td></td><td class="num whitespace-nowrap">{owed(s.openingPaise, money)}{#if hasWeight}<div class="label">{owed(s.openingFine, grams)}</div>{/if}</td></tr>
     {#each s.entries as e (e.id)}<tr>
      <td class="whitespace-nowrap">{dateLabel(e.date)}</td>
      <td class="min-w-56"><a class="font-medium hover:underline" href={`/${e.kind === 'work' ? 'works' : 'wages'}/${e.id}`}>{e.reference}</a> · {e.title}{e.name ? ` · ${e.name}` : ''}{#if e.open}<span class="ml-1.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800">Unfinished</span>{/if}
       {#if e.kind === 'work' && workDetail(e.record)}<div class="label">{workDetail(e.record)}</div>{/if}</td>
-     <td class="num">{e.kind === 'work' && billed(e) ? grams(billed(e)) : '—'}</td><td class="num">{e.pieces ? count(e.pieces) : '—'}</td>
-     <td class="num">{e.kind === 'wage' ? '—' : e.open && !e.workPaise ? 'Unfinished' : money(e.workPaise)}</td><td class="num">{e.kind === 'wage' ? money(e.paidPaise) : '—'}</td><td class="num whitespace-nowrap">{owed(e.balancePaise, money)}</td>
+     <td class="num">{e.kind === 'work' ? (billed(e) ? grams(billed(e)) : '—') : e.fineMg ? signedGrams(e.fineMg) : '—'}</td><td class="num">{e.pieces ? count(e.pieces) : '—'}</td>
+     <td class="num">{e.kind === 'wage' ? '—' : e.open && !e.workPaise ? 'Unfinished' : money(e.workPaise)}</td><td class="num">{e.kind === 'wage' ? money(e.paidPaise) : '—'}</td><td class="num whitespace-nowrap">{owed(e.balancePaise, money)}{#if hasWeight}<div class="label">{owed(e.balanceFineMg, grams)}</div>{/if}</td>
     </tr>{:else}<tr><td colspan="7"><div class="grid justify-items-center gap-2 py-6 text-muted-foreground"><ReceiptText class="size-5"/><p>No works or work payments in this period.</p></div></td></tr>{/each}
-   </tbody><tfoot><tr class="font-semibold"><td></td><td>Total</td><td class="num">{grams(s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0))}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td><td class="num">{money(s.paidPaise)}</td><td class="num whitespace-nowrap">{owed(s.closingPaise, money)}</td></tr></tfoot></Table.Root></div>
+   </tbody><tfoot><tr class="font-semibold"><td></td><td>Total</td><td class="num">{grams(s.entries.reduce((t, e) => t + (e.kind === 'work' ? billed(e) : 0), 0))}</td><td class="num">{s.pieces ? count(s.pieces) : '—'}</td><td class="num">{money(s.workPaise)}</td><td class="num">{money(s.paidPaise)}</td><td class="num whitespace-nowrap">{owed(s.closingPaise, money)}{#if hasWeight}<div class="label">{owed(s.closingFine, grams)}</div>{/if}</td></tr></tfoot></Table.Root></div>
   </section>
   <p class="label">Payable: owed to the employee; receivable: an advance they owe. Weight is the net weight a work is paid on, else the weight given. Unfinished works have no amount until their net weight or pieces are filled in. A work’s products are on its own page.</p>
  {/if}

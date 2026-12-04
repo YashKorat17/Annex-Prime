@@ -408,7 +408,7 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
       ] : record.kind === 'works' ? [
         ['Template', safeText(workLabel(record, company))], ['Work type', safeText(workTypeOf(record)?.label || record.type)], ...(workTypeOf(record)?.fields ?? []).map(x => [workHead(x), safeText(workCell(record, x, workShow) || '-')]),
       ] : record.kind === 'wages' ? [
-        ['Paid (INR)', amount(record.amountPaise)], ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)]] : []),
+        ['Paid (INR)', amount(record.amountPaise)], ...(record.fineMg && !imitation ? [['Weight (g)', weight(record.fineMg)]] : []), ['Payment method', safeText(record.method || '-')], ['Date', date(record.date)], ...(record.balance ? [['Balance before', owedText(record.balance.beforePaise, amount)], ['Balance after', owedText(record.balance.afterPaise, amount)], ...(!imitation && (record.fineMg || record.balance.beforeFineMg || record.balance.afterFineMg) ? [['Weight before (g)', owedText(record.balance.beforeFineMg, weight)], ['Weight after (g)', owedText(record.balance.afterFineMg, weight)]] : [])] : []),
       ] : [...(record.kind === 'expenses' ? [['Type', record.direction === 'income' ? 'Income (received)' : 'Expense (paid)']] : []), ['Description', safeText(record.name)], ['Amount (INR)', amount(record.amountPaise)], ['Category', safeText(record.category || '-')], ...(record.kind === 'expenses' ? [[record.direction === 'income' ? 'Received by' : 'Payment method', safeText(record.method || '-')]] : [])];
       y = table({ startY: y + gap(8), head: [['DETAIL', 'VALUE']], body: details, columnStyles: { 0: { cellWidth: w(85) }, 1: { cellWidth: w(91) } } });
     }
@@ -666,6 +666,15 @@ export async function buildEmployeeStatementPDF(employee: ERPRecord, company: Co
       styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 },
       didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 1) { cell.styles.fontSize = f(7.8); cell.styles.fontStyle = 'normal'; cell.styles.textColor = 90; } },
       columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } } });
+    if (s.openingFine || s.fineMg || s.paidFineMg || s.closingFine) {
+      const owedWeight = (v: number) => owedText(v, weight);
+      y = table({ startY: y + gap(4), head: [['Opening weight (g)', 'Difference weight (g)', 'Paid weight (g)', 'Closing weight (g)']], pageBreak: 'avoid',
+        body: [[owedWeight(s.openingFine), weight(s.fineMg), weight(s.paidFineMg), owedWeight(s.closingFine)],
+          [range.from ? `Before ${date(range.from)}` : settled ? 'When the period opened' : 'At the last settlement', 'From difference + rate works', 'Removed by payments', s.closingFine > 0 ? 'With the employee' : s.closingFine < 0 ? 'Returned extra' : 'Nil']],
+        styles: { fontSize: f(10), fontStyle: 'bold', textColor: 30, cellPadding: gap(3.5), fillColor: 249 },
+        didParseCell: ({ section, row, cell }) => { if (section === 'body' && row.index === 1) { cell.styles.fontSize = f(7.8); cell.styles.fontStyle = 'normal'; cell.styles.textColor = 90; } },
+        columnStyles: { 0: { cellWidth: w(44) }, 1: { cellWidth: w(44) }, 2: { cellWidth: w(44) }, 3: { cellWidth: w(44) } } });
+    }
     // Their work added up: a row a template, then the total.
     if (s.templates.length) {
       const figures = (x: { works: number; open: number; weightMg: number; netMg: number; pieces: number }, paise: number) => [`${countFormat.format(x.works)}${x.open ? ` (${x.open} unfinished)` : ''}`, weight(x.weightMg), x.netMg ? weight(x.netMg) : '-', x.pieces ? countFormat.format(x.pieces) : '-', amount(paise)];

@@ -249,6 +249,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	a.desktopPartsOnce(ctx)
 	a.retireMultiWorks(ctx)
 	a.ensureSelfEmployees(ctx)
+	a.reconcileEmployeeWeights(ctx)
 	a.startEventWorkers()
 	for range 16 {
 		go safely("audit writer", a.auditWorker)

@@ -39,7 +39,7 @@
  const printDoc=(x:ERPRecord,instant=false)=>step(async()=>{const {buildRecordPDF}=await import('$lib/pdf');const build=()=>buildRecordPDF(x,store.company,docBook(),store.metal);if(instant)toast.success(await instantPrint(store.company,x,build,undefined,undefined,()=>import('$lib/layoutvars').then(m=>m.recordVars(x,store.company,docBook(),store.metal))));else await printDocument(build)});
  const docMenu=(x:ERPRecord)=>[{label:'Print',icon:Printer,run:()=>printDoc(x)},{label:'Instant Print',icon:Zap,run:()=>printDoc(x,true)},{label:'Download PDF',icon:FileDown,run:()=>docPDF(x)}];
  const undo=()=>step(async()=>{toast.success((await store.undoSettlement(undoing!)).message);undoing=null;await load()});
- const detail=(x:ERPRecord)=>x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:x.kind==='payments'?`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`:x.kind==='works'?`${x.name} · ${workDetail(x)}`:`Paid · ${x.method}`;
+ const detail=(x:ERPRecord)=>x.kind==='invoices'?`${invoiceTypes[x.type]||'Sales'} · ${taxLabel(x)}`:x.kind==='payments'?`${x.direction==='paid'?'Paid':'Received'} · ${paymentParts(x).map(p=>p.label).join(' + ')}`:x.kind==='works'?`${x.name} · ${workDetail(x)}`:`Paid · ${x.method}${x.fineMg?` · ${grams(x.fineMg)}`:''}`;
  const value=(x:ERPRecord)=>x.kind==='payments'?paymentParts(x).map(p=>p.short).join(' + '):money(x.amountPaise);
 </script>
 {#if error}<p class="text-destructive mb-2" role="alert">{error}</p>{/if}
@@ -48,8 +48,8 @@
   {#each rows as s,i (s.id)}<tr data-menu={i}>
    <td><div class="font-medium">{s.code}</div><div class="label">{dateLabel(s.date)}</div></td>
    {#if !party}<td><a class="hover:underline" href={`/${type}/${s.customerId}`}>{s.customerName}</a></td>{/if}
-   <td class="num">{#if customers}<Owed value={fineOf(s,store.metal,true)} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(s.openingAmounts?.[store.metal]??0,money)}</div>{:else}<Owed value={s.openingPaise} format={money}/>{/if}</td>
-   <td class="num">{#if customers}<Owed value={fineOf(s,store.metal)} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(s.closingAmounts?.[store.metal]??0,money)}</div>{:else}<Owed value={s.closingPaise} format={money}/>{/if}</td>
+   <td class="num">{#if customers}<Owed value={fineOf(s,store.metal,true)} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(s.openingAmounts?.[store.metal]??0,money)}</div>{:else}<Owed value={s.openingPaise} format={money}/>{#if fineOf(s,store.metal,true)}<div class="label mt-0.5">{owed(fineOf(s,store.metal,true),grams)}</div>{/if}{/if}</td>
+   <td class="num">{#if customers}<Owed value={fineOf(s,store.metal)} format={grams} suffix=" fine"/><div class="label mt-0.5">{owed(s.closingAmounts?.[store.metal]??0,money)}</div>{:else}<Owed value={s.closingPaise} format={money}/>{#if fineOf(s,store.metal)}<div class="label mt-0.5">{owed(fineOf(s,store.metal),grams)}</div>{/if}{/if}</td>
    <td class="num">{s.settledDocs}</td>
    <td class="no-print"><div class="flex justify-end gap-1"><Button variant="outline" size="sm" disabled={busy} onclick={()=>show(s)}><FolderOpen data-icon="inline-start"/>Open</Button><Button variant="outline" size="sm" disabled={busy} onclick={()=>statement(s)}><FileDown data-icon="inline-start"/>PDF</Button>{#if writable}<Button variant="ghost" size="icon-sm" aria-label={`Undo ${s.code}`} title="Undo this settlement" disabled={busy} onclick={()=>undoing=s}><Undo2/></Button>{/if}</div></td>
   </tr>{/each}

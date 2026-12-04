@@ -10,7 +10,7 @@
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import PriorityBadge from './PriorityBadge.svelte';
  import type { Insights, PatternItem } from '$lib/ai';
- import { canWrite, dateLabel, docFine, grams, isImitation, isLowRack, lowList, metalSetting, money, rackLimit, retailMetal, selfCustomer, settingsOf, stepFigures, stockTotal, today, workBilled, worksByStep, type BulkEdit, type ERPRecord, type MetalSetting } from '$lib/types';
+ import { canWrite, dateLabel, docFine, grams, isImitation, isLowRack, lowList, metalSetting, money, rackLimit, rateMilliOf, retailMetal, selfCustomer, settingsOf, stepFigures, stockTotal, today, workBilled, worksByStep, type BulkEdit, type ERPRecord, type MetalSetting } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
 
  // allModels: root, or someone root lets use every model of AI insights; without it no forecast is drawn (Statistics alone).
@@ -242,6 +242,45 @@
 
  // ---------- Profit computation for the selected date range ----------
  type ProfitRow = { id: string; name: string; sub: string; href: string; net: number; fine: number; amount: number; retail: number; usedGeneral: boolean };
+ // Fine margin on a metal line is (billed touch + sale wastage) minus (stock touch + purchase wastage).
+ function lineProfit(p: ERPRecord, l: ERPRecord['lines'][number], retail: boolean, signX: number) {
+  const metalLine = !imit && (retail ? l.rateType === 'retail' && l.retailUnit !== 'fixed' : l.rateType !== 'qty');
+  const own = pf(p), ownSaleW = lineSaleW(p, l);
+  const effSaleW = ownSaleW || (metalDef.saleWastageBps ?? 0);
+  const effBuyW = own.buyW || (metalDef.purchaseWastageBps ?? 0);
+  const wastage = metalLine && effSaleW > 0 && effBuyW > 0;
+  const saleTouch = l.touchBps || 0;
+  const buyTouch = l.stockTouchBps || saleTouch;
+  const touchDiff = metalLine && saleTouch > 0 && buyTouch > 0 ? saleTouch - buyTouch : 0;
+  const fineDiff = touchDiff + (wastage ? effSaleW - effBuyW : 0);
+
+  const lineHasRate = !retail && (l.rateType === 'weight' || l.rateType === 'piece') && l.ratePaise > 0;
+  const effSaleRate = lineHasRate && l.rateType === 'weight' ? l.ratePaise / 1000 : own.saleRate || (metalDef.saleRatePaise ?? 0);
+  const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
+  const rate = retail ? effBuyRate > 0 : effBuyRate > 0 && (lineHasRate || effSaleRate > 0);
+
+  let fine = 0, amount = 0, retailAmt = 0;
+  if (retail) {
+   const metalSold = retailMetal(l);
+   if (wastage || touchDiff !== 0) {
+    const fineRate = rateMilliOf(l.fineRatePaise, l.fineRateMilli) / 10;
+    retailAmt += signX * Math.round((l.netWeightMg * fineRate * fineDiff) / 10000 / 1000);
+   }
+   if (rate) {
+    const making = l.amountPaise - (l.discountPaise ?? 0) - metalSold;
+    const cost = l.rateType === 'piece' || l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? l.pieces * effBuyRate : Math.round((l.netWeightMg * effBuyRate) / 1000);
+    retailAmt += signX * (making - cost);
+   }
+  } else {
+   if (wastage || touchDiff !== 0) fine += Math.round((signX * l.netWeightMg * fineDiff) / 10000);
+   if (rate) {
+    if (l.rateType === 'piece' && l.ratePaise > 0) amount += signX * (l.pieces * l.ratePaise - Math.round((l.netWeightMg * effBuyRate) / 1000));
+    else amount += Math.round((signX * l.netWeightMg * (effSaleRate - effBuyRate)) / 1000);
+   }
+  }
+  return { metalLine, own, ownSaleW, effBuyW, wastage, touchDiff, lineHasRate, effBuyRate, rate, fine, amount, retail: retailAmt };
+ }
+
  let profitBook = $derived.by(() => {
   const rows = new Map<string, ProfitRow>();
   const soldWeight = new Map<string, number>();
@@ -265,52 +304,30 @@
     soldWeight.set(p.id, (soldWeight.get(p.id) ?? 0) + signX * l.netWeightMg);
     const who = productOf(l.productId, l.description);
     const net = signX * l.netWeightMg;
-    const metalLine = !imit && (retail ? l.rateType === 'retail' && l.retailUnit !== 'fixed' : l.rateType !== 'qty');
+    const lp = lineProfit(p, l, retail, signX);
 
-    const own = pf(p), ownSaleW = lineSaleW(p, l);
-    const effSaleW = ownSaleW || (metalDef.saleWastageBps ?? 0);
-    const effBuyW = own.buyW || (metalDef.purchaseWastageBps ?? 0);
-    const wastage = metalLine && effSaleW > 0 && effBuyW > 0;
-
-    const lineHasRate = !retail && (l.rateType === 'weight' || l.rateType === 'piece') && l.ratePaise > 0;
-    const effSaleRate = lineHasRate && l.rateType === 'weight' ? l.ratePaise / 1000 : own.saleRate || (metalDef.saleRatePaise ?? 0);
-    const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
-    const rate = retail ? effBuyRate > 0 : effBuyRate > 0 && (lineHasRate || effSaleRate > 0);
-
-    if (metalLine) {
-     if (!own.buyW) noteMissing(missingTags, p.id, 'No purchase wstg');
-     if (!ownSaleW) noteMissing(missingTags, p.id, 'No sale wstg');
-     if (!wastage) noteMissing(uncountedTags, p.id, !effBuyW ? 'Purchase wstg' : 'Sale wstg');
+    if (lp.metalLine) {
+     if (!lp.own.buyW) noteMissing(missingTags, p.id, 'No purchase wstg');
+     if (!lp.ownSaleW) noteMissing(missingTags, p.id, 'No sale wstg');
+     if (!lp.wastage) noteMissing(uncountedTags, p.id, !lp.effBuyW ? 'Purchase wstg' : 'Sale wstg');
     }
-    if (!own.buyRate) noteMissing(missingTags, p.id, 'No purchase rate');
-    if (!retail && !lineHasRate && !own.saleRate) noteMissing(missingTags, p.id, 'No sale rate');
-    if (!rate) noteMissing(uncountedTags, p.id, !effBuyRate ? 'Purchase rate' : 'Sale rate');
+    if (!lp.own.buyRate) noteMissing(missingTags, p.id, 'No purchase rate');
+    if (!retail && !lp.lineHasRate && !lp.own.saleRate) noteMissing(missingTags, p.id, 'No sale rate');
+    if (!lp.rate) noteMissing(uncountedTags, p.id, !lp.effBuyRate ? 'Purchase rate' : 'Sale rate');
 
     const usedGen =
-     (metalLine && ((!own.buyW && (metalDef.purchaseWastageBps ?? 0) > 0) || (!ownSaleW && (metalDef.saleWastageBps ?? 0) > 0))) ||
-     (!own.buyRate && (metalDef.purchaseRatePaise ?? 0) > 0) ||
-     (!retail && !lineHasRate && !own.saleRate && (metalDef.saleRatePaise ?? 0) > 0);
+     (lp.metalLine && ((!lp.own.buyW && (metalDef.purchaseWastageBps ?? 0) > 0) || (!lp.ownSaleW && (metalDef.saleWastageBps ?? 0) > 0))) ||
+     (!lp.own.buyRate && (metalDef.purchaseRatePaise ?? 0) > 0) ||
+     (!retail && !lp.lineHasRate && !lp.own.saleRate && (metalDef.saleRatePaise ?? 0) > 0);
     if (usedGen) fallbackLines++;
 
-    if (!wastage && !rate) continue;
+    if (!lp.wastage && lp.touchDiff === 0 && !lp.rate) continue;
     const r = rows.get(l.productId) ?? { ...who, net: 0, fine: 0, amount: 0, retail: 0, usedGeneral: false };
     r.net += net;
     r.usedGeneral = r.usedGeneral || usedGen;
-    if (retail) {
-     const metalSold = retailMetal(l);
-     if (wastage) r.retail += signX * Math.round((l.netWeightMg * (l.fineRatePaise ?? 0) * (effSaleW - effBuyW)) / 10000 / 1000);
-     if (rate) {
-      const making = l.amountPaise - (l.discountPaise ?? 0) - metalSold;
-      const cost = l.rateType === 'piece' || l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? l.pieces * effBuyRate : Math.round((l.netWeightMg * effBuyRate) / 1000);
-      r.retail += signX * (making - cost);
-     }
-    } else {
-     if (wastage) r.fine += Math.round((net * (effSaleW - effBuyW)) / 10000);
-     if (rate) {
-      if (l.rateType === 'piece' && l.ratePaise > 0) r.amount += signX * (l.pieces * l.ratePaise - Math.round((l.netWeightMg * effBuyRate) / 1000));
-      else r.amount += Math.round((net * (effSaleRate - effBuyRate)) / 1000);
-     }
-    }
+    r.fine += lp.fine;
+    r.amount += lp.amount;
+    r.retail += lp.retail;
     rows.set(l.productId, r);
    }
   }
@@ -382,9 +399,9 @@
 
  const sum = <T,>(list: T[], key: (x: T) => number) => list.reduce((t, x) => t + key(x), 0);
  let profitTiles = $derived([
-  ...(imit ? [] : [{ label: `Fine ${metal.toLowerCase()} profit`, value: grams(sum(profits, x => x.fine)), sub: 'Sales bills: sale wstg − purchase wstg' }]),
+  ...(imit ? [] : [{ label: `Fine ${metal.toLowerCase()} profit`, value: grams(sum(profits, x => x.fine)), sub: 'Sales bills: (touch + sale wstg) − (stock + purchase wstg)' }]),
   { label: 'Amount profit', value: money(sum(profits, x => x.amount)), sub: 'Sales bills: sale rate − purchase rate' },
-  { label: 'Retail profit', value: money(sum(profits, x => x.retail)), sub: imit ? 'Retail bills: making less purchase rate' : 'Retail bills: wastage and making margins' },
+  { label: 'Retail profit', value: money(sum(profits, x => x.retail)), sub: imit ? 'Retail bills: making less purchase rate' : 'Retail bills: touch, wastage and making margins' },
   { label: 'Works profit', value: money(sum(workProfits, x => x.profit)), sub: `${sum(workProfits, x => x.works)} work${sum(workProfits, x => x.works) === 1 ? '' : 's'} on processes` },
   { label: 'In rupees, all', value: money(sum(profits, x => x.amount + x.retail) + sum(workProfits, x => x.profit)), sub: profitBook.fallbackLines ? `Includes ${profitBook.fallbackLines} line${profitBook.fallbackLines === 1 ? '' : 's'} via General defaults` : periodLabel },
  ]);
@@ -456,34 +473,9 @@
     if (!l.productId) continue;
     const p = byId.get(l.productId);
     if (!p) continue;
-    const metalLine = !imit && (retail ? l.rateType === 'retail' && l.retailUnit !== 'fixed' : l.rateType !== 'qty');
-    const own = pf(p);
-    const effSaleW = lineSaleW(p, l) || (metalDef.saleWastageBps ?? 0);
-    const effBuyW = own.buyW || (metalDef.purchaseWastageBps ?? 0);
-    const wastage = metalLine && effSaleW > 0 && effBuyW > 0;
-    const lineHasRate = !retail && (l.rateType === 'weight' || l.rateType === 'piece') && l.ratePaise > 0;
-    const effSaleRate = lineHasRate && l.rateType === 'weight' ? l.ratePaise / 1000 : own.saleRate || (metalDef.saleRatePaise ?? 0);
-    const effBuyRate = own.buyRate || (metalDef.purchaseRatePaise ?? 0);
-    const rate = retail ? effBuyRate > 0 : effBuyRate > 0 && (lineHasRate || effSaleRate > 0);
-    let delta = 0;
-    let deltaFine = 0;
-    if (retail) {
-     const metalSold = retailMetal(l);
-     if (wastage) delta += signX * Math.round((l.netWeightMg * (l.fineRatePaise ?? 0) * (effSaleW - effBuyW)) / 10000 / 1000);
-     if (rate) {
-      const making = l.amountPaise - (l.discountPaise ?? 0) - metalSold;
-      const cost = l.rateType === 'piece' || l.retailUnit === 'pc' || l.retailUnit === 'fixed' ? l.pieces * effBuyRate : Math.round((l.netWeightMg * effBuyRate) / 1000);
-      delta += signX * (making - cost);
-     }
-    } else {
-     if (wastage) deltaFine += Math.round((signX * l.netWeightMg * (effSaleW - effBuyW)) / 10000);
-     if (rate) {
-      if (l.rateType === 'piece' && l.ratePaise > 0) delta += signX * (l.pieces * l.ratePaise - Math.round((l.netWeightMg * effBuyRate) / 1000));
-      else delta += Math.round((signX * l.netWeightMg * (effSaleRate - effBuyRate)) / 1000);
-     }
-    }
-    pAmt.set(k, (pAmt.get(k) ?? 0) + delta);
-    if (deltaFine) pFine.set(k, (pFine.get(k) ?? 0) + deltaFine);
+    const lp = lineProfit(p, l, retail, signX);
+    pAmt.set(k, (pAmt.get(k) ?? 0) + lp.amount + lp.retail);
+    if (lp.fine) pFine.set(k, (pFine.get(k) ?? 0) + lp.fine);
    }
   }
   const by = worksByStep(records);

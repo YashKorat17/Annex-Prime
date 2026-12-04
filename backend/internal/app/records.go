@@ -1132,7 +1132,7 @@ func (a *App) createRecord(c *gin.Context) {
 		if e := a.checkMetal(ctx, tenant(c), &r); e != nil {
 			return e
 		}
-		if kind == "customers" {
+		if kind == "customers" || kind == "employees" {
 			r.ClosingFine = maps.Clone(r.OpeningFine)                                               // without the imitation metals' fine checkMetal took out
 			r.ClosingFineGoldMg, r.ClosingFineSilverMg = r.OpeningFineGoldMg, r.OpeningFineSilverMg // to the decimals checkMetal rounded them to
 		}
@@ -1258,13 +1258,13 @@ func (a *App) createRecord(c *gin.Context) {
 				return e
 			}
 		} else {
-			fine := r.FineMg    // a difference work's weight − return
+			fine := r.FineMg    // a difference work's weight − return, or a work payment's weight
 			flow := r.Direction // Expenses & Incomes keep whether money went out or came in
 			r.Direction, r.Parts, r.Cash, r.ReturnPaise, r.FineMg, r.CutFineMg, r.CutPaise = "", nil, nil, 0, 0, 0, 0
 			if kind == "expenses" && flow == "income" {
 				r.Direction = flow
 			}
-			if kind == "works" {
+			if kind == "works" || kind == "wages" {
 				r.FineMg = fine
 			}
 		}
@@ -1384,7 +1384,14 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 		case "employees":
 			r.Name, r.Phones, r.Address, r.Notes = in.Name, cleanList(in.Phones), in.Address, in.Notes
-			// As with customers, a corrected opening balance shifts the closing balance by the same difference.
+			// As with customers, a corrected opening balance shifts the closing balance by the same difference,
+			// rounded to the metal's decimals and without imitation metals.
+			s, e := a.settingsFor(ctx, tenant(c))
+			if e != nil {
+				return e
+			}
+			in.Kind = kind
+			_ = purityRules(s, &in)
 			r.ClosingPaise += in.OpeningPaise - r.OpeningPaise
 			r.OpeningPaise = in.OpeningPaise
 			r.ClosingFineGoldMg += in.OpeningFineGoldMg - r.OpeningFineGoldMg
@@ -1471,6 +1478,9 @@ func (a *App) updateRecord(c *gin.Context) {
 				}
 			} else {
 				r.AmountPaise, r.Method, r.FineMg = in.AmountPaise, in.Method, in.FineMg
+				if e = a.checkMetal(ctx, tenant(c), &r); e != nil {
+					return e
+				}
 			}
 			if r.Balance, e = a.postWork(ctx, c, r, 1); e != nil {
 				return e

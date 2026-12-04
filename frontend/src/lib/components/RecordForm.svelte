@@ -627,8 +627,13 @@
  let workRule=$derived(kind==='works'&&partner?partner.affWorks?.find(x=>x.templateId===templateId):undefined);
  let workCommission=$derived(!workRule?0:workRule.mode==='amt'?workRule.value:Math.round((workOut?.amountPaise??0)*workRule.value/10000));
  let wageAmount=$state<number|undefined>(start.amountPaise?start.amountPaise/100:undefined);
+ let wageFine=$state<number|undefined>(start.fineMg?toUnit(start.fineMg,wUnit):undefined);
  // Same signs as the API: work adds to what you owe the employee (negative), a payment takes off it.
+ // Weight: a diff work adds weight − return (receivable), and a payment removes it from the employee's weight.
  let afterWork=$derived(kind==='wages'?basePaise+Math.round((wageAmount||0)*100):basePaise-(workOut?.amountPaise??0));
+ let wageFineMg=$derived(roundFine(fromUnit(wageFine,wUnit),fineStep(recordMetal)));
+ let afterEmpFine=$derived(kind==='wages'?baseFine-wageFineMg:baseFine+(workType==='diff'?(workOut?.fineMg??0):0));
+ let showEmpWeight=$derived(!imit&&!!customer&&(!!baseFine||afterEmpFine!==baseFine||!!fineOf(customer,recordMetal,true)||(kind==='works'&&workType==='diff')||(kind==='wages'&&(customer.templateIds?.length?customer.templateIds.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff')))));
  let rackNames=$derived.by(()=>{const from=Math.round(rackFrom||0),to=Math.round(rackTo||0);if(from<0||to<from||to-from>=100)return [];const width=String(to).length;return Array.from({length:to-from+1},(_,i)=>`${rackPrefix.trim()}${String(from+i).padStart(width,'0')}`)});
  let rackTotal=$derived(counts.weight?rackRows.reduce((s,x)=>s+fromUnit(x.weight,wUnit),0):0);let rackPieces=$derived(counts.pieces?rackRows.reduce((s,x)=>s+Math.round(x.pieces||0),0):0);
  // The Group wise tab edits the same rows as Single, under each product's range groups. Only the open tab's
@@ -864,7 +869,7 @@
   if(r.email&&!validEmail(r.email)){formError='Enter a valid email with a supported domain (Gmail, Yahoo, Microsoft, anxme.in, etc.).';return}
   if(['invoices','estimates','payments','orders'].includes(kind)){if(!customerId&&!isRetail){formError=`Choose a ${isVendor?'vendor':'customer'} from the list.`;return}r.customerId=customerId}
   if(forEmployee){if(!customerId){formError='Choose an employee from the list.';return}r.customerId=customerId}
-  if(kind==='wages'&&!r.amountPaise&&!r.fineMg){formError='Enter an amount or a weight.';return}
+  if(kind==='wages'){r.fineMg=imit?0:roundFine(r.fineMg||0,fineStep(recordMetal));if(!r.amountPaise&&!r.fineMg){formError='Enter an amount or a weight.';return}}
   if(kind==='works'){
    const returnMg=workNum.returnMg??0;
    r.type=workType;r.templateId=templateId;r.name=titleWords(workName);
@@ -921,7 +926,7 @@
 {#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if kind==='invoices'&&!isRetail}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
 {#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={pickEmployee}/></div>
- {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div></dl>
+ {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div>{#if showEmpWeight}<div class="sum-row border-t pt-1.5"><dt>Weight now ({recordMetal.toLowerCase()})</dt><dd>{owed(baseFine,grams)}</dd></div><div class="sum-row font-semibold"><dt>Weight after this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterEmpFine,grams)}</dd></div>{/if}</dl>
  {:else if !customers.length}<p class="label">No employees yet. Add one under Employees.</p>{/if}{/snippet}
 
 <svelte:window onkeydown={keys}/>
@@ -1465,11 +1470,11 @@
   </section>
  {:else if kind==='wages'}
   {@const empHasWeight=!imit&&customer&&(!!fineOf(customer,recordMetal)||!!fineOf(customer,recordMetal,true)||!!start.fineMg||(customer.templateIds?.length?customer.templateIds.some(id=>company.workTemplates?.find(t=>t.id===id)?.type==='diff'):(company.workTemplates??[]).some(t=>t.type==='diff')))}
-  <section class="form-card">{@render head(HandCoins,'Pay money','The payment takes off what you owe the employee. Paying more leaves it as their advance.')}
+  <section class="form-card">{@render head(HandCoins,'Pay money',empHasWeight?'The payment takes off what you owe the employee, and any weight removes from their weight balance. Paying more leaves it as their advance.':'The payment takes off what you owe the employee. Paying more leaves it as their advance.')}
    {@render employeeField()}
    <div class={['grid gap-3',empHasWeight?'sm:grid-cols-4':'sm:grid-cols-3']}>
     <label class="field"><span class="label">Amount (₹)</span><Input name="amountPaise" type="number" min="0" max={10000000000} step="0.01" required={!empHasWeight} bind:value={wageAmount}/></label>
-    {#if empHasWeight}<label class="field"><span class="label">Weight ({wUnit})</span><Input name="fineMg" type="number" step={unitStep(wUnit)} placeholder="0.000" value={start.fineMg?toUnit(start.fineMg,wUnit):undefined}/></label>{/if}
+    {#if empHasWeight}<label class="field"><span class="label">Weight ({wUnit})</span><Input name="fineMg" type="number" step={unitStep(wUnit)} placeholder="0.000" bind:value={wageFine}/></label>{/if}
     <label class="field"><span class="label">Method</span><NativeSelect class="w-full" name="method" value={start.method}>{#each payMethods as m (m)}<option>{m}</option>{/each}</NativeSelect></label>
     <label class="field"><span class="label">Date</span><Input name="date" type="date" value={start.date} required/></label>
    </div>

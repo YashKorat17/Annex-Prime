@@ -197,6 +197,7 @@ export interface EmployeeStatement {
   closingPaise: number;
   openingFine: number;
   fineMg: number;
+  paidFineMg: number;
   closingFine: number;
   works: number;
   open: number;
@@ -231,14 +232,15 @@ export function buildEmployeeStatement(employee: ERPRecord, records: ERPRecord[]
   let balance = employee.openingPaise || 0, openingPaise = balance;
   let balanceFine = activeMetal ? fineOf(employee, activeMetal, true) : 0, openingFine = balanceFine;
   const entries: WorkEntry[] = [], templates = new Map<string, WorkTotals>();
-  const s = { workPaise: 0, paidPaise: 0, works: 0, open: 0, wages: 0, weightMg: 0, netMg: 0, fineMg: 0, pieces: 0 };
+  const s = { workPaise: 0, paidPaise: 0, works: 0, open: 0, wages: 0, weightMg: 0, netMg: 0, fineMg: 0, paidFineMg: 0, pieces: 0 };
   for (const [i, r] of rows.entries()) {
     if (to && r.date > to) continue;
     if (!Number.isSafeInteger(r.amountPaise)) throw new Error(`Invalid amount on ${r.code}.`);
     const work = r.kind === 'works';
-    const fine = work && r.type === 'diff' && (!activeMetal || !r.metal || r.metal === activeMetal)
+    const inMetal = !activeMetal || !r.metal || r.metal === activeMetal;
+    const fine = work && r.type === 'diff' && inMetal
       ? r.fineMg ?? 0
-      : !work && (!activeMetal || !r.metal || r.metal === activeMetal)
+      : !work && inMetal
         ? -(r.fineMg ?? 0)
         : 0;
     balance += work ? -r.amountPaise : r.amountPaise;
@@ -248,7 +250,7 @@ export function buildEmployeeStatement(employee: ERPRecord, records: ERPRecord[]
     const title = work ? workLabel(r, company) : 'Work payment';
     entries.push({ id: r.id, date: r.date, reference: r.code, kind: work ? 'work' : 'wage', title, name: work ? r.name : r.method, weightMg: work ? r.weightMg : 0, netMg, fineMg: fine, pieces, open,
       workPaise: work ? r.amountPaise : 0, paidPaise: work ? 0 : r.amountPaise, balancePaise: balance, balanceFineMg: balanceFine, record: r });
-    if (!work) { s.wages++; s.paidPaise += r.amountPaise; continue; }
+    if (!work) { s.wages++; s.paidPaise += r.amountPaise; if (inMetal) s.paidFineMg += r.fineMg ?? 0; continue; }
     s.works++; s.open += Number(open); s.weightMg += r.weightMg; s.netMg += netMg; s.fineMg += fine; s.pieces += pieces; s.workPaise += r.amountPaise;
     const key = isCommission(r) ? 'commission' : r.templateId || r.type;
     const t = templates.get(key) ?? { key, name: title, works: 0, open: 0, weightMg: 0, netMg: 0, fineMg: 0, pieces: 0, amountPaise: 0 };

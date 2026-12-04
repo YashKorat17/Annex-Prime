@@ -111,8 +111,9 @@ export function employeeStatementVars(employee: ERPRecord, records: ERPRecord[],
  return {
   from: s.from ? dateLabel(s.from) : '', to: s.to ? dateLabel(s.to) : '', opening, closing,
   openingBalance: opening, closingBalance: closing,
+  openingFine: owed(s.openingFine, grams), closingFine: owed(s.closingFine, grams), paidFine: grams(s.paidFineMg),
   workTotal: money(s.workPaise), paidTotal: money(s.paidPaise),
-  entries: s.entries.map(e => ({ date: dateLabel(e.date), reference: e.reference, description: [e.title, e.name].filter(Boolean).join(' · '), weight: weight(e.weightMg), pieces: e.pieces ? String(e.pieces) : '',
+  entries: s.entries.map(e => ({ date: dateLabel(e.date), reference: e.reference, description: [e.title, e.name].filter(Boolean).join(' · '), weight: weight(e.kind === 'wage' ? -e.fineMg : e.weightMg), pieces: e.pieces ? String(e.pieces) : '',
    work: e.kind === 'work' ? rupees(e.workPaise) : '', paid: e.kind === 'wage' ? rupees(e.paidPaise) : '', balance: owed(e.balancePaise, money) })),
  };
 }

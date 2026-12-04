@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"annexprime/backend/internal/docdb"
+	"annexprime/backend/internal/docdb/options"
 )
 
 // workTypes work out an entry from what was typed in. A company names its own templates (Company.WorkTemplates),
@@ -474,4 +476,123 @@ func (a *App) saveWorkTemplates(c *gin.Context) {
 		return
 	}
 	ok(c, 200, "Work templates saved", after)
+}
+
+// reconcileEmployeeWeights runs once at start-up to clear fine stored on unfinished diff works from an earlier
+// version (where ReturnMg == 0 had stored the whole weight) and restore fineMg on work payments whose posted
+// balance recorded a weight change before createRecord cleared the field.
+func (a *App) reconcileEmployeeWeights(ctx context.Context) {
+	const key = "employee-weights-reconciled-v1"
+	if n, err := a.db.Collection("meta").CountDocuments(ctx, bson.M{"_id": key}); err != nil || n > 0 {
+		return
+	}
+	var changed []Record
+	tids := map[string]bool{}
+	cur, err := a.col("works").Find(ctx, bson.M{"type": "diff", "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	if err != nil {
+		log.Printf("works: reconcile employee weights (works) failed: %v", err)
+		return
+	}
+	var works []Record
+	if err = cur.All(ctx, &works); err != nil {
+		log.Printf("works: reconcile employee weights (works decode) failed: %v", err)
+		return
+	}
+	for _, item := range works {
+		if item.ReturnMg > 0 || item.FineMg == 0 {
+			continue
+		}
+		var updated Record
+		err := a.tx(ctx, func(tctx context.Context) error {
+			w, e := a.getRecord(tctx, item.TenantID, "works", item.ID)
+			if e != nil {
+				if errors.Is(e, docdb.ErrNoDocuments) {
+					return nil
+				}
+				return e
+			}
+			if w.Type != "diff" || w.ReturnMg > 0 || w.FineMg == 0 {
+				return nil
+			}
+			oldFine := w.FineMg
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			w.FineMg = 0
+			if w.Balance != nil {
+				b := *w.Balance
+				b.AfterFineMg -= oldFine
+				w.Balance = &b
+			}
+			w.UpdatedAt = now
+			if e = a.saveRecord(tctx, w); e != nil {
+				return e
+			}
+			if w.CustomerID != "" && w.Metal != "" {
+				if _, e = a.col("employees").UpdateOne(tctx, bson.M{"_id": w.CustomerID, "tid": w.TenantID, "is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}},
+					bson.M{"$inc": bson.M{fineField("cl_", w.Metal): -oldFine}, "$set": bson.M{"u_at": now}}); e != nil {
+					return e
+				}
+			}
+			updated = w
+			return nil
+		})
+		if err != nil {
+			log.Printf("works: reconcile diff work %s failed: %v", item.ID, err)
+			return
+		}
+		if updated.ID != "" {
+			changed = append(changed, updated)
+			tids[updated.TenantID] = true
+		}
+	}
+	cur, err = a.col("wages").Find(ctx, bson.M{"is_delete": bson.M{"$ne": true}, "is_settle": bson.M{"$ne": true}})
+	if err != nil {
+		log.Printf("wages: reconcile employee weights (wages) failed: %v", err)
+		return
+	}
+	var wages []Record
+	if err = cur.All(ctx, &wages); err != nil {
+		log.Printf("wages: reconcile employee weights (wages decode) failed: %v", err)
+		return
+	}
+	for _, item := range wages {
+		if item.FineMg != 0 || item.Balance == nil || item.Balance.BeforeFineMg == item.Balance.AfterFineMg {
+			continue
+		}
+		var updated Record
+		err := a.tx(ctx, func(tctx context.Context) error {
+			w, e := a.getRecord(tctx, item.TenantID, "wages", item.ID)
+			if e != nil {
+				if errors.Is(e, docdb.ErrNoDocuments) {
+					return nil
+				}
+				return e
+			}
+			if w.FineMg != 0 || w.Balance == nil || w.Balance.BeforeFineMg == w.Balance.AfterFineMg {
+				return nil
+			}
+			w.FineMg = w.Balance.BeforeFineMg - w.Balance.AfterFineMg
+			w.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
+			if e = a.saveRecord(tctx, w); e != nil {
+				return e
+			}
+			updated = w
+			return nil
+		})
+		if err != nil {
+			log.Printf("wages: reconcile wage %s failed: %v", item.ID, err)
+			return
+		}
+		if updated.ID != "" {
+			changed = append(changed, updated)
+			tids[updated.TenantID] = true
+		}
+	}
+	if len(changed) > 0 {
+		a.indexRecords(changed...)
+		for tid := range tids {
+			a.changed(tid, "records", "")
+		}
+		log.Printf("work: reconciled employee weights on %d works/wages", len(changed))
+	}
+	_, _ = a.db.Collection("meta").UpdateOne(ctx, bson.M{"_id": key}, bson.M{"$set": bson.M{"at": time.Now().UTC()}}, options.UpdateOne().SetUpsert(true))
 }

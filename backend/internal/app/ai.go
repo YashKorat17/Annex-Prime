@@ -306,8 +306,8 @@ func (b *aiBook) forecast(measure string) salesForecast {
 	return b.forecastSeries(byDay, first, todaySoFar)
 }
 
-// profitDailySeries computes daily rupee profit (paise) and fine profit (mg) using product-wise rates/wastages with
-// metal-wide General defaults as fallback, plus customer process works profit.
+// profitDailySeries computes daily rupee profit (paise) and fine profit (mg) using (touch + sale wastage) less
+// (stock touch + purchase wastage), product-wise/metal-wide rates, and customer process works profit.
 func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]float64, first int, todayAmt, todayFine float64) {
 	amtDay, fineDay = map[int]float64{}, map[int]float64{}
 	end := b.today - 1
@@ -350,17 +350,27 @@ func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]fl
 			saleW := cmp.Or(l.WastageBps, p.ProfitSaleWastageBps, p.SaleWastageBps, b.metalDef.SaleWastageBps)
 			buyW := cmp.Or(p.ProfitPurchaseWastageBps, p.PurchaseWastageBps, b.metalDef.PurchaseWastageBps)
 			wastage := metalLine && saleW > 0 && buyW > 0
+			saleTouch, buyTouch := l.TouchBps, l.stockTouch()
+			touchDiff := int64(0)
+			if metalLine && saleTouch > 0 && buyTouch > 0 {
+				touchDiff = saleTouch - buyTouch
+			}
+			fineDiff := touchDiff
+			if wastage {
+				fineDiff += saleW - buyW
+			}
 			saleRate := cmp.Or(p.ProfitSaleRatePaise, p.SaleRatePaise, b.metalDef.SaleRatePaise)
 			buyRate := cmp.Or(p.ProfitPurchaseRatePaise, p.PurchaseRatePaise, b.metalDef.PurchaseRatePaise)
 			hasLineRate := !retail && (l.RateType == "weight" || l.RateType == "piece") && l.RatePaise > 0
 			rate := (retail && buyRate > 0) || (!retail && buyRate > 0 && (hasLineRate || saleRate > 0))
-			if !wastage && !rate {
+			if !wastage && touchDiff == 0 && !rate {
 				continue
 			}
 			var da, df float64
 			if retail {
-				if wastage {
-					da += sign * math.Round(net*float64(l.FineRatePaise)*float64(saleW-buyW)/10000.0/1000.0)
+				if wastage || touchDiff != 0 {
+					fineRate := float64(rateMilliOf(l.FineRatePaise, l.FineRateMilli)) / 10.0
+					da += sign * math.Round(net*fineRate*float64(fineDiff)/10000.0/1000.0)
 				}
 				if rate {
 					metalSold := 0.0
@@ -375,8 +385,8 @@ func (b *aiBook) profitDailySeries() (amtDay map[int]float64, fineDay map[int]fl
 					da += sign * (making - cost)
 				}
 			} else {
-				if wastage {
-					df += math.Round(sign * net * float64(saleW-buyW) / 10000.0)
+				if wastage || touchDiff != 0 {
+					df += math.Round(sign * net * float64(fineDiff) / 10000.0)
 				}
 				if rate {
 					if l.RateType == "weight" && l.RatePaise > 0 {

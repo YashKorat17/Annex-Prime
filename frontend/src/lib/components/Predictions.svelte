@@ -170,7 +170,7 @@
    </div>
    <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">{#each profit.horizons as h (h.key)}{@render horizonTile(h,showProfit,false)}{/each}</div>
    <section class="min-w-0 rounded-lg border">
-    {@render head(Coins,activeProfitMeasure==='fine'?'Real profit in fine weight a day':'Real profit a day','The last 60 days from Statistics (using actual billed invoice wastage and rate minus saved purchase cost), then the next 30 expected (dashed) inside their likely range.')}
+    {@render head(Coins,activeProfitMeasure==='fine'?'Real profit in fine weight a day':'Real profit a day','The last 60 days from Statistics (using billed touch, wastage and rate minus stock touch and saved purchase cost), then the next 30 expected (dashed) inside their likely range.')}
     <div class="p-4"><LineChart points={profitPoints} format={showProfit} tick={axisProfit} dateOf={shortDay} label={`Real profit (${activeProfitMeasure==='fine'?'fine weight':'rupees'}) a day, past 60 days and next 30`}/></div>
     <Collapsible.Root class="border-t px-4 py-3"><Collapsible.Trigger class="label cursor-pointer hover:text-black">Show day by day</Collapsible.Trigger>
      <Collapsible.Content><div class="overflow-x-auto"><Table.Root class="data-table mt-2 w-full"><thead><tr><th>Day</th><th class="num">Expected</th><th class="num">Likely range</th>{#if price}<th class="num">MCX expected</th>{/if}</tr></thead><tbody>{#each profit.days as d (d.day)}<tr><td>{dateLabel(d.day)}</td><td class="num">{showProfit(d.value??0)}</td><td class="num">{showProfit(d.low??0)} – {showProfit(d.high??0)}</td>{#if price}<td class="num">{d.price?kg(d.price):'—'}</td>{/if}</tr>{/each}</tbody></Table.Root></div></Collapsible.Content>
