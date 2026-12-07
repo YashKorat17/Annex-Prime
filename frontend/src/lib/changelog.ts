@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.53', date: '2026-12-07',
+  changes: [
+   'Search across every page, global search (Ctrl+K), and product pickers now returns only matching records instead of showing every product or record.',
+  ],
+ },
+ {
   version: '1.52', date: '2026-12-04',
   changes: [
    'Work payments now keep their entered Weight on save so paying weight always removes it from the employee’s weight balance, statement, detail view, list, and PDF.',

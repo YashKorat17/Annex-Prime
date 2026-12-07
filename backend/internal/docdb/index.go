@@ -290,14 +290,17 @@ type queryPlan struct {
 	reverse    bool          // planIndex: ORDER BY c DESC
 	sortExact  bool          // planIndex: true when index scan order already satisfies requested sort
 	unordered  bool          // planIndex: true when caller passed no sort spec (any order allowed, supports early LIMIT)
-	indexOnly  bool          // planIndex: true when filter references only fields in index prefix (exact match without doc read)
+	indexOnly  bool          // planIndex: true when every top-level filter constraint is covered by the index prefix or partial filter
+	eqFields   int           // planIndex: number of equality-bound leading index fields
 	branches   []*queryPlan  // planOrUnion
 }
 
-// fieldOps collects all op constraints for each field path across top-level conjuncts.
-func collectConstraints(n node) (map[string][]op, []*orNode) {
+// collectConstraints gathers field constraints across top-level conjuncts, top-level $or nodes, and whether
+// any top-level constraint falls outside simple field ops ($or, $nor, $expr), which disqualifies index-only scans.
+func collectConstraints(n node) (map[string][]op, []*orNode, bool) {
 	byField := map[string][]op{}
 	var ors []*orNode
+	hasExtra := false
 	for _, c := range conjuncts(n) {
 		switch x := c.(type) {
 		case *pathNode:
@@ -315,13 +318,16 @@ func collectConstraints(n node) (map[string][]op, []*orNode) {
 		case orNode:
 			cp := x
 			ors = append(ors, &cp)
+			hasExtra = true
+		default:
+			hasExtra = true
 		}
 	}
-	return byField, ors
+	return byField, ors, hasExtra
 }
 
 func planQuery(n node, sortSpec bson.D, defs []*indexDef) *queryPlan {
-	byField, ors := collectConstraints(n)
+	byField, ors, hasExtra := collectConstraints(n)
 
 	// 1. Direct _id lookup or _id $in.
 	if ops, ok := byField["_id"]; ok {
@@ -356,10 +362,10 @@ func planQuery(n node, sortSpec bson.D, defs []*indexDef) *queryPlan {
 	}
 
 	// 2. Score all indexes against top-level conjuncts + sortSpec.
-	best, bestScore := pickBestIndex(byField, sortSpec, defs)
+	best, _ := pickBestIndex(byField, hasExtra, sortSpec, defs)
 
-	// 3. If no clustering index was found (none or _tid-only) and there is an $or, try $or union combining outer filters.
-	if (best == nil || best.idx == nil || best.idx.name == "_tid" || (bestScore < 75 && len(best.cLo) == 0 && len(best.cHi) == 0)) && len(ors) > 0 {
+	// 3. If no clustering constraint was matched and there is an $or, try $or union combining outer filters.
+	if (best == nil || best.idx == nil || best.idx.name == "_tid" || (!best.idx.unique && best.eqFields <= 1 && len(best.cLo) == 0 && len(best.cHi) == 0)) && len(ors) > 0 {
 		topConj := conjuncts(n)
 		for _, or := range ors {
 			baseNodes := make([]node, 0, len(topConj))
@@ -380,7 +386,7 @@ func planQuery(n node, sortSpec bson.D, defs []*indexDef) *queryPlan {
 				copy(comb, baseNodes)
 				comb[len(baseNodes)] = branch
 				bp := planQuery(andNode(comb), sortSpec, defs)
-				selective := bp.kind == planByID || bp.kind == planOrUnion || (bp.kind == planIndex && bp.idx != nil && bp.idx.name != "_tid")
+				selective := bp.kind == planByID || bp.kind == planOrUnion || (bp.kind == planIndex && bp.idx != nil && bp.idx.name != "_tid" && !bp.idx.bucketed && (len(bp.cLo) > 0 || len(bp.cHi) > 0 || (bp.idx.unique && len(bp.idx.fields) == 1)))
 				if bp.kind == planEmpty {
 					continue
 				}
@@ -405,7 +411,7 @@ func planQuery(n node, sortSpec bson.D, defs []*indexDef) *queryPlan {
 	return &queryPlan{kind: planScan}
 }
 
-func pickBestIndex(byField map[string][]op, sortSpec bson.D, defs []*indexDef) (*queryPlan, int) {
+func pickBestIndex(byField map[string][]op, hasExtra bool, sortSpec bson.D, defs []*indexDef) (*queryPlan, int) {
 	allDefs := make([]*indexDef, 0, len(defs)+1)
 	allDefs = append(allDefs, defs...)
 	allDefs = append(allDefs, tidIndexDef)
@@ -417,7 +423,7 @@ func pickBestIndex(byField map[string][]op, sortSpec bson.D, defs []*indexDef) (
 		if def.partial != nil && !partialSatisfied(def, byField) {
 			continue
 		}
-		p, score := evalIndexPlan(def, byField, sortSpec)
+		p, score := evalIndexPlan(def, byField, hasExtra, sortSpec)
 		if p != nil && score > bestScore {
 			best = p
 			bestScore = score
@@ -523,7 +529,7 @@ func opImplied(req op, qOps []op) bool {
 	return false
 }
 
-func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*queryPlan, int) {
+func evalIndexPlan(def *indexDef, byField map[string][]op, hasExtra bool, sortSpec bson.D) (*queryPlan, int) {
 	if def.bucketed {
 		// 1-field bucketed index: useful if field 0 has a range, or if sortSpec starts with field 0!
 		f0 := def.fields[0]
@@ -561,10 +567,12 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 	ops0 := byField[f0.path]
 	var partitions [][]byte
 	eqFields := 0
+	eqVals := map[string]any{}
 	for _, o := range ops0 {
 		if o.kind == opEq {
 			partitions = [][]byte{eqPrefix(o.val)}
 			eqFields = 1
+			eqVals[f0.path] = o.val
 			break
 		}
 		if o.kind == opIn {
@@ -597,7 +605,7 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 	}
 
 	score := 30
-	if def.name == "_tid" && len(byField) == 1 && len(sortSpec) == 0 {
+	if def.name == "_tid" && !hasExtra && len(byField) == 1 && len(sortSpec) == 0 {
 		score += 65 // prefer _tid for pure {tid: X} counts (server-side COUNT(*))
 	}
 	if len(partitions) == 1 {
@@ -605,8 +613,8 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 	} else {
 		score += max(5, 25-len(partitions)/4)
 	}
-	if def.unique && len(def.fields) == 1 && len(partitions) == 1 {
-		score += 20
+	if def.unique && eqFields == len(def.fields) && len(partitions) == 1 {
+		score += 30
 	}
 
 	// Walk clustering fields 1..N for equality prefix, then optional range bound.
@@ -635,8 +643,9 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 				}
 				cPrefix = appendField(cPrefix, o.val, f.desc)
 				eqFields++
+				eqVals[f.path] = o.val
 				matchedPrefix++
-				score += 25
+				score += 50
 				eqFound = true
 				break
 			}
@@ -649,7 +658,7 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 			if rng {
 				cLo, cHi = lo, hi
 				hasRange = true
-				score += 15
+				score += 35
 			}
 			break
 		}
@@ -666,16 +675,16 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 		// Suffix fields of index starting at eqFields (plus any already-fixed equality fields are constant!)
 		sortExact, reverse = matchSortWithEq(def.fields, eqFields, sortSpec)
 		if sortExact {
-			score += 40
+			score += 30
 		}
 	}
 	if def.partial != nil {
 		score += 10
 	}
 
-	// Check if every field in byField is covered by the equality prefix or guaranteed identically by def.partial.
+	// Check if every top-level constraint is covered by the equality prefix or guaranteed identically by def.partial.
 	indexOnly := false
-	if len(partitions) == 1 && !hasRange {
+	if !hasExtra && len(partitions) == 1 && !hasRange {
 		var partialPaths map[string][]op
 		if def.partial != nil {
 			partialPaths = map[string][]op{}
@@ -687,36 +696,24 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 		}
 		allCovered := true
 		for path, ops := range byField {
-			found := false
-			for j := 0; j < eqFields; j++ {
-				if def.fields[j].path == path {
-					for _, o := range ops {
-						if o.kind == opEq {
-							found = true
-						}
-					}
-					break
+			eqVal, hasEq := eqVals[path]
+			for _, qo := range ops {
+				if hasEq && qo.kind == opEq && equal(qo.val, eqVal) {
+					continue
 				}
-			}
-			if !found && len(partialPaths[path]) > 0 {
-				allImplied := true
-				for _, qo := range ops {
-					qoCovered := false
-					for _, req := range partialPaths[path] {
-						if opImplied(req, []op{qo}) {
-							qoCovered = true
-							break
-						}
-					}
-					if !qoCovered {
-						allImplied = false
+				qoCovered := false
+				for _, req := range partialPaths[path] {
+					if opImplied(req, []op{qo}) {
+						qoCovered = true
 						break
 					}
 				}
-				found = allImplied
+				if !qoCovered {
+					allCovered = false
+					break
+				}
 			}
-			if !found {
-				allCovered = false
+			if !allCovered {
 				break
 			}
 		}
@@ -733,6 +730,7 @@ func evalIndexPlan(def *indexDef, byField map[string][]op, sortSpec bson.D) (*qu
 		sortExact:  sortExact,
 		unordered:  len(sortSpec) == 0,
 		indexOnly:  indexOnly,
+		eqFields:   eqFields,
 	}, score
 }
 

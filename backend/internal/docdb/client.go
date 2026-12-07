@@ -1160,8 +1160,8 @@ func (c *Collection) Distinct(ctx context.Context, fieldName string, filter any)
 	plan := planQuery(n, nil, defs)
 	if plan.kind == planIndex && !hasTTL && txFromContext(ctx) == nil && len(plan.partitions) == 1 && len(plan.idx.fields) == 2 && plan.idx.fields[1].path == fieldName && !plan.idx.fields[1].desc && plan.idx.partial != nil {
 		// Check if every constraint in filter other than field 0 is implied by the partial index itself: then x_<col>.c holds exact distinct values!
-		byField, _ := collectConstraints(n)
-		allCovered := len(byField) > 0
+		byField, _, hasExtra := collectConstraints(n)
+		allCovered := !hasExtra && len(byField) > 0
 		partialMap := map[string][]op{}
 		for _, pc := range conjuncts(plan.idx.partial) {
 			if pn, ok := pc.(*pathNode); ok {
@@ -1169,7 +1169,7 @@ func (c *Collection) Distinct(ctx context.Context, fieldName string, filter any)
 			}
 		}
 		for path, ops := range byField {
-			if path == plan.idx.fields[0].path {
+			if path == plan.idx.fields[0].path && len(ops) == 1 && ops[0].kind == opEq {
 				continue
 			}
 			pOps := partialMap[path]

@@ -51,7 +51,9 @@
  let all=$derived(records.filter(x=>x.kind===kind&&(kind!=='orders'||(orderSide==='sent')===(x.type==='purchase'))));
  let sideCounts=$derived(kind==='orders'?records.filter(x=>x.kind==='orders').reduce((n,x)=>{n[x.type==='purchase'?1:0]++;return n},[0,0]):[0,0]);
  // Search goes through the API: exact QR or code, then the vector index, so typos and scanned codes still match.
- $effect(()=>{const q=query.trim();if(!q){found=null;searchError='';return}const t=setTimeout(()=>search(q).then(r=>{const ids=new Set(r.map(x=>x.id));found=all.filter(x=>ids.has(x.id)).sort((a,b)=>r.findIndex(x=>x.id===a.id)-r.findIndex(x=>x.id===b.id));searchError=''}).catch(e=>{found=null;searchError=(e as Error).message}),250);return()=>clearTimeout(t)});
+ // Clearing `found` on each keystroke shows local matches immediately while waiting, and `asked` drops stale replies.
+ let asked=0;
+ $effect(()=>{const q=query.trim();found=null;searchError='';if(!q)return;const n=++asked;const t=setTimeout(()=>search(q).then(r=>{if(n!==asked)return;const ids=new Set(r.map(x=>x.id));found=all.filter(x=>ids.has(x.id)).sort((a,b)=>r.findIndex(x=>x.id===a.id)-r.findIndex(x=>x.id===b.id));searchError=''}).catch(e=>{if(n!==asked)return;found=null;searchError=(e as Error).message}),250);return()=>{asked++;clearTimeout(t)}});
  const balance=(c:ERPRecord)=>amountOf(c,metal);
  const overLimit=(c:ERPRecord)=>!!limitBreach(c,metal,balance(c),fineOf(c,metal));
  let settings=$derived(settingsOf(company));
