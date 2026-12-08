@@ -20,6 +20,7 @@
   if(!video)return;
   const el=video;let stream:MediaStream|undefined;let timer=0;let stopped=false;let starting=false;
   const stop=()=>{clearTimeout(timer);timer=0;if(stream){stream.getTracks().forEach(t=>t.stop());stream=undefined}el.srcObject=null};
+  const live=()=>!!stream?.getVideoTracks().some(t=>t.readyState==='live');
   const start=async()=>{
    if(stopped||starting||document.hidden)return;
    starting=true;error='';stop();
@@ -51,8 +52,8 @@
     loop();
    }catch(e){if(!stopped)error=reason(e)}finally{starting=false}
   };
-  const onVis=()=>{if(document.visibilityState==='hidden')stop();else void start()};
-  const onShow=()=>void start();
+  const onVis=()=>{if(document.visibilityState==='hidden')stop();else if(!live())void start()};
+  const onShow=()=>{if(!live())void start()};
   document.addEventListener('visibilitychange',onVis);
   window.addEventListener('pageshow',onShow);
   window.addEventListener('focus',onShow);
