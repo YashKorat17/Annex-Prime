@@ -15,9 +15,9 @@ import { pathKind, type Kind } from './types';
 //   /settings  /team  /root …               the pages listed in appPages
 // Customers' pages (/help, /pay) are another app (main.ts → public/Public.svelte).
 
-export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms';
-export const sitePages: Record<string, SitePage> = { '/': 'home', '/plans': 'plans', '/downloads': 'downloads', '/privacy': 'privacy', '/terms': 'terms' };
-export const siteTitles: Record<SitePage, string> = { home: 'Business ERP for gold, silver and general trade', plans: 'Plans', downloads: 'Downloads', privacy: 'Privacy', terms: 'Terms' };
+export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms' | 'liverates';
+export const sitePages: Record<string, SitePage> = { '/': 'home', '/plans': 'plans', '/downloads': 'downloads', '/privacy': 'privacy', '/terms': 'terms', '/liverates': 'liverates' };
+export const siteTitles: Record<SitePage, string> = { home: 'Business ERP for gold, silver and general trade', plans: 'Plans', downloads: 'Downloads', privacy: 'Privacy', terms: 'Terms', liverates: 'Live Rates — Adinath Jewellers' };
 
 export type AuthMode = 'login' | 'register' | 'forgot';
 export const authPages: Record<string, AuthMode> = { '/login': 'login', '/register': 'register', '/forgot-password': 'forgot' };

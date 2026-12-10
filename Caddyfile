@@ -14,6 +14,18 @@
 (app) {
 	encode zstd gzip
 	header -Server
+	handle /socket.io/* {
+		reverse_proxy https://starlineadmin.co.in:10001 {
+			header_up Host starlineadmin.co.in:10001
+			header_up Origin https://www.adinathtrading.co.in
+		}
+	}
+	handle_path /pritam/* {
+		reverse_proxy https://starlinebuild.co.in:10001 {
+			header_up Host starlinebuild.co.in:10001
+			header_up Origin https://pritamspot.com
+		}
+	}
 	reverse_proxy app:8080 {
 		# The visitor's own address, worked out above, replaces whatever X-Forwarded-For the request arrived with.
 		header_up X-Forwarded-For {client_ip}
