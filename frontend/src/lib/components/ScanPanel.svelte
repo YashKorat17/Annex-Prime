@@ -29,7 +29,7 @@
   error = ''; const hit = findLabel(code, records), r = hit?.record;
   if (!r) { error = `No product or rack has the code “${code}”.`; beep(false); return; }
   beep(target === 'doc' || r.kind === 'products');
-  if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: hit!.touchBps, weightMg: hit!.weightMg || undefined, pieces: hit!.pieces || undefined, tag: hit!.tag || undefined, rangeId: hit!.rangeId || undefined }); }
+  if (r.kind === 'products') { rack = undefined; onscan({ productId: r.id, rackId: '', touchBps: hit!.touchBps, grossMg: hit!.grossMg || undefined, bagMg: hit!.bagMg || undefined, weightMg: hit!.weightMg || undefined, pieces: hit!.pieces || undefined, tag: hit!.tag || undefined, rangeId: hit!.rangeId || undefined }); }
   // A box goes onto the bill whole (the bill decides: a sale adds its lines); any other rack offers its lines.
   else if (target === 'doc' && r.box) { rack = undefined; onscan({ productId: '', rackId: r.id, touchBps: 0 }); }
   else if (target === 'doc') rack = r;

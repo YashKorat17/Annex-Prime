@@ -572,7 +572,7 @@ export async function buildRackSheetsPDF(racks: ERPRecord[], records: ERPRecord[
     doc.setLineWidth(.6); doc.line(pad, y, size[0] - pad, y);
     doc.setFontSize(10);
     doc.text(`${byProduct.size} product${byProduct.size === 1 ? '' : 's'}`, pad, y + 5);
-    doc.text(`Total ${weight(r.weightMg)} g`, size[0] - pad, y + 5, { align: 'right' });
+    doc.text(`${r.boxWeightMg ? `Box ${weight(r.boxWeightMg)} g · ` : ''}Total ${weight(r.weightMg)} g`, size[0] - pad, y + 5, { align: 'right' });
     const metalOf = (id: string) => products.get(id)?.metal || '';
     const rows = [...byProduct.entries()].map(([id, p]) => [safeText(`${p.name}${metalOf(id) ? ` (${metalOf(id)})` : ''}\n${p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`}`), `${weight(p.weight)} g`]);
     autoTable(doc, {

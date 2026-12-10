@@ -6,7 +6,7 @@ import type { ERPRecord } from './types';
 // A paired phone also sends its device ID alone every 20 seconds, so the page can count the phones connected to it.
 // weightMg and pieces come from a product's label code (labelCode): a weighed label carries its net weight, a box label its pieces.
 // tag: the label's own ID (*N), so one label goes on a bill once.
-export interface Scan { productId: string; rackId: string; touchBps: number; weightMg?: number; pieces?: number; tag?: string; rangeId?: string; by?: string; device?: string; bye?: boolean }
+export interface Scan { productId: string; rackId: string; touchBps: number; grossMg?: number; bagMg?: number; weightMg?: number; pieces?: number; tag?: string; rangeId?: string; by?: string; device?: string; bye?: boolean }
 export type PairTarget = 'doc' | 'rack';
 export const pairCode = (channel: string, target: PairTarget, label: string) => `annexprime:pair:${channel}:${target}:${label}`;
 export function readPair(code: string) {
@@ -17,24 +17,29 @@ export function readPair(code: string) {
 // (Generate barcodes on its page) adds to its code what it holds, nothing of it stored: *T touch %, *W net weight in grams, *Q pieces,
 // and *N the label's own ID (a weighed piece's, so it goes on a bill once), such as PRD-0007*T91.6*W12.345*N7K2QXA for a weighed piece,
 // or PRD-0007*Q12 for a box of 12.
-export interface LabelCode { base: string; touchBps: number; weightMg: number; pieces: number; tag: string; rangeId: string }
-const labelParts = /^(?:\*[TWQ]\d+(?:\.\d+)?|\*N[A-Z0-9]{4,12}|\*R[A-Za-z0-9_-]{1,64})+$/;
+export interface LabelCode { base: string; touchBps: number; grossMg: number; bagMg: number; weightMg: number; pieces: number; tag: string; rangeId: string }
+const labelParts = /^(?:\*[TWQGB]\d+(?:\.\d+)?|\*N[A-Z0-9]{4,12}|\*R[A-Za-z0-9_-]{1,64})+$/;
 export function readLabelCode(text: string): LabelCode {
- const code = text.trim(), at = code.search(/\*(?:[TWQ]\d|N[A-Z0-9]|R[A-Za-z0-9_-])/);
- const none = { base: code, touchBps: 0, weightMg: 0, pieces: 0, tag: '', rangeId: '' };
+ const code = text.trim(), at = code.search(/\*(?:[TWQGB]\d|N[A-Z0-9]|R[A-Za-z0-9_-])/);
+ const none = { base: code, touchBps: 0, grossMg: 0, bagMg: 0, weightMg: 0, pieces: 0, tag: '', rangeId: '' };
  if (at < 1 || !labelParts.test(code.slice(at))) return none;
  const out = { ...none, base: code.slice(0, at) };
- for (const [, key, value] of code.slice(at).matchAll(/\*([TWQ])(\d+(?:\.\d+)?)/g)) {
+ for (const [, key, value] of code.slice(at).matchAll(/\*([TWQGB])(\d+(?:\.\d+)?)/g)) {
   const n = Number(value);
-  if (key === 'T') out.touchBps = Math.round(n * 100); else if (key === 'W') out.weightMg = Math.round(n * 1000); else out.pieces = Math.round(n);
+  if (key === 'T') out.touchBps = Math.round(n * 100);
+  else if (key === 'G') out.grossMg = Math.round(n * 1000);
+  else if (key === 'B') out.bagMg = Math.round(n * 1000);
+  else if (key === 'W') out.weightMg = Math.round(n * 1000);
+  else out.pieces = Math.round(n);
  }
  out.tag = /\*N([A-Z0-9]{4,12})/.exec(code.slice(at))?.[1] ?? '';
  out.rangeId = /\*R([A-Za-z0-9_-]{1,64})/.exec(code.slice(at))?.[1] ?? '';
  return out.touchBps > 10000 ? none : out;
 }
-export function labelCode(code: string, parts: { touchBps?: number; weightMg?: number; pieces?: number; tag?: string; rangeId?: string }) {
+export function labelCode(code: string, parts: { touchBps?: number; grossMg?: number; bagMg?: number; weightMg?: number; pieces?: number; tag?: string; rangeId?: string }) {
  const num = (n: number, d: number) => String(Number(n.toFixed(d)));
- return code + (parts.touchBps ? `*T${num(parts.touchBps / 100, 2)}` : '') + (parts.weightMg ? `*W${num(parts.weightMg / 1000, 3)}` : '') + (parts.pieces ? `*Q${Math.round(parts.pieces)}` : '') + (parts.tag ? `*N${parts.tag}` : '') + (parts.rangeId ? `*R${parts.rangeId}` : '');
+ const hasGross = !!(parts.grossMg && (parts.bagMg || parts.grossMg !== parts.weightMg));
+ return code + (parts.touchBps ? `*T${num(parts.touchBps / 100, 2)}` : '') + (hasGross ? `*G${num(parts.grossMg! / 1000, 3)}` : '') + (parts.bagMg ? `*B${num(parts.bagMg / 1000, 3)}` : '') + (parts.weightMg ? `*W${num(parts.weightMg / 1000, 3)}` : '') + (parts.pieces ? `*Q${Math.round(parts.pieces)}` : '') + (parts.tag ? `*N${parts.tag}` : '') + (parts.rangeId ? `*R${parts.rangeId}` : '');
 }
 // A new label's ID: 7 capital letters and digits (no 0, O, 1 or I), random, so two labels never share one.
 export function newLabelTag() {
@@ -48,9 +53,9 @@ const byCode = (code: string, records: ERPRecord[]) => {
 // The record a code is and what its label says, if it is a label: the code as it is first, else the code before the label's parts.
 export function findLabel(code: string, records: ERPRecord[]): ({ record: ERPRecord } & Omit<LabelCode, 'base'>) | undefined {
  const whole = byCode(code, records);
- if (whole) return { record: whole, touchBps: 0, weightMg: 0, pieces: 0, tag: '', rangeId: '' };
+ if (whole) return { record: whole, touchBps: 0, grossMg: 0, bagMg: 0, weightMg: 0, pieces: 0, tag: '', rangeId: '' };
  const l = readLabelCode(code), record = l.base !== code ? byCode(l.base, records) : undefined;
- return record?.kind === 'products' ? { record, touchBps: l.touchBps, weightMg: l.weightMg, pieces: l.pieces, tag: l.tag, rangeId: l.rangeId } : undefined;
+ return record?.kind === 'products' ? { record, touchBps: l.touchBps, grossMg: l.grossMg, bagMg: l.bagMg, weightMg: l.weightMg, pieces: l.pieces, tag: l.tag, rangeId: l.rangeId } : undefined;
 }
 export const sendScan = (channel: string, scan: Partial<Scan>) => api(`/scan/${channel}`, 'POST', scan);
 // Listens until the returned function is called; the browser reconnects a dropped stream by itself.

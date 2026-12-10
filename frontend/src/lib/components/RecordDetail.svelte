@@ -46,7 +46,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, type Audit, type ERPRecord, type Company, type Metal, type ProductLabelSummary, type WeightRange } from '$lib/types';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Metal, type ProductLabel, type ProductLabelSummary, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode: download either, instant print either (while AnnexOne Desktop is online),
@@ -59,6 +59,10 @@
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let sending=$state(false);let commentText=$state('');
  let productView=$state('overview');let stockHistory=$state<Audit[]>([]);let historyBusy=$state(false);let historyError=$state('');
  let labelSummary=$state<ProductLabelSummary>({productId:'',total:{pieces:0,netMg:0},ranges:{}});let labelsBusy=$state(false);
+ let rangeOpenId=$state('');let rangeLabels=$state<ProductLabel[]>([]);let rangeListBusy=$state(false);
+ function loadLabelSummary(){if(r.kind!=='products')return;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(r.id)}`).then(res=>{labelSummary=res.data??{productId:r.id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{labelSummary={productId:r.id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{labelsBusy=false})}
+ async function toggleRangeLabels(rid:string){if(rangeOpenId===rid){rangeOpenId='';rangeLabels=[];return}rangeOpenId=rid;rangeListBusy=true;try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(r.id)}&rangeId=${encodeURIComponent(rid)}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeListBusy=false}}
+ async function removeRangeLabel(item:ProductLabel){try{await api(`/labels/${encodeURIComponent(item.id)}`,'DELETE');rangeLabels=rangeLabels.filter(x=>x.id!==item.id);loadLabelSummary();toast.success(`Removed ${item.tag}`)}catch(e){toast.error((e as Error).message)}}
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,open=labelsOpen;if(kind!=='products'||open)return;let gone=false;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)labelSummary=res.data??{productId:id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{if(!gone)labelSummary={productId:id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{if(!gone)labelsBusy=false});return()=>{gone=true}});
  let weightRangeRows=$derived.by(()=>{if(r.kind!=='products')return[];const ranges=r.weightRanges??[];const counts=labelSummary.ranges??{};const groups=ranges.map(w=>({range:w,pieces:counts[w.id]?.pieces??0,netMg:counts[w.id]?.netMg??0}));const other=counts._other;return other?.pieces?[...groups,{range:{id:'_other',name:'Other weights',minMg:0,maxMg:0} as WeightRange,pieces:other.pieces,netMg:other.netMg}]:groups});
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='history')return;let gone=false;historyBusy=true;historyError='';api<{data:Audit[]}>(`/audit?entity=products&recordId=${encodeURIComponent(id)}&action=${encodeURIComponent('adjusted stock')}&limit=200`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)stockHistory=res.data}).catch(e=>{if(!gone)historyError=(e as Error).message}).finally(()=>{if(!gone)historyBusy=false});return()=>{gone=true}});
@@ -362,19 +366,38 @@
     </tbody></Table.Root></div>
    </Tabs.Content>
    <Tabs.Content value="weight" class="grid gap-2">
-    {#if (r.weightRanges?.length??0)>0}
-     <h3 class="font-medium">Weight ranges<span class="label font-normal"> · {labelSummary.total.pieces.toLocaleString('en-IN')} pc{labelSummary.total.pieces===1?'':'s'}</span></h3>
-     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Weight range</th><th>Range</th><th class="num">Pieces</th></tr></thead><tbody>
+    {#if (r.weightRanges?.length??0)>0||labelSummary.total.pieces>0}
+     <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 class="font-medium">Weight ranges<span class="label font-normal"> · {rangeTypeLabels[rangeTypeOf(r)]} · {labelSummary.total.pieces.toLocaleString('en-IN')} pc{labelSummary.total.pieces===1?'':'s'}{labelSummary.total.netMg?` · ${grams(labelSummary.total.netMg)}`:''}</span></h3>
+     </div>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>{rangeTypeOf(r)==='size_to_weights'?'Size':'Weight range'}</th><th>{rangeTypeOf(r)==='size_to_weights'?'Weight / range':'Range & sizes'}</th><th class="num">Pieces</th><th class="num">Net weight</th><th class="no-print w-0"></th></tr></thead><tbody>
       {#each weightRangeRows as g (g.range.id)}
        <tr>
-        <td class="font-medium">{g.range.name||`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'∞'}`}</td>
-        <td class="label tabular-nums">{g.range.id==='_other'?'Unmatched':`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'No limit'}`}</td>
+        <td class="font-medium">{g.range.id==='_other'?'Other weights':rangeTypeOf(r)==='size_to_weights'?(g.range.size||'Any size'):(g.range.name||`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'∞'}`)}</td>
+        <td class="label tabular-nums">{g.range.id==='_other'?'Unmatched':weightRangeText(g.range,rangeTypeOf(r))}</td>
         <td class="num font-semibold tabular-nums">{labelsBusy&&!g.pieces?'…':g.pieces.toLocaleString('en-IN')}</td>
+        <td class="num tabular-nums">{g.netMg?grams(g.netMg):'—'}</td>
+        <td class="no-print text-right">{#if g.pieces>0}<Button type="button" size="sm" variant="ghost" class="h-7" onclick={()=>void toggleRangeLabels(g.range.id)}>{rangeOpenId===g.range.id?'Hide':'Labels'}</Button>{/if}</td>
        </tr>
+       {#if rangeOpenId===g.range.id}
+        <tr><td colspan="5" class="bg-muted/30 p-2">
+         {#if rangeListBusy}<span class="label">Loading labels…</span>
+         {:else if rangeLabels.length}
+          <div class="grid gap-1">
+           {#each rangeLabels as lbl (lbl.id)}
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1 text-xs tabular-nums">
+             <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+             {#if writable}<Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-destructive" onclick={()=>void removeRangeLabel(lbl)}><Trash2 class="size-3.5"/>Remove</Button>{/if}
+            </div>
+           {/each}
+          </div>
+         {:else}<span class="label">No saved labels in this range.</span>{/if}
+        </td></tr>
+       {/if}
       {/each}
      </tbody></Table.Root></div>
     {:else}
-     <p class="label rounded-md border px-3 py-4">No weight ranges configured. Edit this product to add weight ranges.</p>
+     <p class="label rounded-md border px-3 py-4">No weight ranges configured. Edit this product or open Generate Barcode to add weight ranges.</p>
     {/if}
    </Tabs.Content>
    <Tabs.Content value="history">
@@ -386,7 +409,7 @@
   </Tabs.Root>
  {:else if r.kind==='racks'}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
-   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Counts</dt><dd>{rackQtyLabels[rackQtyOf(r,imit)]}{r.box?' · Box, sold whole':''}</dd></div><div><dt>Total {holds.pieces?'stock':'weight'}</dt><dd>{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</dd></div><div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>
+   <dl class="facts"><div><dt>QR code</dt><dd>{r.qrCode}</dd></div><div><dt>Counts</dt><dd>{rackQtyLabels[rackQtyOf(r,imit)]}{r.box?' · Box, sold whole':''}</dd></div><div><dt>Total {holds.pieces?'stock':'weight'}</dt><dd>{qtyLabel(r.weightMg,piecesOf(r.rackItems))}</dd></div>{#if r.boxWeightMg}<div><dt>Box weight</dt><dd>{grams(r.boxWeightMg)}</dd></div>{/if}<div><dt>Product lines</dt><dd>{r.rackItems.length}</dd></div><div><dt>Product types</dt><dd>{new Set(r.rackItems.map(i=>i.productId)).size}</dd></div><div><dt>Rack group</dt><dd>{r.group||'—'}</dd></div><div><dt>Low at</dt><dd>{r.minStockMg?grams(r.minStockMg):settings.rackLowMg?`${grams(settings.rackLowMg)} (default)`:'No alert'}</dd></div></dl>
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
   {#if addOpen}<section class="no-print grid gap-3 rounded-lg border p-4">

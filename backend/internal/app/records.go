@@ -418,7 +418,7 @@ func validateRecord(r Record) error {
 			}
 		}
 	}
-	if r.WeightMg < 0 || r.WeightMg > maxWeight || r.MinStockMg < 0 || r.MinStockMg > maxWeight || abs(r.OpeningPaise) > maxMoney || abs(r.OpeningFineGoldMg) > maxWeight || abs(r.OpeningFineSilverMg) > maxWeight {
+	if r.WeightMg < 0 || r.WeightMg > maxWeight || r.BoxWeightMg < 0 || r.BoxWeightMg > maxWeight || r.MinStockMg < 0 || r.MinStockMg > maxWeight || abs(r.OpeningPaise) > maxMoney || abs(r.OpeningFineGoldMg) > maxWeight || abs(r.OpeningFineSilverMg) > maxWeight {
 		return businessError("Weights and opening balances are outside the supported range")
 	}
 	for _, v := range []int64{r.TaxBps, r.SaleWastageBps, r.PurchaseWastageBps, r.ProfitSaleWastageBps, r.ProfitPurchaseWastageBps, r.MinTouchBps, r.MaxTouchBps} {
@@ -741,11 +741,37 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 			if !labelTag.MatchString(line.Tag) || line.ProductID == "" {
 				line.Tag = ""
 			}
-			for j := range i {
-				if line.Tag != "" && r.Lines[j].Tag == line.Tag {
-					return businessError("The label " + line.Tag + " of " + p.Name + " is on this bill twice; remove one of its lines")
+		}
+		var cleanTags []string
+		for _, rawTag := range line.Tags {
+			t := strings.ToUpper(strings.TrimSpace(rawTag))
+			if t != "" && labelTag.MatchString(t) && line.ProductID != "" && t != line.Tag && !slices.Contains(cleanTags, t) {
+				cleanTags = append(cleanTags, t)
+			}
+		}
+		line.Tags = cleanTags
+		for j := range i {
+			if line.Tag != "" && (r.Lines[j].Tag == line.Tag || slices.Contains(r.Lines[j].Tags, line.Tag)) {
+				return businessError("The label " + line.Tag + " of " + p.Name + " is on this bill twice; remove one of its lines")
+			}
+			for _, t := range line.Tags {
+				if r.Lines[j].Tag == t || slices.Contains(r.Lines[j].Tags, t) {
+					return businessError("The label " + t + " of " + p.Name + " is on this bill twice; remove one of its lines")
 				}
 			}
+		}
+		line.RangeID = strings.TrimSpace(line.RangeID)
+		if len(line.RangeID) > 64 || line.ProductID == "" || (r.Kind != "invoices" && r.Kind != "retail") {
+			line.RangeID = ""
+			line.RangeRemoveCount = 0
+		}
+		if line.RangeRemoveCount < 0 {
+			line.RangeRemoveCount = 0
+		} else if line.RangeRemoveCount > 10000 {
+			return businessError("Range removal count is too large")
+		}
+		if line.RangeRemoveCount == 0 {
+			line.RangeID = ""
 		}
 		// A metal without touch (General) has no retail lines (fine rate × touch + wastage): its retail bills take
 		// lines by weight or by piece, priced as on any other bill.
@@ -1045,16 +1071,18 @@ func (a *App) createRecord(c *gin.Context) {
 	r.QRCode = strings.TrimSpace(r.QRCode)
 	if kind != "products" {
 		r.StockGroups = nil
+		r.RangeType = ""
 		r.WeightRanges = nil
 	} else {
 		var e error
+		r.RangeType = cleanRangeType(r.RangeType)
 		if r.WeightRanges, e = cleanWeightRanges(r.WeightRanges); e != nil {
 			operationError(c, e)
 			return
 		}
 	}
 	if kind != "racks" {
-		r.RackItems, r.RackQty, r.Box = nil, "", false
+		r.RackItems, r.RackQty, r.Box, r.BoxWeightMg = nil, "", false, 0
 	}
 	if !slices.Contains(lineKinds, kind) {
 		r.Lines = nil
@@ -1522,11 +1550,13 @@ func (a *App) updateRecord(c *gin.Context) {
 			if r.Retail, e = cleanRetailPrice(in.Retail); e != nil {
 				return e
 			}
+			r.RangeType = cleanRangeType(in.RangeType)
 			if r.WeightRanges, e = cleanWeightRanges(in.WeightRanges); e != nil {
 				return e
 			}
 			// Drop the cached per-range piece summary so it re-buckets against the updated weight ranges on next read.
 			_, _ = a.col("product_label_counts").DeleteOne(ctx, bson.M{"_id": summaryID(tenant(c), r.ID), "tid": tenant(c)})
+			a.reconcileProductLabelRanges(ctx, tenant(c), r)
 			r.OnProfile = in.OnProfile
 			// Stock groups and the product's own group stay as stored: range groups replaced them both.
 			if r.QRCode == "" {
@@ -1552,7 +1582,7 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			r.Name, r.QRCode, r.Notes, r.RackItems, r.Group = in.Name, strings.TrimSpace(in.QRCode), in.Notes, mergeRack(r.RackItems, in.RackItems), groupPath(in.Group)
 			r.MinStockMg = in.MinStockMg // the rack's own low weight; 0 follows Settings.RackLowMg
-			r.RackQty, r.Box = in.RackQty, in.Box
+			r.RackQty, r.Box, r.BoxWeightMg = in.RackQty, in.Box, in.BoxWeightMg
 			if r.QRCode == "" {
 				r.QRCode = r.Code
 			}

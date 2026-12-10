@@ -48,7 +48,7 @@
   if (p) { beep(); pair = p; open = false; remember(code); note(`Paired with ${p.label}`); return; }
   if (!pair) { beep(false); note('Scan the pairing code on the invoice or rack page first.', false); return; }
   const hit = findLabel(code, records), r = hit?.record;
-  extra = hit ? { touchBps: hit.touchBps || (r?.kind === 'products' && r.stocks.length === 1 ? r.stocks[0].touchBps : 0), weightMg: hit.weightMg || undefined, pieces: hit.pieces || undefined, tag: hit.tag || undefined, rangeId: hit.rangeId || undefined } : {};
+  extra = hit ? { touchBps: hit.touchBps || (r?.kind === 'products' && r.stocks.length === 1 ? r.stocks[0].touchBps : 0), grossMg: hit.grossMg || undefined, bagMg: hit.bagMg || undefined, weightMg: hit.weightMg || undefined, pieces: hit.pieces || undefined, tag: hit.tag || undefined, rangeId: hit.rangeId || undefined } : {};
   if (!r) { beep(false); note(`No product or rack has the code “${code}”.`, false); return; }
   if (r.kind === 'racks' && pair.target === 'rack') { beep(false); note(`${r.name} is a rack; scan products for it.`, false); return; }
   beep(); show(r);

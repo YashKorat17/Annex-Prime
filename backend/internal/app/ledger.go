@@ -604,8 +604,10 @@ func (a *App) postInvoice(ctx context.Context, c *gin.Context, r Record) (*Party
 	if err != nil {
 		return nil, err
 	}
-	if err := a.consumeProductLabels(ctx, tenant(c), r.Lines); err != nil {
-		return nil, err
+	if invoiceSign[typeOf(r.Type)] > 0 {
+		if err := a.consumeProductLabels(ctx, tenant(c), r.Lines); err != nil {
+			return nil, err
+		}
 	}
 	return b, nil
 }

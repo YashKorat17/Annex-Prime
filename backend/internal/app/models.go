@@ -570,8 +570,12 @@ type Line struct {
 	// low stock tab tags only those rows Ordered; empty for a line made in the order form, tagged wherever its touch fits.
 	LowFor []string `bson:"low,omitempty" json:"lowFor,omitempty"`
 	// Tag: the ID of the product label the line was scanned from (Generate barcodes, scan.ts labelCode *N), so one
-	// label goes on a document once; blank for lines typed or picked.
-	Tag string `bson:"tag,omitempty" json:"tag,omitempty"`
+	// label goes on a document once; blank for lines typed or picked. Tags holds multiple picked labels; RangeID and
+	// RangeRemoveCount record manual barcode removal by weight range when the piece was not scanned.
+	Tag              string   `bson:"tag,omitempty" json:"tag,omitempty"`
+	Tags             []string `bson:"tags,omitempty" json:"tags,omitempty"`
+	RangeID          string   `bson:"rng_id,omitempty" json:"rangeId,omitempty"`
+	RangeRemoveCount int64    `bson:"rng_rm,omitempty" json:"rangeRemoveCount,omitempty"`
 }
 
 // orderTouch is the touch an order line asks for: the middle of its range, or its stock touch.
@@ -648,13 +652,16 @@ type StockGroup struct {
 	MinStockMg  int64  `bson:"min_wt,omitempty" json:"minStockMg"`
 }
 
-// WeightRange is an informational weight bracket on a product (such as 0–5 g) used only to group
-// generated barcode pieces by net weight; it never affects stock, pricing or billing.
+// WeightRange is an informational bracket on a product (such as 0–5 g) used to group generated barcode pieces.
+// Depending on Record.RangeType, each entry is either one weight range holding multiple sizes ("weight_to_sizes")
+// or one size holding a weight or weight range ("size_to_weights"). It never affects pricing or billing.
 type WeightRange struct {
-	ID    string `bson:"id,omitempty" json:"id"`
-	Name  string `bson:"name,omitempty" json:"name,omitempty"`
-	MinMg int64  `bson:"min_wt,omitempty" json:"minMg"`
-	MaxMg int64  `bson:"max_wt,omitempty" json:"maxMg"`
+	ID    string   `bson:"id,omitempty" json:"id"`
+	Name  string   `bson:"name,omitempty" json:"name,omitempty"`
+	MinMg int64    `bson:"min_wt,omitempty" json:"minMg"`
+	MaxMg int64    `bson:"max_wt,omitempty" json:"maxMg"`
+	Size  string   `bson:"size,omitempty" json:"size,omitempty"`
+	Sizes []string `bson:"sizes,omitempty" json:"sizes,omitempty"`
 }
 
 // RackItem is product weight at one touch kept on a rack; on an imitation metal's rack, weight and
@@ -741,6 +748,7 @@ type Record struct {
 	// bill; reversing it brings the box back). See boxes.go.
 	RackQty     string `bson:"r_qty,omitempty" json:"rackQty,omitempty"`
 	Box         bool   `bson:"box,omitempty" json:"box,omitempty"`
+	BoxWeightMg int64  `bson:"box_wt,omitempty" json:"boxWeightMg,omitempty"`
 	SoldIn      string `bson:"sold,omitempty" json:"soldIn,omitempty"`
 	MinTouchBps int64  `bson:"min_t,omitempty" json:"minTouchBps,omitempty"`
 	MaxTouchBps int64  `bson:"max_t,omitempty" json:"maxTouchBps,omitempty"`
@@ -801,7 +809,8 @@ type Record struct {
 	// Products: the steps of making them (see process.go), changed only through /records/products/:id/processes
 	// and by the works that do them.
 	Processes []Process `bson:"prc,omitempty" json:"processes,omitempty"`
-	// Products: informational weight ranges for grouping generated barcode pieces by net weight.
+	// Products: informational weight ranges for grouping generated barcode pieces by net weight and size.
+	RangeType    string        `bson:"rng_t,omitempty" json:"rangeType,omitempty"`
 	WeightRanges []WeightRange `bson:"w_rng,omitempty" json:"weightRanges,omitempty"`
 	// Customers and employees: fine in the metals the company added (Settings.Metals), by name; Gold and
 	// Silver have their own fields above.

@@ -33,7 +33,7 @@
  import { buildMetalStatement } from '$lib/statement';
  import { findLabel, type Scan } from '$lib/scan';
  import { viewImages } from '$lib/imageview.svelte';
- import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type Stock, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
+ import { limitsOf, limitBreach, blankRecord, byRangeGroup, rangesOf, rangesAt, inGroupRange, groupPath, groupRangeLabel, groupPaths, inMetal, settingsOf, money, moneyRate, rateRupees, rateSplit, rateToMilli, grams, signedGrams, percent, dateLabel, priceLine, retailRate, retailLabour, discountShares, fineByMetal, owed, fineOf, invoiceTypes, invoiceSign, imageSrc, stockTotal, suggestTouches, touchTag, bagsLabel, kindLabels, metalKinds, payMethods, payModes, partsOf, fineFrom, roundFine, fineStep, halfAway, stateOf, partyTypeLabels, partyTypeOf, plays, interState, lineTax, unitOf, toUnit, fromUnit, mgPer, weightIn, unitWeight, unitStep, rateToUnit, rateFromUnit, unitRate, cutKgPaise, type WeightUnit, gstRows, workTypes, hasPieces, workOpen, legacyType, today, ownPaise, workUnits, selfCustomer, type WorkPiece, employeeTemplates, isAffiliate, affRuleLabel, rateBasis, type Process, type WorkKey, isImitation, countsPieces, amountOf, piecesOf, qtyLabel, rackQtyOf, rackQtyLabels, type RackQty, type WorkTemplate, type WorkType, type Company, type ERPRecord, type Kind, type Line, type LineInput, type Metal, type PayPart, type ProductLabel, type ProductLabelSummary, type RangeType, type Stock, rangeTypeLabels, rangeTypeOf, matchWeightRange, weightRangeText, hasFeature, canLiveRate, type DeviceInput, retailUnits, type RetailUnit, expenseCategories, incomeCategories, isSelfEmployee } from '$lib/types';
  import { patterns, upper, validPhone, validEmail, titleWords, title } from '$lib/validate';
  import { gstOf, industryOf, lineSlab, slabLabel, taxFree } from '$lib/industry';
  import { priceBook, checkLine, partyNote } from '$lib/pricecheck';
@@ -75,7 +75,7 @@
  const rangesFor=(touch:number|undefined)=>touch?ownRanges.filter(g=>inGroupRange(company.rangeGroups??[],g,Math.round(touch*100))):[];
  let rackRows=$state<{productId:string;touch?:number;weight?:number;pieces?:number}[]>(start.rackItems.length?start.rackItems.map(x=>({productId:x.productId,touch:x.touchBps/100,weight:toUnit(x.weightMg,wUnit),pieces:x.pieces||undefined})):[{productId:''}]);
  // A rack counts weight, pieces or both; a box is sold whole by scanning it on a bill and goes once sold.
- let rackQty=$state<RackQty>(rackQtyOf(start,imit));let isBox=$state(!!start.box);
+ let rackQty=$state<RackQty>(rackQtyOf(start,imit));let isBox=$state(!!start.box);let boxWeight=$state<number|undefined>(start.boxWeightMg?toUnit(start.boxWeightMg,wUnit):undefined);
  let counts=$derived({weight:rackQty!=='piece',pieces:rackQty!=='weight'});
  let rackMany=$state(false);let rackPrefix=$state('A-');let rackFrom=$state<number|undefined>(1);let rackTo=$state<number|undefined>(10);let keepStock=$state(false);
  // Metal stock: add, remove, or a stock check, which sets what was weighed against the computer's stock on its date and moves nothing.
@@ -150,7 +150,8 @@
  // Every error and warning of the form shows as a toast (one at a time of each, so typing does not stack them).
  $effect(()=>{if(formError)toast.error(formError,{id:'form-error'})});let uploading=$state(false);let formEl=$state<HTMLFormElement>();let weightEl=$state<HTMLInputElement|null>(null);
  // Scanned products wait here until the line entry is free; a scanned rack alone becomes the rack for the next lines.
- let scanQueue=$state<Scan[]>([]);let lineTag=$state('');let nextRack=$state('');let pairing=$state(false);
+ let scanQueue=$state<Scan[]>([]);let lineTag=$state('');let lineTags=$state<string[]>([]);let lineRemoveRangeId=$state('');let lineRemoveCount=$state(0);let nextRack=$state('');let pairing=$state(false);
+ let labelSummaries=$state<Record<string,ProductLabelSummary>>({});let rangeListOpen=$state(false);let rangeLabels=$state<ProductLabel[]>([]);let rangeLabelsBusy=$state(false);
  // Work and work payments take an employee where other documents take a customer.
  let forEmployee=$derived(kind==='works'||kind==='wages');
  // Parties are of the document's metal: each metal has its own customers and employees.
@@ -173,7 +174,8 @@
  // Products: the retail price a retail bill starts a line with (RetailPriceEditor).
  let retailForm=$state(retailRows(start.retail));
  let onProfile=$state(!!start.onProfile);
- let weightRanges=$state<{id:string;name:string;min:number|undefined;max:number|undefined}[]>((start.weightRanges??[]).map(w=>({id:w.id,name:w.name??'',min:w.minMg?toUnit(w.minMg,unitOf(settingsOf(company),start.metal||metal)):0,max:w.maxMg?toUnit(w.maxMg,unitOf(settingsOf(company),start.metal||metal)):undefined})));
+ let rangeType=$state<RangeType>(rangeTypeOf(start));
+ let weightRanges=$state<{id:string;name:string;min:number|undefined;max:number|undefined;size:string;sizesText:string}[]>((start.weightRanges??[]).map(w=>({id:w.id,name:w.name??'',min:w.minMg?toUnit(w.minMg,unitOf(settingsOf(company),start.metal||metal)):0,max:w.maxMg?toUnit(w.maxMg,unitOf(settingsOf(company),start.metal||metal)):undefined,size:w.size??'',sizesText:(w.sizes??[]).join(', ')})));
  // The product's category, picked in a searchable list (Combobox) and sent with the form.
  let productCategory=$state(untrack(()=>start.category??''));
  let categories=$derived([...(store?.categories??[]),...[start.category,...newCats].filter((c,i,all)=>c&&all.indexOf(c)===i&&!(store?.categories??[]).some(x=>x.toLowerCase()===c.toLowerCase()))]);
@@ -424,7 +426,12 @@
  // Typing a touch the product holds takes the stock from that line; any other touch only changes the bill.
  function typedTouch(e:Event){const t=(e.currentTarget as HTMLInputElement).valueAsNumber;if(!stockIn&&product?.stocks.some(s=>s.touchBps===Math.round(t*100)))lineStockTouch=t}
  // Each bag row is a number of bags and the weight of one bag; their total is deducted from the weight.
- const lineInput=():LineInput=>{const lr=rateSplit(lineRate),fr=rateSplit(lineFineRate);return {description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:entry==='full'&&!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,wUnit)})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):lr.paise,...(entry==='full'&&lineRateType==='weight'||!lr.milli?{}:{rateMilli:lr.milli}),fineRatePaise:isRetail&&!imit?fr.paise:0,...(isRetail&&!imit&&fr.milli?{fineRateMilli:fr.milli}:{}),hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)}};
+ const lineInput=():LineInput=>{const lr=rateSplit(lineRate),fr=rateSplit(lineFineRate);return {description:product?product.name:lineDescription,metal:recordMetal,rackId:isRetail?'':lineRack,rackName:isRetail?'':racks.find(r=>r.id===lineRack)?.name||'',stockTouchBps:entry!=='tax'&&lineStockTouch&&lineStockTouch!==lineTouch?Math.round(lineStockTouch*100):0,touchBps:imit?0:Math.round((lineTouch||0)*100),weightMg:imit&&entry==='full'&&lineRateType==='piece'?0:entry==='full'?fromUnit(lineWeight,wUnit):Math.round((lineWeight||0)*1000),bags:!imit?bagRows.filter(b=>b.count||b.bag).map(b=>({count:Math.round(b.count||0),bagWeightMg:fromUnit(b.bag,entry==='full'?wUnit:'g')})):[],wastageBps:entry==='tax'||imit?0:Math.round((lineWastage||0)*100),rateType:entry==='retail'?'retail':entry==='tax'?'qty':lineRateType,pieces:imit&&entry==='full'&&lineRateType==='weight'?0:entry==='full'||imit||(entry==='retail'&&lineRetailUnit)?Math.round(linePieces||0):0,retailUnit:entry==='retail'?lineRetailUnit:undefined,ratePaise:entry==='full'&&lineRateType==='weight'?rateFromUnit(lineRate,wUnit):lr.paise,...(entry==='full'&&lineRateType==='weight'||!lr.milli?{}:{rateMilli:lr.milli}),fineRatePaise:isRetail&&!imit?fr.paise:0,...(isRetail&&!imit&&fr.milli?{fineRateMilli:fr.milli}:{}),hsn:lineHsn.trim(),taxBps:Math.round((lineGst||0)*100)}};
+ let bagTotalDisplay=$derived(bagRows.reduce((s,b)=>s+(b.count||0)*(b.bag||0),0));
+ const getQuickBag=()=>bagRows.length===1?bagRows[0].bag:Number(bagTotalDisplay.toFixed(3));
+ const setQuickBag=(v:number|undefined)=>{if(v===undefined||v===null||Number.isNaN(v)||v<=0)bagRows=[{}];else bagRows=[{count:bagRows.length===1&&bagRows[0].count?bagRows[0].count:1,bag:v}]};
+ const getNetDisplay=()=>lineWeight===undefined&&!bagTotalDisplay?undefined:Number(Math.max(0,(lineWeight||0)-bagTotalDisplay).toFixed(3));
+ const setNetDisplay=(v:number|undefined)=>{if(v===undefined||v===null||Number.isNaN(v))lineWeight=bagTotalDisplay>0?Number(bagTotalDisplay.toFixed(3)):undefined;else lineWeight=Number((Math.max(0,v)+bagTotalDisplay).toFixed(6))};
  let hasLineProd=$derived(!!product||!!lineDescription.trim());
  let draft=$derived(hasLineProd&&(lineWeight||(imit&&linePieces))?priceLine(product??{name:lineDescription,metal:recordMetal,hsn:lineHsn,taxBps:Math.round((lineGst||0)*100)},lineInput()):undefined);
  // Bills that take stock out warn before saving when the stock line holds too little.
@@ -641,8 +648,17 @@
  // inputs exist, so a hidden tab's invalid weight cannot silently block saving.
  let rackView=$state('single');
  let rackByGroup=$derived(byRangeGroup(rackRows.filter(x=>x.productId&&x.touch),x=>Math.round((x.touch||0)*100),company,recordMetal));
+ function refreshProductLabels(pid:string){if(!pid)return;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(pid)}`).then(res=>{labelSummaries[pid]=res.data??{productId:pid,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{})}
+ $effect(()=>{const pid=lineProduct;if((kind==='invoices'||kind==='retail')&&!stockIn&&pid){refreshProductLabels(pid)}});
+ let prodLabelSum=$derived(product?labelSummaries[product.id]:undefined);
+ let hasSavedBarcodes=$derived((prodLabelSum?.total.pieces??0)>0);
+ let rangeStockOptions=$derived.by(()=>{if(!product||!prodLabelSum)return[];const rt=rangeTypeOf(product),counts=prodLabelSum.ranges??{};const out:{id:string;label:string;pieces:number;netMg:number}[]=[];for(const wr of product.weightRanges??[]){const c=counts[wr.id];if(c?.pieces>0)out.push({id:wr.id,label:weightRangeText(wr,rt),pieces:c.pieces,netMg:c.netMg})}if((counts._other?.pieces??0)>0)out.push({id:'_other',label:'Other weights',pieces:counts._other.pieces,netMg:counts._other.netMg});return out});
+ let suggestedRange=$derived(product&&hasSavedBarcodes&&!lineTag&&!lineTags.length&&(draft?.netWeightMg??0)>0?matchWeightRange(product,draft!.netWeightMg):undefined);
+ async function loadRangeLabels(rid:string){if(!product)return;rangeLabelsBusy=true;try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(product.id)}&rangeId=${encodeURIComponent(rid||'_all')}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeLabelsBusy=false}}
+ async function removeLabelsNow(ids?:string[]){if(!product)return;try{const body=ids?.length?{productId:product.id,ids}:{productId:product.id,rangeId:lineRemoveRangeId||'_all',count:lineRemoveCount};const res=await api<{message:string}>('/labels/remove','POST',body);toast.success(res.message);if(!ids?.length){lineRemoveCount=0;lineRemoveRangeId=''}refreshProductLabels(product.id);if(rangeListOpen)await loadRangeLabels(lineRemoveRangeId)}catch(e){toast.error((e as Error).message)}}
+ function useSavedLabelOnLine(lbl:ProductLabel){if(!product)return;const u=entry==='full'?wUnit:'g';const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;if(!lineTag&&!lineTags.length&&!lineWeight){lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;if(b>0){bagRows=[{count:1,bag:entry==='full'?toUnit(b,u):b/1000}];bagsOpen=true}if(lbl.touchBps&&!imit){lineTouch=lbl.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}if(!lineTag&&!lineTags.length)lineTag=lbl.tag;else if(lineTag!==lbl.tag&&!lineTags.includes(lbl.tag))lineTags=[...lineTags,lbl.tag];lineRemoveRangeId='';lineRemoveCount=0;toast.success(`Selected label ${lbl.tag}`)}
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
- function pickProduct(){lineDescription='';if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
+ function pickProduct(){lineDescription='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
   else if(product)fillRate();
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;
@@ -658,12 +674,23 @@
   const paise=lastRate(product.id,rt)||(rt==='weight'?own*1000:0);lineRate=(rt==='weight'?rateToUnit(paise,wUnit):paise/100)||undefined}
  function typeProduct(text:string,fromBlur=false){lineProduct='';lineDescription=titleWords(text);formError='';if(!fromBlur)setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  // A scan fills the line entry, or waits while another line is being entered.
- function loadScan(s:Scan){lineTag=s.tag??'';lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
-  // A product's label brings its net weight (a weighed piece) or its pieces (a box of 12): the line takes them.
-  if(s.weightMg&&!byPiece)lineWeight=entry==='full'?toUnit(s.weightMg,wUnit):s.weightMg/1000;
-  if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg){lineRateType='piece';fillRate()}}}
- // A label code typed by a barcode scanner into the product box (its code with *T, *W or *Q parts) fills the line as a scan does.
- function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.weightMg&&!hit.pieces&&!hit.rangeId))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined,rangeId:hit.rangeId||undefined});return true}
+ function loadScan(s:Scan){lineTag=s.tag??'';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;lineRack=s.rackId||nextRack;rackAuto=false;lineProduct=s.productId;pickProduct();if(s.touchBps&&!imit){lineTouch=s.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}
+  // A product's label brings its gross, bag and net weight (a weighed piece) or its pieces (a box of 12): the line takes them.
+  const u=entry==='full'?wUnit:'g';
+  const gross=s.grossMg||(s.bagMg&&s.weightMg?s.weightMg+s.bagMg:s.weightMg||0),bag=s.bagMg||0;
+  if(gross&&!byPiece)lineWeight=entry==='full'?toUnit(gross,wUnit):gross/1000;
+  if(bag>0&&!imit&&!byPiece){bagRows=[{count:1,bag:entry==='full'?toUnit(bag,wUnit):bag/1000}];bagsOpen=true}
+  if(s.tag&&!s.grossMg&&!s.bagMg&&!byPiece){
+   void api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(s.productId)}&tag=${encodeURIComponent(s.tag)}&limit=1`).then(res=>{
+    const lbl=res.data?.[0];if(!lbl||lineProduct!==s.productId||lineTag!==s.tag)return;
+    const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;
+    if(g>0)lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;
+    if(b>0&&!imit){bagRows=[{count:1,bag:entry==='full'?toUnit(b,u):b/1000}];bagsOpen=true}
+   }).catch(()=>{});
+  }
+  if(s.pieces){linePieces=s.pieces;if(!imit&&entry==='full'&&!s.weightMg&&!s.grossMg){lineRateType='piece';fillRate()}}}
+ // A label code typed by a barcode scanner into the product box (its code with *T, *G, *B, *W or *Q parts) fills the line as a scan does.
+ function labelTyped(text:string){const hit=findLabel(text,metalProducts);if(!hit||(!hit.touchBps&&!hit.grossMg&&!hit.bagMg&&!hit.weightMg&&!hit.pieces&&!hit.rangeId))return false;onscan({productId:hit.record.id,rackId:'',touchBps:hit.touchBps,grossMg:hit.grossMg||undefined,bagMg:hit.bagMg||undefined,weightMg:hit.weightMg||undefined,pieces:hit.pieces||undefined,tag:hit.tag||undefined,rangeId:hit.rangeId||undefined});return true}
  // A box sells whole: scanning or picking it on a bill that takes stock out adds every line it holds, each taken off the box, at the product's
  // sale wastage and the rate last billed for that product (its sale rate on With Tax lines). Lines of a precious metal's box counted in pieces
  // alone wait in the scan queue for their weight. The API removes the box once a bill sells everything in it.
@@ -773,14 +800,25 @@
    // An edited line keeps the low stock rows it was ordered for while it stays the same product.
    const was=editIndex>=0?lines[editIndex]:undefined;line.label=lineLabel.trim()||undefined;line.note=lineNote.trim()||undefined;line.touchToBps=to&&to!==line.touchBps?to:undefined;line.lowFor=was?.productId&&was.productId===line.productId?was.lowFor:undefined}
   line.tag=lineTag||undefined;
+  line.tags=lineTags.length?[...lineTags]:undefined;
+  if(!line.tag&&!line.tags?.length&&lineRemoveRangeId&&lineRemoveCount>0&&(kind==='invoices'||kind==='retail')&&!stockIn){
+   const avail=lineRemoveRangeId==='_all'?(prodLabelSum?.total.pieces??0):(rangeStockOptions.find(x=>x.id===lineRemoveRangeId)?.pieces??0);
+   const already=lines.reduce((s,l,idx)=>idx!==editIndex&&l.productId===product?.id&&l.rangeId===lineRemoveRangeId?(s+(l.rangeRemoveCount??0)):s,0);
+   if(Math.round(lineRemoveCount)+already>avail){formError=`Only ${Math.max(0,avail-already)} barcode piece${avail-already===1?'':'s'} left in the selected range.`;return}
+   line.rangeId=lineRemoveRangeId;
+   line.rangeRemoveCount=Math.round(lineRemoveCount);
+  }else{
+   line.rangeId=undefined;
+   line.rangeRemoveCount=undefined;
+  }
   if(editIndex>=0)lines[editIndex]=line;else lines.push(line);
   const empty=emptyNote(line);if(empty)toast.warning(empty,{id:'line-empty'});
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineTag='';lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
+ function clearLine(){lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
  // priced again as Add line would, keeping its label, note and the stock touch it takes from.
@@ -847,12 +885,13 @@
    // Catalog: public (on every shopping link's site, which prices it by its own rules) or not. What it held for links before sites stays as stored.
    r.sell={...(start.sell??{}),noLinks:!sellLinks};
    r.onProfile=onProfile;r.retail=retailPriceOf(retailForm);if(r.retail.variants.some(v=>!v.name)){formError='Retail price: name every variant.';return}
-   const wr=weightRanges.filter(x=>x.name.trim()||x.min!==undefined||x.max!==undefined).map(x=>({id:x.id,name:x.name.trim(),minMg:fromUnit(x.min,wUnit),maxMg:fromUnit(x.max,wUnit)}));
+   const wr=weightRanges.filter(x=>x.name.trim()||x.min!==undefined||x.max!==undefined||x.size.trim()||x.sizesText.trim()).map(x=>({id:x.id,name:x.name.trim(),minMg:fromUnit(x.min,wUnit),maxMg:fromUnit(x.max,wUnit),size:x.size.trim(),sizes:x.sizesText.split(',').map(s=>s.trim()).filter(Boolean)}));
    if(wr.some(x=>x.minMg<0||x.maxMg<0||(x.maxMg>0&&x.maxMg<x.minMg))){formError='Weight range: maximum must be at least the minimum.';return}
+   r.rangeType=rangeType;
    r.weightRanges=wr;
 }
   if(kind==='racks'){
-   r.rackQty=rackQty;r.box=isBox;
+   r.rackQty=rackQty;r.box=isBox;r.boxWeightMg=fromUnit(boxWeight,wUnit);
    if(rackMany&&!editing){if(!rackNames.length){formError='Enter numbers from low to high, up to 100 racks at a time.';return}try{await submit(rackNames.map(name=>({...r,name:titleWords(name),qrCode:''})))}catch(err){formError=(err as Error).message}return}
    r.rackItems=rackRows.filter(x=>x.productId||x.weight||x.pieces).map(x=>({productId:x.productId,productName:products.find(p=>p.id===x.productId)?.name||'',touchBps:imit?0:Math.round((x.touch||0)*100),weightMg:counts.weight?fromUnit(x.weight,wUnit):0,...(counts.pieces?{pieces:Math.round(x.pieces||0)}:{})}));
    const need=counts.weight&&counts.pieces?'a weight or pieces':counts.weight?'a weight':'a number of pieces';
@@ -1115,17 +1154,39 @@
      {#if images.length<8}<label class="text-muted-foreground grid size-20 cursor-pointer place-items-center rounded border border-dashed hover:bg-muted"><ImagePlus class="size-5"/><span class="sr-only">Add images</span><input type="file" accept="image/*" multiple class="sr-only" onchange={upload} disabled={uploading}/></label>{/if}
     </div>{#if uploading}<span class="label tabular-nums" aria-live="polite">Uploading {Math.min(upDone+1,upAll)} of {upAll}…</span>{/if}
    </section>
-   <section class="form-card md:col-span-2">{@render head(Scale,'Weight ranges (informational)',`Group generated barcode pieces by net weight (${wUnit}). Used only for your information; never affects stock or billing.`)}
-    <div class="grid gap-2">
+   <section class="form-card md:col-span-2">{@render head(Scale,'Weight ranges (informational)',`Group generated barcode pieces by net weight (${wUnit}) and size. Used only for your information; never affects stock or billing.`)}
+    <div class="grid gap-3">
+     <div class="flex flex-wrap items-center gap-2">
+      <span class="label">Range type</span>
+      <ToggleGroup.Root type="single" variant="outline" size="sm" value={rangeType} onValueChange={v=>{if(v)rangeType=v as RangeType}} aria-label="Range type">
+       <ToggleGroup.Item value="weight_to_sizes" class="px-3">Weight → Sizes</ToggleGroup.Item>
+       <ToggleGroup.Item value="size_to_weights" class="px-3">Size → Weights</ToggleGroup.Item>
+      </ToggleGroup.Root>
+      <span class="label text-xs">{rangeType==='weight_to_sizes'?'One weight range has multiple sizes':'One size has multiple weights or weight ranges'}</span>
+     </div>
      {#each weightRanges as wr, i (wr.id)}
-      <div class="grid grid-cols-[1fr_7rem_7rem_auto] items-end gap-2">
-       <label class="field"><span class="label">Name (optional)</span><Input maxlength={80} placeholder="e.g. Small, 0–5 g" bind:value={wr.name}/></label>
-       <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wr.min}/></label>
-       <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wr.max}/></label>
-       <Button type="button" variant="ghost" size="icon" aria-label="Remove weight range" onclick={()=>weightRanges.splice(i,1)}><Trash2/></Button>
-      </div>
+      {#if rangeType==='weight_to_sizes'}
+       <div class="grid gap-2 sm:grid-cols-[1fr_6.5rem_6.5rem_1fr_auto] sm:items-end">
+        <label class="field"><span class="label">Name (optional)</span><Input maxlength={80} placeholder="e.g. Small, 0–5 g" bind:value={wr.name}/></label>
+        <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wr.min}/></label>
+        <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wr.max}/></label>
+        <label class="field"><span class="label">Sizes (comma separated)</span><Input maxlength={200} placeholder="e.g. 16 in, 18 in, 20 in" bind:value={wr.sizesText}/></label>
+        <Button type="button" variant="ghost" size="icon" aria-label="Remove weight range" onclick={()=>weightRanges.splice(i,1)}><Trash2/></Button>
+       </div>
+      {:else}
+       <div class="grid gap-2 sm:grid-cols-[8rem_1fr_6.5rem_6.5rem_auto] sm:items-end">
+        <label class="field"><span class="label">Size</span><Input maxlength={24} placeholder="e.g. 18 in" bind:value={wr.size}/></label>
+        <label class="field"><span class="label">Label (optional)</span><Input maxlength={80} placeholder="e.g. 8 g or Heavy" bind:value={wr.name}/></label>
+        <label class="field"><span class="label">Min / Wt ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wr.min}/></label>
+        <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wr.max}/></label>
+        <div class="flex items-center gap-1">
+         <Button type="button" variant="outline" size="sm" class="h-9 px-2 text-xs" title="Add another weight for this same size" onclick={()=>weightRanges.splice(i+1,0,{id:crypto.randomUUID(),name:'',min:undefined,max:undefined,size:wr.size,sizesText:''})}><Plus class="size-3.5"/></Button>
+         <Button type="button" variant="ghost" size="icon" aria-label="Remove weight range" onclick={()=>weightRanges.splice(i,1)}><Trash2/></Button>
+        </div>
+       </div>
+      {/if}
      {/each}
-     <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>weightRanges.push({id:crypto.randomUUID(),name:'',min:undefined,max:undefined})}><Plus data-icon="inline-start"/>Add weight range</Button>
+     <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>weightRanges.push({id:crypto.randomUUID(),name:'',min:undefined,max:undefined,size:'',sizesText:''})}><Plus data-icon="inline-start"/>{rangeType==='size_to_weights'?'Add size & weight':'Add weight range'}</Button>
     </div>
    </section>
    <section class="form-card md:col-span-2">{@render head(Store,'Retail price','What a retail bill starts a line of this product with: wastage on the touch, and labour a gram or a piece, or a fixed price a piece. Statistics counts retail profit against the purchase rate and wastage.')}<RetailPriceEditor bind:value={retailForm} {imit}/>
@@ -1155,6 +1216,7 @@
      <label class="field"><span class="label">Rack group (Shop / Front Counter puts a group inside a group)</span><Input name="group" maxlength={240} list="rack-groups" value={start.group} oninput={title} placeholder="e.g. Front Counter"/></label>
      <datalist id="rack-groups">{#each groupNames as g}<option value={g}></option>{/each}</datalist>
      <label class="field"><span class="label">Low at ({wUnit}), blank uses the default in Settings</span><Input name="minStockMg" type="number" min="0" step={unitStep(wUnit)} value={start.minStockMg?toUnit(start.minStockMg,wUnit):undefined} placeholder={settingsOf(company).rackLowMg?String(toUnit(settingsOf(company).rackLowMg,wUnit)):'No alert'}/></label>
+     <label class="field"><span class="label">Box / Rack weight ({wUnit}, optional)</span><Input type="number" min="0" step={unitStep(wUnit)} bind:value={boxWeight} placeholder="Empty box weight"/></label>
     </div>
     <div class="grid gap-1.5"><span class="label">This rack counts</span>
      <ToggleGroup.Root type="single" variant="outline" size="sm" value={rackQty} onValueChange={v=>{if(v)rackQty=v as typeof rackQty}} aria-label="This rack counts">{#each Object.entries(rackQtyLabels) as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
@@ -1256,7 +1318,11 @@
        {@render productField()}
        <label class="field"><span class="label">HSN code</span><Input maxlength={8} inputmode="numeric" pattern={patterns.hsn} title="4–8 digits" bind:value={lineHsn}/></label>
        {#if byPiece}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>
-       {:else}<label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
+       {:else}<label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>{bagTotalDisplay>0&&!imit?'Gross (g)':'Qty (g)'}</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
+       {#if !imit&&!byPiece&&(bagsOpen||bagTotalDisplay>0)}
+        <label class="field"><span class="label">Bag (g)</span><Input type="number" min="0" step="0.001" bind:value={getQuickBag,setQuickBag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: 0 })}/></label>
+        <label class="field"><span class="label">Net (g)</span><Input type="number" min="0.001" step="0.001" bind:value={getNetDisplay,setNetDisplay}/></label>
+       {/if}
        <label class="field"><span class="label">Rate (₹ / {byPiece?'piece':'g'})</span><Input type="number" min="0" step="0.001" list="line-rates" bind:value={lineRate}/></label>
        <label class="field"><span class="label">GST (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineGst}/></label>
        {@render worked('Amount',draft?money(draft.amountPaise):'—')}
@@ -1270,7 +1336,11 @@
      {:else if entry==='retail'}
       <div class="grid grid-cols-2 gap-3 @lg:grid-cols-3 @3xl:grid-cols-4">
        {@render productField()}
-       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Qty (g)</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>
+       <label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>{bagTotalDisplay>0&&!imit?'Gross (g)':'Qty (g)'}</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min="0.001" step="0.001" bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>
+       {#if !imit&&(bagsOpen||bagTotalDisplay>0)}
+        <label class="field"><span class="label">Bag (g)</span><Input type="number" min="0" step="0.001" bind:value={getQuickBag,setQuickBag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: 0 })}/></label>
+        <label class="field"><span class="label">Net (g)</span><Input type="number" min="0.001" step="0.001" bind:value={getNetDisplay,setNetDisplay}/></label>
+       {/if}
        <label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wstg (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>
        {@render worked('Rate fine (₹ / g)',draft?money(retailRate(draft)):'—')}
@@ -1289,7 +1359,9 @@
        <!-- A metal without touch (General) bills by weight or by pieces: the rate type picks which one is entered (always pieces when
             Settings counts it by piece, byPiece). -->
        {#if imit&&!byPiece}<label class="field"><span class="label">Rate by</span><NativeSelect class="w-full" bind:value={lineRateType} onchange={fillRate}><option value="weight">Weight (₹ per {wUnit})</option><option value="piece">Piece (₹ per piece)</option></NativeSelect></label>{/if}
-       {#if !byPiece&&(!imit||lineRateType==='weight')}<label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>Weight ({wUnit})</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
+       {#if !byPiece&&(!imit||lineRateType==='weight')}<label class="field"><span class="label flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"><span>{!imit&&bagTotalDisplay>0?`Gross (${wUnit})`:`Weight (${wUnit})`}</span>{#if scaleWeight!==null}<button type="button" class="ml-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20" onclick={applyScaleWeight} title="Scale: {scaleWeight} g. Click or press F9 to insert"><Scale class="size-3"/>Scale: {scaleWeight}g (F9)</button>{/if}</span><Input type="number" min={imit?0:unitStep(wUnit)} step={unitStep(wUnit)} bind:value={lineWeight} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
+       {#if !imit&&!byPiece&&bagRows.length<=1}<label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={getQuickBag,setQuickBag} onfocus={() => (scaleTarget = { kind: 'doc-bag', index: 0 })}/></label>{/if}
+       {#if !imit&&!byPiece}<label class="field"><span class="label">Net ({wUnit})</span><Input type="number" min={unitStep(wUnit)} step={unitStep(wUnit)} bind:value={getNetDisplay,setNetDisplay}/></label>{/if}
        {#if imit}{#if byPiece||lineRateType==='piece'}<label class="field"><span class="label">Pieces</span><Input type="number" min="1" step="1" bind:value={linePieces} bind:ref={weightEl} onfocus={() => (scaleTarget = { kind: 'doc' })}/></label>{/if}
        {:else}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" bind:value={lineTouch} oninput={typedTouch}/></label>
        <label class="field"><span class="label">Wastage (%)</span><Input type="number" min="0" max="100" step="0.01" bind:value={lineWastage}/></label>{/if}
@@ -1312,6 +1384,58 @@
         <Button type="button" variant="outline" size="sm" class="justify-self-start" onclick={()=>bagRows.push({})}><Plus data-icon="inline-start"/>Add bag row</Button>
        </div>
       </details>{/if}
+     {/if}
+     {#if (kind==='invoices'||kind==='retail')&&!stockIn&&product&&!lineTag&&hasSavedBarcodes}
+      <div class="grid gap-2 rounded-md border border-sky-200 bg-sky-50/40 p-3 text-sm">
+       <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="font-medium">Barcode stock by range · {prodLabelSum?.total.pieces ?? 0} pc{(prodLabelSum?.total.pieces ?? 0) === 1 ? '' : 's'} available</span>
+        <div class="flex flex-wrap items-center gap-1.5">
+         {#if suggestedRange && (prodLabelSum?.ranges?.[suggestedRange.id]?.pieces ?? 0) > 0}
+          <Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={()=>{lineRemoveRangeId=suggestedRange!.id;if(!lineRemoveCount)lineRemoveCount=1}}>Match: {weightRangeText(suggestedRange,rangeTypeOf(product))}</Button>
+         {/if}
+         <Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={()=>{rangeListOpen=!rangeListOpen;if(rangeListOpen)void loadRangeLabels(lineRemoveRangeId)}}>{rangeListOpen?'Hide barcodes':'Pick / remove barcodes'}</Button>
+        </div>
+       </div>
+       {#if lineTags.length}
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+         <span class="label">Selected barcodes:</span>
+         {#each lineTags as t (t)}<Button type="button" size="sm" variant="secondary" class="h-6 px-2 text-xs" onclick={()=>lineTags=lineTags.filter(x=>x!==t)}>{t} ×</Button>{/each}
+        </div>
+       {:else}
+        <div class="grid gap-2 sm:grid-cols-[1fr_7rem_auto] sm:items-end">
+         <label class="field">
+          <span class="label">Remove barcode from range (manual)</span>
+          <NativeSelect class="w-full" bind:value={lineRemoveRangeId} onchange={()=>{if(lineRemoveRangeId&&!lineRemoveCount)lineRemoveCount=1;if(!lineRemoveRangeId)lineRemoveCount=0;if(rangeListOpen)void loadRangeLabels(lineRemoveRangeId)}}>
+           <option value="">Do not remove barcodes</option>
+           {#each rangeStockOptions as ro (ro.id)}<option value={ro.id}>{ro.label} ({ro.pieces} pc{ro.pieces===1?'':'s'} · {grams(ro.netMg)})</option>{/each}
+           <option value="_all">Any range ({prodLabelSum?.total.pieces ?? 0} pcs)</option>
+          </NativeSelect>
+         </label>
+         <label class="field">
+          <span class="label">Pieces</span>
+          <Input type="number" min="0" max={lineRemoveRangeId==='_all'?(prodLabelSum?.total.pieces??0):(rangeStockOptions.find(x=>x.id===lineRemoveRangeId)?.pieces??(prodLabelSum?.total.pieces??0))} step="1" bind:value={lineRemoveCount} disabled={!lineRemoveRangeId}/>
+         </label>
+         <Button type="button" size="sm" variant="outline" disabled={!lineRemoveRangeId||lineRemoveCount<1} onclick={()=>void removeLabelsNow()} title="Remove from barcode range immediately">Remove now</Button>
+        </div>
+        {#if lineRemoveRangeId&&lineRemoveCount>0}<span class="label text-xs">Saving this invoice will also remove {lineRemoveCount} barcode{lineRemoveCount===1?'':'s'} from the selected range.</span>{/if}
+       {/if}
+       {#if rangeListOpen}
+        <div class="grid gap-1 max-h-44 overflow-y-auto rounded border bg-white p-2">
+         {#if rangeLabelsBusy}<span class="label text-xs">Loading barcodes…</span>
+         {:else if rangeLabels.length}
+          {#each rangeLabels as lbl (lbl.id)}
+           <div class="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-xs last:border-b-0 tabular-nums">
+            <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · ${lbl.size}`:''}</span>
+            <span class="flex items-center gap-1">
+             <Button type="button" size="sm" variant="outline" class="h-6 px-2 text-xs" onclick={()=>useSavedLabelOnLine(lbl)}>Use on line</Button>
+             <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs text-destructive" onclick={()=>void removeLabelsNow([lbl.id])}>Remove</Button>
+            </span>
+           </div>
+          {/each}
+         {:else}<span class="label text-xs">No saved barcodes in this range.</span>{/if}
+        </div>
+       {/if}
+      </div>
      {/if}
      {#if kind==='orders'}<div class={['grid gap-2',imit?'@lg:grid-cols-2':'@xl:grid-cols-[1fr_10rem_1fr]']}><label class="field"><span class="label">Name for the party (optional)</span><Input maxlength={120} placeholder={product?.name||lineDescription||'Its own name'} bind:value={lineLabel}/></label>{#if !imit}<label class="field"><span class="label">Touch up to (%)</span><Input type="number" min="0.01" max="100" step="0.01" placeholder="Blank: one touch" title="Asks for touch from the line's touch up to this" bind:value={lineTouchTo}/></label>{/if}<label class="field"><span class="label">Comment for the party (optional)</span><Input maxlength={300} placeholder="e.g. plain finish, 18 inch" bind:value={lineNote}/></label></div>{/if}
      {#if stockNote}<p class="text-destructive" role="alert">{stockNote}</p>{/if}

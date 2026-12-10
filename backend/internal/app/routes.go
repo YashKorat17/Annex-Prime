@@ -233,6 +233,8 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 	labels.GET("/summary", a.getProductLabelSummary)
 	labels.POST("", a.createProductLabel)
 	labels.POST("/weight-range", a.addProductWeightRange)
+	labels.DELETE("/weight-range/:rid", a.deleteProductWeightRange)
+	labels.POST("/remove", a.removeProductLabels)
 	labels.DELETE("/:id", a.deleteProductLabel)
 	one.POST("/processes", a.addProcess)
 	one.PUT("/processes", a.saveJob)

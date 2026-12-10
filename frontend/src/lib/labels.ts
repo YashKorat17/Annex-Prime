@@ -19,18 +19,18 @@ export interface Label { qr: string; title: string; lines: string[] }
 // The QR value is the record's QR code, so the search box or a scanner opens it.
 export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] });
 /** Download barcode: the record's QR code value as a Code 128 barcode, a PNG named after it. */
-export async function downloadBarcode(r: ERPRecord) {
- const text = r.qrCode || r.code;
+export async function downloadBarcode(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode?: string, fileBase?: string) {
+ const text = overrideCode || r.qrCode || r.code;
  const { default: JsBarcode } = await import('jsbarcode');
  const canvas = document.createElement('canvas');
  JsBarcode(canvas, text, { format: 'CODE128', displayValue: true, height: 120, width: 3, fontSize: 28, margin: 16 });
- Object.assign(document.createElement('a'), { href: canvas.toDataURL('image/png'), download: `${text}-barcode.png` }).click();
+ Object.assign(document.createElement('a'), { href: canvas.toDataURL('image/png'), download: `${fileBase || text}-barcode.png` }).click();
 }
-/** Download QR code: the record's QR code as a PNG named after it. */
-export async function downloadQr(r: ERPRecord) {
- const text = r.qrCode || r.code;
+/** Download QR code: the record's QR code (or custom payload) as a PNG named after it. */
+export async function downloadQr(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode?: string, fileBase?: string) {
+ const text = overrideCode || r.qrCode || r.code;
  const href = await QRCode.toDataURL(text, { width: 480, margin: 2, color: { dark: '#000000', light: '#ffffff' } });
- Object.assign(document.createElement('a'), { href, download: `${text}-qr.png` }).click();
+ Object.assign(document.createElement('a'), { href, download: `${fileBase || text}-qr.png` }).click();
 }
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 // SVG stays sharp at any size, which small labels and thermal printers need for a QR code that scans.
@@ -79,7 +79,7 @@ export async function printRackSheets(racks: ERPRecord[], products: ERPRecord[] 
   const rows = [...byProduct.entries()].map(([id, p]) => `<tr><td><b>${esc(p.name)}</b>${metalOf(id) ? ` <i>${esc(metalOf(id))}</i>` : ''}<br><small>${esc(p.touches.length ? p.touches.join(', ') : `${p.pieces} pcs`)}</small></td><td>${esc(grams(p.weight))}</td></tr>`).join('');
   const small = byProduct.size > 8 ? ' small' : '';
   return `<section class="s${small}"><h1>${esc(r.name)}</h1>${codes[i]}<p class="code">${esc(r.qrCode || r.code)}</p>
-<div class="sum"><span>${byProduct.size} product${byProduct.size === 1 ? '' : 's'}</span><span>Total ${esc(grams(r.weightMg))}</span></div>
+<div class="sum"><span>${byProduct.size} product${byProduct.size === 1 ? '' : 's'}</span><span>${r.boxWeightMg ? `Box ${esc(grams(r.boxWeightMg))} · ` : ''}Total ${esc(grams(r.weightMg))}</span></div>
 <table><thead><tr><th>Product type · touch</th><th>Weight</th></tr></thead><tbody>${rows || '<tr><td colspan="2">Empty rack</td></tr>'}</tbody></table></section>`;
  }).join('');
  printPage('Rack labels', `@page{size:${size.w}mm ${size.h}mm;margin:0}*{box-sizing:border-box;margin:0}body{font:9pt Inter,Arial,sans-serif;color:#000}

@@ -1,7 +1,7 @@
 <script lang="ts">
  import { onDestroy, untrack } from 'svelte';
  import QRCode from 'qrcode';
- import { Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
+ import { Barcode, Box, Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, QrCode, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -16,33 +16,32 @@
  import { api, type Reply } from '$lib/api';
  import { scale } from '$lib/scale.svelte';
  import { instantLayoutLabel, instantOff, instantPrint, printInBrowser } from '$lib/printroute';
- import { getLabelSize, labelPresets, marginFor, setLabelSize } from '$lib/labels';
+ import { downloadBarcode, downloadQr, getLabelSize, labelPresets, marginFor, printRackSheets, setLabelSize } from '$lib/labels';
  import { labelCode, newLabelTag } from '$lib/scan';
  import { layoutLabelsPDF, layoutSvg, type LabelLayout, type LabelVars } from '$lib/layoutlabel';
  import { beep } from '$lib/tone';
- import { canWrite, hasFeature, isImitation, mgPer, percent, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, type DeviceInput, type ERPRecord, type ProductLabel, type WeightRange, type WeightUnit } from '$lib/types';
+ import { titleWords } from '$lib/validate';
+ import { blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
- // Print label (a product's page, or a list's Print label): QR labels for products, a table of them, printed together or each at once.
- //  - With weight: the gross weight comes from the scale on the port AnnexOne Desktop opened (or is typed / fetched via F9),
- //    less the bag weight and any F10 auto-deduction, is the net weight; rounded to the chosen precision (default 2 decimals).
- //    When the scale holds steady for ~1 s, the label can be added automatically.
- //  - Without weight: the code, name and QR code only (touch and size if chosen), as many copies as asked.
- // Print with: AnnexOne's own label (a PDF at the label size below), or any layout from AnnexOne Desktop.
- // touchAt: opened from one touch of the product's stock (its Barcode button), the labels start at that touch and carry it in their code.
+ // Generate Barcode: QR labels for products, optionally stored into a Box/Rack, with automatic Weight Range matching.
+ //  - Store in Box: select an existing Rack/Box or create one inline, enter/read Rack/Box weight, and print/download Box/Rack labels.
+ //  - With weight: gross comes from the scale (or typed / F9), less bag weight = net weight; automatically matches any product Weight Range.
+ //  - Without weight: code, name and QR code (touch and size if chosen), as many copies as asked.
+ //  - Weight Group Barcodes: download or print barcodes for each configured weight range (Weight -> Sizes or Size -> Weights).
  let { open = $bindable(false), product, store, touchAt = 0 }: { open?: boolean; product: ERPRecord; store: WorkspaceStore; touchAt?: number } = $props();
- type Mode = 'weight' | 'plain' | 'range';
+ type Mode = 'weight' | 'plain';
  type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
- type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean };
+ type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean; boxed: boolean };
 
  const prefsKey = 'annexprime-label-maker';
- type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
+ type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; storeInBox: boolean; rackId: string; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
  const loadPrefs = (): Prefs => {
-  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, autoStock: false, symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
+  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, autoStock: false, storeInBox: false, rackId: '', symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
   try {
    const raw = JSON.parse(localStorage.getItem(prefsKey) || '{}');
-   const mode: Mode = raw.mode === 'plain' ? 'plain' : raw.mode === 'range' ? 'range' : 'weight';
+   const mode: Mode = raw.mode === 'plain' ? 'plain' : 'weight';
    const precision: Precision = raw.precision === 0 || raw.precision === 1 || raw.precision === 2 || raw.precision === 3 ? raw.precision : 2;
    const steadySec = typeof raw.steadySec === 'number' && raw.steadySec >= 0.5 && raw.steadySec <= 10 ? raw.steadySec : 1;
    return { ...base, ...raw, mode, precision, steadySec };
@@ -66,11 +65,52 @@
  };
  const fmtPrec = (mg: number, u: WeightUnit, dec: Precision) => `${(roundPrecMg(mg, u, dec) / mgPer(u)).toFixed(dec)} ${u}`;
  let options = $derived(products.map(p => ({ value: p.id, label: `${p.name} · ${p.metal}`, hint: `${p.code}${p.stocks.length ? ' · ' + p.stocks.map(s => s.touchBps ? percent(s.touchBps) : '').filter(Boolean).join(', ') : ''}`, text: `${p.name} ${p.code} ${p.qrCode}`, exact: [p.qrCode, p.code].filter(Boolean) })));
+
+ // Store in Box / Rack selection and inline creation.
+ let racks = $derived(store.records.filter(r => r.kind === 'racks' && r.metal === picked.metal));
+ let rackOptions = $derived(racks.map(r => ({ value: r.id, label: `${r.name}${r.box ? ' · Box' : ''}`, hint: [r.group, r.code, qtyLabel(r.weightMg, piecesOf(r.rackItems))].filter(Boolean).join(' · '), text: `${r.name} ${r.code} ${r.qrCode} ${r.group}`, exact: [r.qrCode, r.code].filter(Boolean) })));
+ let selectedRack = $derived(racks.find(r => r.id === prefs.rackId));
+ let canRack = $derived(!!store.user && canWrite(store.user.role, 'racks'));
+ let boxWeight = $state<number | undefined>();
+ let boxWeightFocused = $state(false);
+ $effect(() => {
+  const r = selectedRack;
+  untrack(() => { boxWeight = r?.boxWeightMg ? Number((r.boxWeightMg / mgPer(wUnit)).toFixed(prec)) : undefined; });
+ });
+ let boxWeightMg = $derived(roundPrecMg(fromUnit(boxWeight, wUnit), wUnit, prec));
+ let createRackOpen = $state(false);
+ let newRackName = $state('');
+ let newRackGroup = $state('');
+ let newRackBox = $state(true);
+ let newRackQty = $state<RackQty>('weight');
+ let createRackBusy = $state(false);
+ $effect(() => { if (createRackOpen) untrack(() => { newRackQty = imit ? 'both' : 'weight'; }); });
+ async function createRack() {
+  const name = titleWords(newRackName);
+  if (name.length < 2) { toast.error('Enter a rack or box name of at least 2 characters'); return; }
+  createRackBusy = true;
+  try {
+   const rec = { ...blankRecord('racks'), name, group: titleWords(newRackGroup), metal: picked.metal, box: newRackBox, rackQty: newRackQty, ...(boxWeightMg > 0 ? { boxWeightMg } : {}) };
+   const res = await store.create('racks', rec);
+   prefs.rackId = res.data.id;
+   prefs.storeInBox = true;
+   newRackName = ''; newRackGroup = ''; createRackOpen = false;
+   toast.success(`${newRackBox ? 'Box' : 'Rack'} ${res.data.name} created`);
+  } catch (e) { toast.error((e as Error).message); } finally { createRackBusy = false; }
+ }
+ async function saveBoxWeightToRack() {
+  if (!selectedRack || !canRack) return;
+  if ((selectedRack.boxWeightMg ?? 0) === boxWeightMg) return;
+  try {
+   await store.update({ ...selectedRack, boxWeightMg, keepStock: true });
+  } catch (e) { toast.error((e as Error).message || 'Could not update box weight'); }
+ }
+
  // Touch: one the product holds stock at, or typed; none on an imitation metal.
  let touches = $derived(imit ? [] : [...new Set(picked.stocks.map(s => s.touchBps).filter(Boolean))].sort((a, b) => b - a));
  let touch = $state<number | undefined>();
  let pickedId = $derived(picked.id);
- $effect(() => { void pickedId; untrack(() => { const at = !imit && touchAt && pickedId === product.id ? touchAt : touches[0]; touch = at ? at / 100 : undefined; if (at && at === touchAt) prefs.showTouch = true; resetSteady(); }); });
+ $effect(() => { void pickedId; untrack(() => { const at = !imit && touchAt && pickedId === product.id ? touchAt : touches[0]; touch = at ? at / 100 : undefined; if (at && at === touchAt) prefs.showTouch = true; if (prefs.rackId && !racks.some(r => r.id === prefs.rackId)) prefs.rackId = ''; resetSteady(); }); });
  let gross = $state<number | undefined>();
  let bagFocused = $state(false);
  let size = $state('');
@@ -79,46 +119,123 @@
  let grossMg = $derived(roundPrecMg(fromUnit(gross, wUnit), wUnit, prec));
  let bagMg = $derived(roundPrecMg(fromUnit(prefs.bag || undefined, wUnit), wUnit, prec));
  let netMg = $derived(roundPrecMg(Math.max(0, grossMg - bagMg), wUnit, prec));
+
+ // Weight ranges: two types — Weight -> Sizes, or Size -> Weights.
+ let productRangeType = $derived<RangeType>(rangeTypeOf(picked));
  let productRanges = $derived(picked.weightRanges ?? []);
- let selectedRangeId = $state('');
- $effect(() => { void pickedId; untrack(() => { selectedRangeId = productRanges[0]?.id ?? ''; }); });
- let selectedRange = $derived(productRanges.find(w => w.id === selectedRangeId) ?? productRanges[0]);
+ let labelSummary = $state<ProductLabelSummary>({ productId: '', total: { pieces: 0, netMg: 0 }, ranges: {} });
+ function refreshSummary() {
+  if (!open || !picked.id) return;
+  api<{ data: ProductLabelSummary }>(`/labels/summary?productId=${encodeURIComponent(picked.id)}`).then(res => {
+   labelSummary = res.data ?? { productId: picked.id, total: { pieces: 0, netMg: 0 }, ranges: {} };
+  }).catch(() => { labelSummary = { productId: picked.id, total: { pieces: 0, netMg: 0 }, ranges: {} }; });
+ }
+ $effect(() => { void pickedId; void open; refreshSummary(); });
+
  let wrOpen = $state(false);
+ let wrType = $state<RangeType>('weight_to_sizes');
  let wrName = $state('');
  let wrMin = $state<number | undefined>();
  let wrMax = $state<number | undefined>();
+ let wrSizesText = $state('');
+ let wrSize = $state('');
+ let wrItems = $state<{ name: string; min: number | undefined; max: number | undefined }[]>([{ name: '', min: undefined, max: undefined }]);
  let wrBusy = $state(false);
- async function saveWeightRange() {
-  if (!picked.id || wrBusy) return;
-  const minMg = fromUnit(wrMin, wUnit), maxMg = fromUnit(wrMax, wUnit);
-  if (maxMg > 0 && maxMg < minMg) { toast.error('Max weight must be at least min weight'); return; }
-  if (!wrName.trim() && minMg === 0 && maxMg === 0) { toast.error('Enter a range name or weight'); return; }
+ $effect(() => { void pickedId; untrack(() => { wrType = productRangeType; }); });
+ async function saveRangeType(nextType: RangeType) {
+  wrType = nextType;
+  if (!picked.id || !canStock || nextType === productRangeType) return;
   wrBusy = true;
   try {
-   const res = await api<Reply<WeightRange[]>>('/labels/weight-range', 'POST', { productId: picked.id, name: wrName.trim(), minMg, maxMg });
-   picked.weightRanges = res.data ?? [];
-   selectedRangeId = picked.weightRanges[picked.weightRanges.length - 1]?.id ?? '';
-   wrName = ''; wrMin = undefined; wrMax = undefined; wrOpen = false;
+   const res = await api<Reply<{ rangeType?: RangeType; weightRanges?: WeightRange[] }>>('/labels/weight-range', 'POST', { productId: picked.id, rangeType: nextType });
+   picked.rangeType = res.data?.rangeType ?? nextType;
+   picked.weightRanges = res.data?.weightRanges ?? picked.weightRanges;
+   void store.refresh();
+   refreshSummary();
+   toast.success(`Range type set to ${rangeTypeLabels[nextType]}`);
+  } catch (e) { toast.error((e as Error).message); } finally { wrBusy = false; }
+ }
+ async function saveWeightRange() {
+  if (!picked.id || wrBusy) return;
+  if (wrType === 'size_to_weights') {
+   const cleanSize = wrSize.trim();
+   if (!cleanSize) { toast.error('Enter a size first (e.g. 18 in, 7)'); return; }
+   const items = wrItems.filter(x => x.name.trim() || x.min !== undefined || x.max !== undefined).map(x => ({
+    id: '', name: x.name.trim(), size: cleanSize, minMg: fromUnit(x.min, wUnit), maxMg: fromUnit(x.max, wUnit)
+   }));
+   if (!items.length) { toast.error('Add at least one weight or weight range for this size'); return; }
+   if (items.some(x => x.maxMg > 0 && x.maxMg < x.minMg)) { toast.error('Max weight must be at least min weight'); return; }
+   wrBusy = true;
+   try {
+    const res = await api<Reply<{ rangeType?: RangeType; weightRanges?: WeightRange[] }>>('/labels/weight-range', 'POST', { productId: picked.id, rangeType: 'size_to_weights', items });
+    picked.rangeType = res.data?.rangeType ?? 'size_to_weights';
+    picked.weightRanges = res.data?.weightRanges ?? [];
+    wrSize = ''; wrItems = [{ name: '', min: undefined, max: undefined }]; wrOpen = false;
+    void store.refresh();
+    refreshSummary();
+    toast.success('Size & weight ranges added');
+   } catch (e) { toast.error((e as Error).message); } finally { wrBusy = false; }
+   return;
+  }
+  const minMg = fromUnit(wrMin, wUnit), maxMg = fromUnit(wrMax, wUnit);
+  const sizes = wrSizesText.split(',').map(s => s.trim()).filter(Boolean);
+  if (maxMg > 0 && maxMg < minMg) { toast.error('Max weight must be at least min weight'); return; }
+  if (!wrName.trim() && minMg === 0 && maxMg === 0 && !sizes.length) { toast.error('Enter a range name, weight or sizes'); return; }
+  wrBusy = true;
+  try {
+   const res = await api<Reply<{ rangeType?: RangeType; weightRanges?: WeightRange[] }>>('/labels/weight-range', 'POST', { productId: picked.id, rangeType: 'weight_to_sizes', name: wrName.trim(), minMg, maxMg, sizes });
+   picked.rangeType = res.data?.rangeType ?? 'weight_to_sizes';
+   picked.weightRanges = res.data?.weightRanges ?? [];
+   wrName = ''; wrMin = undefined; wrMax = undefined; wrSizesText = ''; wrOpen = false;
+   void store.refresh();
+   refreshSummary();
    toast.success('Weight range added to product');
   } catch (e) { toast.error((e as Error).message); } finally { wrBusy = false; }
  }
- const rangeText = (wr: WeightRange) => `${wr.name ? `${wr.name} (` : ''}${grams(wr.minMg)} – ${wr.maxMg ? grams(wr.maxMg) : '∞'}${wr.name ? ')' : ''}`;
+ async function deleteWeightRange(rid: string) {
+  if (!picked.id || wrBusy) return;
+  wrBusy = true;
+  try {
+   const res = await api<Reply<{ rangeType?: RangeType; weightRanges?: WeightRange[] }>>(`/labels/weight-range/${encodeURIComponent(rid)}?productId=${encodeURIComponent(picked.id)}`, 'DELETE');
+   picked.weightRanges = res.data?.weightRanges ?? [];
+   void store.refresh();
+   refreshSummary();
+   toast.success('Weight range removed');
+  } catch (e) { toast.error((e as Error).message); } finally { wrBusy = false; }
+ }
+
+ // Automatically match a weight range when in With weight mode, and surface quick-pick sizes from the range config.
+ let matchedDraftRange = $derived(prefs.mode === 'weight' && netMg > 0 ? matchWeightRange(picked, netMg, size) : undefined);
+ let quickSizes = $derived.by(() => {
+  if (productRangeType === 'size_to_weights') return [...new Set(productRanges.map(r => r.size?.trim() ?? '').filter(Boolean))];
+  if (matchedDraftRange?.sizes?.length) return matchedDraftRange.sizes;
+  return [...new Set(productRanges.flatMap(r => r.sizes ?? []).map(s => s.trim()).filter(Boolean))];
+ });
+ const rangeLabelFor = (wr?: WeightRange) => wr ? weightRangeText(wr, productRangeType) : '';
+
  const w = (mg: number, u: WeightUnit = wUnit, dec: Precision = prec) => fmtPrec(mg, u, dec);
- const code = (r: Pick<Row, 'code' | 'touchBps' | 'netMg' | 'mode' | 'tag' | 'rangeId'>) => labelCode(r.code, { touchBps: (r.mode === 'plain' || r.mode === 'range') && !prefs.showTouch ? 0 : r.touchBps, weightMg: r.mode === 'weight' ? r.netMg : 0, tag: r.mode === 'weight' ? r.tag : '', rangeId: r.mode === 'range' ? r.rangeId : '' });
+ const code = (r: Pick<Row, 'code' | 'touchBps' | 'grossMg' | 'bagMg' | 'netMg' | 'mode' | 'tag' | 'rangeId'>) => labelCode(r.code, {
+  touchBps: r.mode === 'plain' && !prefs.showTouch ? 0 : r.touchBps,
+  grossMg: r.mode === 'weight' ? r.grossMg : 0,
+  bagMg: r.mode === 'weight' ? r.bagMg : 0,
+  weightMg: r.mode === 'weight' ? r.netMg : 0,
+  tag: r.mode === 'weight' ? r.tag : '',
+  rangeId: r.mode === 'plain' && r.rangeId ? r.rangeId : ''
+ });
  function linesOf(r: Row): string[] {
   const u = unitOf(settings, r.metal), d = r.precision ?? prec;
   const out = [r.code];
   if (r.touchBps && (r.mode === 'weight' || prefs.showTouch)) out.push(`Touch ${percent(r.touchBps)}`);
   if (r.mode === 'weight') { out.push(`G ${w(r.grossMg, u, d)}${r.bagMg ? ` · Bag ${w(r.bagMg, u, d)}` : ''}`); out.push(`Net ${w(r.netMg, u, d)}`); }
-  if (r.mode === 'range' && r.rangeLabel) out.push(`Range ${r.rangeLabel}`);
+  if (r.rangeLabel) out.push(`Range ${r.rangeLabel}`);
   if (r.size && (r.mode === 'weight' || prefs.showSize)) out.push(`Size ${r.size}`);
   return out;
  }
  const specOf = (r: Row): ProductLabelSpec => ({ qr: code(r), name: r.name, lines: linesOf(r), copies: r.copies, symbol: prefs.symbolImage ? { image: prefs.symbolImage } : prefs.symbolText.trim() ? { text: prefs.symbolText.trim() } : undefined });
- // The label being made now, as it would print; its ID is drawn when it is added (the preview shows the one it will get).
+
  let nextTag = $state(newLabelTag());
- let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, rangeId: prefs.mode === 'range' ? selectedRange?.id : undefined, rangeLabel: prefs.mode === 'range' && selectedRange ? rangeText(selectedRange) : undefined, printed: 'no', stocked: false });
- let problem = $derived(!picked.id ? 'Pick a product' : prefs.mode === 'range' && !selectedRange ? 'Pick or add a weight range' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : '');
+ let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, rangeId: matchedDraftRange?.id, rangeLabel: rangeLabelFor(matchedDraftRange), printed: 'no', stocked: false, boxed: false });
+ let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : '');
 
  // Layouts: show ALL non-hidden layouts (product & non-preset first, then all other layouts).
  let layouts = $state<LabelLayout[]>([]);
@@ -131,14 +248,12 @@
  });
  let layout = $derived(layouts.find(l => l.id === prefs.layoutId));
  const gramsAt = (mg: number, dec: Precision = prec) => mg ? (roundPrecMg(mg, 'g', dec) / 1000).toFixed(dec) : '';
- // A label's values as a layout prints them, rounded & formatted at the selected precision.
  function varsOf(r: Row): LabelVars {
   const p = products.find(x => x.id === r.productId), c = store.company, d = r.precision ?? prec;
   return { companyName: c.name, companyPhone: c.phone ?? '', companyCity: c.city ?? '', companyGstin: c.gstin ?? '', name: r.name, code: p?.code ?? r.code, qrCode: code(r), group: p?.group ?? '', category: p?.category ?? '', metal: r.metal, purity: p?.purity ?? '', hsn: p?.hsn ?? '',
    touch: r.touchBps && (r.mode !== 'plain' || prefs.showTouch) ? (r.touchBps / 100).toFixed(2) : '', grossWeight: r.mode === 'weight' ? gramsAt(r.grossMg, d) : '', lessWeight: r.mode === 'weight' ? gramsAt(r.bagMg, d) : '', netWeight: r.mode === 'weight' ? gramsAt(r.netMg, d) : '',
    pieces: r.mode === 'weight' ? '1' : String(r.copies || 1), size: r.size && (r.mode !== 'plain' || prefs.showSize) ? r.size : '', mark: prefs.symbolText.trim(), wastage: p?.saleWastageBps ? (p.saleWastageBps / 100).toFixed(2) : '' };
  }
- // What an Instant Print job sends over the product's own values.
  const jobData = (r: Row) => { const v = varsOf(r); return { qrCode: v.qrCode, touch: v.touch, grossWeight: v.grossWeight, lessWeight: v.lessWeight, netWeight: v.netWeight, pieces: v.pieces, size: v.size, mark: v.mark }; };
 
  let preview = $state('');
@@ -147,11 +262,11 @@
  $effect(() => { const l = layout, v = varsOf(draft); if (!l) { layoutPreview = ''; return; } void layoutSvg(l, v).then(s => layoutPreview = s).catch(() => layoutPreview = ''); });
 
  let rows = $state<Row[]>([]);
+ let showRangeCol = $derived(productRanges.length > 0 || rows.some(r => !!r.rangeLabel));
  let label = $state(getLabelSize('product'));
  function setSize(name: string) { const p = labelPresets.find(x => x.name === name); if (!p) return; label = { w: p.w, h: p.h, m: marginFor(p.w, p.h) }; setLabelSize('product', label); }
  let presetName = $derived(layout ? `${layout.widthMm} × ${layout.heightMm || 25} mm` : labelPresets.find(p => p.w === label.w && p.h === label.h)?.name ?? `${label.w} × ${label.h} mm`);
 
- // Instant Print: AnnexOne Desktop's label printer (Settings → Printing & I/O Devices → Labels).
  let instantReason = $derived(instantOff(store.printingDevices));
  let busy = $state(false);
  async function build(list: Row[]) {
@@ -159,7 +274,6 @@
   const { buildProductLabelsPDF } = await import('$lib/pdf'); return buildProductLabelsPDF(list.map(specOf), label);
  }
  const mark = (list: Row[], state: PrintState) => { for (const r of list) { const row = rows.find(x => x.key === r.key); if (row) row.printed = state; } };
- // Instant Print: each label through its layout, or all of them as one PDF; the rows show Printing…, then Printed or Not printed.
  async function instant(list: Row[], quiet = false) {
   if (!list.length) return;
   mark(list, 'busy');
@@ -176,60 +290,119 @@
   try { if (what === 'instant') await instant(list); else { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else { printInBrowser(document, filename); mark(list, 'yes'); } } }
   catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
- function saveLabelToRange(row: Row) {
-  if (row.mode !== 'weight' || !row.tag || row.netMg <= 0 || row.labelId) return;
-  void api<Reply<ProductLabel>>('/labels', 'POST', {
-   productId: row.productId, tag: row.tag, touchBps: row.touchBps,
-   grossMg: row.grossMg, bagMg: row.bagMg, netMg: row.netMg, size: row.size
-  }).then(res => {
-   const target = rows.find(x => x.key === row.key);
-   if (target) target.labelId = res.data.id;
-  }).catch(() => { /* keep label in table even if offline */ });
+
+ // Weight Group wise Barcode print / download helpers.
+ const groupRowFor = (wr: WeightRange): Row => ({
+  key: `group-${wr.id}`, productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal,
+  touchBps: !imit && prefs.showTouch ? touchBps : 0, grossMg: 0, bagMg: 0, netMg: 0, precision: prec,
+  size: wr.size || (wr.sizes?.length ? wr.sizes.join(', ') : ''), copies: 1, mode: 'plain', tag: '', rangeId: wr.id,
+  rangeLabel: weightRangeText(wr, productRangeType), printed: 'no', stocked: false, boxed: false
+ });
+ async function runGroup(what: 'pdf' | 'print' | 'instant' | 'barcode' | 'qr', wrList: WeightRange[]) {
+  if (!wrList.length) return;
+  if (what === 'barcode' || what === 'qr') {
+   const wr = wrList[0], r = groupRowFor(wr), payload = code(r), fileBase = `${r.code}-${wr.name || wr.size || wr.id}`;
+   if (what === 'barcode') await downloadBarcode(picked, payload, fileBase); else await downloadQr(picked, payload, fileBase);
+   return;
+  }
+  const list = wrList.map(groupRowFor);
+  busy = true;
+  try {
+   if (what === 'instant') await instant(list);
+   else { const { document, filename } = await build(list); if (what === 'pdf') document.save(filename); else printInBrowser(document, filename); }
+  } catch (e) { toast.error((e as Error).message); } finally { busy = false; }
  }
+
+ // Product-wise base label print / download (even before adding rows to the table).
+ async function runBaseProduct(what: 'pdf' | 'print' | 'barcode' | 'qr') {
+  if (what === 'barcode') { await downloadBarcode(picked); return; }
+  if (what === 'qr') { await downloadQr(picked); return; }
+  const row: Row = { ...draft, key: 'base', mode: 'plain', tag: '', rangeId: undefined, rangeLabel: undefined, copies: Math.max(1, Math.round(copies || 1)) };
+  await run(what, [row]);
+ }
+
+ // Box / Rack label print / download: merges any unboxed table rows so the label shows the latest box contents.
+ let tableNetMg = $derived(rows.filter(r => r.mode === 'weight').reduce((s, r) => s + r.netMg, 0));
+ let unboxedNetMg = $derived(rows.filter(r => r.mode === 'weight' && !r.boxed).reduce((s, r) => s + r.netMg, 0));
+ let rackSnapshot = $derived.by((): ERPRecord | undefined => {
+  if (!selectedRack) return undefined;
+  const items = selectedRack.rackItems.map(i => ({ ...i }));
+  for (const r of rows) {
+   if (r.boxed || r.metal !== selectedRack.metal) continue;
+   const t = isImitation(settings, r.metal) ? 0 : r.touchBps;
+   const wt = r.mode === 'weight' ? r.netMg : 0;
+   const pcs = r.mode === 'weight' ? 1 : r.copies;
+   if (!wt && !pcs) continue;
+   const hit = items.find(i => i.productId === r.productId && i.touchBps === t);
+   if (hit) { hit.weightMg += wt; hit.pieces = (hit.pieces ?? 0) + pcs; }
+   else items.push({ productId: r.productId, productName: r.name, touchBps: t, weightMg: wt, pieces: pcs });
+  }
+  return { ...selectedRack, rackItems: items, weightMg: items.reduce((s, i) => s + i.weightMg, 0), boxWeightMg: boxWeightMg || selectedRack.boxWeightMg };
+ });
+ async function runRack(what: 'pdf' | 'print' | 'instant' | 'barcode' | 'qr') {
+  const target = rackSnapshot;
+  if (!target) { toast.error('Select or create a rack / box first'); return; }
+  busy = true;
+  try {
+   if (boxWeightMg !== (selectedRack?.boxWeightMg ?? 0)) await saveBoxWeightToRack();
+   if (what === 'barcode') await downloadBarcode(target);
+   else if (what === 'qr') await downloadQr(target);
+   else if (what === 'print') await printRackSheets([target], store.records, getLabelSize('rack'));
+   else if (what === 'pdf') { const { exportRackSheetsPDF } = await import('$lib/pdf'); await exportRackSheetsPDF([target], store.records, getLabelSize('rack')); }
+   else { const { instantPrintRecord } = await import('$lib/pdf'); toast.success(await instantPrintRecord(target, store.company, store.records, target.metal, getLabelSize('rack'))); }
+  } catch (e) { toast.error((e as Error).message); } finally { busy = false; }
+ }
+
+ async function placeInRack(rack: ERPRecord, productRec: ERPRecord, touchBpsVal: number, weightMg: number, pieces: number, keepStock: boolean) {
+  await api(`/records/racks/${rack.id}/stock`, 'POST', { productId: productRec.id, touchBps: touchBpsVal, weightMg, pieces, keepStock });
+ }
+
  function add(auto = false) {
   if (problem) { if (!auto) toast.error(problem); return; }
-  const row: Row = { ...draft, key: crypto.randomUUID(), tag: draft.mode === 'weight' ? nextTag : '' };
+  const row: Row = { ...draft, key: crypto.randomUUID(), tag: draft.mode === 'weight' ? nextTag : '', rangeId: draft.mode === 'weight' ? matchedDraftRange?.id : undefined, rangeLabel: draft.mode === 'weight' ? rangeLabelFor(matchedDraftRange) : undefined };
   rows.push(row);
   nextTag = newLabelTag();
   if (prefs.mode === 'weight' && live !== null && live > 0) armed = false;
   if (auto) beep();
-  // Auto-add to stock: when enabled, immediately add weighed (or imitation piece) weight to product stock.
   if (prefs.autoStock && canStock && picked.id) {
    const canAutoStock = row.mode === 'weight' && row.netMg > 0 && (imit || row.touchBps > 0);
    const canImitPlain = row.mode === 'plain' && imit && row.copies > 0;
    if (canAutoStock || canImitPlain) {
-    void store.action(picked, 'stock', {
-     delta: row.mode === 'weight' ? row.netMg : 0,
-     pieces: imit ? (row.mode === 'weight' ? 1 : row.copies) : 0,
-     touchBps: imit ? 0 : row.touchBps,
-     reason: `Generate barcode: ${row.tag || row.name}`
-    }).then(() => {
-     const target = rows.find(x => x.key === row.key);
-     if (target) target.stocked = true;
-    }).catch(e => toast.error((e as Error).message || 'Could not add to stock'));
+    const wt = row.mode === 'weight' ? row.netMg : 0;
+    const pcs = imit ? (row.mode === 'weight' ? 1 : row.copies) : 0;
+    const tb = imit ? 0 : row.touchBps;
+    if (prefs.storeInBox && selectedRack && canRack && selectedRack.metal === picked.metal) {
+     void placeInRack(selectedRack, picked, tb, wt, pcs, false).then(() => {
+      const target = rows.find(x => x.key === row.key);
+      if (target) { target.stocked = true; target.boxed = true; }
+      void store.refresh();
+     }).catch(e => toast.error((e as Error).message || 'Could not add to box & stock'));
+    } else {
+     void store.action(picked, 'stock', { delta: wt, pieces: pcs, touchBps: tb, reason: `Generate barcode: ${row.tag || row.name}` }).then(() => {
+      const target = rows.find(x => x.key === row.key);
+      if (target) target.stocked = true;
+     }).catch(e => toast.error((e as Error).message || 'Could not add to stock'));
+    }
    }
   }
-  // Auto-print: every label added, by the scale or by hand, goes to the label printer at once.
   if (prefs.autoPrint) { if (instantReason) toast.error(`Not printed: Instant Print is off (${instantReason})`, { id: 'auto-print-off' }); else void instant([row], true); }
   if (prefs.mode !== 'weight') size = '';
  }
  function remove(key: string) {
   const row = rows.find(r => r.key === key);
-  if (row?.labelId) void api(`/labels/${row.labelId}`, 'DELETE').catch(() => {});
+  if (row?.labelId) void api(`/labels/${row.labelId}`, 'DELETE').then(() => refreshSummary()).catch(() => {});
   rows = rows.filter(r => r.key !== key);
  }
 
  // The scale: shared stream, F9/F10 settings, auto-deduction, and ~1 second steady auto-add.
- // Once a label is generated, it stays disarmed until the scale returns to zero (0) before the next piece can generate.
  let live = $derived(scale.deductedWeightMg());
  let follow = $state(true);
  let steadyTimer: ReturnType<typeof setTimeout> | null = null;
  let armed = $state(true);
- let lastAdded = -1, steadyTarget = -1;
+ let steadyTarget = -1;
  function resetSteady() {
   if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
   armed = true;
-  lastAdded = -1;
   steadyTarget = -1;
  }
  function heard(d: DeviceInput) {
@@ -238,7 +411,6 @@
   if (raw === null) return;
   const mg = roundPrecMg(scale.applyDeduction(raw), wUnit, prec);
   if (follow) gross = Number((mg / mgPer(wUnit)).toFixed(prec));
-  // Mandatory zero first: only re-arm after the scale comes back to zero.
   if (!armed && (raw <= 0 || mg <= 0)) armed = true;
   if (!prefs.auto || !armed || mg <= bagMg) {
    if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
@@ -254,7 +426,6 @@
     if (!open || prefs.mode !== 'weight' || !prefs.auto || !armed) return;
     if (steadyTarget > bagMg) {
      armed = false;
-     lastAdded = steadyTarget;
      if (follow) gross = Number((steadyTarget / mgPer(wUnit)).toFixed(prec));
      add(true);
     }
@@ -269,12 +440,16 @@
  onDestroy(() => resetSteady());
 
  function applyF9() {
-  if (prefs.mode !== 'weight') return;
   const r = scale.readF9();
   if (r.error) { toast.error(r.error); return; }
   if (r.field === 'pieces' || r.weightMg === undefined) { toast.error('Switch F9 setting (F10) to Weight or Unit weight for barcode weights'); return; }
   const val = Number((roundPrecMg(r.weightMg, wUnit, prec) / mgPer(wUnit)).toFixed(prec));
-  if (bagFocused) {
+  if (boxWeightFocused) {
+   boxWeight = val;
+   toast.success(`Box weight ${val.toFixed(prec)} ${wUnit} loaded`, { duration: 1500 });
+  } else if (prefs.mode !== 'weight') {
+   toast.error('Switch to With weight or focus Box weight to load scale weight');
+  } else if (bagFocused) {
    prefs.bag = val;
    toast.success(`Bag weight ${val.toFixed(prec)} ${wUnit} loaded`, { duration: 1500 });
   } else {
@@ -284,13 +459,12 @@
   }
  }
  function onWinKey(e: KeyboardEvent) {
-  if (open && e.key === 'F9' && prefs.mode === 'weight' && hasFeature('printing')) {
+  if (open && e.key === 'F9' && hasFeature('printing')) {
    e.preventDefault();
    applyF9();
   }
  }
 
- // The symbol's image is kept small (96 px), as it prints a few millimetres wide and lives in this browser's storage.
  async function pickImage(e: Event & { currentTarget: HTMLInputElement }) {
   const file = e.currentTarget.files?.[0]; e.currentTarget.value = '';
   if (!file) return;
@@ -305,13 +479,12 @@
  let total = $derived(rows.reduce((n, r) => n + r.copies, 0));
  let printedCount = $derived(rows.filter(r => r.printed === 'yes').length);
 
- // Add to stock: the table's labels not yet in stock, a row for each product and touch with its weight (and pieces), to check and change.
- type StockRow = { productId: string; name: string; metal: string; imit: boolean; unit: WeightUnit; precision: Precision; touch: number | undefined; weight: number | undefined; pieces: number; labels: number; keys: string[] };
+ type StockRow = { productId: string; name: string; metal: string; imit: boolean; unit: WeightUnit; precision: Precision; touch: number | undefined; weight: number | undefined; pieces: number; labels: number; keys: string[]; allStocked: boolean };
  let stockOpen = $state(false);
  let stockRows = $state<StockRow[]>([]);
  let stocking = $state(false);
  let canStock = $derived(!!store.user && canWrite(store.user.role, 'products'));
- let unstocked = $derived(rows.filter(r => !r.stocked));
+ let unstocked = $derived(rows.filter(r => !r.stocked || (prefs.storeInBox && selectedRack && !r.boxed)));
  let unsavedLabels = $derived(rows.filter(r => r.mode === 'weight' && r.netMg > 0 && !r.labelId));
  let savingLabels = $state(false);
  async function addLabels() {
@@ -321,13 +494,14 @@
   try {
    for (const r of unsavedLabels) {
     const res = await api<Reply<ProductLabel>>('/labels', 'POST', {
-     productId: r.productId, tag: r.tag, touchBps: r.touchBps,
-     grossMg: r.grossMg, bagMg: r.bagMg, netMg: r.netMg, size: r.size
+     productId: r.productId, rackId: prefs.storeInBox && selectedRack ? selectedRack.id : '',
+     tag: r.tag, touchBps: r.touchBps, grossMg: r.grossMg, bagMg: r.bagMg, netMg: r.netMg, size: r.size
     });
     const target = rows.find(x => x.key === r.key);
     if (target) target.labelId = res.data.id;
     saved++;
    }
+   refreshSummary();
    toast.success(saved === 1 ? 'Added 1 label to database' : `Added ${saved} labels to database`);
   } catch (e) { toast.error((e as Error).message || 'Could not save labels'); } finally { savingLabels = false; }
  }
@@ -335,8 +509,8 @@
   const out: StockRow[] = [];
   for (const r of unstocked) {
    const im = isImitation(settings, r.metal), unit = unitOf(settings, r.metal), touchBps = im ? 0 : r.touchBps, dec = r.precision ?? prec;
-   let s = out.find(x => x.productId === r.productId && Math.round((x.touch || 0) * 100) === touchBps);
-   if (!s) { s = { productId: r.productId, name: r.name, metal: r.metal, imit: im, unit, precision: dec, touch: im ? undefined : touchBps ? touchBps / 100 : undefined, weight: 0, pieces: 0, labels: 0, keys: [] }; out.push(s); }
+   let s = out.find(x => x.productId === r.productId && Math.round((x.touch || 0) * 100) === touchBps && x.allStocked === r.stocked);
+   if (!s) { s = { productId: r.productId, name: r.name, metal: r.metal, imit: im, unit, precision: dec, touch: im ? undefined : touchBps ? touchBps / 100 : undefined, weight: 0, pieces: 0, labels: 0, keys: [], allStocked: r.stocked }; out.push(s); }
    const pcs = r.mode === 'weight' ? 1 : r.copies;
    s.weight = Number(((s.weight || 0) + (r.mode === 'weight' ? toUnit(r.netMg, unit) : 0)).toFixed(dec)); s.pieces += pcs; s.labels += r.copies; s.keys.push(r.key);
   }
@@ -352,16 +526,23 @@
   stocking = true;
   let done = 0;
   try {
+   if (prefs.storeInBox && selectedRack && boxWeightMg !== (selectedRack.boxWeightMg ?? 0)) {
+    await saveBoxWeightToRack();
+   }
    for (const s of stockRows) {
     const p = products.find(x => x.id === s.productId); if (!p) continue;
-    await store.action(p, 'stock', { delta: fromUnit(s.weight, s.unit), pieces: s.imit ? s.pieces : 0, touchBps: s.imit ? 0 : Math.round((s.touch || 0) * 100), reason: `Print label: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
-    for (const key of s.keys) {
-     const row = rows.find(x => x.key === key);
-     if (row) row.stocked = true;
+    const wt = fromUnit(s.weight, s.unit), tb = s.imit ? 0 : Math.round((s.touch || 0) * 100), pcs = s.imit ? s.pieces : 0;
+    if (prefs.storeInBox && selectedRack && canRack && selectedRack.metal === p.metal) {
+     await placeInRack(selectedRack, p, tb, wt, pcs, s.allStocked);
+     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) { row.stocked = true; row.boxed = true; } }
+    } else {
+     await store.action(p, 'stock', { delta: wt, pieces: pcs, touchBps: tb, reason: `Generate barcode: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
+     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) row.stocked = true; }
     }
     done++;
    }
-   toast.success(done === 1 ? `Added to the stock of ${stockRows[0].name}` : `Added to the stock of ${done} products`);
+   if (prefs.storeInBox && selectedRack) void store.refresh();
+   toast.success(prefs.storeInBox && selectedRack ? `Added ${done} product${done === 1 ? '' : 's'} to ${selectedRack.name}` : done === 1 ? `Added to the stock of ${stockRows[0].name}` : `Added to the stock of ${done} products`);
    stockOpen = false;
   } catch (e) { toast.error((e as Error).message); } finally { stocking = false; }
  }
@@ -373,15 +554,73 @@
  <Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-5xl">
   <Dialog.Header>
    <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Generate Barcode</Dialog.Title>
-   <Dialog.Description>Make labels for any product, check them in the table, then print them together. Press F9 to get scale weight, or F10 for scale settings &amp; auto-deduction.</Dialog.Description>
+   <Dialog.Description>Store pieces in a Box / Rack, make product or weight-group barcodes, check them in the table, and print or download them. Press F9 for scale weight, or F10 for scale settings.</Dialog.Description>
   </Dialog.Header>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="grid gap-4" onkeydown={keys}>
+
+   <!-- 1. Store in Box (Rack: Select Rack or Create a Rack) & Rack / Box Weight -->
+   <div class={['grid gap-3 rounded-md border p-3', prefs.storeInBox && 'border-sky-300 bg-sky-50/40']}>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+     <label class="flex items-center gap-2 font-medium"><Checkbox bind:checked={prefs.storeInBox}/><Box class="size-4"/>Store in Box / Rack</label>
+     {#if selectedRack && prefs.storeInBox}
+      <div class="flex flex-wrap items-center gap-1.5">
+       <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => runRack('pdf')}><FileDown data-icon="inline-start"/>Box/Rack PDF</Button>
+       <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => runRack('print')}><Printer data-icon="inline-start"/>Print Box/Rack</Button>
+       <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => runRack('barcode')}><Barcode data-icon="inline-start"/>Box Barcode</Button>
+       {#if !instantReason}<Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => runRack('instant')}><Zap data-icon="inline-start"/>Instant Box</Button>{/if}
+      </div>
+     {/if}
+    </div>
+    {#if prefs.storeInBox}
+     <div class="grid gap-3 sm:grid-cols-[1fr_auto_12rem] sm:items-end">
+      <div class="field">
+       <span class="label">Rack / Box ({picked.metal})</span>
+       <Combobox label="Rack or Box" placeholder="Select a rack or box…" options={rackOptions} bind:value={prefs.rackId}/>
+      </div>
+      {#if canRack}
+       <Button type="button" size="sm" variant="outline" onclick={() => createRackOpen = !createRackOpen}><Plus data-icon="inline-start"/>{createRackOpen ? 'Cancel' : 'Create Rack'}</Button>
+      {/if}
+      <label class="field">
+       <span class="label">Rack / Box weight ({wUnit})</span>
+       <Input type="number" min="0" step={stepFor(prec)} placeholder="Empty box weight" bind:value={boxWeight} onfocus={() => (boxWeightFocused = true, bagFocused = false)} onblur={() => void saveBoxWeightToRack()}/>
+      </label>
+     </div>
+     {#if selectedRack}
+      <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+       <span>Selected: <strong class="text-foreground">{selectedRack.name}</strong>{selectedRack.box ? ' (Box)' : ''}</span>
+       <span>In rack/box: <strong class="text-foreground">{qtyLabel(selectedRack.weightMg, piecesOf(selectedRack.rackItems))}</strong></span>
+       {#if unboxedNetMg > 0}<span>Pending in table: <strong class="text-foreground">+{w(unboxedNetMg)}</strong></span>{/if}
+       {#if boxWeightMg > 0}<span>Box weight: <strong class="text-foreground">{w(boxWeightMg)}</strong></span>{/if}
+       <span>Total box weight: <strong class="text-foreground">{w(selectedRack.weightMg + unboxedNetMg + boxWeightMg)}</strong></span>
+      </div>
+     {/if}
+     {#if createRackOpen && canRack}
+      <div class="grid gap-3 rounded-md border bg-white p-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+       <label class="field"><span class="label">Rack / Box name *</span><Input maxlength={160} placeholder="e.g. Box 01" bind:value={newRackName}/></label>
+       <label class="field"><span class="label">Group (optional)</span><Input maxlength={240} placeholder="e.g. Front Counter" bind:value={newRackGroup}/></label>
+       <Button type="button" size="sm" disabled={createRackBusy} onclick={createRack}>{createRackBusy ? 'Creating…' : 'Save Rack'}</Button>
+       <div class="flex flex-wrap items-center gap-4 sm:col-span-3">
+        <label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={newRackBox}/>This is a box (sold whole)</label>
+        <div class="flex items-center gap-2 text-xs">
+         <span class="label">Counts</span>
+         <ToggleGroup.Root type="single" variant="outline" size="sm" value={newRackQty} onValueChange={v => { if (v) newRackQty = v as RackQty; }} aria-label="Rack counts">
+          <ToggleGroup.Item value="weight" class="px-2">Weight</ToggleGroup.Item>
+          <ToggleGroup.Item value="piece" class="px-2">Pieces</ToggleGroup.Item>
+          <ToggleGroup.Item value="both" class="px-2">Both</ToggleGroup.Item>
+         </ToggleGroup.Root>
+        </div>
+       </div>
+      </div>
+     {/if}
+    {/if}
+   </div>
+
+   <!-- 2. Mode tabs (With weight / Without weight) & Precision -->
    <div class="flex flex-wrap items-center justify-between gap-2">
     <ToggleGroup.Root type="single" variant="outline" value={prefs.mode} onValueChange={v => { if (v) prefs.mode = v as Mode; }} class="flex-wrap justify-start" aria-label="What the label holds">
      <ToggleGroup.Item value="weight" class="px-3"><Scale/>With weight</ToggleGroup.Item>
      <ToggleGroup.Item value="plain" class="px-3"><Tag/>Without weight</ToggleGroup.Item>
-     <ToggleGroup.Item value="range" class="px-3"><PackagePlus/>Weight range</ToggleGroup.Item>
     </ToggleGroup.Root>
     <div class="flex items-center gap-2 text-xs">
      <span class="label">Precision</span>
@@ -413,40 +652,26 @@
         </div>
        {/if}
        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <label class="field"><span class="label">Gross ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={gross} onfocus={() => (bagFocused = false)} oninput={() => follow = false}/></label>
-        <label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={prefs.bag} onfocus={() => (bagFocused = true)}/></label>
+        <label class="field"><span class="label">Gross ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={gross} onfocus={() => (bagFocused = false, boxWeightFocused = false)} oninput={() => follow = false}/></label>
+        <label class="field"><span class="label">Bag ({wUnit})</span><Input type="number" min="0" step={stepFor(prec)} bind:value={prefs.bag} onfocus={() => (bagFocused = true, boxWeightFocused = false)}/></label>
         <div class="field"><span class="label">Net ({wUnit})</span><div class="flex h-9 items-center rounded-md bg-muted px-2.5 font-medium tabular-nums">{w(netMg)}</div></div>
        </div>
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-         <label class="flex items-center gap-2"><Checkbox bind:checked={follow}/>Gross follows the scale</label>
-         <label class="flex items-center gap-2"><Checkbox bind:checked={prefs.auto}/>Add by itself when steady for</label>
-         <Input type="number" min="0.5" max="10" step="0.5" class="h-8 w-16" aria-label="Steady seconds" bind:value={prefs.steadySec}/><span class="label -ml-2">sec</span>
-         {#if prefs.auto}
-          {#if armed}<Badge class="bg-emerald-600 text-white hover:bg-emerald-600">Generate</Badge>
-          {:else}<Badge variant="outline" class="border-amber-400 text-amber-700">Wait for 0</Badge>{/if}
-         {/if}
-         {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
+       {#if matchedDraftRange}
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+         <Badge variant="outline" class="border-emerald-400 text-emerald-700">Auto-matched range: {rangeLabelFor(matchedDraftRange)}</Badge>
+         <span class="label">{rangeTypeLabels[productRangeType]}</span>
         </div>
-      </div>
-     {:else if prefs.mode === 'range'}
-      <div class="grid gap-3 rounded-md border p-3">
-       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-medium">Weight range barcode</span>
-        {#if canStock}<Button type="button" size="sm" variant="outline" onclick={() => wrOpen = !wrOpen}><Plus data-icon="inline-start"/>{wrOpen ? 'Cancel' : 'Add weight range'}</Button>{/if}
+       {/if}
+       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label class="flex items-center gap-2"><Checkbox bind:checked={follow}/>Gross follows the scale</label>
+        <label class="flex items-center gap-2"><Checkbox bind:checked={prefs.auto}/>Add by itself when steady for</label>
+        <Input type="number" min="0.5" max="10" step="0.5" class="h-8 w-16" aria-label="Steady seconds" bind:value={prefs.steadySec}/><span class="label -ml-2">sec</span>
+        {#if prefs.auto}
+         {#if armed}<Badge class="bg-emerald-600 text-white hover:bg-emerald-600">Generate</Badge>
+         {:else}<Badge variant="outline" class="border-amber-400 text-amber-700">Wait for 0</Badge>{/if}
+        {/if}
+        {#if live !== null}<span class="label ml-auto tabular-nums">Live {w(live)}</span>{/if}
        </div>
-       {#if productRanges.length}
-        <label class="field"><span class="label">Weight range</span>
-         <NativeSelect class="w-full" bind:value={selectedRangeId} aria-label="Weight range">
-          {#each productRanges as wr (wr.id)}<option value={wr.id}>{rangeText(wr)}</option>{/each}
-         </NativeSelect>
-        </label>
-       {:else}<p class="label">This product has no weight ranges yet. Add one above to generate a weight range barcode.</p>{/if}
-       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
-        <label class="field w-28"><span class="label">Labels</span><Input type="number" min="1" max="500" step="1" bind:value={copies}/></label>
-        {#if !imit}<label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showTouch}/>Touch</label>{/if}
-        <label class="flex h-9 items-center gap-2"><Checkbox bind:checked={prefs.showSize}/>Size</label>
-       </div>
-       <p class="label">Scanning this barcode loads every active piece inside this weight range at once.</p>
       </div>
      {:else}
       <div class="flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -457,24 +682,96 @@
       <p class="label">The code, name and QR code{prefs.showTouch && !imit ? ', with the touch' : ''}; no weight, bags or net weight.</p>
      {/if}
 
-     {#if canStock && prefs.mode !== 'range'}
+     <!-- Range Type & Create Weight Range -->
+     <div class="grid gap-2 rounded-md border p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-       <span class="label">Weight ranges: {productRanges.length ? productRanges.map(rangeText).join(', ') : 'none'}</span>
-       <Button type="button" size="sm" variant="outline" onclick={() => wrOpen = !wrOpen}><Plus data-icon="inline-start"/>{wrOpen ? 'Cancel' : 'Add weight range'}</Button>
+       <div class="flex flex-wrap items-center gap-2">
+        <span class="font-medium text-sm">Weight ranges</span>
+        <Badge variant="secondary">{rangeTypeLabels[productRangeType]}</Badge>
+        <span class="label text-xs">{productRangeType === 'weight_to_sizes' ? '1 weight range → multiple sizes' : '1 size → multiple weights / ranges'}</span>
+       </div>
+       {#if canStock}
+        <Button type="button" size="sm" variant="outline" onclick={() => wrOpen = !wrOpen}><Plus data-icon="inline-start"/>{wrOpen ? 'Cancel' : 'Create weight range'}</Button>
+       {/if}
       </div>
-     {/if}
 
-     {#if wrOpen && canStock}
-      <div class="grid grid-cols-[1fr_6.5rem_6.5rem_auto] items-end gap-2 rounded-md border bg-muted/30 p-3">
-       <label class="field"><span class="label">Range name (optional)</span><Input maxlength={80} placeholder="e.g. 50-60 g" bind:value={wrName}/></label>
-       <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wrMin}/></label>
-       <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wrMax}/></label>
-       <Button type="button" size="sm" disabled={wrBusy} onclick={saveWeightRange}>{wrBusy ? 'Saving…' : 'Save'}</Button>
-      </div>
-     {/if}
+      {#if wrOpen && canStock}
+       <div class="grid gap-3 rounded-md border bg-muted/30 p-3">
+        <div class="flex flex-wrap items-center gap-2">
+         <span class="label">Range type</span>
+         <ToggleGroup.Root type="single" variant="outline" size="sm" value={wrType} onValueChange={v => { if (v) void saveRangeType(v as RangeType); }} aria-label="Range type">
+          <ToggleGroup.Item value="weight_to_sizes" class="px-2.5">Weight → Sizes</ToggleGroup.Item>
+          <ToggleGroup.Item value="size_to_weights" class="px-2.5">Size → Weights</ToggleGroup.Item>
+         </ToggleGroup.Root>
+        </div>
+        {#if wrType === 'weight_to_sizes'}
+         <div class="grid gap-2 sm:grid-cols-[1fr_6rem_6rem_1fr_auto] sm:items-end">
+          <label class="field"><span class="label">Name (optional)</span><Input maxlength={80} placeholder="e.g. Light 5-10 g" bind:value={wrName}/></label>
+          <label class="field"><span class="label">Min ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={wrMin}/></label>
+          <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="No limit" bind:value={wrMax}/></label>
+          <label class="field"><span class="label">Sizes (comma separated)</span><Input maxlength={200} placeholder="e.g. 16 in, 18 in, 20 in" bind:value={wrSizesText}/></label>
+          <Button type="button" size="sm" disabled={wrBusy} onclick={saveWeightRange}>{wrBusy ? 'Saving…' : 'Save'}</Button>
+         </div>
+        {:else}
+         <div class="grid gap-2">
+          <label class="field sm:max-w-48"><span class="label">Size *</span><Input maxlength={24} placeholder="e.g. 18 in or 7" bind:value={wrSize}/></label>
+          {#each wrItems as item, idx (idx)}
+           <div class="grid grid-cols-[1fr_6rem_6rem_auto] items-end gap-2">
+            <label class="field"><span class="label">Label (optional)</span><Input maxlength={80} placeholder="e.g. 8 g or Heavy" bind:value={item.name}/></label>
+            <label class="field"><span class="label">Min / Wt ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="0" bind:value={item.min}/></label>
+            <label class="field"><span class="label">Max ({wUnit})</span><Input type="number" min="0" step={unitStep(wUnit)} placeholder="∞ (or same)" bind:value={item.max}/></label>
+            <Button type="button" variant="ghost" size="icon" disabled={wrItems.length === 1} aria-label="Remove weight row" onclick={() => wrItems.splice(idx, 1)}><Trash2/></Button>
+           </div>
+          {/each}
+          <div class="flex flex-wrap items-center justify-between gap-2">
+           <Button type="button" size="sm" variant="outline" onclick={() => wrItems.push({ name: '', min: undefined, max: undefined })}><Plus data-icon="inline-start"/>Add weight / range</Button>
+           <Button type="button" size="sm" disabled={wrBusy} onclick={saveWeightRange}>{wrBusy ? 'Saving…' : 'Save size ranges'}</Button>
+          </div>
+         </div>
+        {/if}
+       </div>
+      {/if}
+
+      {#if productRanges.length}
+       <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span class="label text-xs">Weight Group Barcodes ({productRanges.length}) · {labelSummary.total.pieces} saved pc{labelSummary.total.pieces === 1 ? '' : 's'}</span>
+        <div class="flex flex-wrap gap-1.5">
+         <Button type="button" size="sm" variant="outline" class="h-7 text-xs" disabled={busy} onclick={() => runGroup('pdf', productRanges)}><FileDown data-icon="inline-start"/>All Groups PDF</Button>
+         <Button type="button" size="sm" variant="outline" class="h-7 text-xs" disabled={busy} onclick={() => runGroup('print', productRanges)}><Printer data-icon="inline-start"/>Print All Groups</Button>
+        </div>
+       </div>
+       <div class="grid gap-1.5 max-h-40 overflow-y-auto">
+        {#each productRanges as wr (wr.id)}
+         {@const cnt = labelSummary.ranges?.[wr.id]}
+         <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1.5 text-xs">
+          <div class="min-w-0">
+           <span class="font-medium">{weightRangeText(wr, productRangeType)}</span>
+           <span class="label ml-1.5 tabular-nums">{cnt?.pieces ?? 0} pc{(cnt?.pieces ?? 0) === 1 ? '' : 's'}{cnt?.netMg ? ` · ${grams(cnt.netMg)}` : ''}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1">
+           <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs" disabled={busy} onclick={() => runGroup('pdf', [wr])} title="Download Weight Group PDF"><FileDown class="size-3.5"/>PDF</Button>
+           <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs" disabled={busy} onclick={() => runGroup('barcode', [wr])} title="Download Weight Group Barcode PNG"><Barcode class="size-3.5"/>Barcode</Button>
+           <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs" disabled={busy} onclick={() => runGroup('print', [wr])} title="Print Weight Group Label"><Printer class="size-3.5"/>Print</Button>
+           {#if !instantReason}<Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs" disabled={busy} onclick={() => runGroup('instant', [wr])} title="Instant Print Weight Group"><Zap class="size-3.5"/></Button>{/if}
+           {#if canStock}<Button type="button" size="icon" variant="ghost" class="size-6" disabled={wrBusy} onclick={() => deleteWeightRange(wr.id)} aria-label="Delete weight range"><Trash2 class="size-3"/></Button>{/if}
+          </div>
+         </div>
+        {/each}
+       </div>
+      {:else}
+       <p class="label text-xs">No weight ranges yet for this product. Create one above to auto-group pieces and print weight group barcodes.</p>
+      {/if}
+     </div>
 
      <div class="grid gap-3 sm:grid-cols-[10rem_1fr]">
-      <label class="field"><span class="label">Size (optional)</span><Input maxlength={12} placeholder="18 in, 7" bind:value={size}/></label>
+      <div class="field">
+       <label class="field"><span class="label">Size (optional)</span><Input maxlength={24} placeholder="18 in, 7" bind:value={size}/></label>
+       {#if quickSizes.length}
+        <div class="mt-1 flex flex-wrap gap-1">
+         {#each quickSizes as qs (qs)}<Button type="button" size="sm" variant={size.trim().toLowerCase() === qs.toLowerCase() ? 'default' : 'outline'} class="h-6 px-2 text-xs" onclick={() => size = qs}>{qs}</Button>{/each}
+        </div>
+       {/if}
+      </div>
       <div class="field"><span class="label">Symbol (optional)</span>
        <div class="flex flex-wrap items-center gap-2">
         {#if prefs.symbolImage}<img src={prefs.symbolImage} alt="Symbol" class="size-9 rounded border object-contain"/><Button type="button" size="sm" variant="ghost" onclick={() => prefs.symbolImage = ''}><X data-icon="inline-start"/>Remove image</Button>
@@ -484,7 +781,6 @@
       </div>
      </div>
 
-     <!-- Auto-print and Add to stock: on their own, so each label added prints or stocks at once. -->
      <div class="grid gap-2 sm:grid-cols-2">
       <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoPrint && 'border-emerald-300 bg-emerald-50/60']}>
        <Checkbox class="mt-1" bind:checked={prefs.autoPrint}/>
@@ -493,13 +789,13 @@
       {#if canStock}
        <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoStock && 'border-emerald-300 bg-emerald-50/60']}>
         <Checkbox class="mt-1" bind:checked={prefs.autoStock}/>
-        <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><PackagePlus class="size-4"/>Add to stock also</span><span class="label">Yes: automatically adds each generated weighed label to the product’s stock.</span></span>
+        <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><PackagePlus class="size-4"/>Add to stock{prefs.storeInBox && selectedRack ? ` & ${selectedRack.name}` : ' also'}</span><span class="label">Yes: automatically adds each generated weighed label to the product’s stock{prefs.storeInBox && selectedRack ? ` and stores it in ${selectedRack.name}` : ''}.</span></span>
        </label>
       {/if}
      </div>
     </div>
 
-    <!-- The label as it prints: a Desktop layout drawn to its own size, or AnnexOne's label to the label size. -->
+    <!-- Preview + Product-wise download / print -->
     <div class="grid content-start gap-2">
      {#if hasFeature('printing') && layouts.length}
       <label class="field"><span class="label flex items-center gap-1.5"><LayoutTemplate class="size-3.5"/>Print with</span>
@@ -523,6 +819,12 @@
      {#if !layout}<NativeSelect class="w-full" aria-label="Label size" value={presetName} onchange={e => setSize(e.currentTarget.value)}>{#each labelPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}{#if !labelPresets.some(p => p.name === presetName)}<option value={presetName}>{presetName}</option>{/if}</NativeSelect>{/if}
      <Button onclick={() => add()} disabled={!!problem} title={problem || 'Enter adds it too'}><Plus data-icon="inline-start"/>Add to table</Button>
      {#if problem}<p class="label">{problem}.</p>{/if}
+     <div class="grid grid-cols-2 gap-1.5 pt-1">
+      <Button type="button" size="sm" variant="outline" disabled={!picked.id || busy} onclick={() => runBaseProduct('barcode')} title="Download product barcode PNG"><Barcode class="size-3.5"/>Product Barcode</Button>
+      <Button type="button" size="sm" variant="outline" disabled={!picked.id || busy} onclick={() => runBaseProduct('qr')} title="Download product QR PNG"><QrCode class="size-3.5"/>Product QR</Button>
+      <Button type="button" size="sm" variant="outline" disabled={!picked.id || busy} onclick={() => runBaseProduct('pdf')} title="Download product label PDF"><FileDown class="size-3.5"/>Product PDF</Button>
+      <Button type="button" size="sm" variant="outline" disabled={!picked.id || busy} onclick={() => runBaseProduct('print')} title="Print product label"><Printer class="size-3.5"/>Print Product</Button>
+     </div>
     </div>
    </div>
 
@@ -532,13 +834,13 @@
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('pdf')}><FileDown data-icon="inline-start"/>PDF</Button>
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('print')}><Printer data-icon="inline-start"/>Print all</Button>
       {#if !instantReason}<Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('instant')}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
-      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight only to the products’ stock"><PackagePlus data-icon="inline-start"/>Add to stock</Button>{/if}
+      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight to stock (and Box/Rack if selected)"><PackagePlus data-icon="inline-start"/>{prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button>{/if}
       <Button size="sm" variant="ghost" disabled={!rows.length} onclick={() => rows = []}><Trash2 data-icon="inline-start"/>Clear</Button>
      </span>
     </div>
     <div class="overflow-x-auto rounded-md border">
      <Table.Root>
-      <Table.Header><Table.Row><Table.Head>#</Table.Head><Table.Head>Product</Table.Head><Table.Head>Touch</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head><Table.Head>Holds</Table.Head><Table.Head>Status</Table.Head><Table.Head class="text-right">Labels</Table.Head><Table.Head></Table.Head></Table.Row></Table.Header>
+      <Table.Header><Table.Row><Table.Head>#</Table.Head><Table.Head>Product</Table.Head><Table.Head>Touch</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if showRangeCol}<Table.Head>Weight range</Table.Head>{/if}<Table.Head>Holds</Table.Head><Table.Head>Status</Table.Head><Table.Head class="text-right">Labels</Table.Head><Table.Head></Table.Head></Table.Row></Table.Header>
       <Table.Body>
        {#each rows as r, i (r.key)}<Table.Row>
         <Table.Cell class="tabular-nums">{i + 1}</Table.Cell>
@@ -548,19 +850,21 @@
         <Table.Cell class="text-right tabular-nums">{r.mode === 'weight' && r.bagMg ? w(r.bagMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
         <Table.Cell class="text-right font-medium tabular-nums">{r.mode === 'weight' ? w(r.netMg, unitOf(settings, r.metal), r.precision ?? prec) : '—'}</Table.Cell>
         <Table.Cell>{r.size || '—'}</Table.Cell>
-        <Table.Cell>{r.mode === 'weight' ? 'Weighed' : r.mode === 'range' ? 'Weight range' : 'Code only'}</Table.Cell>
+        {#if showRangeCol}<Table.Cell class="text-xs">{r.rangeLabel || '—'}</Table.Cell>{/if}
+        <Table.Cell>{r.mode === 'weight' ? 'Weighed' : 'Code only'}</Table.Cell>
         <Table.Cell><div class="flex flex-wrap gap-1">
          {#if r.printed === 'yes'}<Badge class="bg-emerald-600 text-white hover:bg-emerald-600"><Check/>Printed</Badge>
          {:else if r.printed === 'busy'}<Badge variant="outline">Printing…</Badge>
          {:else if r.printed === 'failed'}<Badge variant="destructive">Not printed</Badge>
          {:else}<Badge variant="outline" class="text-muted-foreground">Not printed yet</Badge>{/if}
          {#if r.stocked}<Badge variant="secondary">In stock</Badge>{/if}
+         {#if r.boxed}<Badge variant="outline" class="border-sky-300 text-sky-700">In box</Badge>{/if}
          {#if r.labelId}<Badge variant="outline" class="border-sky-300 text-sky-700">Saved</Badge>{/if}
         </div></Table.Cell>
         <Table.Cell class="text-right"><Input type="number" min="1" max="500" step="1" class="ml-auto h-8 w-16 text-right" aria-label={`Labels of row ${i + 1}`} bind:value={r.copies}/></Table.Cell>
         <Table.Cell class="whitespace-nowrap text-right">{#if !instantReason}<Button size="icon" variant="ghost" aria-label={`${r.printed === 'failed' ? 'Print again' : 'Instant print'} row ${i + 1}`} title={r.printed === 'failed' ? 'Print again' : 'Instant print'} disabled={busy || r.printed === 'busy'} onclick={() => run('instant', [r])}>{#if r.printed === 'failed'}<RotateCcw/>{:else}<Zap/>{/if}</Button>{/if}<Button size="icon" variant="ghost" aria-label={`Remove row ${i + 1}`} onclick={() => remove(r.key)}><Trash2/></Button></Table.Cell>
        </Table.Row>
-       {:else}<Table.Row><Table.Cell colspan={11} class="py-6 text-center text-muted-foreground">No labels yet. {prefs.mode === 'weight' ? 'Put a piece on the scale, or type its weight, then Add to table.' : 'Pick a product, then Add to table.'}</Table.Cell></Table.Row>{/each}
+       {:else}<Table.Row><Table.Cell colspan={showRangeCol ? 12 : 11} class="py-6 text-center text-muted-foreground">No labels yet. {prefs.mode === 'weight' ? 'Put a piece on the scale, or type its weight, then Add to table.' : 'Pick a product, then Add to table.'}</Table.Cell></Table.Row>{/each}
       </Table.Body>
      </Table.Root>
     </div>
@@ -572,19 +876,19 @@
 <Dialog.Root bind:open={stockOpen}>
  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
   <Dialog.Header>
-   <Dialog.Title class="flex items-center gap-2"><PackagePlus class="size-5"/>Add to stock</Dialog.Title>
-   <Dialog.Description>What the labels hold, by product and touch. Change the touch or weight if they differ, then add them to each product’s stock.</Dialog.Description>
+   <Dialog.Title class="flex items-center gap-2"><PackagePlus class="size-5"/>{prefs.storeInBox && selectedRack ? `Add to stock & ${selectedRack.name}` : 'Add to stock'}</Dialog.Title>
+   <Dialog.Description>What the labels hold, by product and touch. Change the touch or weight if they differ, then add them to each product’s stock{prefs.storeInBox && selectedRack ? ` and place them on ${selectedRack.name}` : ''}.</Dialog.Description>
   </Dialog.Header>
   <div class="grid gap-3">
    {#each stockRows as s, i (s.productId + ':' + i)}
     <div class="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
-     <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}</div></div>
+     <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}{s.allStocked ? ' · already in stock (box only)' : ''}</div></div>
      {#if !s.imit}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" bind:value={s.touch}/></label>{:else}<div></div>{/if}
      <label class="field"><span class="label">Weight ({s.unit})</span><Input type="number" min="0" step={stepFor(s.precision)} bind:value={s.weight} placeholder={s.imit ? 'Optional' : 'Weight'}/></label>
      {#if s.imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={s.pieces}/></label>{:else}<div class="label pb-2 text-right tabular-nums">{s.pieces} pc{s.pieces === 1 ? '' : 's'}</div>{/if}
     </div>
    {/each}
-   <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => stockOpen = false}>Cancel</Button><Button disabled={stocking || !stockRows.length} onclick={addStock}><PackagePlus data-icon="inline-start"/>{stocking ? 'Adding…' : 'Add to stock'}</Button></div>
+   <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => stockOpen = false}>Cancel</Button><Button disabled={stocking || !stockRows.length} onclick={addStock}><PackagePlus data-icon="inline-start"/>{stocking ? 'Adding…' : prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button></div>
   </div>
  </Dialog.Content>
 </Dialog.Root>

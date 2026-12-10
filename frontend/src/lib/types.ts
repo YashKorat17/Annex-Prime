@@ -19,7 +19,8 @@ export interface Line { productId: string; description: string; hsn: string; met
  // low stock rows it was ordered for (range group ids, 'own' for the product's own minimum), the only rows it tags Ordered.
  label?: string; note?: string; touchToBps?: number; lowFor?: string[];
  // The product label the line was scanned from (scan.ts labelCode *N): one label goes on a bill once.
- tag?: string }
+ // tags holds multiple picked labels; rangeId and rangeRemoveCount remove labels by weight range when not scanned.
+ tag?: string; tags?: string[]; rangeId?: string; rangeRemoveCount?: number }
 export interface Comment { id: string; text: string; by: string; at: string }
 // A product's retail price (backend retailprice.go): wastage on the touch, and a rate by the gram ('', labour on the metal's
 // value), by the piece ('pc', labour a piece on it) or a fixed price a piece ('fixed', no metal value); variants have their own.
@@ -45,8 +46,10 @@ export type BulkEdit = { ids: string[]; public?: boolean; onProfile?: boolean; c
 // maxTouchBps 0: no range of its own, so its parent's, else every touch (a plain group such as Chain; the only kind a metal without
 // touch has). parent: the group it sits in (none: the top), so groups nest, Chain / Rope 50–60.
 export interface RangeGroup { id: string; name: string; metal: Metal; parent?: string; minTouchBps: number; maxTouchBps: number; minStockMg: number; productIds?: string[] | null; productMins?: Record<string, number> | null }
-export interface WeightRange { id: string; name?: string; minMg: number; maxMg: number }
-export interface ProductLabel { id: string; productId: string; tag: string; rangeId?: string; touchBps?: number; grossMg?: number; bagMg?: number; netMg: number; size?: string; by?: string; createdAt: string }
+export type RangeType = 'weight_to_sizes' | 'size_to_weights';
+export const rangeTypeLabels: Record<RangeType, string> = { weight_to_sizes: 'Weight → Sizes', size_to_weights: 'Size → Weights' };
+export interface WeightRange { id: string; name?: string; minMg: number; maxMg: number; size?: string; sizes?: string[] }
+export interface ProductLabel { id: string; productId: string; rackId?: string; tag: string; rangeId?: string; touchBps?: number; grossMg?: number; bagMg?: number; netMg: number; size?: string; by?: string; createdAt: string }
 export interface LabelRangeCount { pieces: number; netMg: number }
 export interface ProductLabelSummary { productId: string; total: LabelRangeCount; ranges: Record<string, LabelRangeCount> }
 export interface ERPRecord {
@@ -71,7 +74,7 @@ export interface ERPRecord {
  // the product's own above, nor what bills fill in. Blank: the product's own, else the metal's default.
  profitSaleRatePaise?: number; profitPurchaseRatePaise?: number; profitSaleWastageBps?: number; profitPurchaseWastageBps?: number;
  // Racks: what the rack counts (blank: the metal's way, see rackQtyOf); a box is sold whole by scanning it on a bill and removed once a sale empties it (soldIn: that bill).
- rackQty?: ''|RackQty; box?: boolean; soldIn?: string;
+ rackQty?: ''|RackQty; box?: boolean; boxWeightMg?: number; soldIn?: string;
  // A metal stock check (direction 'check') holds what was weighed in weightMg and the computer's stock that day in bookMg.
  // Products: how they show on shopping links (sell.go): a description and variants.
  sell?: ProductSell;
@@ -79,7 +82,8 @@ export interface ERPRecord {
  retail?: RetailPrice;
  // Products: shown on the business's AnnexMart profile, Products tab.
  onProfile?: boolean;
- // Products: informational weight ranges for grouping generated barcode pieces by net weight.
+ // Products: informational weight ranges for grouping generated barcode pieces by net weight and size.
+ rangeType?: RangeType;
  weightRanges?: WeightRange[];
  minTouchBps: number; maxTouchBps: number; weightMg: number; bookMg: number; ratePaise: number; amountPaise: number; paidPaise: number; taxBps: number;
  // Products: taxed by price on bills (GST setup's slab by price), not by taxBps.
@@ -1322,3 +1326,33 @@ export type ReminderState = 'overdue'|'today'|'soon'|'later'|'done';
 export const reminderState = (r: Reminder, from = today()): ReminderState => { if (r.done) return 'done'; const d = daysUntil(r.dueDate, from); return d < 0 ? 'overdue' : d === 0 ? 'today' : d <= r.remindDays ? 'soon' : 'later'; };
 export const reminderDue = (r: Reminder) => ['overdue','today','soon'].includes(reminderState(r));
 export const reminderWhen = (r: Reminder, from = today()) => { if (r.done) return 'Closed'; const d = daysUntil(r.dueDate, from); return d < 0 ? `${-d} day${d === -1 ? '' : 's'} overdue` : d === 0 ? 'Due today' : d === 1 ? 'Due tomorrow' : `Due in ${d} days`; };
+
+// Informational product weight/size ranges: mirrors backend/internal/app/labels.go matchWeightRangeForProduct.
+export const rangeTypeOf = (p?: Pick<ERPRecord,'rangeType'>): RangeType => p?.rangeType === 'size_to_weights' ? 'size_to_weights' : 'weight_to_sizes';
+export const weightFitsRange = (r: Pick<WeightRange,'minMg'|'maxMg'>, netMg: number) => netMg >= r.minMg && (r.maxMg === 0 || netMg <= r.maxMg);
+export function matchWeightRange(p: Pick<ERPRecord,'rangeType'|'weightRanges'> | undefined, netMg: number, size = ''): WeightRange | undefined {
+ const ranges = p?.weightRanges ?? [];
+ if (!ranges.length || netMg <= 0) return undefined;
+ const norm = size.trim().toLowerCase();
+ if (rangeTypeOf(p) === 'size_to_weights') {
+  if (norm) {
+   return ranges.find(r => (r.size ?? '').trim().toLowerCase() === norm && weightFitsRange(r, netMg))
+    ?? ranges.find(r => !(r.size ?? '').trim() && weightFitsRange(r, netMg));
+  }
+  const blank = ranges.find(r => !(r.size ?? '').trim() && weightFitsRange(r, netMg));
+  if (blank) return blank;
+  const hits = ranges.filter(r => weightFitsRange(r, netMg));
+  return hits.length === 1 ? hits[0] : undefined;
+ }
+ if (norm) {
+  const withSize = ranges.find(r => weightFitsRange(r, netMg) && (r.sizes ?? []).some(s => s.trim().toLowerCase() === norm));
+  if (withSize) return withSize;
+ }
+ return ranges.find(r => weightFitsRange(r, netMg) && !(r.sizes?.length)) ?? ranges.find(r => weightFitsRange(r, netMg));
+}
+export function weightRangeText(wr: WeightRange, type: RangeType = 'weight_to_sizes'): string {
+ const bounds = wr.minMg > 0 && wr.maxMg === wr.minMg ? grams(wr.minMg) : `${grams(wr.minMg)} – ${wr.maxMg ? grams(wr.maxMg) : '∞'}`;
+ const head = wr.name ? `${wr.name} (${bounds})` : bounds;
+ if (type === 'size_to_weights') return wr.size ? `${wr.size} · ${head}` : head;
+ return wr.sizes?.length ? `${head} · ${wr.sizes.join(', ')}` : head;
+}

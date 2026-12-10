@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.55', date: '2026-12-10',
+  changes: [
+   'Generate Barcode now supports Store in Box / Rack (select an existing rack or create a new one, enter Rack / Box weight) and downloading or printing Box / Rack, Weight Group, and Product-wise labels.',
+   'Removed the separate Weight range tab in Generate Barcode: weight ranges now show automatically in the With weight table, with inline range creation and a clear indicator for Weight → Sizes vs Size → Weights.',
+   'Product weight ranges now support two types: one weight range with multiple sizes (Weight → Sizes) and one size with multiple weights or weight ranges (Size → Weights).',
+   'Scanning a weighed barcode on an invoice now fills Gross weight, Bag weight, and Net weight with live auto-updating values that you can edit freely; when a product is added without scanning, you can manually pick or remove barcode stock by weight range.',
+  ],
+ },
+ {
   version: '1.54', date: '2026-12-10',
   changes: [
    'Retail invoices now default to All time instead of This month.',

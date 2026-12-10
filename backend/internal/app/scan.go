@@ -18,7 +18,9 @@ type Scan struct {
 	ProductID string `json:"productId"`
 	RackID    string `json:"rackId"`
 	TouchBps  int64  `json:"touchBps"`
-	// What a product's label holds (scan.ts labelCode): the weighed piece's net weight, a box's pieces, the label's ID.
+	// What a product's label holds (scan.ts labelCode): the weighed piece's gross, bag, and net weight, a box's pieces, the label's ID.
+	GrossMg  int64  `json:"grossMg,omitempty"`
+	BagMg    int64  `json:"bagMg,omitempty"`
 	WeightMg int64  `json:"weightMg,omitempty"`
 	Pieces   int64  `json:"pieces,omitempty"`
 	Tag      string `json:"tag,omitempty"`
@@ -52,7 +54,7 @@ func (a *App) sendScan(c *gin.Context) {
 		return
 	}
 	var in Scan
-	if c.ShouldBindJSON(&in) != nil || (in.ProductID == "" && in.RackID == "" && in.Device == "") || len(in.ProductID) > 64 || len(in.RackID) > 64 || len(in.Device) > 64 || len(in.RangeID) > 64 || in.TouchBps < 0 || in.TouchBps > 10000 || in.WeightMg < 0 || in.WeightMg > maxWeight || in.Pieces < 0 || in.Pieces > 1000000 || (in.Tag != "" && !labelTag.MatchString(in.Tag)) {
+	if c.ShouldBindJSON(&in) != nil || (in.ProductID == "" && in.RackID == "" && in.Device == "") || len(in.ProductID) > 64 || len(in.RackID) > 64 || len(in.Device) > 64 || len(in.RangeID) > 64 || in.TouchBps < 0 || in.TouchBps > 10000 || in.GrossMg < 0 || in.GrossMg > maxWeight || in.BagMg < 0 || in.BagMg > maxWeight || in.WeightMg < 0 || in.WeightMg > maxWeight || in.Pieces < 0 || in.Pieces > 1000000 || (in.Tag != "" && !labelTag.MatchString(in.Tag)) {
 		fail(c, 400, "Scan a product or a rack")
 		return
 	}
