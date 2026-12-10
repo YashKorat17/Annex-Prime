@@ -140,7 +140,8 @@ type RootAccount struct {
 	Email        string        `json:"email"`
 	Username     string        `json:"username"`
 	Root         bool          `json:"root,omitempty"`
-	AIFull       bool          `json:"aiFull,omitempty"` // root let the owner use every model of AI insights (aiAccess)
+	AIFull       bool          `json:"aiFull,omitempty"`   // root let the owner use every model of AI insights (aiAccess)
+	LiveRate     bool          `json:"liveRate,omitempty"` // root let the owner see live rates (liveRateAccess)
 	StorageMB    int           `json:"storageMb,omitempty"`
 	Active       bool          `json:"active"`
 	CreatedAt    time.Time     `json:"createdAt"`
@@ -167,6 +168,7 @@ type RootCompany struct {
 type RootMember struct {
 	ID        string    `json:"id"`
 	AIFull    bool      `json:"aiFull,omitempty"`
+	LiveRate  bool      `json:"liveRate,omitempty"`
 	Name      string    `json:"name"`
 	Email     string    `json:"email"`
 	Username  string    `json:"username"`
@@ -298,7 +300,7 @@ func (a *App) readAccounts(ctx context.Context) ([]RootAccount, error) {
 		if o.Role != "owner" {
 			continue
 		}
-		x := RootAccount{ID: o.ID, Name: o.Name, Email: o.Email, Username: o.Username, Root: o.Root, AIFull: o.AIFull, StorageMB: o.StorageMB, Active: o.Active, CreatedAt: o.CreatedAt, DeleteAt: o.DeleteAt, Companies: []RootCompany{}, Team: []RootMember{}, Subscription: bySub[o.ID]}
+		x := RootAccount{ID: o.ID, Name: o.Name, Email: o.Email, Username: o.Username, Root: o.Root, AIFull: o.AIFull, LiveRate: o.LiveRate, StorageMB: o.StorageMB, Active: o.Active, CreatedAt: o.CreatedAt, DeleteAt: o.DeleteAt, Companies: []RootCompany{}, Team: []RootMember{}, Subscription: bySub[o.ID]}
 		for _, tid := range firmIDs(o) {
 			co, found := byCompany[tid]
 			if !found {
@@ -306,7 +308,7 @@ func (a *App) readAccounts(ctx context.Context) ([]RootAccount, error) {
 			}
 			x.Companies = append(x.Companies, RootCompany{ID: co.ID, Name: co.Name, Slug: co.Slug, GSTIN: co.GSTIN, City: co.City, State: co.State, Main: tid == o.TenantID, CreatedAt: co.CreatedAt, Verified: co.Verified || o.Root})
 			for _, m := range team[tid] {
-				x.Team = append(x.Team, RootMember{ID: m.ID, AIFull: m.AIFull, Name: m.Name, Email: m.Email, Username: m.Username, Role: m.Role, Active: m.Active, Company: co.Name, CreatedAt: m.CreatedAt})
+				x.Team = append(x.Team, RootMember{ID: m.ID, AIFull: m.AIFull, LiveRate: m.LiveRate, Name: m.Name, Email: m.Email, Username: m.Username, Role: m.Role, Active: m.Active, Company: co.Name, CreatedAt: m.CreatedAt})
 			}
 		}
 		var plan *Plan
@@ -546,10 +548,8 @@ func (a *App) suspendAccount(c *gin.Context) {
 	ok(c, 200, owner.Name+"'s account works again", nil)
 }
 
-// aiAccess: POST /root/people/:id/ai {on} lets one person, an owner or a member of a team, use every model of AI insights
-// (the forecasts, patterns, reordering and the analytics engine), or takes it back: they see Statistics, Demand and
-// Customers then. Root has every model always.
-func (a *App) aiAccess(c *gin.Context) {
+// togglePersonFlag sets or clears a root-controlled per-user capability flag (ai_full or live_rate).
+func (a *App) togglePersonFlag(c *gin.Context, bsonKey, jsonKey, rootMsg, onAction, offAction, onMsg, offMsg string) {
 	var in struct {
 		On bool `json:"on"`
 	}
@@ -559,7 +559,7 @@ func (a *App) aiAccess(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	var u User
-	err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": c.Param("id")}, options.FindOne().SetProjection(bson.M{"name": 1, "tid": 1, "firms": 1, "root": 1, "ai_full": 1})).Decode(&u)
+	err := a.db.Collection("users").FindOne(ctx, bson.M{"_id": c.Param("id")}, options.FindOne().SetProjection(bson.M{"name": 1, "tid": 1, "firms": 1, "root": 1, bsonKey: 1})).Decode(&u)
 	if errors.Is(err, docdb.ErrNoDocuments) {
 		fail(c, 404, "No such person")
 		return
@@ -569,18 +569,22 @@ func (a *App) aiAccess(c *gin.Context) {
 		return
 	}
 	if u.Root {
-		fail(c, 409, "The root account has every AI model always")
+		fail(c, 409, rootMsg)
 		return
 	}
-	update, action := bson.M{"$unset": bson.M{"ai_full": ""}}, "took back AI insights"
+	was := u.AIFull
+	if bsonKey == "live_rate" {
+		was = u.LiveRate
+	}
+	update, action := bson.M{"$unset": bson.M{bsonKey: ""}}, offAction
 	if in.On {
-		update, action = bson.M{"$set": bson.M{"ai_full": true}}, "gave AI insights"
+		update, action = bson.M{"$set": bson.M{bsonKey: true}}, onAction
 	}
 	err = a.tx(ctx, func(ctx context.Context) error {
 		if _, e := a.db.Collection("users").UpdateOne(ctx, bson.M{"_id": u.ID}, update); e != nil {
 			return e
 		}
-		return a.auditChange(ctx, c, action, "users", u.ID, u.Name, map[string]any{"aiFull": u.AIFull}, map[string]any{"aiFull": in.On})
+		return a.auditChange(ctx, c, action, "users", u.ID, u.Name, map[string]any{jsonKey: was}, map[string]any{jsonKey: in.On})
 	})
 	if err != nil {
 		operationError(c, err)
@@ -592,10 +596,23 @@ func (a *App) aiAccess(c *gin.Context) {
 		a.changed(tid, "access", "")
 	}
 	if in.On {
-		ok(c, 200, u.Name+" can use every model of AI insights", nil)
+		ok(c, 200, u.Name+" "+onMsg, nil)
 		return
 	}
-	ok(c, 200, u.Name+" sees Statistics, Demand and Customers", nil)
+	ok(c, 200, u.Name+" "+offMsg, nil)
+}
+
+// aiAccess: POST /root/people/:id/ai {on} lets one person, an owner or a member of a team, use every model of AI insights
+// (the forecasts, patterns, reordering and the analytics engine), or takes it back: they see Statistics, Demand and
+// Customers then. Root has every model always.
+func (a *App) aiAccess(c *gin.Context) {
+	a.togglePersonFlag(c, "ai_full", "aiFull", "The root account has every AI model always", "gave AI insights", "took back AI insights", "can use every model of AI insights", "sees Statistics, Demand and Customers")
+}
+
+// liveRateAccess: POST /root/people/:id/live-rate {on} lets one person see live rates (MCX and live bullion feeds), or
+// takes it back. The root account always sees live rates without needing permission.
+func (a *App) liveRateAccess(c *gin.Context) {
+	a.togglePersonFlag(c, "live_rate", "liveRate", "The root account always has live rate access", "gave live rates", "took back live rates", "can now view live rates", "no longer has live rate access")
 }
 
 // setStorageLimit: PATCH /root/accounts/:id/storage {storageMb} sets an account's storage limit in MB

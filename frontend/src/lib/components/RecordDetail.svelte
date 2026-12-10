@@ -46,7 +46,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, type Audit, type ERPRecord, type Company, type Metal, type ProductLabelSummary, type WeightRange } from '$lib/types';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, type Audit, type ERPRecord, type Company, type Metal, type ProductLabelSummary, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode: download either, instant print either (while AnnexOne Desktop is online),
@@ -325,7 +325,7 @@
   {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}><img loading="lazy" decoding="async" src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></button>{/each}</div>{/if}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts">
-    <div><dt>Category</dt><dd>{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>
+    <div><dt>Category</dt><dd class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>
     <div><dt>HSN code</dt><dd>{r.hsn||'—'}</dd></div><div><dt>Tax slab</dt><dd>{percent(r.taxBps)}</dd></div>
     <div><dt>Sale rate</dt><dd>{money(r.saleRatePaise)} / g</dd></div><div><dt>Purchase rate</dt><dd>{money(r.purchaseRatePaise)} / g</dd></div>
     {#if !imit}<div><dt>Sale wastage</dt><dd>{percent(r.saleWastageBps)}</dd></div><div><dt>Purchase wastage</dt><dd>{percent(r.purchaseWastageBps)}</dd></div>{/if}
@@ -337,8 +337,8 @@
    {#if qr}<div class="grid justify-items-center gap-1 self-start rounded-md border p-3 text-center"><img src={qr} alt={`QR code ${r.qrCode}`} class="size-36"/><strong class="text-xs">{r.qrCode}</strong><span class="label max-w-36 truncate">{r.name}</span></div>{/if}
   </div>
   <Tabs.Root bind:value={productView} class="grid gap-3">
-   <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: stock and history`}>
-    {#each [['overview','Stock & details'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: stocks, racks, range groups, weight ranges and history`}>
+    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
     {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
@@ -347,29 +347,35 @@
     {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Barcode</span></th></tr></thead><tbody>
      {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print text-right"><Button type="button" size="sm" variant="ghost" class="h-7" aria-label={`Print barcode at ${percent(s.touchBps)}`} onclick={()=>{labelTouch=s.touchBps;labelsOpen=true}}><Barcode data-icon="inline-start"/>Barcode</Button></td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
     </tbody></Table.Root></div>{/if}
-    <section class="grid gap-2"><h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
-     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
-      {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
-     </tbody></Table.Root></div></section>
-    <section class="grid gap-2"><h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a touch counts in each group whose range holds it; a group without one counts every touch'}</span></h3>
-     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
-      {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
-     </tbody></Table.Root></div></section>
-    {#if (r.weightRanges?.length??0)>0}
-     <section class="grid gap-2">
-      <h3 class="font-medium">Weight ranges<span class="label font-normal"> · {labelSummary.total.pieces.toLocaleString('en-IN')} pc{labelSummary.total.pieces===1?'':'s'}</span></h3>
-      <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Weight range</th><th>Range</th><th class="num">Pieces</th></tr></thead><tbody>
-       {#each weightRangeRows as g (g.range.id)}
-        <tr>
-         <td class="font-medium">{g.range.name||`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'∞'}`}</td>
-         <td class="label tabular-nums">{g.range.id==='_other'?'Unmatched':`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'No limit'}`}</td>
-         <td class="num font-semibold tabular-nums">{labelsBusy&&!g.pieces?'…':g.pieces.toLocaleString('en-IN')}</td>
-        </tr>
-       {/each}
-      </tbody></Table.Root></div>
-     </section>
-    {/if}
     {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
+   </Tabs.Content>
+   <Tabs.Content value="racks" class="grid gap-2">
+    <h3 class="font-medium">Kept on racks{#if racks.length}<span class="label font-normal"> · {qtyLabel(onRacks,onRackPieces)} of {qtyLabel(stockTotal(r),piecesOf(r.stocks))} in stock</span>{/if}</h3>
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Rack</th><th>{imit?'Pieces':'Touch'}</th><th class="num">Weight</th></tr></thead><tbody>
+     {#each racks as x}<tr><td><a class="hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name}</a><div class="label">{x.rack.code}</div></td><td class="tabular-nums">{imit?(x.pieces??0):percent(x.touchBps)}</td><td class="num">{grams(x.weightMg)}</td></tr>{:else}<tr><td colspan="3" class="label">Not on any rack.</td></tr>{/each}
+    </tbody></Table.Root></div>
+   </Tabs.Content>
+   <Tabs.Content value="ranges" class="grid gap-2">
+    <h3 class="font-medium">Range groups<span class="label font-normal"> · {imit?'each counts the whole stock':'stock at a touch counts in each group whose range holds it; a group without one counts every touch'}</span></h3>
+    <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Group</th><th>Counts</th><th class="num">This product</th><th class="num">Whole group</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>
+     {#each ownRanges as v (v.group.id)}{@const mine=v.members.find(m=>m.product.id===r.id)}<tr><td><a class="hover:underline" href="/products?tab=range">{v.path}</a><div class="label">{v.members.length} product{v.members.length===1?'':'s'}</div></td><td class="tabular-nums">{imit?'Whole stock':viewRange(v)}</td><td class="num">{grams(mine?.held??0)}</td><td class="num">{grams(v.held)}</td><td class="num">{mine?.min?grams(mine.min):'No alert'}</td><td>{#if mine&&isShort(mine)}<PriorityBadge held={mine.held} min={mine.min}/>{:else}<span class="label">In stock</span>{/if}</td></tr>{:else}<tr><td colspan="6" class="label">Not in a group. Make one under Products → Range groups, such as Chain or Chain 50–60, and tick this product.</td></tr>{/each}
+    </tbody></Table.Root></div>
+   </Tabs.Content>
+   <Tabs.Content value="weight" class="grid gap-2">
+    {#if (r.weightRanges?.length??0)>0}
+     <h3 class="font-medium">Weight ranges<span class="label font-normal"> · {labelSummary.total.pieces.toLocaleString('en-IN')} pc{labelSummary.total.pieces===1?'':'s'}</span></h3>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Weight range</th><th>Range</th><th class="num">Pieces</th></tr></thead><tbody>
+      {#each weightRangeRows as g (g.range.id)}
+       <tr>
+        <td class="font-medium">{g.range.name||`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'∞'}`}</td>
+        <td class="label tabular-nums">{g.range.id==='_other'?'Unmatched':`${grams(g.range.minMg)} – ${g.range.maxMg?grams(g.range.maxMg):'No limit'}`}</td>
+        <td class="num font-semibold tabular-nums">{labelsBusy&&!g.pieces?'…':g.pieces.toLocaleString('en-IN')}</td>
+       </tr>
+      {/each}
+     </tbody></Table.Root></div>
+    {:else}
+     <p class="label rounded-md border px-3 py-4">No weight ranges configured. Edit this product to add weight ranges.</p>
+    {/if}
    </Tabs.Content>
    <Tabs.Content value="history">
     {#if historyError}<p class="text-destructive text-sm" role="alert">{historyError}</p>{/if}

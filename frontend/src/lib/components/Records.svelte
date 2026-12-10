@@ -2,6 +2,7 @@
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import * as Tabs from '$lib/components/ui/tabs';
+ import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { Search, Download, Plus, Printer, Eye, Pencil, Trash2, FileStack, BookOpen, ClipboardCheck, Layers, Store, Hammer, ReceiptText, ArrowRight, Globe } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { printRackSheets, getLabelSize } from '$lib/labels';
@@ -31,7 +32,7 @@
  import PaySlips from './PaySlips.svelte';
  import OrderConvert from './OrderConvert.svelte';
  import Owed from './Owed.svelte';
- import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
+ import { limitBreach, money, grams, percent, dateLabel, stockTotal, isLow, isLowRack, rackLimit, settingsOf, inGroup, imageSrc, canWrite, statusLabels, owed, fineOf, invoiceTypes, taxLabel, paymentParts, docFine, kindLabels, kindPath, canEdit, canDelete, isAffiliate, isSelfEmployee, editLock, deleteLock, isPosted, workDetail, workLabel, creditScore, amountOf, isImitation, piecesOf, qtyLabel, categoryColor, today, type BulkEdit, type ERPRecord, type Kind, type Company, type Metal } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { payState } from '$lib/algorithms';
  import { viewImages } from '$lib/imageview.svelte';
@@ -62,10 +63,48 @@
  const lowRack=(x:ERPRecord)=>isLowRack(x,settings);
  const statusOf=(x:ERPRecord)=>kind==='products'?(isLow(x)?'low':'ok'):kind==='customers'?(overLimit(x)?'over':'active'):kind==='commodities'?x.direction:kind==='invoices'?payState(x,records):lowRack(x)?'low':x.status;
  const text=(x:ERPRecord)=>`${x.name} ${x.code} ${x.rackItems.map(i=>i.productName).join(' ')} ${x.customerName} ${x.businessName} ${x.phones.join(' ')} ${x.email} ${x.category} ${x.group} ${x.hsn} ${x.qrCode}`.toLowerCase();
+ // Products: category-wise tabs in the product table, in the company's category order + any extra categories present on products.
+ let catTab=$state('all');
+ let categoryTabs=$derived.by(()=>{
+  if(kind!=='products')return [];
+  const list:string[]=[];
+  const seen=new Set<string>();
+  for(const c of [...store.categories,...all.map(x=>x.category)]){
+   const t=c.trim();
+   if(!t)continue;
+   const low=t.toLowerCase();
+   if(seen.has(low))continue;
+   seen.add(low);
+   list.push(t);
+  }
+  return list.map(name=>({name,color:categoryColor(company,name),count:all.filter(x=>x.category.trim().toLowerCase()===name.toLowerCase()).length}));
+ });
+ let uncatCount=$derived(kind==='products'?all.filter(x=>!x.category.trim()).length:0);
+ // Invoices and payments: date range selection (today, 7 days, this/last month, this year, all, or custom dates; default All).
+ type Period='today'|'week'|'month'|'last'|'year'|'all'|'dates';
+ const periods:[Period,string][]=[['today','Today'],['week','7 days'],['month','This month'],['last','Last month'],['year','This year'],['all','All'],['dates','Dates']];
+ let hasPeriod=$derived(kind==='invoices'||kind==='payments');
+ let period=$state<Period>('all');let from=$state('');let to=$state('');
+ const day=(d:Date)=>d.toISOString().slice(0,10);
+ const shift=(iso:string,days:number)=>day(new Date(Date.parse(`${iso}T12:00:00Z`)+days*86400000));
+ let dateRange=$derived.by(()=>{
+  const t=today(),[y,m]=t.split('-').map(Number);
+  switch(period){
+   case 'today':return {from:t,to:t};
+   case 'week':return {from:shift(t,-6),to:t};
+   case 'month':return {from:`${t.slice(0,7)}-01`,to:t};
+   case 'last':{const first=day(new Date(Date.UTC(y,m-2,1,12)));return {from:first,to:shift(`${t.slice(0,7)}-01`,-1)}}
+   case 'year':return {from:`${m>=4?y:y-1}-04-01`,to:t};
+   case 'dates':return {from,to};
+   default:return {from:'',to:''};
+  }
+ });
+ const inDateRange=(date:string)=>(!dateRange.from||date>=dateRange.from)&&(!dateRange.to||date<=dateRange.to);
+ let periodLabel=$derived(period==='all'?'all time':dateRange.from===dateRange.to&&dateRange.from?dateLabel(dateRange.from):`${dateRange.from?dateLabel(dateRange.from):'the start'} – ${dateRange.to?dateLabel(dateRange.to):'today'}`);
  // Until the API answers, the list narrows by plain text so typing feels instant.
  // Low racks come first, lightest on top; a search keeps its closest match first.
  const lowFirst=(list:ERPRecord[])=>kind==='racks'&&!query.trim()?[...list].sort((a,b)=>Number(lowRack(b))-Number(lowRack(a))||(lowRack(a)?a.weightMg-b.weightMg:0)):list;
- let filtered=$derived(lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income')))));
+ let filtered=$derived(lowFirst((found??all.filter(x=>text(x).includes(query.trim().toLowerCase()))).filter(x=>(filter==='all'||statusOf(x)===filter||(kind==='invoices'&&(filter==='tax'?!x.noTax:filter==='notax'&&x.noTax))||(kind==='expenses'&&(filter==='income'?x.direction==='income':filter==='expense'&&x.direction!=='income')))&&(kind!=='products'||listView!=='single'||catTab==='all'||(catTab==='__none__'? !x.category.trim():x.category.trim().toLowerCase()===catTab.toLowerCase()))&&(!hasPeriod||inDateRange(x.date)))));
  // Expenses & Incomes: money in and out of what is listed, and what is left.
  let flowTotals=$derived(kind==='expenses'?filtered.reduce((t,x)=>{if(x.direction==='income')t.in+=x.amountPaise;else t.out+=x.amountPaise;return t},{in:0,out:0}):{in:0,out:0});
  const flowSign=(r:ERPRecord)=>r.direction==='income'?'+':'−';
@@ -147,7 +186,7 @@
    <div class="flex min-w-0 flex-wrap items-center gap-2">
     {#if !['customers','products','racks'].includes(kind)||['low','over'].includes(statusOf(r))}<Status value={statusOf(r)}/>{/if}
     {#if kind==='customers'}<CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/>{/if}
-    {#if cardLine(r)}<span class="label min-w-0 truncate">{cardLine(r)}</span>{/if}
+    {#if cardLine(r)}<span class="label inline-flex min-w-0 items-center gap-1.5 truncate">{#if kind==='products'&&r.category&&categoryColor(company,r.category)}<span class="size-2 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{cardLine(r)}</span>{/if}
    </div>
    <div class="relative z-10 flex shrink-0 gap-0.5">
     {#if writable&&canEdit(r)}<Button variant="ghost" size="icon-sm" href={`${view(r)}/edit`} aria-label={`Edit ${r.code}`}><Pencil/></Button>{/if}
@@ -190,6 +229,16 @@
  </div>
 </div>
 {#if searchError}<p class="mt-2 text-destructive">{searchError}</p>{/if}
+{#if hasPeriod}<div class="no-print mt-3 flex flex-wrap items-center gap-2">
+ <ToggleGroup.Root type="single" variant="outline" size="sm" class="no-scrollbar max-w-full flex-nowrap justify-start overflow-x-auto bg-white" value={period} onValueChange={v=>{if(!v)return;period=v as typeof period;page=1;if(v==='dates'&&!from){from=`${today().slice(0,7)}-01`;to=today()}}} aria-label="Date range">{#each periods as [value,label] (value)}<ToggleGroup.Item {value} class="shrink-0">{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root>
+ {#if period==='dates'}<label class="flex items-center gap-1.5 text-sm"><span class="label">From</span><Input type="date" class="w-40" bind:value={from} max={to||undefined} oninput={()=>page=1}/></label><label class="flex items-center gap-1.5 text-sm"><span class="label">to</span><Input type="date" class="w-40" bind:value={to} min={from||undefined} oninput={()=>page=1}/></label>{/if}
+ <span class="label">{periodLabel}</span>
+</div>{/if}
+{#if kind==='products'&&listView==='single'&&categoryTabs.length>0}<Tabs.Root value={catTab} onValueChange={v=>{catTab=v;page=1}} class="mt-3"><Tabs.List variant="line" class="no-print no-scrollbar h-auto w-full justify-start gap-1 overflow-x-auto overflow-y-hidden border-b bg-transparent p-0" aria-label="Product categories">
+ <Tabs.Trigger value="all" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">All ({all.length})</Tabs.Trigger>
+ {#each categoryTabs as cat (cat.name)}<Tabs.Trigger value={cat.name} class="flex-none shrink-0 gap-1.5 px-3 py-2 text-sm font-medium">{#if cat.color}<span class="size-2.5 shrink-0 rounded-full" style:background={cat.color}></span>{/if}{cat.name} ({cat.count})</Tabs.Trigger>{/each}
+ {#if uncatCount>0}<Tabs.Trigger value="__none__" class="flex-none shrink-0 px-3 py-2 text-sm font-medium">Uncategorized ({uncatCount})</Tabs.Trigger>{/if}
+</Tabs.List></Tabs.Root>{/if}
 {#if kind==='expenses'}<div class="mt-3 grid grid-cols-3 gap-2 text-sm" aria-label="Totals of what is listed">
  <div class="rounded-lg border p-3"><div class="label">Incomes</div><div use:fit class="text-lg font-semibold tabular-nums text-emerald-700">+{money(flowTotals.in)}</div></div>
  <div class="rounded-lg border p-3"><div class="label">Expenses</div><div use:fit class="text-lg font-semibold tabular-nums text-red-700">−{money(flowTotals.out)}</div></div>
@@ -220,7 +269,7 @@
   <td><div class="flex items-center gap-2.5">{#if kind==='products'&&r.images[0]}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See the photos of ${r.name}`} title="See the photos" onclick={()=>viewImages(r.images,0,r.name)}><img src={imageSrc(r.images[0],true)} loading="lazy" alt="" class="size-9 rounded border object-cover"/></button>{/if}{#if kind==='customers'}{@const ring=ringOf(r.id)}{#if ring}<button type="button" class="shrink-0 rounded-full" title={`${ring.name} has a story`} aria-label={`Play the story of ${ring.name}`} onclick={()=>playRing(r.id)}><Avatar name={ring.name} logo={ring.logo} size={34} ring={ring.seen?'seen':'new'}/></button>{/if}{/if}<div class="min-w-0"><a class="text-left font-medium hover:underline" href={view(r)}>{titleOf(r)}</a>{#if kind==='racks'&&r.box}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Box</span>{/if}{#if isAffiliate(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Affiliate</span>{/if}{#if isSelfEmployee(r)}<span class='ml-1.5 rounded border px-1.5 py-0.5 text-xs font-medium'>Company</span>{/if}<div class="label">{sub(r)}</div></div></div></td>
   {#if kind==='customers'}<td>{#if r.phones.length}{r.phones.join(', ')}{:else}<span class="text-destructive">No phone</span>{/if}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if !imit}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}<td><CreditScore score={creditScore(r.id,store.records,undefined,metal)} compact/></td>
   {:else if kind==='employees'}<td>{r.phones.join(', ')||'—'}</td><td class="max-w-64 truncate">{r.address||'—'}</td><td class="num"><Owed value={balance(r)} format={money}/></td>{#if empWeight}<td class="num"><Owed value={fineOf(r,metal)} format={grams}/></td>{/if}
-  {:else if kind==='products'}<td>{r.category||'—'}<div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
+  {:else if kind==='products'}<td><div class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}<span>{r.category||'—'}</span></div><div class="label">{r.hsn?`HSN ${r.hsn}`:''}</div></td><td class="min-w-48">{#each r.stocks as s}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{imit?qtyLabel(s.weightMg,s.pieces):`${percent(s.touchBps)} · ${grams(s.weightMg)}`}</span>{:else}<span class="label">No stock</span>{/each}</td><td class="min-w-32">{#each racksOf(r) as x (x.rack.id)}<a class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums hover:underline" href={`/racks/${x.rack.id}`}>{x.rack.name} · {qtyLabel(x.weightMg,x.pieces)}</a>{:else}<span class="label">None</span>{/each}</td>
    <td class="num">{qtyLabel(stockTotal(r),piecesOf(r.stocks))}</td><td class="num">{money(r.saleRatePaise)}</td>
   {:else if kind==='racks'}<td>{r.group||'—'}</td><td class="tabular-nums whitespace-nowrap">{r.qrCode}</td><td class="min-w-48">{#each r.rackItems as i}<span class="mr-1 mb-1 inline-block rounded border px-1.5 py-0.5 text-xs tabular-nums">{i.productName} · {imit?qtyLabel(i.weightMg,i.pieces):`${percent(i.touchBps)} · ${qtyLabel(i.weightMg,i.pieces)}`}</span>{:else}<span class="label">Empty</span>{/each}</td><td class="num">{qtyLabel(r.weightMg,piecesOf(r.rackItems))}{#if lowRack(r)}<div class="label">Low at {grams(rackLimit(r,settings))}</div>{/if}</td>
   {:else}<td>{kind==='expenses'?r.name:r.customerName||'—'}</td><td class="whitespace-nowrap">{dateLabel(kind==='orders'?r.dueDate:r.date)}</td>{#if lined&&!imit}<td class="num">{grams(docFine(r))}</td>{:else if wageWeight}<td class="num">{r.fineMg?grams(r.fineMg):'—'}</td>{/if}<td class={['num',kind==='expenses'&&(r.direction==='income'?'text-emerald-700':'text-red-700')]}>{kind==='payments'?paymentParts(r).map(p=>p.short).join(' + '):kind==='expenses'?`${flowSign(r)}${money(r.amountPaise)}`:money(r.amountPaise)}{#if kind==='invoices'&&r.paidPaise>0&&r.status!=='paid'}<div class="label">{money(r.paidPaise)} paid</div>{/if}</td>
@@ -235,7 +284,7 @@
   </div></td>
  </tr>{/each}
  </tbody></Table.Root></TableMenu>
- {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
+ {:else}<div class="grid justify-items-center gap-3 px-4 py-12 text-center"><p class="font-medium">{query||filter!=='all'||(kind==='products'&&catTab!=='all')||(hasPeriod&&period!=='all')?'No matching records':`No ${label} yet`}</p>{#if writable&&!query&&filter==='all'&&!(kind==='products'&&catTab!=='all')&&!(hasPeriod&&period!=='all')}<Button href={`/${kindPath(kind)}/new${kind==='orders'&&orderSide==='sent'?'?type=purchase':''}`}><Plus data-icon="inline-start"/>{kind==='orders'&&orderSide==='sent'?'New purchase order':'Add the first one'}</Button>{/if}</div>{/if}
 </div>
 {#if kind==='orders'&&orderSide==='sent'}{/if}
 <div class="no-print mt-3 flex flex-wrap items-center justify-between gap-2"><span class="label">{filtered.length?`${(shown-1)*size+1}–${Math.min(shown*size,filtered.length)} of ${filtered.length}`:'0 records'}</span><div class="flex gap-2"><Button variant="outline" size="sm" disabled={shown===1} onclick={()=>page=shown-1}>Previous</Button><Button variant="outline" size="sm" disabled={shown*size>=filtered.length} onclick={()=>page=shown+1}>Next</Button></div></div>

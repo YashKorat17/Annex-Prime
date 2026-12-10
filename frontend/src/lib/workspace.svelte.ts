@@ -126,7 +126,18 @@ export class WorkspaceStore {
  async deleteFirm(id: string, password: string, code: string) { const reply = await api<Reply>(`/firms/${id}/delete`, 'POST', { password, code }); await this.loadFirms(); return reply; }
  async loadCategories() { this.categories = (await api<Reply<string[]>>('/categories')).data ?? []; }
  // Root alone (the API checks): the list in its order.
- async saveCategories(list: string[]) { const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list }); this.categories = reply.data ?? list; return reply; }
+ async saveCategories(list: string[], colors: Record<string, string> = this.company.categoryColors ?? {}) {
+  const reply = await api<Reply<string[]>>('/categories', 'PUT', { categories: list, colors });
+  const saved = reply.data ?? list;
+  this.categories = saved;
+  const kept: Record<string, string> = {};
+  for (const name of saved) {
+   const c = colors[name] ?? Object.entries(colors).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+   if (c) kept[name] = c;
+  }
+  this.company = { ...this.company, categoryColors: kept };
+  return reply;
+ }
  // Registering a company is two steps (firms.go): the details, what it works in and its password email a code; with the code they register it.
  async addFirm(input: Record<string, string | GSTSetup>) { const reply = await api<Reply<Company | null>>('/firms', 'POST', input); if (reply.data) await this.loadFirms(); return reply; }
  // The latest decisions of the sign-in risk check on this account (Settings → Devices).

@@ -5,6 +5,24 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.54', date: '2026-12-10',
+  changes: [
+   'Retail invoices now default to All time instead of This month.',
+   'Product detail pages now organize Stocks & details, Racks, Range groups, Weight ranges, and History into separate tabs.',
+   'Product table now shows category-wise tabs, and Categories support choosing a color for each category.',
+   'Invoices and Payments now include a date range selector (Today, 7 days, This month, Last month, This year, All, or custom dates).',
+   'Live rates (/liverates, MCX Futures on Overview, and Alt+R) are now gated to logged-in users with permission (root always has access), and Alt+R shows tabs to choose which price feed to view.',
+   'AnnexOne Desktop topbar now shows a single + button that opens a new window instead of browser tabs.',
+  ],
+  desktop: {
+   version: '1.13.0',
+   changes: [
+    'Added a Download folder option under Settings → General so users can choose where downloaded files are saved.',
+    'Topbar + button now opens a real new AnnexOne window instead of in-page tabs.',
+   ],
+  },
+ },
+ {
   version: '1.53', date: '2026-12-07',
   changes: [
    'Search across every page, global search (Ctrl+K), and product pickers now returns only matching records instead of showing every product or record.',

@@ -15,9 +15,9 @@ import { pathKind, type Kind } from './types';
 //   /settings  /team  /root …               the pages listed in appPages
 // Customers' pages (/help, /pay) are another app (main.ts → public/Public.svelte).
 
-export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms' | 'liverates';
-export const sitePages: Record<string, SitePage> = { '/': 'home', '/plans': 'plans', '/downloads': 'downloads', '/privacy': 'privacy', '/terms': 'terms', '/liverates': 'liverates' };
-export const siteTitles: Record<SitePage, string> = { home: 'Business ERP for gold, silver and general trade', plans: 'Plans', downloads: 'Downloads', privacy: 'Privacy', terms: 'Terms', liverates: 'Live Rates — Adinath Jewellers' };
+export type SitePage = 'home' | 'plans' | 'downloads' | 'privacy' | 'terms';
+export const sitePages: Record<string, SitePage> = { '/': 'home', '/plans': 'plans', '/downloads': 'downloads', '/privacy': 'privacy', '/terms': 'terms' };
+export const siteTitles: Record<SitePage, string> = { home: 'Business ERP for gold, silver and general trade', plans: 'Plans', downloads: 'Downloads', privacy: 'Privacy', terms: 'Terms' };
 
 export type AuthMode = 'login' | 'register' | 'forgot';
 export const authPages: Record<string, AuthMode> = { '/login': 'login', '/register': 'register', '/forgot-password': 'forgot' };
@@ -32,9 +32,9 @@ const aliases: Record<string, string> = {
 };
 
 // Pages of the workspace that are not a module's records.
-export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'root', 'changelog'] as const;
+export const appPages = ['reels', 'scanner', 'backups', 'team', 'activity', 'settings', 'storage', 'care', 'marginer', 'processes', 'apps', 'reminders', 'planner', 'ai', 'predictions', 'liverates', 'root', 'changelog'] as const;
 export type AppPage = (typeof appPages)[number];
-export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', root: 'Root console', changelog: 'Changelog' };
+export const pageTitles: Record<AppPage | 'aes' | 'chat' | 'profile' | 'tag', string> = { reels: 'Reels', profile: 'Profile', tag: 'Hashtag', chat: 'Messages', scanner: 'Scanner', backups: 'Backups', team: 'Team', activity: 'Activity log', settings: 'Settings', aes: 'Annex Ecosystem', storage: 'Storage', care: 'Customer care', marginer: 'Cost marginer', processes: 'Processes', apps: 'More apps', reminders: 'Annex Reminder', planner: 'Planner', ai: 'AI insights', predictions: 'Predictions', liverates: 'Live rates', root: 'Root console', changelog: 'Changelog' };
 
 export type View =
  | { page: 'overview' | 'missing' | AppPage }

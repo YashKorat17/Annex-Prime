@@ -86,11 +86,13 @@ type Company struct {
 	DevMode        string   `bson:"dev_mode,omitempty" json:"-"`
 	AllowDevices   []string `bson:"allow_dev,omitempty" json:"-"`
 	BlockedDevices []string `bson:"block_dev,omitempty" json:"-"`
-	// Categories are the company's own product categories, in its order (categories.go); CategoriesSet: a list was
-	// saved, so an empty one stays empty instead of offering the products' own categories.
-	Categories    []string   `bson:"cats,omitempty" json:"-"`
-	CategoriesSet bool       `bson:"cats_set,omitempty" json:"-"`
-	CategoriesAt  *time.Time `bson:"cats_at,omitempty" json:"-"`
+	// Categories are the company's own product categories, in its order (categories.go); CategoryColors maps a category
+	// name to its hex color (#rrggbb); CategoriesSet: a list was saved, so an empty one stays empty instead of offering
+	// the products' own categories.
+	Categories     []string          `bson:"cats,omitempty" json:"-"`
+	CategoryColors map[string]string `bson:"cat_clr,omitempty" json:"categoryColors,omitempty"`
+	CategoriesSet  bool              `bson:"cats_set,omitempty" json:"-"`
+	CategoriesAt   *time.Time        `bson:"cats_at,omitempty" json:"-"`
 	// Verified: the AnnexMart badge beside the business's name (annexmart.go), given or taken by the root account on
 	// the master console; the root account's own companies carry it always. VerifiedAt: when it was given.
 	Verified   bool       `bson:"verified,omitempty" json:"verified,omitempty"`
@@ -367,6 +369,8 @@ type User struct {
 	// AIFull: root let this person use every model of AI insights (root.go aiAccess); without it, and not root, the
 	// page is Statistics with Demand and Customers (fullAI).
 	AIFull bool `bson:"ai_full,omitempty" json:"aiFull,omitempty"`
+	// LiveRate: root let this person see live rates (MCX and live bullion feeds, root.go liveRateAccess); root always sees them.
+	LiveRate bool `bson:"live_rate,omitempty" json:"liveRate,omitempty"`
 	// StorageMB: custom storage limit in MB set by root (-1: unlimited, 0: use plan or default 200 MB).
 	StorageMB int `bson:"st_mb,omitempty" json:"storageMb,omitempty"`
 	// Firms: the other companies an owner's account runs besides TenantID, up to maxFirms in all (see firms.go).

@@ -15,7 +15,7 @@
  import { money, grams, dateLabel, stockTotal, lowList, fineOf, metalStock, amountOf, isImitation, piecesOf, qtyLabel, settingsOf, reminderDue, reminderState, reminderWhen, type ERPRecord, type Company, type Metal, type Reminder } from '$lib/types';
  // records are those of the metal the app works in, plus customers (whose amount and fine shown are that metal's). reminders: Annex Reminder's,
  // for those who see finance (none for the rest).
- let {records, company, metal, reminders=[], canWrite=()=>false}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean}=$props();
+ let {records, company, metal, reminders=[], canWrite=()=>false, liveRate=false}: {records:ERPRecord[];company:Company;metal:Metal;reminders?:Reminder[];canWrite?:(kind:string)=>boolean;liveRate?:boolean}=$props();
  // Right-click an invoice or order (long-press on a phone) for its menu: View, Edit, Print, Instant Print, PDF.
  const menu=(r:ERPRecord)=>recordMenu(r,{company,records,metal,writable:canWrite(r.kind)});
  // Each list shows its first 5; Show all opens the rest in place.
@@ -40,7 +40,7 @@
  // MCX Silver and Gold live futures rates (the contract root set as default) for jewellery and bullion businesses.
  let mcx=$state<MCXPrices|null>(null);let mcxBusy=$state(false);let mcxError=$state('');
  async function loadMCX(){mcxBusy=true;mcxError='';try{mcx=(await getMCXPrices()).data}catch(e){mcxError=(e as Error).message}finally{mcxBusy=false}}
- $effect(()=>{if(!general&&!mcx&&!mcxBusy&&!mcxError)void loadMCX()});
+ $effect(()=>{if(liveRate&&!general&&!mcx&&!mcxBusy&&!mcxError)void loadMCX()});
  let stats=$derived([
   {label:general?'Sales':`${metal} sales`,value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0),0)),sub:`${sales.length} issued sales invoices`,href:'/invoices'},
   {label:'Outstanding',value:money(sales.reduce((s,x)=>s+(x.amountPaise ?? 0)-(x.paidPaise ?? 0),0)),sub:`${sales.filter(x=>(x.paidPaise ?? 0)<(x.amountPaise ?? 0)).length} invoices awaiting payment`,href:'/invoices'},
@@ -58,7 +58,7 @@
 <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
  {#each stats as s}<a href={s.href} class="min-w-0 rounded-lg border p-4 hover:bg-muted"><div class="label">{s.label}</div><div use:fit class="mt-1 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{s.value}</div><div class="label mt-1">{s.sub}</div></a>{/each}
 </div>
-{#if !general}
+{#if liveRate&&!general}
 <!-- The expiry dates are the same for every company: AnnexOne fetches them by itself and root manages them on the master
      console, so there is no button here to fetch them again. -->
 <section class="mt-6 rounded-lg border p-4">

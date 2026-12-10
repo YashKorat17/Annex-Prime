@@ -8,7 +8,6 @@
  import Plans from './Plans.svelte';
  import Downloads from './Downloads.svelte';
  import Legal from './Legal.svelte';
- import LiveRates from './LiveRates.svelte';
  import LanguageSwitch from '../LanguageSwitch.svelte';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  // The public site for someone signed out: the home page, plans, downloads, privacy and terms, each at its own address
@@ -50,7 +49,6 @@
   {:else if page === 'plans' && gates.plans}<div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16"><Plans/></div>
   {:else if page === 'plans'}<div class="mx-auto grid max-w-xl justify-items-start gap-4 px-4 py-24 sm:px-6">{#if gates.loaded}<h1 class="text-xl font-semibold">Plans are not open yet</h1><p class="text-muted-foreground">AnnexOne does not take payments for plans yet. Create an account to start, or ask AnnexOne which plan suits your business.</p><div class="flex flex-wrap gap-2"><Button href="/register">Create account</Button><Button href="/" variant="outline">Home</Button></div>{/if}</div>
   {:else if page === 'downloads'}<div class="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16"><Downloads/></div>
- {:else if page === 'liverates'}<div class="mx-auto max-w-5xl px-4 py-12 sm:px-6 sm:py-16"><LiveRates/></div>
   {:else if page === 'privacy' || page === 'terms'}<div class="mx-auto max-w-3xl px-4 py-12 sm:px-6 sm:py-16"><Legal {page}/></div>
   {:else}<div class="mx-auto grid max-w-xl justify-items-start gap-4 px-4 py-24 sm:px-6"><p class="text-5xl font-semibold tracking-tight tabular-nums">404</p><h1 class="text-xl font-semibold">This page does not exist</h1><p class="text-muted-foreground">The address may be mistyped, or the page moved. Pages of your company open after you sign in.</p><div class="flex flex-wrap gap-2"><Button href="/">Go to the home page</Button><Button href="/login" variant="outline">Sign in</Button></div></div>{/if}
  </main>

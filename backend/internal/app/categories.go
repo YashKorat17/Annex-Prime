@@ -58,6 +58,20 @@ func (a *App) categories(ctx context.Context, tid string) []string {
 // cleanCategory is a category name with its spaces tidied.
 func cleanCategory(name string) string { return strings.Join(strings.Fields(name), " ") }
 
+// cleanCategoryColor keeps a valid #rrggbb hex color, lowercased; anything else is blank.
+func cleanCategoryColor(color string) string {
+	color = strings.ToLower(strings.TrimSpace(color))
+	if len(color) != 7 || color[0] != '#' {
+		return ""
+	}
+	for _, r := range color[1:] {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return ""
+		}
+	}
+	return color
+}
+
 // categoryOf is the list's own spelling of a category ("ear-rings" → "Ear-Rings"); "" when it is not on the list.
 func categoryOf(list []string, name string) string {
 	name = strings.TrimSpace(name)
@@ -100,14 +114,15 @@ func (a *App) listCategories(c *gin.Context) {
 	ok(c, 200, fmt.Sprintf("%d categories", len(list)), list)
 }
 
-// saveCategories: PUT /categories {categories}, the company's list in its order (write access to products). Names keep
-// the spelling typed (Ear-Rings); one listed twice, in any case, is kept once. An empty list is allowed.
+// saveCategories: PUT /categories {categories, colors}, the company's list in its order (write access to products).
+// Names keep the spelling typed (Ear-Rings); one listed twice, in any case, is kept once. An empty list is allowed.
 func (a *App) saveCategories(c *gin.Context) {
 	if !requireWrite(c, "products") {
 		return
 	}
 	var in struct {
-		Categories []string `json:"categories"`
+		Categories []string          `json:"categories"`
+		Colors     map[string]string `json:"colors"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badBody(c, "Invalid categories", err)
@@ -129,15 +144,30 @@ func (a *App) saveCategories(c *gin.Context) {
 		fail(c, 400, fmt.Sprintf("Keep up to %d categories", maxCategories))
 		return
 	}
+	colors := map[string]string{}
+	for k, v := range in.Colors {
+		if name := categoryOf(list, k); name != "" {
+			if clr := cleanCategoryColor(v); clr != "" {
+				colors[name] = clr
+			}
+		}
+	}
 	ctx, tid := c.Request.Context(), tenant(c)
 	before := a.categories(ctx, tid)
-	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, bson.M{"$set": bson.M{"cats": list, "cats_set": true, "cats_at": time.Now().UTC()}}); err != nil {
+	set := bson.M{"cats": list, "cats_set": true, "cats_at": time.Now().UTC()}
+	upd := bson.M{"$set": set}
+	if len(colors) > 0 {
+		set["cat_clr"] = colors
+	} else {
+		upd["$unset"] = bson.M{"cat_clr": ""}
+	}
+	if _, err := a.db.Collection("companies").UpdateOne(ctx, bson.M{"_id": tid}, upd); err != nil {
 		dbError(c, err)
 		return
 	}
 	a.hotCompanies.forget(tid)
 	a.hotCategories.forget(tid)
-	if err := a.auditChange(ctx, c, "changed categories", "companies", tid, strings.Join(list, ", "), map[string]any{"categories": before}, map[string]any{"categories": list}); err != nil {
+	if err := a.auditChange(ctx, c, "changed categories", "companies", tid, strings.Join(list, ", "), map[string]any{"categories": before}, map[string]any{"categories": list, "colors": colors}); err != nil {
 		dbError(c, err)
 		return
 	}

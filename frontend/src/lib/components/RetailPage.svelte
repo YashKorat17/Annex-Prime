@@ -15,7 +15,7 @@
  // /retail (Sales → Retail invoices): walk-in counter sales, kept in their own table on the API (kind retail, codes RTL-…), apart from
  // customer invoices. A retail buyer is not part of the customer base: the bill holds the buyer's name, phone and city, and the Buyers tab
  // is made from the bills. A retail bill is paid at the counter or later, in part or in full; its payments stay on the bill.
- // The page reads one period at a time (this month to start): its sales, what came in over the counter by method, the best-selling
+ // The page reads one period at a time (all time to start): its sales, what came in over the counter by method, the best-selling
  // products and the sales day by day; what is still owed counts every bill, whatever its date.
  let { store }: { store: WorkspaceStore } = $props();
  let writable = $derived(canWrite(store.user?.role ?? '', 'retail'));
@@ -30,7 +30,7 @@
  // The period: today, the last 7 days, this or last month, this financial year (from 1 April), everything, or dates of your own.
  type Period = 'today' | 'week' | 'month' | 'last' | 'year' | 'all' | 'dates';
  const periods: [Period, string][] = [['today', 'Today'], ['week', '7 days'], ['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['all', 'All'], ['dates', 'Dates']];
- let period = $state<Period>('month'); let from = $state(''); let to = $state('');
+ let period = $state<Period>('all'); let from = $state(''); let to = $state('');
  const day = (d: Date) => d.toISOString().slice(0, 10);
  const shift = (iso: string, days: number) => day(new Date(Date.parse(`${iso}T12:00:00Z`) + days * 86400000));
  let range = $derived.by(() => {

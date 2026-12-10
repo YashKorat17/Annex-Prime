@@ -510,9 +510,16 @@ func mcxForget() {
 	mcxLive.Unlock()
 }
 
+// canLiveRate: root, and the people root lets in (User.LiveRate, root.go liveRateAccess), can see live rates.
+func canLiveRate(u User) bool { return u.Root || u.LiveRate }
+
 // mcxPrices: GET /api/mcx/prices returns the default contract's MCX futures quote for SILVER and GOLD, rupees a
 // kilogram: the dashboard and the Alt+R rates window of every page.
 func (a *App) mcxPrices(c *gin.Context) {
+	if !canLiveRate(actor(c)) {
+		fail(c, 403, "Live rates are for the root account and the people it lets in")
+		return
+	}
 	mcxLive.Lock()
 	if mcxLive.data != nil && time.Since(mcxLive.at) < time.Minute {
 		data := mcxLive.data
@@ -552,6 +559,10 @@ func (a *App) mcxPrices(c *gin.Context) {
 // mcxExpiries: GET /api/mcx/expiries returns the active MCX expiry dates for SILVER and GOLD, the default marked. They are
 // the same for every company; only root changes them (master console).
 func (a *App) mcxExpiries(c *gin.Context) {
+	if !canLiveRate(actor(c)) {
+		fail(c, 403, "Live rates are for the root account and the people it lets in")
+		return
+	}
 	ctx := c.Request.Context()
 	var silver, gold []MCXExpiryItem
 	g, gctx := errgroup.WithContext(ctx)

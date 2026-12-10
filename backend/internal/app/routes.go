@@ -389,8 +389,9 @@ func (a *App) rootRoutes(api *gin.RouterGroup) {
 	root.PUT("/accounts/:id/subscription", a.giveSubscription)
 	root.DELETE("/accounts/:id/subscription", a.endSubscription)
 	root.POST("/accounts/:id/suspend", a.suspendAccount)
-	// Every model of AI insights for one person, an owner or a team member (aiAccess).
+	// Every model of AI insights or live rates for one person, an owner or a team member (aiAccess, liveRateAccess).
 	root.POST("/people/:id/ai", a.aiAccess)
+	root.POST("/people/:id/live-rate", a.liveRateAccess)
 	root.PATCH("/accounts/:id/storage", a.setStorageLimit)
 	// Subscription plans (root.go), not the companies' own Planner (planner.go).
 	root.GET("/plans", a.listPlans)

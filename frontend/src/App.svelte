@@ -16,7 +16,7 @@
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, featureLabels, fullAi, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase, patterns } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
@@ -69,6 +69,7 @@
  const SitePlansView = lazy(() => import('$lib/components/site/Plans.svelte'));
  const SiteDownloadsView = lazy(() => import('$lib/components/site/Downloads.svelte'));
  const SiteLegalView = lazy(() => import('$lib/components/site/Legal.svelte'));
+ const LiveRatesView = lazy(() => import('$lib/components/site/LiveRates.svelte'));
  const ProfilePageView = lazy(() => import('$lib/components/posts/ProfilePage.svelte'));
  const ReelsPageView = lazy(() => import('$lib/components/posts/ReelsPage.svelte'));
  const ChatPageView = lazy(() => import('$lib/components/chat/ChatPage.svelte'));
@@ -155,12 +156,12 @@
     return;
    }
    if(!e.altKey||e.ctrlKey||e.metaKey)return;
-   // Alt+R on any page, typing or not: today's MCX Gold and Silver rates (McxRates). Payments and metal stock switch their
-   // direction with Alt+Shift+R instead.
-   if(e.code==='KeyR'&&!e.shiftKey){e.preventDefault();ratesOpen=!ratesOpen;return}
+   // Alt+R on any page, typing or not: live rates (MCX Futures and live bullion feeds), only for users with live rate
+   // permission (root user always has access). Payments and metal stock switch their direction with Alt+Shift+R instead.
+   if(e.code==='KeyR'&&!e.shiftKey){if(!canLiveRate(store.user))return;e.preventDefault();ratesOpen=!ratesOpen;return}
    // Alt+Shift+G and Alt+Shift+S: the MCX Gold or Silver rate into the field being typed in, a gram or a kilogram as the
    // metal's weight unit is set (fillMcxRate). Save PDF keeps Ctrl+Shift+S.
-   if(e.shiftKey&&(e.code==='KeyG'||e.code==='KeyS')){e.preventDefault();e.stopImmediatePropagation();const m=e.code==='KeyG'?'Gold':'Silver',u=unitOf(settingsOf(store.company),m);
+   if(e.shiftKey&&(e.code==='KeyG'||e.code==='KeyS')){if(!canLiveRate(store.user))return;e.preventDefault();e.stopImmediatePropagation();const m=e.code==='KeyG'?'Gold':'Silver',u=unitOf(settingsOf(store.company),m);
     void import('$lib/mcx').then(({fillMcxRate})=>fillMcxRate(m,u,e.target)).then(r=>toast.success(`MCX ${m.toLowerCase()} ₹${Number(r.value).toLocaleString('en-IN',{minimumFractionDigits:2})} / ${u}${r.put?' put in the field':''} · expiry ${dateLabel(r.expiry)}`,{duration:r.put?1800:5000})).catch(err=>toast.error((err as Error).message));return}
    // Alt+N: a new record of this module; Alt+I, P, O, M: invoices, payments, orders, metal stock.
    const to=({KeyI:'/invoices',KeyP:'/payments',KeyO:'/orders',KeyM:gates.metalStock?'/metal-stock':''} as Record<string,string>)[e.code];
@@ -205,12 +206,13 @@
  let username=$state('');let usernameError=$state('');
  async function saveUsername(e:SubmitEvent){e.preventDefault();usernameError='';busy=true;try{toast.success((await store.updateAccount(username.trim().toLowerCase())).message)}catch(err){usernameError=(err as Error).message}finally{busy=false}}
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),username:String(f.get('username')).trim().toLowerCase(),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
- const shortcuts:[string,[string,string][]][]=[
-  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Esc','Go back'],['Alt+R','MCX Gold and Silver rates'],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'],['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
+ $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
+ let shortcuts=$derived<[string,[string,string][]][]>([
+  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
   ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
- ];
+ ]);
  let decisionBusy=$state(false);
  async function decideLogin(id:string,decision:'accept'|'block'){decisionBusy=true;try{const r=await store.decidePrivacyRequest(id,decision);toast.success(r.message)}catch(e){toast.error((e as Error).message)}finally{decisionBusy=false}}
  let newKind=$derived(view.page==='list'&&user&&canWrite(user.role,view.kind)?view.kind:view.page==='overview'&&user&&canWrite(user.role,'invoices')?'invoices' as Kind:undefined);
@@ -268,7 +270,7 @@
   {:else if gatedPage}<div class="mx-auto grid max-w-xl justify-items-center gap-3 py-16 text-center"><p class="text-xl font-semibold">{gatedPage}</p><p class="label">{'kind' in view?'Metal stock keeps fine, and an imitation metal such as General has none. Its stock is the products’ own, under Products.':'AnnexOne does not take payments for plans yet. Ask AnnexOne which plan suits your business.'}</p><Button variant="outline" href="/">Go to Overview</Button></div>
   <!-- Plans, downloads and the legal pages open here too, inside the workspace, for someone signed in. -->
   {:else if view.page==='site'}<div class="mx-auto max-w-6xl">{#if view.site==='plans'}{#if SitePlansView.current}{@const C=SitePlansView.current}<C access={store.access} signedIn/>{/if}{:else if view.site==='downloads'}{#if SiteDownloadsView.current}{@const C=SiteDownloadsView.current}<C root={!!user.root}/>{/if}{:else}<div class="mx-auto max-w-3xl">{#if SiteLegalView.current}{@const C=SiteLegalView.current}<C page={view.site}/>{/if}</div>{/if}</div>
-  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)}/>{/if}
+  {:else if view.page==='overview'}{#if DashboardView.current}{@const C=DashboardView.current}<C records={store.view} company={store.company} metal={store.metal} reminders={canRead(user.role,'expenses')&&hasFeature('reminders')?store.reminders:[]} canWrite={k=>canWrite(user.role,k)} liveRate={canLiveRate(user)}/>{/if}
   {:else if view.page==='list'&&view.kind==='retail'}{#if RetailPageView.current}{@const C=RetailPageView.current}<C {store}/>{/if}
   {:else if view.page==='list'}{#if RecordsView.current}{@const C=RecordsView.current}{#key view.kind}<C kind={view.kind} records={store.view} company={store.company} metal={store.metal} writable={canWrite(user.role,view.kind)} search={(q:string)=>store.search(q,view.page==='list'?view.kind:undefined)} remove={r=>action('archive',undefined,r)} removeMany={rows=>store.removeMany(rows)} bulkEdit={(edit,kind)=>store.bulkEdit(edit,kind)} {store} settleable={canSettle(user.role,view.kind)}/>{/key}{/if}
   {:else if view.page==='form'}
@@ -294,6 +296,7 @@
   {:else if view.page==='storage'}{#if StoragePageView.current}{@const C=StoragePageView.current}<C/>{/if}
   {:else if view.page==='ai'}{#if AiInsightsView.current}{@const C=AiInsightsView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}
   {:else if view.page==='predictions'}{#if fullAi(user)}{#if PredictionsView.current}{@const C=PredictionsView.current}{#key `${store.company.id}/${store.metal}`}<C {store}/>{/key}{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Predictions are for the root account and the people it lets in.</p>{/if}
+  {:else if view.page==='liverates'}{#if canLiveRate(user)}{#if LiveRatesView.current}{@const C=LiveRatesView.current}<C/>{/if}{:else}<p class="label rounded-lg border px-4 py-10 text-center">Live rates are for the root account and the people it lets in.</p>{/if}
   {:else if view.page==='scanner'}{#if ScannerView.current}{@const C=ScannerView.current}<C records={store.records}/>{/if}
   {:else if view.page==='marginer'}{#if MarginerPageView.current}{@const C=MarginerPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}
   {:else if view.page==='processes'}{#if ProcessesPageView.current}{@const C=ProcessesPageView.current}<C {store} writable={canWrite(user.role,'products')}/>{/if}
@@ -333,7 +336,7 @@
 <!-- Stories play full screen over any page: the overview's row, the customer list's rings and profiles open them. -->
 {#if viewer.ring>=0&&StoryViewerView.current}{@const C=StoryViewerView.current}<C/>{/if}
 {#if searchEver&&GlobalSearchView.current}{@const C=GlobalSearchView.current}<C {store} {user} bind:open={searchOpen}/>{/if}
-{#if ratesEver&&McxRatesView.current}{@const C=McxRatesView.current}<C bind:open={ratesOpen}/>{/if}
+{#if ratesEver&&canLiveRate(user)&&McxRatesView.current}{@const C=McxRatesView.current}<C bind:open={ratesOpen}/>{/if}
 {#if store.unlocking&&FirmUnlockView.current}{@const C=FirmUnlockView.current}<C {store}/>{/if}
 <!-- Private company login request when "Selected devices" is active and an unselected device enters valid credentials. -->
 {#if user.role==='owner'&&store.privacyRequests.length>0}{@const req=store.privacyRequests[0]}

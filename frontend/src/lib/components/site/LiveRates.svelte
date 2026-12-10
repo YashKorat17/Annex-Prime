@@ -65,8 +65,10 @@
     },
   ];
 
+  let { bullionId, compact = false }: { bullionId?: string; compact?: boolean } = $props();
   let selectedId = $state<string>('adinath');
-  let selected = $derived(BULLIONS.find((b) => b.id === selectedId) ?? BULLIONS[0]);
+  let activeId = $derived(bullionId || selectedId);
+  let selected = $derived(BULLIONS.find((b) => b.id === activeId) ?? BULLIONS[0]);
 
   let status = $state<'connecting' | 'live' | 'disconnected' | 'error'>('connecting');
   let rates = $state<RateItem[]>([]);
@@ -179,7 +181,7 @@
     s.on('mainProduct', async (raw: unknown) => {
       const decoded = await decodeZlib<Record<string, unknown>[] | { Rate?: RateItem[] }>(raw);
       if (seq !== connectionSeq) return;
-      const list = Array.isArray(decoded) ? decoded : decoded?.Rate;
+      const list = (Array.isArray(decoded) ? decoded : decoded?.Rate) as Record<string, unknown>[] | undefined;
       if (Array.isArray(list)) {
         rates = list
           .filter((r: Record<string, unknown>) => r.isView !== false && r.IsDisplay !== 'False')
@@ -234,11 +236,10 @@
   });
 </script>
 
-<section class="grid gap-8">
-  <div class="flex flex-wrap items-start justify-between gap-4 border-b pb-5">
-    <div class="grid gap-2">
-      <div class="flex flex-wrap items-center gap-2.5">
-        <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">Live Bullion Rates</h1>
+<section class={compact ? 'grid gap-4' : 'grid gap-8'}>
+  {#if compact}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2 text-sm">
         <span
           class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium {status === 'live'
             ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20'
@@ -255,34 +256,65 @@
           ></span>
           {status === 'live' ? 'Live' : status === 'connecting' ? 'Connecting…' : status === 'error' ? 'Error' : 'Disconnected'}
         </span>
+        <span class="text-muted-foreground">
+          <strong class="font-medium text-foreground">{selected.name}</strong>
+          (<a class="underline hover:text-foreground" href={selected.url} target="_blank" rel="noopener noreferrer">{selected.domain}</a>)
+        </span>
       </div>
-      <p class="text-sm text-muted-foreground">
-        Bullion: <strong class="font-medium text-foreground">{selected.name}</strong>
-        (<a class="underline hover:text-foreground" href={selected.url} target="_blank" rel="noopener noreferrer">{selected.domain}</a>)
-      </p>
-    </div>
-
-    <div class="flex flex-wrap items-center gap-4">
-      <label class="grid gap-1 text-xs text-muted-foreground">
-        <span>Select Bullion</span>
-        <select
-          bind:value={selectedId}
-          class="rounded-lg border bg-background px-3 py-1.5 text-sm font-medium text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          {#each BULLIONS as b (b.id)}
-            <option value={b.id}>{b.name}</option>
-          {/each}
-        </select>
-      </label>
-
       {#if lastUpdated}
-        <div class="text-right text-xs text-muted-foreground">
-          <div>Last tick</div>
-          <div class="font-mono text-sm font-medium text-foreground">{lastUpdated}</div>
-        </div>
+        <span class="font-mono text-xs text-muted-foreground">Last tick: <strong class="text-foreground">{lastUpdated}</strong></span>
       {/if}
     </div>
-  </div>
+  {:else}
+    <div class="flex flex-wrap items-start justify-between gap-4 border-b pb-5">
+      <div class="grid gap-2">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">Live Bullion Rates</h1>
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium {status === 'live'
+              ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20'
+              : status === 'connecting'
+                ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-600/20'
+                : 'bg-red-50 text-red-700 ring-1 ring-red-600/20'}"
+          >
+            <span
+              class="size-1.5 rounded-full {status === 'live'
+                ? 'animate-pulse bg-emerald-600'
+                : status === 'connecting'
+                  ? 'bg-amber-500'
+                  : 'bg-red-600'}"
+            ></span>
+            {status === 'live' ? 'Live' : status === 'connecting' ? 'Connecting…' : status === 'error' ? 'Error' : 'Disconnected'}
+          </span>
+        </div>
+        <p class="text-sm text-muted-foreground">
+          Bullion: <strong class="font-medium text-foreground">{selected.name}</strong>
+          (<a class="underline hover:text-foreground" href={selected.url} target="_blank" rel="noopener noreferrer">{selected.domain}</a>)
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-4">
+        <label class="grid gap-1 text-xs text-muted-foreground">
+          <span>Select Bullion</span>
+          <select
+            bind:value={selectedId}
+            class="rounded-lg border bg-background px-3 py-1.5 text-sm font-medium text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            {#each BULLIONS as b (b.id)}
+              <option value={b.id}>{b.name}</option>
+            {/each}
+          </select>
+        </label>
+
+        {#if lastUpdated}
+          <div class="text-right text-xs text-muted-foreground">
+            <div>Last tick</div>
+            <div class="font-mono text-sm font-medium text-foreground">{lastUpdated}</div>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   {#if errorMsg}
     <div class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

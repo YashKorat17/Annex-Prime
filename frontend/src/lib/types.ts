@@ -353,16 +353,21 @@ export const notesLabel = (notes: NoteCount[]) => notes.map(n => `${n.count} × 
 // signature: the person's own saved signature (an image ID), used to accept AES invoices with a signature.
 export interface User { id: string; name: string; email: string; username?: string; role: string; active: boolean; root?: boolean; signature?: string;
  /** Root let this person use every model of AI insights (root console); else the page is Statistics: Demand and Customers. */
- aiFull?: boolean }
+ aiFull?: boolean;
+ /** Root let this person see live rates (MCX and live bullion feeds); root always sees them without permission. */
+ liveRate?: boolean }
 /** Every model of AI insights (forecasts, patterns, reordering, the analytics engine): root and the people root lets in. */
 export const fullAi = (user: Pick<User, 'root' | 'aiFull'> | null | undefined) => !!(user?.root || user?.aiFull);
+/** Live rates (MCX Futures, Alt+R, and /liverates): root always sees them without permission; other logged-in users need permission. */
+export const canLiveRate = (user: Pick<User, 'root' | 'liveRate'> | null | undefined) => !!(user?.root || user?.liveRate);
 // An AES acceptance (backend aesaccept.go): who accepted and when, the signature image when signed, and an open asking to take it back
 // (undoBy: the company that asked; the other one approves).
 export interface AesAcceptance { at: string; byName: string; sign?: string; undoBy?: string; undoByName?: string; undoAt?: string }
 // Business details from registration; goldMg and silverMg are the metal stock balances.
 // bank and upi: the account and UPI ID the business is paid into, printed as Pay to on bills, estimates and orders.
 // industry: what kind of business it is (industry.ts); worksIn: gold, silver or general, chosen on registering.
-export interface Company { id: string; name: string; slug: string; username?: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null }
+export interface Company { id: string; name: string; slug: string; username?: string; currency: string; businessType?: string; industry?: string; worksIn?: string; email?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string; gstin?: string; pan?: string; bank?: BankDetails; upi?: string; logo?: string; logoFit?: LogoFit; goldMg?: number; silverMg?: number; metalsMg?: Record<string,number>; print?: PrintSettings; printRoutes?: PrintRoutes; settings?: Settings; workTemplates?: WorkTemplate[] | null; processTypes?: ProcessType[] | null; rangeGroups?: RangeGroup[] | null; categoryColors?: Record<string,string> }
+export const categoryColor = (c: Pick<Company, 'categoryColors'> | null | undefined, name?: string) => { if (!name || !c?.categoryColors) return ''; return c.categoryColors[name] ?? Object.entries(c.categoryColors).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? ''; };
 // How the company works: the metal the app opens in (oneMetal: the only one, with no Gold | Silver switch),
 // decimals for weights, low stock and low rack emails (mailTo empty: the business email), rack auto-remove: lines of
 // rackClearMg or less, unused for rackClearAfter months or days, come off their rack, and rackLowMg: the weight
@@ -494,8 +499,8 @@ export interface Feature { key: string; label: string; group: string; about: str
 export interface Plan { id: string; name: string; about: string; pricePaise: number; days: number; features: string[] | null; maxUsers: number; maxCompanies: number; storageMb?: number; default: boolean; active: boolean; createdAt?: string; updatedAt?: string }
 export interface Subscription { accountId: string; planId: string; full: boolean; free: boolean; startsAt: string; endsAt?: string; note: string; by: string; updatedAt: string }
 export interface RootCompany { id: string; name: string; slug: string; gstin: string; city: string; state: string; main: boolean; createdAt: string ; verified?: boolean }
-export interface RootMember { id: string; aiFull?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
-export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; aiFull?: boolean; storageMb?: number; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
+export interface RootMember { id: string; aiFull?: boolean; liveRate?: boolean; name: string; email: string; username: string; role: string; active: boolean; company: string; createdAt: string }
+export interface RootAccount { id: string; name: string; email: string; username: string; root?: boolean; aiFull?: boolean; liveRate?: boolean; storageMb?: number; active: boolean; createdAt: string; deleteAt?: string; companies: RootCompany[] | null; team: RootMember[] | null; subscription?: Subscription; access: Access }
 export interface RootOverview { accounts: number; users: number; activeUsers: number; companies: number; plans: number; subscriptions: number; free: number; ended: number; suspended: number; problems: number; blocks: number; defaultPlan: string }
 export interface Problem { id: string; code: string; topic: string; status: 'open'|'working'|'resolved'; by: string; email: string; company: string; slug: string; page: string; device: string; version: string; messages: { id: string; from: 'user'|'root'; by: string; text: string; at: string }[] | null; createdAt: string; updatedAt: string }
 export const problemTopics: Record<string,string> = { bug:'Something does not work', data:'Wrong numbers or data', slow:'Slow or not loading', print:'Printing', account:'Sign-in, account or devices', plan:'My plan or billing', idea:'An idea', other:'Something else' };
