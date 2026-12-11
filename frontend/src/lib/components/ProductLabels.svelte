@@ -1,7 +1,7 @@
 <script lang="ts">
  import { onDestroy, onMount, untrack } from 'svelte';
  import QRCode from 'qrcode';
- import { Barcode, Box, Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, QrCode, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
+ import { Barcode, Box, Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Pencil, Plus, Printer, QrCode, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -36,9 +36,9 @@
  type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean; boxed: boolean; rackId?: string };
 
  const prefsKey = 'annexprime-label-maker';
- type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; storeInBox: boolean; rackId: string; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
+ type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; autoRack: boolean; storeInBox: boolean; rackId: string; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
  const loadPrefs = (): Prefs => {
-  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, autoStock: false, storeInBox: false, rackId: '', symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
+  const base: Prefs = { mode: 'weight', bag: 0, precision: 2, steadySec: 1, auto: false, autoPrint: false, autoStock: false, autoRack: false, storeInBox: false, rackId: '', symbolText: '', symbolImage: '', showTouch: true, showSize: true, layoutId: '' };
   try {
    const raw = JSON.parse(localStorage.getItem(prefsKey) || '{}');
    const mode: Mode = raw.mode === 'plain' ? 'plain' : 'weight';
@@ -137,17 +137,29 @@
  }
  $effect(() => { void pickedId; refreshSummary(); });
 
- // Batches: one touch can hold many batches; view all barcodes of a batch in one place, print/PDF, or delete a batch.
+ // Batches: one touch can hold many batches; view all barcodes of a batch, update/delete labels inside a batch, mark finished/not finished, print/PDF, or delete a batch.
  let batches = $state<LabelBatch[]>([]);
  let batchesBusy = $state(false);
  let batchFilterTouch = $state<'current' | 'all'>('current');
  let batchCreateOpen = $state(false);
  let batchName = $state('');
+ let batchNotFinished = $state(false);
+ let batchTargetId = $state('');
  let batchSaving = $state(false);
  let activeBatch = $state<LabelBatch | null>(null);
  let activeBatchLabels = $state<ProductLabel[]>([]);
  let activeBatchOpen = $state(false);
  let activeBatchBusy = $state(false);
+ let editBatchName = $state('');
+ let editBatchNotFinished = $state(false);
+ let batchUpdating = $state(false);
+ let selectedBatchLabelIds = $state<string[]>([]);
+ let editBatchLabelId = $state('');
+ let editLblGross = $state<number | undefined>();
+ let editLblBag = $state<number | undefined>();
+ let editLblSize = $state('');
+ let editLblTouch = $state<number | undefined>();
+ let editLblBusy = $state(false);
  function loadBatches() {
   if (!picked.id) { batches = []; return; }
   batchesBusy = true;
@@ -159,30 +171,38 @@
  let visibleBatches = $derived(batchFilterTouch === 'all' || imit || !touchBps ? batches : batches.filter(b => b.touchBps === touchBps));
  async function createBatch() {
   if (!picked.id || !batchEligibleRows.length || batchSaving) return;
-  if (!imit && !touchBps) { toast.error('Pick or type a touch for this batch'); return; }
+  if (!batchTargetId && !imit && !touchBps) { toast.error('Pick or type a touch for this batch'); return; }
   batchSaving = true;
   try {
-   const payload = {
-    productId: picked.id,
-    touchBps: imit ? 0 : touchBps,
-    name: batchName.trim(),
-    rackId: prefs.storeInBox && selectedRack ? selectedRack.id : '',
-    labels: batchEligibleRows.map(r => ({
-     tag: r.tag,
-     touchBps: imit ? 0 : r.touchBps,
-     grossMg: r.grossMg,
-     bagMg: r.bagMg,
-     netMg: r.netMg,
-     size: r.size,
-    })),
-   };
-   const res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>('/labels/batches', 'POST', payload);
+   const labelsPayload = batchEligibleRows.map(r => ({
+    tag: r.tag,
+    touchBps: imit ? 0 : r.touchBps,
+    grossMg: r.grossMg,
+    bagMg: r.bagMg,
+    netMg: r.netMg,
+    size: r.size,
+   }));
+   let res: Reply<{ batch: LabelBatch; labels: ProductLabel[] }>;
+   if (batchTargetId) {
+    res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>(`/labels/batches/${encodeURIComponent(batchTargetId)}/labels`, 'POST', { labels: labelsPayload });
+   } else {
+    res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>('/labels/batches', 'POST', {
+     productId: picked.id,
+     touchBps: imit ? 0 : touchBps,
+     name: batchName.trim(),
+     rackId: prefs.storeInBox && selectedRack ? selectedRack.id : '',
+     notFinished: batchNotFinished,
+     labels: labelsPayload,
+    });
+   }
    const savedLabels = res.data?.labels ?? [];
    for (const lbl of savedLabels) {
     const target = rows.find(x => x.tag === lbl.tag);
     if (target) target.labelId = lbl.id;
    }
    batchName = '';
+   batchNotFinished = false;
+   batchTargetId = '';
    batchCreateOpen = false;
    loadBatches();
    refreshSummary();
@@ -191,16 +211,107 @@
  }
  async function openBatch(b: LabelBatch) {
   activeBatch = b;
+  editBatchName = b.name;
+  editBatchNotFinished = !!b.notFinished;
   activeBatchLabels = [];
+  selectedBatchLabelIds = [];
+  editBatchLabelId = '';
   activeBatchOpen = true;
   activeBatchBusy = true;
   try {
    const res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>(`/labels/batches/${encodeURIComponent(b.id)}`);
    activeBatch = res.data?.batch ?? b;
+   editBatchName = activeBatch.name;
+   editBatchNotFinished = !!activeBatch.notFinished;
    activeBatchLabels = res.data?.labels ?? [];
   } catch (e) {
    toast.error((e as Error).message || 'Could not load batch barcodes');
   } finally { activeBatchBusy = false; }
+ }
+ async function updateBatchDetails() {
+  if (!activeBatch || batchUpdating) return;
+  const cleanName = editBatchName.trim();
+  if (!cleanName) { toast.error('Enter a batch name'); return; }
+  batchUpdating = true;
+  try {
+   const res = await api<Reply<LabelBatch>>(`/labels/batches/${encodeURIComponent(activeBatch.id)}`, 'PATCH', {
+    name: cleanName,
+    notFinished: editBatchNotFinished,
+   });
+   const updated = res.data ?? { ...activeBatch, name: cleanName, notFinished: editBatchNotFinished };
+   activeBatch = updated;
+   batches = batches.map(x => x.id === updated.id ? { ...x, name: updated.name, notFinished: updated.notFinished } : x);
+   toast.success('Batch updated');
+  } catch (e) { toast.error((e as Error).message || 'Could not update batch'); } finally { batchUpdating = false; }
+ }
+ async function addTableRowsToActiveBatch() {
+  if (!activeBatch || !batchEligibleRows.length || batchSaving) return;
+  batchSaving = true;
+  try {
+   const res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>(`/labels/batches/${encodeURIComponent(activeBatch.id)}/labels`, 'POST', {
+    labels: batchEligibleRows.map(r => ({
+     tag: r.tag, touchBps: imit ? 0 : r.touchBps, grossMg: r.grossMg, bagMg: r.bagMg, netMg: r.netMg, size: r.size,
+    })),
+   });
+   for (const lbl of res.data?.labels ?? []) {
+    const target = rows.find(x => x.tag === lbl.tag);
+    if (target) target.labelId = lbl.id;
+   }
+   toast.success(res.message || 'Labels added to batch');
+   await openBatch(res.data?.batch ?? activeBatch);
+   loadBatches();
+   refreshSummary();
+  } catch (e) { toast.error((e as Error).message || 'Could not add labels to batch'); } finally { batchSaving = false; }
+ }
+ function startEditBatchLabel(lbl: ProductLabel) {
+  editBatchLabelId = lbl.id;
+  const g = lbl.grossMg || lbl.netMg;
+  editLblGross = Number((g / mgPer(wUnit)).toFixed(prec));
+  editLblBag = lbl.bagMg ? Number((lbl.bagMg / mgPer(wUnit)).toFixed(prec)) : 0;
+  editLblSize = lbl.size ?? '';
+  editLblTouch = lbl.touchBps ? lbl.touchBps / 100 : undefined;
+ }
+ async function saveBatchLabel(lbl: ProductLabel) {
+  if (editLblBusy) return;
+  const grossMgVal = roundPrecMg(fromUnit(editLblGross, wUnit), wUnit, prec);
+  const bagMgVal = roundPrecMg(fromUnit(editLblBag, wUnit), wUnit, prec);
+  const netMgVal = Math.max(0, grossMgVal - bagMgVal);
+  if (netMgVal <= 0) { toast.error('Net weight must be greater than zero'); return; }
+  const touchVal = imit ? 0 : Math.round((editLblTouch || 0) * 100);
+  if (touchVal < 0 || touchVal > 10000) { toast.error('Touch must be 0–100%'); return; }
+  editLblBusy = true;
+  try {
+   const res = await api<Reply<ProductLabel>>(`/labels/${encodeURIComponent(lbl.id)}`, 'PATCH', {
+    grossMg: grossMgVal, bagMg: bagMgVal, netMg: netMgVal, size: editLblSize.trim(), touchBps: touchVal,
+   });
+   const updated = res.data;
+   const delta = updated.netMg - lbl.netMg;
+   activeBatchLabels = activeBatchLabels.map(x => x.id === lbl.id ? updated : x);
+   if (activeBatch) {
+    activeBatch = { ...activeBatch, totalNetMg: Math.max(0, activeBatch.totalNetMg + delta) };
+    batches = batches.map(x => x.id === activeBatch!.id ? { ...x, totalNetMg: activeBatch!.totalNetMg } : x);
+   }
+   editBatchLabelId = '';
+   refreshSummary();
+   toast.success('Label updated');
+  } catch (e) { toast.error((e as Error).message || 'Could not update label'); } finally { editLblBusy = false; }
+ }
+ async function deleteBatchLabels(ids: string[]) {
+  if (!ids.length || !picked.id) return;
+  try {
+   const res = await api<{ message: string }>('/labels/remove', 'POST', { productId: picked.id, ids });
+   const idSet = new Set(ids);
+   const removedNet = activeBatchLabels.filter(x => idSet.has(x.id)).reduce((s, x) => s + x.netMg, 0);
+   activeBatchLabels = activeBatchLabels.filter(x => !idSet.has(x.id));
+   selectedBatchLabelIds = selectedBatchLabelIds.filter(id => !idSet.has(id));
+   for (const r of rows) if (r.labelId && idSet.has(r.labelId)) r.labelId = undefined;
+   if (activeBatch) {
+    activeBatch = { ...activeBatch, labelCount: activeBatchLabels.length, totalNetMg: Math.max(0, activeBatch.totalNetMg - removedNet) };
+    batches = batches.map(x => x.id === activeBatch!.id ? { ...x, labelCount: activeBatch!.labelCount, totalNetMg: activeBatch!.totalNetMg } : x);
+   }
+   refreshSummary();
+   toast.success(res.message || 'Deleted selected labels');
+  } catch (e) { toast.error((e as Error).message || 'Could not delete labels'); }
  }
  async function deleteBatch(b: LabelBatch) {
   try {
@@ -357,6 +468,7 @@
  $effect(() => { const l = layout, v = varsOf(draft); if (!l) { layoutPreview = ''; return; } void layoutSvg(l, v).then(s => layoutPreview = s).catch(() => layoutPreview = ''); });
 
  let rows = $state<Row[]>([]);
+ let selectedKeys = $state<string[]>([]);
  let batchEligibleRows = $derived(rows.filter(r => r.mode === 'weight' && r.netMg > 0 && r.productId === picked.id && (imit || r.touchBps === touchBps)));
  let showRangeCol = $derived(productRanges.length > 0 || rows.some(r => !!r.rangeLabel));
  let label = $state(getLabelSize('product'));
@@ -467,21 +579,23 @@
   nextTag = newLabelTag();
   if (prefs.mode === 'weight' && live !== null && live > 0) armed = false;
   if (auto) beep();
-  if (prefs.autoStock && canStock && picked.id) {
+  const wantStock = prefs.autoStock && canStock && picked.id;
+  const wantRack = prefs.autoRack && prefs.storeInBox && selectedRack && canRack && selectedRack.metal === picked.metal;
+  if (wantStock || wantRack) {
    const canAutoStock = row.mode === 'weight' && row.netMg > 0 && (imit || row.touchBps > 0);
    const canImitPlain = row.mode === 'plain' && imit && row.copies > 0;
    if (canAutoStock || canImitPlain) {
     const wt = row.mode === 'weight' ? row.netMg : 0;
     const pcs = imit ? (row.mode === 'weight' ? 1 : row.copies) : 0;
     const tb = imit ? 0 : row.touchBps;
-    if (prefs.storeInBox && selectedRack && canRack && selectedRack.metal === picked.metal) {
+    if (wantRack && selectedRack) {
      const targetRack = selectedRack;
-     void placeInRack(targetRack, picked, tb, wt, pcs, false).then(() => {
+     void placeInRack(targetRack, picked, tb, wt, pcs, !wantStock).then(() => {
       const target = rows.find(x => x.key === row.key);
-      if (target) { target.stocked = true; target.boxed = true; target.rackId = targetRack.id; }
+      if (target) { target.stocked = !!wantStock; target.boxed = true; target.rackId = targetRack.id; }
       scheduleRefresh();
-     }).catch(e => toast.error((e as Error).message || 'Could not add to box & stock'));
-    } else {
+     }).catch(e => toast.error((e as Error).message || (wantStock ? 'Could not add to rack & stock' : 'Could not add to rack')));
+    } else if (wantStock) {
      void store.action(picked, 'stock', { delta: wt, pieces: pcs, touchBps: tb, reason: `Generate barcode: ${row.tag || row.name}` }).then(() => {
       const target = rows.find(x => x.key === row.key);
       if (target) target.stocked = true;
@@ -492,8 +606,8 @@
   if (prefs.autoPrint) { if (instantReason) toast.error(`Not printed: Instant Print is off (${instantReason})`, { id: 'auto-print-off' }); else void instant([row], true); }
   if (prefs.mode !== 'weight') size = '';
  }
- async function reverseRow(row: Row) {
-  if (row.labelId) {
+ async function reverseRow(row: Row, skipLabelDelete = false) {
+  if (row.labelId && !skipLabelDelete) {
    void api(`/labels/${row.labelId}`, 'DELETE').then(() => refreshSummary()).catch(() => {});
   }
   const rowImit = isImitation(settings, row.metal);
@@ -516,12 +630,39 @@
  function remove(key: string) {
   const row = rows.find(r => r.key === key);
   rows = rows.filter(r => r.key !== key);
+  selectedKeys = selectedKeys.filter(k => k !== key);
   if (row) void reverseRow(row);
  }
- function clearRows() {
+ async function removeSelected() {
+  if (!selectedKeys.length) return;
+  const sel = new Set(selectedKeys);
+  const targets = rows.filter(r => sel.has(r.key));
+  const labelIds = targets.map(r => r.labelId).filter((id): id is string => !!id);
+  rows = rows.filter(r => !sel.has(r.key));
+  selectedKeys = [];
+  if (labelIds.length && picked.id) {
+   try {
+    await api('/labels/remove', 'POST', { productId: picked.id, ids: labelIds });
+    refreshSummary();
+    loadBatches();
+   } catch (e) { toast.error((e as Error).message || 'Could not delete selected labels'); }
+  }
+  for (const r of targets) void reverseRow(r, true);
+  toast.success(`Removed ${targets.length} label${targets.length === 1 ? '' : 's'}`);
+ }
+ async function clearRows() {
   const prev = rows;
+  const labelIds = prev.map(r => r.labelId).filter((id): id is string => !!id);
   rows = [];
-  for (const r of prev) void reverseRow(r);
+  selectedKeys = [];
+  if (labelIds.length && picked.id) {
+   try {
+    await api('/labels/remove', 'POST', { productId: picked.id, ids: labelIds });
+    refreshSummary();
+    loadBatches();
+   } catch { /* fall back individually if needed */ }
+  }
+  for (const r of prev) void reverseRow(r, true);
  }
 
  // The scale: shared stream, F9/F10 settings, auto-deduction, and ~1 second steady auto-add.
@@ -624,31 +765,47 @@
  let stockOpen = $state(false);
  let stockRows = $state<StockRow[]>([]);
  let stocking = $state(false);
+ let stockApplyStock = $state(true);
+ let stockApplyRack = $state(false);
  let canStock = $derived(!!store.user && canWrite(store.user.role, 'products'));
- let unstocked = $derived(rows.filter(r => !r.stocked || (prefs.storeInBox && selectedRack && !r.boxed)));
+ let unstockedOnly = $derived(rows.filter(r => !r.stocked));
+ let unboxedOnly = $derived(prefs.storeInBox && selectedRack ? rows.filter(r => !r.boxed) : []);
  let unsavedLabels = $derived(rows.filter(r => r.mode === 'weight' && r.netMg > 0 && !r.labelId));
  let savingLabels = $state(false);
  async function addLabels() {
   if (!unsavedLabels.length || savingLabels) return;
   savingLabels = true;
-  let saved = 0;
   try {
+   const byProd = new Map<string, Row[]>();
    for (const r of unsavedLabels) {
-    const res = await api<Reply<ProductLabel>>('/labels', 'POST', {
-     productId: r.productId, rackId: prefs.storeInBox && selectedRack ? selectedRack.id : '',
-     tag: r.tag, touchBps: r.touchBps, grossMg: r.grossMg, bagMg: r.bagMg, netMg: r.netMg, size: r.size
+    const arr = byProd.get(r.productId) ?? [];
+    arr.push(r);
+    byProd.set(r.productId, arr);
+   }
+   let saved = 0;
+   for (const [pid, list] of byProd) {
+    const res = await api<Reply<ProductLabel[]>>('/labels/bulk', 'POST', {
+     productId: pid,
+     rackId: prefs.storeInBox && selectedRack ? selectedRack.id : '',
+     labels: list.map(r => ({
+      tag: r.tag, touchBps: r.touchBps, grossMg: r.grossMg, bagMg: r.bagMg, netMg: r.netMg, size: r.size,
+     })),
     });
-    const target = rows.find(x => x.key === r.key);
-    if (target) target.labelId = res.data.id;
-    saved++;
+    for (const lbl of res.data ?? []) {
+     const target = rows.find(x => x.tag === lbl.tag);
+     if (target) { target.labelId = lbl.id; saved++; }
+    }
    }
    refreshSummary();
    toast.success(saved === 1 ? 'Added 1 label to database' : `Added ${saved} labels to database`);
   } catch (e) { toast.error((e as Error).message || 'Could not save labels'); } finally { savingLabels = false; }
  }
- function openStock() {
+ function openStock(target: 'stock' | 'rack' = 'stock') {
+  stockApplyStock = target === 'stock';
+  stockApplyRack = target === 'rack' && !!(prefs.storeInBox && selectedRack && canRack);
+  const source = target === 'rack' ? unboxedOnly : unstockedOnly;
   const out: StockRow[] = [];
-  for (const r of unstocked) {
+  for (const r of source) {
    const im = isImitation(settings, r.metal), unit = unitOf(settings, r.metal), touchBps = im ? 0 : r.touchBps, dec = r.precision ?? prec;
    let s = out.find(x => x.productId === r.productId && Math.round((x.touch || 0) * 100) === touchBps && x.allStocked === r.stocked);
    if (!s) { s = { productId: r.productId, name: r.name, metal: r.metal, imit: im, unit, precision: dec, touch: im ? undefined : touchBps ? touchBps / 100 : undefined, weight: 0, pieces: 0, labels: 0, keys: [], allStocked: r.stocked }; out.push(s); }
@@ -659,6 +816,7 @@
   stockRows = out; stockOpen = true;
  }
  async function addStock() {
+  if (!stockApplyStock && !stockApplyRack) { toast.error('Select Add to stock, Add to rack, or both'); return; }
   for (const s of stockRows) {
    if (!s.imit && (!s.touch || s.touch <= 0 || s.touch > 100)) { toast.error(`Enter the touch of ${s.name} (0.01–100%)`); return; }
    if (!s.imit && !(s.weight && s.weight > 0)) { toast.error(`Enter the weight of ${s.name} to add`); return; }
@@ -667,23 +825,28 @@
   stocking = true;
   let done = 0;
   try {
-   if (prefs.storeInBox && selectedRack && boxWeightMg !== (selectedRack.boxWeightMg ?? 0)) {
+   if (stockApplyRack && prefs.storeInBox && selectedRack && boxWeightMg !== (selectedRack.boxWeightMg ?? 0)) {
     await saveBoxWeightToRack();
    }
    for (const s of stockRows) {
     const p = products.find(x => x.id === s.productId); if (!p) continue;
     const wt = fromUnit(s.weight, s.unit), tb = s.imit ? 0 : Math.round((s.touch || 0) * 100), pcs = s.imit ? s.pieces : 0;
-    if (prefs.storeInBox && selectedRack && canRack && selectedRack.metal === p.metal) {
-     await placeInRack(selectedRack, p, tb, wt, pcs, s.allStocked);
-     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) { row.stocked = true; row.boxed = true; row.rackId = selectedRack.id; } }
-    } else {
+    if (stockApplyRack && prefs.storeInBox && selectedRack && canRack && selectedRack.metal === p.metal) {
+     const keepStock = !stockApplyStock || s.allStocked;
+     await placeInRack(selectedRack, p, tb, wt, pcs, keepStock);
+     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) { if (!keepStock) row.stocked = true; row.boxed = true; row.rackId = selectedRack.id; } }
+    } else if (stockApplyStock) {
      await store.action(p, 'stock', { delta: wt, pieces: pcs, touchBps: tb, reason: `Generate barcode: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
      for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) row.stocked = true; }
     }
     done++;
    }
-   if (prefs.storeInBox && selectedRack) scheduleRefresh();
-   toast.success(prefs.storeInBox && selectedRack ? `Added ${done} product${done === 1 ? '' : 's'} to ${selectedRack.name}` : done === 1 ? `Added to the stock of ${stockRows[0].name}` : `Added to the stock of ${done} products`);
+   if (stockApplyRack && prefs.storeInBox && selectedRack) scheduleRefresh();
+   toast.success(
+    stockApplyRack && selectedRack
+     ? stockApplyStock ? `Added ${done} product${done === 1 ? '' : 's'} to stock & ${selectedRack.name}` : `Placed ${done} product${done === 1 ? '' : 's'} in ${selectedRack.name} (stock unchanged)`
+     : done === 1 ? `Added to the stock of ${stockRows[0].name}` : `Added to the stock of ${done} products`
+   );
    stockOpen = false;
   } catch (e) { toast.error((e as Error).message); } finally { stocking = false; }
  }
@@ -935,16 +1098,22 @@
       </div>
      </div>
 
-     <div class="grid gap-2 sm:grid-cols-2">
+     <div class="grid gap-2 sm:grid-cols-3">
       <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoPrint && 'border-emerald-300 bg-emerald-50/60']}>
        <Checkbox class="mt-1" bind:checked={prefs.autoPrint}/>
-       <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Zap class="size-4"/>Auto-print</span><span class="label">{instantReason ? `Instant Print is off (${instantReason}): labels are added to the table and print with Print all.` : 'Each label prints on AnnexOne Desktop’s label printer as soon as it is added.'}</span></span>
+       <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Zap class="size-4"/>Auto-print</span><span class="label">{instantReason ? `Instant Print is off (${instantReason}): labels print with Print all.` : 'Prints on AnnexOne Desktop’s label printer as soon as added.'}</span></span>
       </label>
       {#if canStock}
        <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoStock && 'border-emerald-300 bg-emerald-50/60']}>
         <Checkbox class="mt-1" bind:checked={prefs.autoStock}/>
-        <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><PackagePlus class="size-4"/>Add to stock{prefs.storeInBox && selectedRack ? ` & ${selectedRack.name}` : ' also'}</span><span class="label">Yes: automatically adds each generated weighed label to the product’s stock{prefs.storeInBox && selectedRack ? ` and stores it in ${selectedRack.name}` : ''}.</span></span>
+        <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><PackagePlus class="size-4"/>Add to stock</span><span class="label">Adds each weighed label to product stock (leave off if purchase stock is already in stock).</span></span>
        </label>
+       {#if canRack}
+        <label class={['flex items-start gap-3 rounded-md border p-3', prefs.autoRack && prefs.storeInBox && selectedRack && 'border-sky-300 bg-sky-50/60']}>
+         <Checkbox class="mt-1" bind:checked={prefs.autoRack}/>
+         <span class="grid gap-0.5"><span class="flex items-center gap-1.5 font-medium"><Box class="size-4"/>Add to rack / box</span><span class="label">{prefs.storeInBox && selectedRack ? `Places each label in ${selectedRack.name}${prefs.autoStock ? ' & product stock' : ' only (stock unchanged)'}.` : 'Enable Store in Box / Rack above and pick a rack.'}</span></span>
+        </label>
+       {/if}
       {/if}
      </div>
     </div>
@@ -985,18 +1154,20 @@
    <div class="grid gap-2">
     <div class="flex flex-wrap items-center gap-2"><span class="font-medium">Labels</span><Badge variant="secondary">{total}</Badge>{#if printedCount}<Badge variant="outline" class="border-emerald-300 text-emerald-700"><Check/>{printedCount} printed</Badge>{/if}
      <span class="ml-auto flex flex-wrap gap-2">
+      {#if selectedKeys.length}<Button size="sm" variant="destructive" disabled={busy} onclick={() => void removeSelected()}><Trash2 data-icon="inline-start"/>Delete {selectedKeys.length}</Button>{/if}
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('pdf')}><FileDown data-icon="inline-start"/>PDF</Button>
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('print')}><Printer data-icon="inline-start"/>Print all</Button>
       {#if !instantReason}<Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('instant')}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
-      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" variant="outline" disabled={!batchEligibleRows.length || busy || batchSaving} onclick={() => batchCreateOpen = true} title="Save this touch’s weighed barcodes as a batch to view, print, or delete together"><Box data-icon="inline-start"/>Save Batch</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight to stock (and Box/Rack if selected)"><PackagePlus data-icon="inline-start"/>{prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button>{/if}
+      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" variant="outline" disabled={!batchEligibleRows.length || busy || batchSaving} onclick={() => { batchTargetId = ''; batchCreateOpen = true; }} title="Save this touch’s weighed barcodes as a batch (or add to an existing batch)"><Box data-icon="inline-start"/>Save Batch</Button><Button size="sm" variant="outline" disabled={!unstockedOnly.length || busy} onclick={() => openStock('stock')} title="Add weight to product stock only"><PackagePlus data-icon="inline-start"/>Add to stock</Button>{#if prefs.storeInBox && selectedRack}<Button size="sm" disabled={!unboxedOnly.length || busy} onclick={() => openStock('rack')} title="Place into selected rack/box (can leave product stock unchanged)"><Box data-icon="inline-start"/>Add to {selectedRack.name}</Button>{/if}{/if}
       <Button size="sm" variant="ghost" disabled={!rows.length} onclick={clearRows}><Trash2 data-icon="inline-start"/>Clear</Button>
      </span>
     </div>
     <div class="overflow-x-auto rounded-md border">
      <Table.Root>
-      <Table.Header><Table.Row><Table.Head>#</Table.Head><Table.Head>Product</Table.Head><Table.Head>Touch</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if showRangeCol}<Table.Head>Weight range</Table.Head>{/if}<Table.Head>Holds</Table.Head><Table.Head>Status</Table.Head><Table.Head class="text-right">Labels</Table.Head><Table.Head></Table.Head></Table.Row></Table.Header>
+      <Table.Header><Table.Row><Table.Head class="w-8"><Checkbox aria-label="Select all labels" checked={rows.length > 0 && selectedKeys.length === rows.length} onCheckedChange={v => selectedKeys = v ? rows.map(r => r.key) : []}/></Table.Head><Table.Head>#</Table.Head><Table.Head>Product</Table.Head><Table.Head>Touch</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if showRangeCol}<Table.Head>Weight range</Table.Head>{/if}<Table.Head>Holds</Table.Head><Table.Head>Status</Table.Head><Table.Head class="text-right">Labels</Table.Head><Table.Head></Table.Head></Table.Row></Table.Header>
       <Table.Body>
        {#each rows as r, i (r.key)}<Table.Row>
+        <Table.Cell><Checkbox aria-label={`Select row ${i + 1}`} checked={selectedKeys.includes(r.key)} onCheckedChange={v => selectedKeys = v ? [...selectedKeys, r.key] : selectedKeys.filter(k => k !== r.key)}/></Table.Cell>
         <Table.Cell class="tabular-nums">{i + 1}</Table.Cell>
         <Table.Cell><div class="font-medium" translate="no">{r.name}</div><code class="label" translate="no">{code(r)}</code></Table.Cell>
         <Table.Cell class="tabular-nums">{r.touchBps ? percent(r.touchBps) : '—'}</Table.Cell>
@@ -1018,7 +1189,7 @@
         <Table.Cell class="text-right"><Input type="number" min="1" max="500" step="1" class="ml-auto h-8 w-16 text-right" aria-label={`Labels of row ${i + 1}`} bind:value={r.copies}/></Table.Cell>
         <Table.Cell class="whitespace-nowrap text-right">{#if !instantReason}<Button size="icon" variant="ghost" aria-label={`${r.printed === 'failed' ? 'Print again' : 'Instant print'} row ${i + 1}`} title={r.printed === 'failed' ? 'Print again' : 'Instant print'} disabled={busy || r.printed === 'busy'} onclick={() => run('instant', [r])}>{#if r.printed === 'failed'}<RotateCcw/>{:else}<Zap/>{/if}</Button>{/if}<Button size="icon" variant="ghost" aria-label={`Remove row ${i + 1}`} onclick={() => remove(r.key)}><Trash2/></Button></Table.Cell>
        </Table.Row>
-       {:else}<Table.Row><Table.Cell colspan={showRangeCol ? 12 : 11} class="py-6 text-center text-muted-foreground">No labels yet. {prefs.mode === 'weight' ? 'Put a piece on the scale, or type its weight, then Add to table.' : 'Pick a product, then Add to table.'}</Table.Cell></Table.Row>{/each}
+       {:else}<Table.Row><Table.Cell colspan={showRangeCol ? 13 : 12} class="py-6 text-center text-muted-foreground">No labels yet. {prefs.mode === 'weight' ? 'Put a piece on the scale, or type its weight, then Add to table.' : 'Pick a product, then Add to table.'}</Table.Cell></Table.Row>{/each}
       </Table.Body>
      </Table.Root>
     </div>
@@ -1046,11 +1217,14 @@
       {#each visibleBatches as b (b.id)}
        <div class="flex items-center justify-between gap-2 rounded-md border bg-white px-3 py-2 text-xs">
         <div class="min-w-0">
-         <div class="truncate font-medium">{b.name}</div>
+         <div class="flex flex-wrap items-center gap-1.5">
+          <span class="truncate font-medium">{b.name}</span>
+          {#if b.notFinished}<Badge variant="outline" class="border-amber-400 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-800">Not finished product</Badge>{/if}
+         </div>
          <div class="label truncate tabular-nums">{b.touchBps ? `${percent(b.touchBps)} · ` : ''}{b.labelCount} pc{b.labelCount === 1 ? '' : 's'} · {grams(b.totalNetMg)}{b.rackName ? ` · ${b.rackName}` : ''}</div>
         </div>
         <div class="flex shrink-0 items-center gap-1">
-         <Button type="button" size="sm" variant="outline" class="h-7 px-2 text-xs" onclick={() => void openBatch(b)}>View all</Button>
+         <Button type="button" size="sm" variant="outline" class="h-7 px-2 text-xs" onclick={() => void openBatch(b)}>View / edit</Button>
          {#if canStock}<Button type="button" size="icon" variant="ghost" class="size-7 text-destructive" aria-label={`Delete batch ${b.name}`} onclick={() => void deleteBatch(b)}><Trash2 class="size-3.5"/></Button>{/if}
         </div>
        </div>
@@ -1067,49 +1241,108 @@
  <Dialog.Content class="sm:max-w-md">
   <Dialog.Header>
    <Dialog.Title>Save as Batch</Dialog.Title>
-   <Dialog.Description>Save {batchEligibleRows.length} weighed barcode{batchEligibleRows.length === 1 ? '' : 's'} for <strong>{picked.name}</strong>{!imit && touchBps ? ` at ${percent(touchBps)}` : ''} into one batch.</Dialog.Description>
+   <Dialog.Description>Save {batchEligibleRows.length} weighed barcode{batchEligibleRows.length === 1 ? '' : 's'} for <strong>{picked.name}</strong>{!imit && touchBps ? ` at ${percent(touchBps)}` : ''} into a new or existing batch.</Dialog.Description>
   </Dialog.Header>
   <form class="grid gap-3" onsubmit={e => { e.preventDefault(); void createBatch(); }}>
-   <label class="field"><span class="label">Batch name (optional)</span><Input maxlength={80} placeholder="e.g. Morning tray, Batch 1" bind:value={batchName}/></label>
-   <div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={() => batchCreateOpen = false}>Cancel</Button><Button type="submit" disabled={batchSaving || !batchEligibleRows.length}>{batchSaving ? 'Saving…' : 'Save Batch'}</Button></div>
+   {#if visibleBatches.length}
+    <label class="field">
+     <span class="label">Save into</span>
+     <NativeSelect class="w-full" bind:value={batchTargetId}>
+      <option value="">Create a new batch</option>
+      {#each visibleBatches as b (b.id)}<option value={b.id}>Add to: {b.name} ({b.labelCount} pcs{b.notFinished ? ' · Not finished' : ''})</option>{/each}
+     </NativeSelect>
+    </label>
+   {/if}
+   {#if !batchTargetId}
+    <label class="field"><span class="label">Batch name (optional)</span><Input maxlength={80} placeholder="e.g. Morning tray, Upcoming stock" bind:value={batchName}/></label>
+    <label class="flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 text-sm">
+     <Checkbox class="mt-0.5" bind:checked={batchNotFinished}/>
+     <span><span class="font-medium">Not finished product</span><span class="label block text-xs">Tick if these pieces are raw / upcoming stock and not finished products yet.</span></span>
+    </label>
+   {/if}
+   <div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={() => batchCreateOpen = false}>Cancel</Button><Button type="submit" disabled={batchSaving || !batchEligibleRows.length}>{batchSaving ? 'Saving…' : batchTargetId ? 'Add to Batch' : 'Save Batch'}</Button></div>
   </form>
  </Dialog.Content>
 </Dialog.Root>
 
 <Dialog.Root bind:open={activeBatchOpen}>
- <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+ <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
   <Dialog.Header>
-   <Dialog.Title>{activeBatch?.name ?? 'Batch'}{#if activeBatch?.touchBps} · {percent(activeBatch.touchBps)}{/if}</Dialog.Title>
+   <Dialog.Title class="flex flex-wrap items-center gap-2">
+    <span>{activeBatch?.name ?? 'Batch'}{#if activeBatch?.touchBps} · {percent(activeBatch.touchBps)}{/if}</span>
+    {#if activeBatch?.notFinished}<Badge variant="outline" class="border-amber-400 bg-amber-50 text-amber-800">Not finished product</Badge>{/if}
+   </Dialog.Title>
    <Dialog.Description>{picked.name} · {activeBatchLabels.length} active barcode{activeBatchLabels.length === 1 ? '' : 's'} · {grams(activeBatch?.totalNetMg ?? 0)}{activeBatch?.rackName ? ` · ${activeBatch.rackName}` : ''}</Dialog.Description>
   </Dialog.Header>
+  {#if canStock && activeBatch}
+   <div class="flex flex-wrap items-end gap-2 rounded-md border bg-muted/30 p-2.5">
+    <label class="field min-w-40 flex-1"><span class="label">Batch name</span><Input maxlength={80} bind:value={editBatchName}/></label>
+    <label class="flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-white px-2.5 text-xs font-medium"><Checkbox bind:checked={editBatchNotFinished}/>Not finished product</label>
+    <Button type="button" size="sm" disabled={batchUpdating} onclick={() => void updateBatchDetails()}>{batchUpdating ? 'Saving…' : 'Update batch'}</Button>
+   </div>
+  {/if}
   {#if activeBatchBusy}
    <p class="label py-4">Loading barcodes…</p>
-  {:else if activeBatchLabels.length}
-   <div class="flex flex-wrap justify-end gap-2">
-    <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('pdf', batchLabelsToRows(activeBatchLabels))}><FileDown data-icon="inline-start"/>PDF</Button>
-    <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('print', batchLabelsToRows(activeBatchLabels))}><Printer data-icon="inline-start"/>Print all</Button>
-    {#if !instantReason}<Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('instant', batchLabelsToRows(activeBatchLabels))}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
-    {#if canStock && activeBatch}<Button type="button" size="sm" variant="destructive" onclick={() => activeBatch && void deleteBatch(activeBatch)}><Trash2 data-icon="inline-start"/>Delete batch</Button>{/if}
-   </div>
-   <div class="overflow-x-auto rounded-md border">
-    <Table.Root>
-     <Table.Header><Table.Row><Table.Head>#</Table.Head><Table.Head>Tag / Code</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head></Table.Row></Table.Header>
-     <Table.Body>
-      {#each activeBatchLabels as lbl, i (lbl.id)}
-       <Table.Row>
-        <Table.Cell class="tabular-nums">{i + 1}</Table.Cell>
-        <Table.Cell><code class="text-xs font-medium" translate="no">{lbl.tag}</code></Table.Cell>
-        <Table.Cell class="text-right tabular-nums">{lbl.grossMg ? grams(lbl.grossMg) : '—'}</Table.Cell>
-        <Table.Cell class="text-right tabular-nums">{lbl.bagMg ? grams(lbl.bagMg) : '—'}</Table.Cell>
-        <Table.Cell class="text-right font-medium tabular-nums">{grams(lbl.netMg)}</Table.Cell>
-        <Table.Cell>{lbl.size || '—'}</Table.Cell>
-       </Table.Row>
-      {/each}
-     </Table.Body>
-    </Table.Root>
-   </div>
   {:else}
-   <p class="label py-4">All barcodes in this batch have been billed or removed.</p>
+   <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-1.5">
+     {#if selectedBatchLabelIds.length && canStock}
+      <Button type="button" size="sm" variant="destructive" onclick={() => void deleteBatchLabels([...selectedBatchLabelIds])}><Trash2 data-icon="inline-start"/>Delete {selectedBatchLabelIds.length}</Button>
+     {/if}
+     {#if canStock && batchEligibleRows.length && activeBatch}
+      <Button type="button" size="sm" variant="outline" disabled={batchSaving} onclick={() => void addTableRowsToActiveBatch()}><Plus data-icon="inline-start"/>Add {batchEligibleRows.length} from table</Button>
+     {/if}
+    </div>
+    {#if activeBatchLabels.length}
+     <div class="flex flex-wrap gap-1.5">
+      <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('pdf', batchLabelsToRows(activeBatchLabels))}><FileDown data-icon="inline-start"/>PDF</Button>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('print', batchLabelsToRows(activeBatchLabels))}><Printer data-icon="inline-start"/>Print all</Button>
+      {#if !instantReason}<Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('instant', batchLabelsToRows(activeBatchLabels))}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
+      {#if canStock && activeBatch}<Button type="button" size="sm" variant="destructive" onclick={() => activeBatch && void deleteBatch(activeBatch)}><Trash2 data-icon="inline-start"/>Delete batch</Button>{/if}
+     </div>
+    {/if}
+   </div>
+   {#if activeBatchLabels.length}
+    <div class="overflow-x-auto rounded-md border">
+     <Table.Root>
+      <Table.Header><Table.Row>{#if canStock}<Table.Head class="w-8"><Checkbox aria-label="Select all batch labels" checked={activeBatchLabels.length > 0 && selectedBatchLabelIds.length === activeBatchLabels.length} onCheckedChange={v => selectedBatchLabelIds = v ? activeBatchLabels.map(x => x.id) : []}/></Table.Head>{/if}<Table.Head>#</Table.Head><Table.Head>Tag / Code</Table.Head>{#if !imit}<Table.Head class="text-right">Touch</Table.Head>{/if}<Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head>{#if canStock}<Table.Head></Table.Head>{/if}</Table.Row></Table.Header>
+      <Table.Body>
+       {#each activeBatchLabels as lbl, i (lbl.id)}
+        <Table.Row>
+         {#if canStock}<Table.Cell><Checkbox aria-label={`Select ${lbl.tag}`} checked={selectedBatchLabelIds.includes(lbl.id)} onCheckedChange={v => selectedBatchLabelIds = v ? [...selectedBatchLabelIds, lbl.id] : selectedBatchLabelIds.filter(x => x !== lbl.id)}/></Table.Cell>{/if}
+         <Table.Cell class="tabular-nums">{i + 1}</Table.Cell>
+         <Table.Cell><code class="text-xs font-medium" translate="no">{lbl.tag}</code></Table.Cell>
+         {#if editBatchLabelId === lbl.id}
+          {#if !imit}<Table.Cell class="text-right"><Input type="number" min="0" max="100" step="0.01" class="ml-auto h-7 w-20 text-right text-xs" bind:value={editLblTouch}/></Table.Cell>{/if}
+          <Table.Cell class="text-right"><Input type="number" min="0" step={stepFor(prec)} class="ml-auto h-7 w-24 text-right text-xs" bind:value={editLblGross}/></Table.Cell>
+          <Table.Cell class="text-right"><Input type="number" min="0" step={stepFor(prec)} class="ml-auto h-7 w-20 text-right text-xs" bind:value={editLblBag}/></Table.Cell>
+          <Table.Cell class="text-right font-medium tabular-nums">{w(Math.max(0, roundPrecMg(fromUnit(editLblGross, wUnit), wUnit, prec) - roundPrecMg(fromUnit(editLblBag, wUnit), wUnit, prec)))}</Table.Cell>
+          <Table.Cell><Input maxlength={24} class="h-7 w-20 text-xs" bind:value={editLblSize}/></Table.Cell>
+          <Table.Cell class="whitespace-nowrap text-right">
+           <Button type="button" size="sm" variant="outline" class="h-7 px-2 text-xs" disabled={editLblBusy} onclick={() => void saveBatchLabel(lbl)}><Check class="size-3.5"/>Save</Button>
+           <Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs" onclick={() => editBatchLabelId = ''}>Cancel</Button>
+          </Table.Cell>
+         {:else}
+          {#if !imit}<Table.Cell class="text-right tabular-nums">{lbl.touchBps ? percent(lbl.touchBps) : '—'}</Table.Cell>{/if}
+          <Table.Cell class="text-right tabular-nums">{lbl.grossMg ? grams(lbl.grossMg) : '—'}</Table.Cell>
+          <Table.Cell class="text-right tabular-nums">{lbl.bagMg ? grams(lbl.bagMg) : '—'}</Table.Cell>
+          <Table.Cell class="text-right font-medium tabular-nums">{grams(lbl.netMg)}</Table.Cell>
+          <Table.Cell>{lbl.size || '—'}</Table.Cell>
+          {#if canStock}
+           <Table.Cell class="whitespace-nowrap text-right">
+            <Button type="button" size="icon" variant="ghost" class="size-7" title="Edit label" onclick={() => startEditBatchLabel(lbl)}><Pencil class="size-3.5"/></Button>
+            <Button type="button" size="icon" variant="ghost" class="size-7 text-destructive" title="Delete label" onclick={() => void deleteBatchLabels([lbl.id])}><Trash2 class="size-3.5"/></Button>
+           </Table.Cell>
+          {/if}
+         {/if}
+        </Table.Row>
+       {/each}
+      </Table.Body>
+     </Table.Root>
+    </div>
+   {:else}
+    <p class="label py-4">All barcodes in this batch have been billed or removed.</p>
+   {/if}
   {/if}
  </Dialog.Content>
 </Dialog.Root>
@@ -1117,19 +1350,25 @@
 <Dialog.Root bind:open={stockOpen}>
  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
   <Dialog.Header>
-   <Dialog.Title class="flex items-center gap-2"><PackagePlus class="size-5"/>{prefs.storeInBox && selectedRack ? `Add to stock & ${selectedRack.name}` : 'Add to stock'}</Dialog.Title>
-   <Dialog.Description>What the labels hold, by product and touch. Change the touch or weight if they differ, then add them to each product’s stock{prefs.storeInBox && selectedRack ? ` and place them on ${selectedRack.name}` : ''}.</Dialog.Description>
+   <Dialog.Title class="flex items-center gap-2"><PackagePlus class="size-5"/>{stockApplyRack && selectedRack ? (stockApplyStock ? `Add to stock & ${selectedRack.name}` : `Add to ${selectedRack.name}`) : 'Add to stock'}</Dialog.Title>
+   <Dialog.Description>Choose whether to add to product stock, place into a rack/box, or both. Untick <strong>Add to product stock</strong> if purchase stock is already in stock.</Dialog.Description>
   </Dialog.Header>
   <div class="grid gap-3">
+   <div class="flex flex-wrap gap-3 rounded-md border bg-muted/30 p-3 text-sm">
+    <label class="flex cursor-pointer items-center gap-2 font-medium"><Checkbox bind:checked={stockApplyStock}/>Add to product stock</label>
+    {#if prefs.storeInBox && selectedRack && canRack}
+     <label class="flex cursor-pointer items-center gap-2 font-medium"><Checkbox bind:checked={stockApplyRack}/>Add to rack / box: {selectedRack.name}</label>
+    {/if}
+   </div>
    {#each stockRows as s, i (s.productId + ':' + i)}
     <div class="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_7rem_8rem_6rem] sm:items-end">
-     <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}{s.allStocked ? ' · already in stock (box only)' : ''}</div></div>
+     <div class="min-w-0"><div class="truncate font-medium" translate="no">{s.name}</div><div class="label">{s.labels} label{s.labels === 1 ? '' : 's'} · {s.metal}{s.allStocked ? ' · already added to stock' : ''}</div></div>
      {#if !s.imit}<label class="field"><span class="label">Touch (%)</span><Input type="number" min="0.01" max="100" step="0.01" bind:value={s.touch}/></label>{:else}<div></div>{/if}
      <label class="field"><span class="label">Weight ({s.unit})</span><Input type="number" min="0" step={stepFor(s.precision)} bind:value={s.weight} placeholder={s.imit ? 'Optional' : 'Weight'}/></label>
      {#if s.imit}<label class="field"><span class="label">Pieces</span><Input type="number" min="0" step="1" bind:value={s.pieces}/></label>{:else}<div class="label pb-2 text-right tabular-nums">{s.pieces} pc{s.pieces === 1 ? '' : 's'}</div>{/if}
     </div>
    {/each}
-   <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => stockOpen = false}>Cancel</Button><Button disabled={stocking || !stockRows.length} onclick={addStock}><PackagePlus data-icon="inline-start"/>{stocking ? 'Adding…' : prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button></div>
+   <div class="flex justify-end gap-2"><Button variant="ghost" onclick={() => stockOpen = false}>Cancel</Button><Button disabled={stocking || !stockRows.length || (!stockApplyStock && !stockApplyRack)} onclick={addStock}><PackagePlus data-icon="inline-start"/>{stocking ? 'Adding…' : stockApplyRack && selectedRack ? (stockApplyStock ? `Add to stock & ${selectedRack.name}` : `Add to ${selectedRack.name}`) : 'Add to stock'}</Button></div>
   </div>
  </Dialog.Content>
 </Dialog.Root>

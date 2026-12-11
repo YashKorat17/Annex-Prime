@@ -25,9 +25,10 @@ import (
 // retiredIndexes are indexes of earlier versions that a newer one starts with, so it serves their queries too,
 // by collection. They are dropped once every index of that collection is in place.
 var retiredIndexes = map[string][]string{
-	"audit":    {"tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"}, // now with _id, the list's whole sort
-	"invoices": {"tid_1_lines.pro_id_1"},                         // now with date, for a shop's top sellers
-	"links":    {"tid_1_tpl_1"},                                  // a link's site template, gone with the site builder
+	"audit":          {"tid_1_rec_id_1_at_-1", "tid_1_entity_1_at_-1"}, // now with _id, the list's whole sort
+	"invoices":       {"tid_1_lines.pro_id_1"},                         // now with date, for a shop's top sellers
+	"links":          {"tid_1_tpl_1"},                                  // a link's site template, gone with the site builder
+	"product_labels": {"tid_1_bat_id_1"},                               // now with c_at, so batch views stream in creation order
 }
 
 // retiredCollections belonged to features that are gone (calls, removed 2026-11-08); each is dropped at start-up.
@@ -161,8 +162,8 @@ func indexModels() map[string][]docdb.IndexModel {
 		"blocked_devices": {{Keys: bson.D{{Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "lift_at", Value: 1}, {Key: "until", Value: 1}}}},
 		// Generated product labels (labels.go): unique tag per company for instant scan removal,
 		// plus product + newest-first, product + range, and product + net-weight indexes for <10ms range queries.
-		"product_labels": {{Keys: key("tag", 1), Options: unique()}, {Keys: key("pro_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "rng_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "net", 1)}, {Keys: key("bat_id", 1)}},
-		"label_batches":  {{Keys: key("pro_id", 1, "touch", 1, "c_at", -1)}},
+		"product_labels":       {{Keys: key("tag", 1), Options: unique()}, {Keys: key("pro_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "rng_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "net", 1)}, {Keys: key("bat_id", 1, "c_at", 1)}},
+		"label_batches":        {{Keys: key("pro_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "touch", 1, "c_at", -1)}},
 		"product_label_counts": {{Keys: key("pro_id", 1)}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the

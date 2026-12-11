@@ -8,8 +8,9 @@
  import { viewImages } from '$lib/imageview.svelte';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { Barcode, BadgeCheck, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, X } from '@lucide/svelte';
+ import { Barcode, BadgeCheck, Check, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
+ import { Badge } from '$lib/components/ui/badge';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
  import { Input } from '$lib/components/ui/input';
@@ -79,17 +80,22 @@
  }
  let productView=$state('overview');let stockHistory=$state<Audit[]>([]);let historyBusy=$state(false);let historyError=$state('');
  let labelSummary=$state<ProductLabelSummary>({productId:'',total:{pieces:0,netMg:0},ranges:{}});let labelsBusy=$state(false);
- let rangeOpenId=$state('');let rangeLabels=$state<ProductLabel[]>([]);let rangeListBusy=$state(false);
+ let rangeOpenId=$state('');let rangeLabels=$state<ProductLabel[]>([]);let rangeListBusy=$state(false);let selectedRangeIds=$state<string[]>([]);
  function loadLabelSummary(){if(r.kind!=='products')return;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(r.id)}`).then(res=>{labelSummary=res.data??{productId:r.id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{labelSummary={productId:r.id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{labelsBusy=false})}
- async function toggleRangeLabels(rid:string){if(rangeOpenId===rid){rangeOpenId='';rangeLabels=[];return}rangeOpenId=rid;rangeListBusy=true;try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(r.id)}&rangeId=${encodeURIComponent(rid)}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeListBusy=false}}
- async function removeRangeLabel(item:ProductLabel){try{await api(`/labels/${encodeURIComponent(item.id)}`,'DELETE');rangeLabels=rangeLabels.filter(x=>x.id!==item.id);loadLabelSummary();toast.success(`Removed ${item.tag}`)}catch(e){toast.error((e as Error).message)}}
+ async function toggleRangeLabels(rid:string){if(rangeOpenId===rid){rangeOpenId='';rangeLabels=[];selectedRangeIds=[];return}rangeOpenId=rid;selectedRangeIds=[];rangeListBusy=true;try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(r.id)}&rangeId=${encodeURIComponent(rid)}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeListBusy=false}}
+ async function removeRangeLabel(item:ProductLabel){try{await api(`/labels/${encodeURIComponent(item.id)}`,'DELETE');rangeLabels=rangeLabels.filter(x=>x.id!==item.id);selectedRangeIds=selectedRangeIds.filter(x=>x!==item.id);loadLabelSummary();toast.success(`Removed ${item.tag}`)}catch(e){toast.error((e as Error).message)}}
+ async function removeSelectedRangeLabels(){if(!selectedRangeIds.length)return;try{const res=await api<{message:string}>('/labels/remove','POST',{productId:r.id,ids:selectedRangeIds});const gone=new Set(selectedRangeIds);rangeLabels=rangeLabels.filter(x=>!gone.has(x.id));selectedRangeIds=[];loadLabelSummary();toast.success(res.message||'Removed selected labels')}catch(e){toast.error((e as Error).message)}}
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind;if(kind!=='products')return;let gone=false;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)labelSummary=res.data??{productId:id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{if(!gone)labelSummary={productId:id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{if(!gone)labelsBusy=false});return()=>{gone=true}});
  let weightRangeRows=$derived.by(()=>{if(r.kind!=='products')return[];const ranges=r.weightRanges??[];const counts=labelSummary.ranges??{};const groups=ranges.map(w=>({range:w,pieces:counts[w.id]?.pieces??0,netMg:counts[w.id]?.netMg??0}));const other=counts._other;return other?.pieces?[...groups,{range:{id:'_other',name:'Other weights',minMg:0,maxMg:0} as WeightRange,pieces:other.pieces,netMg:other.netMg}]:groups});
- let productBatches=$state<LabelBatch[]>([]);let batchesBusy=$state(false);let openBatchId=$state('');let openBatchLabels=$state<ProductLabel[]>([]);let openBatchBusy=$state(false);
+ let productBatches=$state<LabelBatch[]>([]);let batchesBusy=$state(false);let openBatchId=$state('');let openBatchLabels=$state<ProductLabel[]>([]);let openBatchBusy=$state(false);let selectedBatchLblIds=$state<string[]>([]);let editBatchLblId=$state('');let editBatchGross=$state<number|undefined>();let editBatchBag=$state<number|undefined>();let editBatchSize=$state('');let editBatchLblBusy=$state(false);
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='batches')return;let gone=false;batchesBusy=true;api<{data:LabelBatch[]}>(`/labels/batches?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)productBatches=res.data??[]}).catch(()=>{if(!gone)productBatches=[]}).finally(()=>{if(!gone)batchesBusy=false});return()=>{gone=true}});
  let batchesByTouch=$derived.by(()=>{const groups=new Map<number,LabelBatch[]>();for(const b of productBatches){const list=groups.get(b.touchBps)??[];list.push(b);groups.set(b.touchBps,list)}return [...groups.entries()].sort((a,b)=>b[0]-a[0])});
- async function toggleProductBatch(bid:string){if(openBatchId===bid){openBatchId='';openBatchLabels=[];return}openBatchId=bid;openBatchBusy=true;try{const res=await api<{data:{batch:LabelBatch;labels:ProductLabel[]}}>(`/labels/batches/${encodeURIComponent(bid)}`);openBatchLabels=res.data?.labels??[]}catch{openBatchLabels=[]}finally{openBatchBusy=false}}
- async function removeProductBatch(b:LabelBatch){try{await api(`/labels/batches/${encodeURIComponent(b.id)}`,'DELETE');productBatches=productBatches.filter(x=>x.id!==b.id);if(openBatchId===b.id){openBatchId='';openBatchLabels=[]}loadLabelSummary();toast.success(`Batch ${b.name} deleted`)}catch(e){toast.error((e as Error).message)}}
+ async function toggleProductBatch(bid:string){if(openBatchId===bid){openBatchId='';openBatchLabels=[];selectedBatchLblIds=[];editBatchLblId='';return}openBatchId=bid;selectedBatchLblIds=[];editBatchLblId='';openBatchBusy=true;try{const res=await api<{data:{batch:LabelBatch;labels:ProductLabel[]}}>(`/labels/batches/${encodeURIComponent(bid)}`);openBatchLabels=res.data?.labels??[]}catch{openBatchLabels=[]}finally{openBatchBusy=false}}
+ async function toggleBatchFinished(b:LabelBatch){try{const next=!b.notFinished;await api(`/labels/batches/${encodeURIComponent(b.id)}`,'PATCH',{notFinished:next});productBatches=productBatches.map(x=>x.id===b.id?{...x,notFinished:next}:x);toast.success(next?'Marked as not finished product':'Marked as finished product')}catch(e){toast.error((e as Error).message)}}
+ function startEditDetailLabel(lbl:ProductLabel){editBatchLblId=lbl.id;editBatchGross=toUnit(lbl.grossMg||lbl.netMg,wUnit);editBatchBag=lbl.bagMg?toUnit(lbl.bagMg,wUnit):0;editBatchSize=lbl.size??''}
+ async function saveDetailBatchLabel(b:LabelBatch,lbl:ProductLabel){if(editBatchLblBusy)return;const gMg=fromUnit(editBatchGross,wUnit),bMg=fromUnit(editBatchBag,wUnit),nMg=Math.max(0,gMg-bMg);if(nMg<=0){toast.error('Net weight must be greater than zero');return}editBatchLblBusy=true;try{const res=await api<{data:ProductLabel}>(`/labels/${encodeURIComponent(lbl.id)}`,'PATCH',{grossMg:gMg,bagMg:bMg,netMg:nMg,size:editBatchSize.trim()});const updated=res.data;const delta=updated.netMg-lbl.netMg;openBatchLabels=openBatchLabels.map(x=>x.id===lbl.id?updated:x);productBatches=productBatches.map(x=>x.id===b.id?{...x,totalNetMg:Math.max(0,x.totalNetMg+delta)}:x);editBatchLblId='';loadLabelSummary();toast.success('Label updated')}catch(e){toast.error((e as Error).message)}finally{editBatchLblBusy=false}}
+ async function deleteDetailBatchLabels(b:LabelBatch,ids:string[]){if(!ids.length)return;try{const res=await api<{message:string}>('/labels/remove','POST',{productId:r.id,ids});const idSet=new Set(ids);const remNet=openBatchLabels.filter(x=>idSet.has(x.id)).reduce((s,x)=>s+x.netMg,0);openBatchLabels=openBatchLabels.filter(x=>!idSet.has(x.id));selectedBatchLblIds=selectedBatchLblIds.filter(x=>!idSet.has(x));productBatches=productBatches.map(x=>x.id===b.id?{...x,labelCount:openBatchLabels.length,totalNetMg:Math.max(0,x.totalNetMg-remNet)}:x);loadLabelSummary();toast.success(res.message||'Deleted labels')}catch(e){toast.error((e as Error).message)}}
+ async function removeProductBatch(b:LabelBatch){try{await api(`/labels/batches/${encodeURIComponent(b.id)}`,'DELETE');productBatches=productBatches.filter(x=>x.id!==b.id);if(openBatchId===b.id){openBatchId='';openBatchLabels=[];selectedBatchLblIds=[]}loadLabelSummary();toast.success(`Batch ${b.name} deleted`)}catch(e){toast.error((e as Error).message)}}
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='history')return;let gone=false;historyBusy=true;historyError='';api<{data:Audit[]}>(`/audit?entity=products&recordId=${encodeURIComponent(id)}&action=${encodeURIComponent('adjusted stock')}&limit=200`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)stockHistory=res.data}).catch(e=>{if(!gone)historyError=(e as Error).message}).finally(()=>{if(!gone)historyBusy=false});return()=>{gone=true}});
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
  let slipOpen=$state(false);
@@ -472,9 +478,18 @@
          {#if rangeListBusy}<span class="label">Loading labels…</span>
          {:else if rangeLabels.length}
           <div class="grid gap-1">
+           {#if writable && rangeLabels.length > 1}
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-1 text-xs">
+             <label class="flex cursor-pointer items-center gap-2"><Checkbox checked={rangeLabels.length>0&&selectedRangeIds.length===rangeLabels.length} onCheckedChange={v=>selectedRangeIds=v?rangeLabels.map(x=>x.id):[]}/>Select all ({rangeLabels.length})</label>
+             {#if selectedRangeIds.length}<Button type="button" size="sm" variant="destructive" class="h-6 px-2 text-xs" onclick={()=>void removeSelectedRangeLabels()}><Trash2 class="size-3.5"/>Delete {selectedRangeIds.length}</Button>{/if}
+            </div>
+           {/if}
            {#each rangeLabels as lbl (lbl.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1 text-xs tabular-nums">
-             <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+             <label class="flex cursor-pointer items-center gap-2">
+              {#if writable}<Checkbox checked={selectedRangeIds.includes(lbl.id)} onCheckedChange={v=>selectedRangeIds=v?[...selectedRangeIds,lbl.id]:selectedRangeIds.filter(x=>x!==lbl.id)}/>{/if}
+              <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+             </label>
              {#if writable}<Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-destructive" onclick={()=>void removeRangeLabel(lbl)}><Trash2 class="size-3.5"/>Remove</Button>{/if}
             </div>
            {/each}
@@ -502,8 +517,13 @@
         {#each list as b (b.id)}
          <div class="rounded border bg-white">
           <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-           <div class="min-w-0"><span class="font-medium">{b.name}</span><span class="label ml-2 tabular-nums">{b.labelCount} pc{b.labelCount===1?'':'s'} · {grams(b.totalNetMg)}{b.rackName?` · ${b.rackName}`:''}</span></div>
+           <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <span class="font-medium">{b.name}</span>
+            {#if b.notFinished}<Badge variant="outline" class="border-amber-400 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-800">Not finished product</Badge>{/if}
+            <span class="label tabular-nums">{b.labelCount} pc{b.labelCount===1?'':'s'} · {grams(b.totalNetMg)}{b.rackName?` · ${b.rackName}`:''}</span>
+           </div>
            <div class="flex items-center gap-1">
+            {#if writable}<Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs" onclick={()=>void toggleBatchFinished(b)}>{b.notFinished?'Mark finished':'Mark not finished'}</Button>{/if}
             <Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs" onclick={()=>void toggleProductBatch(b.id)}>{openBatchId===b.id?'Hide':'View all'}</Button>
             {#if writable}<Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs text-destructive" onclick={()=>void removeProductBatch(b)}><Trash2 class="size-3.5"/>Delete</Button>{/if}
            </div>
@@ -512,10 +532,38 @@
            <div class="border-t bg-muted/30 p-2">
             {#if openBatchBusy}<span class="label">Loading barcodes…</span>
             {:else if openBatchLabels.length}
-             <div class="grid gap-1">
+             <div class="grid gap-1.5">
+              {#if writable}
+               <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label class="flex cursor-pointer items-center gap-2"><Checkbox checked={openBatchLabels.length>0&&selectedBatchLblIds.length===openBatchLabels.length} onCheckedChange={v=>selectedBatchLblIds=v?openBatchLabels.map(x=>x.id):[]}/>Select all ({openBatchLabels.length})</label>
+                {#if selectedBatchLblIds.length}<Button type="button" size="sm" variant="destructive" class="h-6 px-2 text-xs" onclick={()=>void deleteDetailBatchLabels(b,[...selectedBatchLblIds])}><Trash2 class="size-3.5"/>Delete {selectedBatchLblIds.length}</Button>{/if}
+               </div>
+              {/if}
               {#each openBatchLabels as lbl (lbl.id)}
-               <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1 text-xs tabular-nums">
-                <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+               <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1.5 text-xs tabular-nums">
+                {#if editBatchLblId===lbl.id}
+                 <div class="flex flex-wrap items-center gap-1.5">
+                  <code>{lbl.tag}</code>
+                  <Input type="number" min="0" step={unitStep(wUnit)} class="h-7 w-22 text-xs" placeholder={`Gross (${wUnit})`} bind:value={editBatchGross}/>
+                  <Input type="number" min="0" step={unitStep(wUnit)} class="h-7 w-20 text-xs" placeholder={`Bag (${wUnit})`} bind:value={editBatchBag}/>
+                  <Input maxlength={24} class="h-7 w-20 text-xs" placeholder="Size" bind:value={editBatchSize}/>
+                 </div>
+                 <span class="flex items-center gap-1">
+                  <Button type="button" size="sm" variant="outline" class="h-7 px-2 text-xs" disabled={editBatchLblBusy} onclick={()=>void saveDetailBatchLabel(b,lbl)}><Check class="size-3.5"/>Save</Button>
+                  <Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs" onclick={()=>editBatchLblId=''}>Cancel</Button>
+                 </span>
+                {:else}
+                 <label class="flex cursor-pointer items-center gap-2">
+                  {#if writable}<Checkbox checked={selectedBatchLblIds.includes(lbl.id)} onCheckedChange={v=>selectedBatchLblIds=v?[...selectedBatchLblIds,lbl.id]:selectedBatchLblIds.filter(x=>x!==lbl.id)}/>{/if}
+                  <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+                 </label>
+                 {#if writable}
+                  <span class="flex items-center gap-1">
+                   <Button type="button" size="icon" variant="ghost" class="size-6" title="Edit label" onclick={()=>startEditDetailLabel(lbl)}><Pencil class="size-3.5"/></Button>
+                   <Button type="button" size="icon" variant="ghost" class="size-6 text-destructive" title="Delete label" onclick={()=>void deleteDetailBatchLabels(b,[lbl.id])}><Trash2 class="size-3.5"/></Button>
+                  </span>
+                 {/if}
+                {/if}
                </div>
               {/each}
              </div>

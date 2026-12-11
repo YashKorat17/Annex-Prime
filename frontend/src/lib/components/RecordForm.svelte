@@ -152,7 +152,7 @@
  $effect(()=>{if(formError)toast.error(formError,{id:'form-error'})});let uploading=$state(false);let formEl=$state<HTMLFormElement>();let weightEl=$state<HTMLInputElement|null>(null);
  // Scanned products wait here until the line entry is free; a scanned rack alone becomes the rack for the next lines.
  let scanQueue=$state<Scan[]>([]);let lineTag=$state('');let lineTags=$state<string[]>([]);let lineRemoveRangeId=$state('');let lineRemoveCount=$state(0);let nextRack=$state('');let pairing=$state(false);
- let labelSummaries=$state<Record<string,ProductLabelSummary>>({});let rangeListOpen=$state(false);let rangeLabels=$state<ProductLabel[]>([]);let rangeLabelsBusy=$state(false);
+ let labelSummaries=$state<Record<string,ProductLabelSummary>>({});let rangeListOpen=$state(false);let rangeLabels=$state<ProductLabel[]>([]);let rangeLabelsBusy=$state(false);let removeBarcodesOpen=$state(false);let selectedRangeLabelIds=$state<string[]>([]);let fineModalOpen=$state(false);
  // Work and work payments take an employee where other documents take a customer.
  let forEmployee=$derived(kind==='works'||kind==='wages');
  // Parties are of the document's metal: each metal has its own customers and employees.
@@ -649,17 +649,17 @@
  // inputs exist, so a hidden tab's invalid weight cannot silently block saving.
  let rackView=$state('single');
  let rackByGroup=$derived(byRangeGroup(rackRows.filter(x=>x.productId&&x.touch),x=>Math.round((x.touch||0)*100),company,recordMetal));
- function refreshProductLabels(pid:string){if(!pid)return;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(pid)}`).then(res=>{labelSummaries[pid]=res.data??{productId:pid,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{})}
+ function refreshProductLabels(pid:string,force=false){if(!pid||(!force&&pid in labelSummaries))return;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(pid)}`).then(res=>{labelSummaries[pid]=res.data??{productId:pid,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{})}
  $effect(()=>{const pid=lineProduct;if((kind==='invoices'||kind==='retail')&&!stockIn&&pid){refreshProductLabels(pid)}});
  let prodLabelSum=$derived(product?labelSummaries[product.id]:undefined);
  let hasSavedBarcodes=$derived((prodLabelSum?.total.pieces??0)>0);
  let rangeStockOptions=$derived.by(()=>{if(!product||!prodLabelSum)return[];const rt=rangeTypeOf(product),counts=prodLabelSum.ranges??{};const out:{id:string;label:string;pieces:number;netMg:number}[]=[];for(const wr of product.weightRanges??[]){const c=counts[wr.id];if(c?.pieces>0)out.push({id:wr.id,label:weightRangeText(wr,rt),pieces:c.pieces,netMg:c.netMg})}if((counts._other?.pieces??0)>0)out.push({id:'_other',label:'Other weights',pieces:counts._other.pieces,netMg:counts._other.netMg});return out});
  let suggestedRange=$derived(product&&hasSavedBarcodes&&!lineTag&&!lineTags.length&&(draft?.netWeightMg??0)>0?matchWeightRange(product,draft!.netWeightMg):undefined);
- async function loadRangeLabels(rid:string){if(!product)return;rangeLabelsBusy=true;try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(product.id)}&rangeId=${encodeURIComponent(rid||'_all')}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeLabelsBusy=false}}
- async function removeLabelsNow(ids?:string[]){if(!product)return;try{const body=ids?.length?{productId:product.id,ids}:{productId:product.id,rangeId:lineRemoveRangeId||'_all',count:lineRemoveCount};const res=await api<{message:string}>('/labels/remove','POST',body);toast.success(res.message);if(!ids?.length){lineRemoveCount=0;lineRemoveRangeId=''}refreshProductLabels(product.id);if(rangeListOpen)await loadRangeLabels(lineRemoveRangeId)}catch(e){toast.error((e as Error).message)}}
+ async function loadRangeLabels(rid:string){if(!product)return;rangeLabelsBusy=true;selectedRangeLabelIds=[];try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(product.id)}&rangeId=${encodeURIComponent(rid||'_all')}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeLabelsBusy=false}}
+ async function removeLabelsNow(ids?:string[]){if(!product)return;try{const body=ids?.length?{productId:product.id,ids}:{productId:product.id,rangeId:lineRemoveRangeId||'_all',count:lineRemoveCount};const res=await api<{message:string}>('/labels/remove','POST',body);toast.success(res.message);if(!ids?.length){lineRemoveCount=0;lineRemoveRangeId=''}else{selectedRangeLabelIds=selectedRangeLabelIds.filter(id=>!ids.includes(id))}refreshProductLabels(product.id,true);if(rangeListOpen)await loadRangeLabels(lineRemoveRangeId)}catch(e){toast.error((e as Error).message)}}
  function useSavedLabelOnLine(lbl:ProductLabel){if(!product)return;const u=entry==='full'?wUnit:'g';const g=lbl.grossMg||(lbl.netMg+(lbl.bagMg??0)),b=lbl.bagMg??0;if(!lineTag&&!lineTags.length&&!lineWeight){lineWeight=entry==='full'?toUnit(g,wUnit):g/1000;if(b>0){bagRows=[{count:1,bag:entry==='full'?toUnit(b,u):b/1000}];bagsOpen=true}if(lbl.touchBps&&!imit){lineTouch=lbl.touchBps/100;if(!stockIn&&entry!=='tax')lineStockTouch=lineTouch}}if(!lineTag&&!lineTags.length)lineTag=lbl.tag;else if(lineTag!==lbl.tag&&!lineTags.includes(lbl.tag))lineTags=[...lineTags,lbl.tag];lineRemoveRangeId='';lineRemoveCount=0;toast.success(`Selected label ${lbl.tag}`)}
  // Purchases use the product's purchase wastage and rate; sales and sales returns its sale ones. Its HSN and GST fill a With Tax line.
- function pickProduct(){lineDescription='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
+ function pickProduct(){lineDescription='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];if(!stockIn&&lineProduct&&lineRack&&!racks.find(r=>r.id===lineRack)?.rackItems.some(i=>i.productId===lineProduct&&(i.weightMg>0||(i.pieces??0)>0))){lineRack='';rackAuto=false}pickTouch(touchPicks[0]);const buying=invType.startsWith('purchase');lineWastage=product?(buying?product.purchaseWastageBps:product.saleWastageBps)/100:undefined;
   if(product&&entry==='tax'){lineHsn=product.hsn;lineGst=product.taxBps/100;lineRate=(buying?product.purchaseRatePaise:product.saleRatePaise)/100||undefined}
   else if(product)fillRate();
   if(product&&isRetail)lineFineRate??=product.saleRatePaise/100||undefined;
@@ -765,6 +765,7 @@
   if(e.code==='KeyD'&&!e.shiftKey&&hit(isDocument&&lines.length>0,()=>removeLine(editIndex>=0?editIndex:lines.length-1)))return;
   if(e.code==='KeyN'&&hit(isDocument,()=>{clearLine();formError='';focusField('input[aria-label="Product"]')}))return;
   if((e.code==='KeyU'||e.key==='u'||e.key==='U')&&hit(isDocument,()=>{const prodInput=formEl?.querySelector<HTMLInputElement>('input[aria-label="Product"]');const txt=(prodInput?.value||lineDescription||'').trim();if(txt){typeProduct(txt);toast.success(`Using custom product: “${titleWords(txt)}”`,{duration:1500})}}))return;
+  if((e.code==='KeyF'||e.key==='f'||e.key==='F')&&hit((kind==='invoices'||kind==='payments')&&!imit,()=>{if(!customer){toast.info(`Choose a ${isVendor?(kind==='payments'?'vendor':'supplier'):'customer'} first`);return}fineModalOpen=true}))return;
   if(e.code==='KeyC'&&hit(entry==='retail',fineFromPrice))return;
   if(kind==='works'){
    const rows=hasPieces(workType)?pieceRows:itemRows;
@@ -817,9 +818,9 @@
   clearLine();formError='';
   const next=scanQueue.shift();if(next)loadScan(next);else setTimeout(()=>focusField('input[aria-label="Product"]'));
  }
- function clearLine(){lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
+ function clearLine(){lineTag='';lineTags=[];lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=false;selectedRangeLabelIds=[];lineLabel='';lineNote='';lineTouchTo=undefined;lineProduct='';lineDescription='';lineWeight=undefined;bagRows=[{}];bagsOpen=false;lineTouch=undefined;lineStockTouch=undefined;lineWastage=undefined;lineRate=undefined;linePieces=undefined;lineHsn='';lineGst=undefined;lineRack=nextRack;rackAuto=false;editIndex=-1;lineRetailUnit='';lineVariant=''}
  // Edit puts a line's values back into the line entry; "Update line" puts it back in its place.
- function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
+ function editLine(i:number){const l=lines[i];editIndex=i;lineTag=l.tag??'';lineTags=[...(l.tags??[])];lineRemoveRangeId=l.rangeId??'';lineRemoveCount=l.rangeRemoveCount??0;rangeListOpen=false;rangeLabels=[];removeBarcodesOpen=!!(l.rangeId||l.tags?.length);selectedRangeLabelIds=[];lineLabel=l.label??'';lineNote=l.note??'';lineTouchTo=l.touchToBps?l.touchToBps/100:undefined;lineProduct=l.productId||'';lineDescription=l.productId?'':(l.description||'');const u=lineUnit(l.rateType);lineWeight=toUnit(l.weightMg,u);bagRows=l.bags.length?l.bags.map(b=>({count:b.count,bag:toUnit(b.bagWeightMg,u)})):[{}];bagsOpen=l.bags.length>0;lineTouch=l.touchBps/100;lineStockTouch=l.stockTouchBps?l.stockTouchBps/100:undefined;lineWastage=l.wastageBps/100;if(l.rateType==='weight'||l.rateType==='piece')lineRateType=l.rateType;lineRate=l.ratePaise?(l.rateType==='weight'?rateToUnit(l.ratePaise,wUnit):l.ratePaise/100):undefined;linePieces=l.pieces||undefined;lineHsn=l.hsn;lineGst=l.taxBps/100;if(l.fineRatePaise)lineFineRate=l.fineRatePaise/100;lineRetailUnit=l.retailUnit??'';lineVariant='';lineRack=l.rackId;rackAuto=false;formError='';setTimeout(()=>{weightEl?.focus();weightEl?.select()})}
  function removeLine(i:number){lines.splice(i,1);picked=[];if(i===editIndex)clearLine();else if(i<editIndex)editIndex--}
  // Lines ticked in the table change together: removed, or given one wastage, rate or touch (blank leaves it as it is). Each is
  // priced again as Add line would, keeping its label, note and the stock touch it takes from.
@@ -982,7 +983,7 @@
  <!-- Save sits at the top, next to the title, and stays in view while the form scrolls. -->
  <div class="save-bar">
   <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2"><h2 class="text-xl font-semibold">{editing?`Edit ${start.name&&!isDocument?start.name:start.code}`:`New ${isRetail?'retail invoice':kindLabels[kind].one.toLowerCase()}`}</h2>{#if hasMetal}{@render metalBadge()}{/if}</div>
-  <span class="label hidden xl:inline">{isDocument?'F2 product · Shift+Enter or Alt+U custom product · F4 party · F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · ':kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
+  <span class="label hidden xl:inline">{isDocument?`F2 product · Shift+Enter or Alt+U custom product · F4 party · ${kind==='invoices'&&!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · F8 phone · Enter or Alt A adds line · Alt D removes · Alt N new line · `:kind==='racks'||kind==='products'||kind==='commodities'?'F9 scale · F10 scale settings · ':kind==='works'?'F9 scale · F10 scale settings · Alt A adds a row · Alt D removes the last · ':kind==='payments'?`F4 party · ${!imit?'Alt F fine · ':''}F9 scale · F10 scale settings · Alt 1, 2, 3 add cash, fine, fine cut · Alt Shift R direction · ${canLiveRate(store?.user)?'Alt R live rates · ':''}`:''}Alt S saves</span>
   <Button type="submit" disabled={busy||uploading}><Save data-icon="inline-start"/>{busy?'Saving…':isRetail?'Save and take payment':editing?'Save changes':({payments:'Record payment',invoices:'Save invoice',estimates:'Save estimate',orders:'Place order',wages:'Pay money'} as Partial<Record<Kind,string>>)[kind]??'Save'}</Button>
   {#if printable}
    <PrintMenuButton
@@ -1387,54 +1388,74 @@
       </details>{/if}
      {/if}
      {#if (kind==='invoices'||kind==='retail')&&!stockIn&&product&&!lineTag&&hasSavedBarcodes}
+      {@const showBarcodeControls=removeBarcodesOpen||!!lineRemoveRangeId||lineTags.length>0||rangeListOpen}
       <div class="grid gap-2 rounded-md border border-sky-200 bg-sky-50/40 p-3 text-sm">
        <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-medium">Barcode stock by range · {prodLabelSum?.total.pieces ?? 0} pc{(prodLabelSum?.total.pieces ?? 0) === 1 ? '' : 's'} available</span>
-        <div class="flex flex-wrap items-center gap-1.5">
-         {#if suggestedRange && (prodLabelSum?.ranges?.[suggestedRange.id]?.pieces ?? 0) > 0}
-          <Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={()=>{lineRemoveRangeId=suggestedRange!.id;if(!lineRemoveCount)lineRemoveCount=1}}>Match: {weightRangeText(suggestedRange,rangeTypeOf(product))}</Button>
-         {/if}
-         <Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={()=>{rangeListOpen=!rangeListOpen;if(rangeListOpen)void loadRangeLabels(lineRemoveRangeId)}}>{rangeListOpen?'Hide barcodes':'Pick / remove barcodes'}</Button>
-        </div>
+        <label class="flex cursor-pointer items-center gap-2 font-medium">
+         <Checkbox checked={showBarcodeControls} onCheckedChange={v=>{const on=!!v;removeBarcodesOpen=on;if(!on){lineRemoveRangeId='';lineRemoveCount=0;rangeListOpen=false;selectedRangeLabelIds=[]}}}/>
+         <span>Select weight range to remove barcodes · {prodLabelSum?.total.pieces ?? 0} pc{(prodLabelSum?.total.pieces ?? 0) === 1 ? '' : 's'} available</span>
+        </label>
+        {#if showBarcodeControls}
+         <div class="flex flex-wrap items-center gap-1.5">
+          {#if suggestedRange && (prodLabelSum?.ranges?.[suggestedRange.id]?.pieces ?? 0) > 0}
+           <Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={()=>{lineRemoveRangeId=suggestedRange!.id;if(!lineRemoveCount)lineRemoveCount=1}}>Match: {weightRangeText(suggestedRange,rangeTypeOf(product))}</Button>
+          {/if}
+          <Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={()=>{rangeListOpen=!rangeListOpen;if(rangeListOpen)void loadRangeLabels(lineRemoveRangeId)}}>{rangeListOpen?'Hide barcodes':'Pick / remove barcodes'}</Button>
+         </div>
+        {/if}
        </div>
-       {#if lineTags.length}
-        <div class="flex flex-wrap items-center gap-1.5 text-xs">
-         <span class="label">Selected barcodes:</span>
-         {#each lineTags as t (t)}<Button type="button" size="sm" variant="secondary" class="h-6 px-2 text-xs" onclick={()=>lineTags=lineTags.filter(x=>x!==t)}>{t} ×</Button>{/each}
-        </div>
-       {:else}
-        <div class="grid gap-2 sm:grid-cols-[1fr_7rem_auto] sm:items-end">
-         <label class="field">
-          <span class="label">Remove barcode from range (manual)</span>
-          <NativeSelect class="w-full" bind:value={lineRemoveRangeId} onchange={()=>{if(lineRemoveRangeId&&!lineRemoveCount)lineRemoveCount=1;if(!lineRemoveRangeId)lineRemoveCount=0;if(rangeListOpen)void loadRangeLabels(lineRemoveRangeId)}}>
-           <option value="">Do not remove barcodes</option>
-           {#each rangeStockOptions as ro (ro.id)}<option value={ro.id}>{ro.label} ({ro.pieces} pc{ro.pieces===1?'':'s'} · {grams(ro.netMg)})</option>{/each}
-           <option value="_all">Any range ({prodLabelSum?.total.pieces ?? 0} pcs)</option>
-          </NativeSelect>
-         </label>
-         <label class="field">
-          <span class="label">Pieces</span>
-          <Input type="number" min="0" max={lineRemoveRangeId==='_all'?(prodLabelSum?.total.pieces??0):(rangeStockOptions.find(x=>x.id===lineRemoveRangeId)?.pieces??(prodLabelSum?.total.pieces??0))} step="1" bind:value={lineRemoveCount} disabled={!lineRemoveRangeId}/>
-         </label>
-         <Button type="button" size="sm" variant="outline" disabled={!lineRemoveRangeId||lineRemoveCount<1} onclick={()=>void removeLabelsNow()} title="Remove from barcode range immediately">Remove now</Button>
-        </div>
-        {#if lineRemoveRangeId&&lineRemoveCount>0}<span class="label text-xs">Saving this invoice will also remove {lineRemoveCount} barcode{lineRemoveCount===1?'':'s'} from the selected range.</span>{/if}
-       {/if}
-       {#if rangeListOpen}
-        <div class="grid gap-1 max-h-44 overflow-y-auto rounded border bg-white p-2">
-         {#if rangeLabelsBusy}<span class="label text-xs">Loading barcodes…</span>
-         {:else if rangeLabels.length}
-          {#each rangeLabels as lbl (lbl.id)}
-           <div class="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-xs last:border-b-0 tabular-nums">
-            <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · ${lbl.size}`:''}</span>
-            <span class="flex items-center gap-1">
-             <Button type="button" size="sm" variant="outline" class="h-6 px-2 text-xs" onclick={()=>useSavedLabelOnLine(lbl)}>Use on line</Button>
-             <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs text-destructive" onclick={()=>void removeLabelsNow([lbl.id])}>Remove</Button>
-            </span>
-           </div>
-          {/each}
-         {:else}<span class="label text-xs">No saved barcodes in this range.</span>{/if}
-        </div>
+       {#if showBarcodeControls}
+        {#if lineTags.length}
+         <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <span class="label">Selected barcodes:</span>
+          {#each lineTags as t (t)}<Button type="button" size="sm" variant="secondary" class="h-6 px-2 text-xs" onclick={()=>lineTags=lineTags.filter(x=>x!==t)}>{t} ×</Button>{/each}
+         </div>
+        {:else}
+         <div class="grid gap-2 sm:grid-cols-[1fr_7rem_auto] sm:items-end">
+          <label class="field">
+           <span class="label">Remove barcode from range (manual)</span>
+           <NativeSelect class="w-full" bind:value={lineRemoveRangeId} onchange={()=>{if(lineRemoveRangeId&&!lineRemoveCount)lineRemoveCount=1;if(!lineRemoveRangeId)lineRemoveCount=0;if(rangeListOpen)void loadRangeLabels(lineRemoveRangeId)}}>
+            <option value="">Do not remove barcodes</option>
+            {#each rangeStockOptions as ro (ro.id)}<option value={ro.id}>{ro.label} ({ro.pieces} pc{ro.pieces===1?'':'s'} · {grams(ro.netMg)})</option>{/each}
+            <option value="_all">Any range ({prodLabelSum?.total.pieces ?? 0} pcs)</option>
+           </NativeSelect>
+          </label>
+          <label class="field">
+           <span class="label">Pieces</span>
+           <Input type="number" min="0" max={lineRemoveRangeId==='_all'?(prodLabelSum?.total.pieces??0):(rangeStockOptions.find(x=>x.id===lineRemoveRangeId)?.pieces??(prodLabelSum?.total.pieces??0))} step="1" bind:value={lineRemoveCount} disabled={!lineRemoveRangeId}/>
+          </label>
+          <Button type="button" size="sm" variant="outline" disabled={!lineRemoveRangeId||lineRemoveCount<1} onclick={()=>void removeLabelsNow()} title="Remove from barcode range immediately">Remove now</Button>
+         </div>
+         {#if lineRemoveRangeId&&lineRemoveCount>0}<span class="label text-xs">Saving this invoice will also remove {lineRemoveCount} barcode{lineRemoveCount===1?'':'s'} from the selected range.</span>{/if}
+        {/if}
+        {#if rangeListOpen}
+         <div class="grid gap-1.5 max-h-52 overflow-y-auto rounded border bg-white p-2">
+          {#if rangeLabelsBusy}<span class="label text-xs">Loading barcodes…</span>
+          {:else if rangeLabels.length}
+           {#if selectedRangeLabelIds.length}
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-1.5 text-xs">
+             <span class="font-medium">{selectedRangeLabelIds.length} selected</span>
+             <div class="flex items-center gap-1.5">
+              <Button type="button" size="sm" variant="destructive" class="h-6 px-2 text-xs" onclick={()=>void removeLabelsNow([...selectedRangeLabelIds])}>Delete {selectedRangeLabelIds.length}</Button>
+              <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs" onclick={()=>selectedRangeLabelIds=[]}>Clear</Button>
+             </div>
+            </div>
+           {/if}
+           {#each rangeLabels as lbl (lbl.id)}
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-xs last:border-b-0 tabular-nums">
+             <label class="flex cursor-pointer items-center gap-2">
+              <Checkbox checked={selectedRangeLabelIds.includes(lbl.id)} onCheckedChange={v=>{selectedRangeLabelIds=v?[...selectedRangeLabelIds,lbl.id]:selectedRangeLabelIds.filter(x=>x!==lbl.id)}}/>
+              <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.touchBps?` · ${percent(lbl.touchBps)}`:''}{lbl.size?` · ${lbl.size}`:''}</span>
+             </label>
+             <span class="flex items-center gap-1">
+              <Button type="button" size="sm" variant="outline" class="h-6 px-2 text-xs" onclick={()=>useSavedLabelOnLine(lbl)}>Use on line</Button>
+              <Button type="button" size="sm" variant="ghost" class="h-6 px-2 text-xs text-destructive" onclick={()=>void removeLabelsNow([lbl.id])}>Remove</Button>
+             </span>
+            </div>
+           {/each}
+          {:else}<span class="label text-xs">No saved barcodes in this range.</span>{/if}
+         </div>
+        {/if}
        {/if}
       </div>
      {/if}
@@ -1476,7 +1497,7 @@
       <p class="label">Of the bill before tax. It goes on {partner.name}'s balance as their own entry, and follows this bill when it changes.</p>{/if}
     </div>{/if}
     {#if (kind==='invoices'||kind==='estimates')&&customer}<BalanceChange fine={!imit} entry={kind==='estimates'?'On convert (estimate)':own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine} at={start.balance?.at}/>
-     {#if kind==='invoices'&&!imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
+     {#if kind==='invoices'&&!imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} partyName={customer.name} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} lazy bind:modalOpen={fineModalOpen} shortcut="Alt+F" onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
     {:else if (kind==='invoices'||kind==='estimates')&&!isRetail}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'}{kind==='estimates'?' when converted':''}.</p>{/if}
     <p class="label">{entry==='full'?`Amount = net (${wUnit}) × rate per ${wUnit}, or pieces × rate. `:''}{isRetail?'Saving issues the bill and removes stock, then asks how it was paid: cash or UPI. ':''}{isRetail?'':kind==='invoices'&&own?'This invoice is issued: saving reverses its stock and balance and posts the corrected one.':kind==='invoices'?`Saving issues it at once: it ${docSign>0?`removes stock and adds the ${entry==='tax'||imit?'':'fine and '}amount to`:`adds stock and takes the ${entry==='tax'||imit?'':'fine and '}amount off`} the ${isVendor?'supplier':'customer'}'s balance.`:kind==='orders'?'An order changes no stock or balance. When it is ready, invoice it to make a draft sales invoice from these lines.':`An estimate changes no stock or customer balance until it is converted to an invoice (converting it ${docSign>0?'takes stock out and adds to':'brings stock in and takes off'} their balance, and removes the estimate).`}{entry==='tax'?' A With Tax bill is in rupees, so no fine moves.':''}</p>
    </aside>
@@ -1529,7 +1550,7 @@
     </dl>
     {#if anyMinus}<p class="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>This payment has minus rows: they go the other way. Check them before saving.</p>{/if}
     {#if customer}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine} at={start.balance?.at}/>
-     {#if !imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
+     {#if !imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} partyName={customer.name} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} lazy bind:modalOpen={fineModalOpen} shortcut="Alt+F" onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
     {:else}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
     <p class="label">{direction==='paid'?'Cash and fine paid lower what you owe them.':'Cash and fine received lower what they owe.'} A fine cut takes its fine off the fine balance and puts its amount (fine × rate) on the ₹ balance.</p>
    </aside>

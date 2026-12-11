@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type CellHookData, type CellInput, type Color, type UserOptions } from 'jspdf-autotable';
 import QRCode from 'qrcode';
-import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
+import { forPage, logoOf, pageOfRecord, billPaid, retailPaid, statementSheet, priorityLabels, shortShare, textScale, viewRange, type Priority, fineByMetal, fineOf, fullRackLabel, isImitation, settingsOf, gstRows, lineStyle, printOf, landscapeOf, partsOf, retailLabour, retailRate, weightNumber, unitOf, weightIn, unitRateText, cutKgPaise, workCell, workDetail, workTypeOf, workLabel, marginTotals, marginLineCost, marginQtyText, marginRateUnit, printAccents, today, blankRecord, withPrintOptions, upiLink, type Company, type ERPRecord, type LabelSize, type Marginer, type Metal, type PrintOptions, type PrintPage, type Settlement, type WorkField } from './types.ts';
 import { buildCustomerStatement, buildEmployeeStatement, buildMetalStatement, statementParts, type StatementRange } from './statement.ts';
 import { printDocument, instantPrint, type Printable } from './printroute.ts';
 import { byNeed, lowNeed, lowTree, needWords, type LowGroup, type LowRow } from './lowstock.ts';
@@ -18,12 +18,14 @@ const sheets: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210
 // Formatters are made once: a statement formats thousands of figures, and making a formatter costs far more than using one.
 const amountFormat = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dateFormat = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+const dateTimeFormat = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
 const pctFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const countFormat = new Intl.NumberFormat('en-IN');
 const todayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
 const safeText = (value: unknown) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[‑‒–—]/g, '-');
 const amount = (paise: number) => amountFormat.format(paise / 100);
 const date = (value: string) => value ? dateFormat.format(new Date(`${value.slice(0, 10)}T12:00:00Z`)) : '-';
+const dateTime = (value?: string) => { if (!value) return ''; const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : safeText(dateTimeFormat.format(d)); };
 // Weights follow the company's decimals (Settings), like the app.
 const weight = weightNumber;
 const signedWeight = (mg: number) => mg ? `${mg > 0 ? '+' : '-'}${weight(Math.abs(mg))}` : '-';
@@ -315,10 +317,30 @@ export async function buildRecordPDF(record: ERPRecord, company: Company, record
     // Weight lines, fine and the labour rate by weight are in the metal's unit (Settings → Metals): g and ₹ a gram, or kg and ₹ a kg.
     const unit = unitOf(settingsOf(company), record.metal);
     const wu = (mg: number) => weightIn(mg, unit);
-    // The party's balance (in the document's metal) and fine just before and after an issued invoice or a payment posted.
-    const balanceTable = (r: ERPRecord, startY: number) => !r.balance || !show.has('balance') ? startY : table({ startY: startY + gap(5), head: [['PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
-      body: [['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)], ...(imitation ? [] : [[`Fine ${r.metal.toLowerCase()} (${unit})`, owedText(r.balance.beforeFineMg, wu), owedText(r.balance.afterFineMg, wu)]])],
-      columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
+    // The party's balance (in the document's metal) and fine just before and after an issued invoice or a payment posted, plus the party's live fine with date and time.
+    const balanceTable = (r: ERPRecord, startY: number) => {
+      if (!show.has('balance')) return startY;
+      const liveFineMg = customer ? fineOf(customer, r.metal) : (r.balance?.afterFineMg ?? 0);
+      const liveAt = dateTime(new Date().toISOString());
+      if (!r.balance) {
+        if ((r.kind === 'invoices' || r.kind === 'payments') && customer && !imitation) {
+          return table({ startY: startY + gap(5), head: [['LIVE FINE', 'CURRENT']], pageBreak: 'avoid',
+            body: [[`Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, owedText(liveFineMg, wu)]],
+            columnStyles: { 0: { cellWidth: w(126) }, 1: { cellWidth: w(50), halign: 'right' } } });
+        }
+        return startY;
+      }
+      const savedAt = dateTime(r.balance.at);
+      return table({ startY: startY + gap(5), head: [[savedAt ? `PARTY BALANCE (${savedAt})` : 'PARTY BALANCE', 'BEFORE', 'AFTER']], pageBreak: 'avoid',
+        body: [
+          ['Amount (INR)', owedText(r.balance.beforePaise, amount), owedText(r.balance.afterPaise, amount)],
+          ...(imitation ? [] : [
+            [`Fine ${r.metal.toLowerCase()} (${unit})`, owedText(r.balance.beforeFineMg, wu), owedText(r.balance.afterFineMg, wu)],
+            [{ content: `Live fine ${r.metal.toLowerCase()} (${unit}) · ${liveAt}`, colSpan: 2, styles: { fontStyle: 'bold' as const } }, { content: owedText(liveFineMg, wu), styles: { fontStyle: 'bold' as const } }],
+          ]),
+        ],
+        columnStyles: { 0: { cellWidth: w(76) }, 1: { cellWidth: w(50), halign: 'right' }, 2: { cellWidth: w(50), halign: 'right' } } });
+    };
     if (record.kind === 'invoices' || record.kind === 'retail' || record.kind === 'estimates' || (record.kind === 'orders' && record.lines?.length)) {
       // Bag details and HSN codes print only when chosen; the description takes their room.
       type Column = [string, number, (l: ERPRecord['lines'][number]) => string];

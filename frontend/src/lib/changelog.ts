@@ -5,6 +5,15 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.61', date: '2026-12-11',
+  changes: [
+   'Invoices and Payments no longer fetch fine history automatically when choosing a party; press Alt+F or click See previous fine to open the fine modal and load history only when needed, and PDFs now include the party’s live fine with exact date and time.',
+   'Barcode Batches now support adding labels to existing batches, editing or deleting individual and multiple labels inside a batch, and marking batches as finished or not finished products with a clear Not finished product badge.',
+   'Generate Barcode now separates Add to stock from Add to rack / box so purchase stock already in stock is not added twice, adds multi-select delete on generated labels and product barcode lists, and shows a compact toggle on Invoices to manually pick weight ranges when a product has barcodes.',
+   'Optimized ScyllaDB label and batch queries and bulk inserts with dedicated indexes and cached batch totals for instant loading.',
+  ],
+ },
+ {
   version: '1.60', date: '2026-12-11',
   changes: [
    'Added Barcode Batches in Generate Barcode and on Product pages: save weighed barcodes for a touch into a batch (one touch can hold many batches), view or print all barcodes in a batch at once, and delete batches.',
