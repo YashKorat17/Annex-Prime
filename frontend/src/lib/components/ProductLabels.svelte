@@ -21,7 +21,7 @@
  import { layoutLabelsPDF, layoutSvg, type LabelLayout, type LabelVars } from '$lib/layoutlabel';
  import { beep } from '$lib/tone';
  import { titleWords } from '$lib/validate';
- import { blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
+ import { blankRecord, canWrite, hasFeature, isImitation, matchWeightRange, mgPer, percent, piecesOf, qtyLabel, rangeTypeLabels, rangeTypeOf, settingsOf, unitOf, toUnit, fromUnit, unitStep, grams, weightRangeText, type DeviceInput, type ERPRecord, type LabelBatch, type ProductLabel, type ProductLabelSummary, type RackQty, type RangeType, type WeightRange, type WeightUnit } from '$lib/types';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import type { ProductLabelSpec } from '$lib/pdf';
  // Generate Barcode: QR labels for products, optionally stored into a Box/Rack, with automatic Weight Range matching.
@@ -123,6 +123,11 @@
  // Weight ranges: two types — Weight -> Sizes, or Size -> Weights.
  let productRangeType = $derived<RangeType>(rangeTypeOf(picked));
  let productRanges = $derived(picked.weightRanges ?? []);
+ let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+ function scheduleRefresh() {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => { refreshTimer = null; void store.refresh(); }, 1500);
+ }
  let labelSummary = $state<ProductLabelSummary>({ productId: '', total: { pieces: 0, netMg: 0 }, ranges: {} });
  function refreshSummary() {
   if (!picked.id) return;
@@ -131,6 +136,92 @@
   }).catch(() => { labelSummary = { productId: picked.id, total: { pieces: 0, netMg: 0 }, ranges: {} }; });
  }
  $effect(() => { void pickedId; refreshSummary(); });
+
+ // Batches: one touch can hold many batches; view all barcodes of a batch in one place, print/PDF, or delete a batch.
+ let batches = $state<LabelBatch[]>([]);
+ let batchesBusy = $state(false);
+ let batchFilterTouch = $state<'current' | 'all'>('current');
+ let batchCreateOpen = $state(false);
+ let batchName = $state('');
+ let batchSaving = $state(false);
+ let activeBatch = $state<LabelBatch | null>(null);
+ let activeBatchLabels = $state<ProductLabel[]>([]);
+ let activeBatchOpen = $state(false);
+ let activeBatchBusy = $state(false);
+ function loadBatches() {
+  if (!picked.id) { batches = []; return; }
+  batchesBusy = true;
+  api<Reply<LabelBatch[]>>(`/labels/batches?productId=${encodeURIComponent(picked.id)}`).then(res => {
+   batches = res.data ?? [];
+  }).catch(() => { batches = []; }).finally(() => { batchesBusy = false; });
+ }
+ $effect(() => { void pickedId; loadBatches(); });
+ let visibleBatches = $derived(batchFilterTouch === 'all' || imit || !touchBps ? batches : batches.filter(b => b.touchBps === touchBps));
+ async function createBatch() {
+  if (!picked.id || !batchEligibleRows.length || batchSaving) return;
+  if (!imit && !touchBps) { toast.error('Pick or type a touch for this batch'); return; }
+  batchSaving = true;
+  try {
+   const payload = {
+    productId: picked.id,
+    touchBps: imit ? 0 : touchBps,
+    name: batchName.trim(),
+    rackId: prefs.storeInBox && selectedRack ? selectedRack.id : '',
+    labels: batchEligibleRows.map(r => ({
+     tag: r.tag,
+     touchBps: imit ? 0 : r.touchBps,
+     grossMg: r.grossMg,
+     bagMg: r.bagMg,
+     netMg: r.netMg,
+     size: r.size,
+    })),
+   };
+   const res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>('/labels/batches', 'POST', payload);
+   const savedLabels = res.data?.labels ?? [];
+   for (const lbl of savedLabels) {
+    const target = rows.find(x => x.tag === lbl.tag);
+    if (target) target.labelId = lbl.id;
+   }
+   batchName = '';
+   batchCreateOpen = false;
+   loadBatches();
+   refreshSummary();
+   toast.success(res.message || 'Batch saved');
+  } catch (e) { toast.error((e as Error).message || 'Could not save batch'); } finally { batchSaving = false; }
+ }
+ async function openBatch(b: LabelBatch) {
+  activeBatch = b;
+  activeBatchLabels = [];
+  activeBatchOpen = true;
+  activeBatchBusy = true;
+  try {
+   const res = await api<Reply<{ batch: LabelBatch; labels: ProductLabel[] }>>(`/labels/batches/${encodeURIComponent(b.id)}`);
+   activeBatch = res.data?.batch ?? b;
+   activeBatchLabels = res.data?.labels ?? [];
+  } catch (e) {
+   toast.error((e as Error).message || 'Could not load batch barcodes');
+  } finally { activeBatchBusy = false; }
+ }
+ async function deleteBatch(b: LabelBatch) {
+  try {
+   await api(`/labels/batches/${encodeURIComponent(b.id)}`, 'DELETE');
+   batches = batches.filter(x => x.id !== b.id);
+   if (activeBatch?.id === b.id) { activeBatchOpen = false; activeBatch = null; }
+   refreshSummary();
+   toast.success(`Batch ${b.name} deleted`);
+  } catch (e) { toast.error((e as Error).message || 'Could not delete batch'); }
+ }
+ function batchLabelsToRows(list: ProductLabel[]): Row[] {
+  return list.map(lbl => {
+   const wr = matchWeightRange(picked, lbl.netMg, lbl.size ?? '');
+   return {
+    key: lbl.id, labelId: lbl.id, productId: picked.id, name: picked.name, code: picked.qrCode || picked.code,
+    metal: picked.metal, touchBps: lbl.touchBps ?? 0, grossMg: lbl.grossMg || lbl.netMg, bagMg: lbl.bagMg ?? 0,
+    netMg: lbl.netMg, precision: prec, size: lbl.size ?? '', copies: 1, mode: 'weight', tag: lbl.tag,
+    rangeId: wr?.id, rangeLabel: rangeLabelFor(wr), printed: 'no', stocked: false, boxed: false
+   };
+  });
+ }
 
  let wrOpen = $state(false);
  let wrType = $state<RangeType>('weight_to_sizes');
@@ -266,6 +357,7 @@
  $effect(() => { const l = layout, v = varsOf(draft); if (!l) { layoutPreview = ''; return; } void layoutSvg(l, v).then(s => layoutPreview = s).catch(() => layoutPreview = ''); });
 
  let rows = $state<Row[]>([]);
+ let batchEligibleRows = $derived(rows.filter(r => r.mode === 'weight' && r.netMg > 0 && r.productId === picked.id && (imit || r.touchBps === touchBps)));
  let showRangeCol = $derived(productRanges.length > 0 || rows.some(r => !!r.rangeLabel));
  let label = $state(getLabelSize('product'));
  function setSize(name: string) { const p = labelPresets.find(x => x.name === name); if (!p) return; label = { w: p.w, h: p.h, m: marginFor(p.w, p.h) }; setLabelSize('product', label); }
@@ -387,7 +479,7 @@
      void placeInRack(targetRack, picked, tb, wt, pcs, false).then(() => {
       const target = rows.find(x => x.key === row.key);
       if (target) { target.stocked = true; target.boxed = true; target.rackId = targetRack.id; }
-      void store.refresh();
+      scheduleRefresh();
      }).catch(e => toast.error((e as Error).message || 'Could not add to box & stock'));
     } else {
      void store.action(picked, 'stock', { delta: wt, pieces: pcs, touchBps: tb, reason: `Generate barcode: ${row.tag || row.name}` }).then(() => {
@@ -412,7 +504,7 @@
   try {
    if (row.boxed && row.rackId) {
     await removeFromRack(row.rackId, row.productId, tb, wt, pcs, !row.stocked);
-    void store.refresh();
+    scheduleRefresh();
    } else if (row.stocked) {
     const p = products.find(x => x.id === row.productId);
     if (p) await store.action(p, 'stock', { delta: -wt, pieces: -pcs, touchBps: tb, reason: `Deleted generated label: ${row.tag || row.name}` });
@@ -475,7 +567,7 @@
   const release = scale.acquire(heard);
   return () => { release(); resetSteady(); };
  });
- onDestroy(() => resetSteady());
+ onDestroy(() => { resetSteady(); if (refreshTimer) clearTimeout(refreshTimer); });
  onMount(() => {
   const onGlobalInstant = (e: Event) => {
    if (e.defaultPrevented) return;
@@ -590,7 +682,7 @@
     }
     done++;
    }
-   if (prefs.storeInBox && selectedRack) void store.refresh();
+   if (prefs.storeInBox && selectedRack) scheduleRefresh();
    toast.success(prefs.storeInBox && selectedRack ? `Added ${done} product${done === 1 ? '' : 's'} to ${selectedRack.name}` : done === 1 ? `Added to the stock of ${stockRows[0].name}` : `Added to the stock of ${done} products`);
    stockOpen = false;
   } catch (e) { toast.error((e as Error).message); } finally { stocking = false; }
@@ -896,7 +988,7 @@
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('pdf')}><FileDown data-icon="inline-start"/>PDF</Button>
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('print')}><Printer data-icon="inline-start"/>Print all</Button>
       {#if !instantReason}<Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('instant')}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
-      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight to stock (and Box/Rack if selected)"><PackagePlus data-icon="inline-start"/>{prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button>{/if}
+      {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" variant="outline" disabled={!batchEligibleRows.length || busy || batchSaving} onclick={() => batchCreateOpen = true} title="Save this touch’s weighed barcodes as a batch to view, print, or delete together"><Box data-icon="inline-start"/>Save Batch</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight to stock (and Box/Rack if selected)"><PackagePlus data-icon="inline-start"/>{prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button>{/if}
       <Button size="sm" variant="ghost" disabled={!rows.length} onclick={clearRows}><Trash2 data-icon="inline-start"/>Clear</Button>
      </span>
     </div>
@@ -931,8 +1023,96 @@
      </Table.Root>
     </div>
    </div>
+
+   <!-- Saved Batches for this product / touch -->
+   <div class="grid gap-2 rounded-md border p-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+     <div class="flex flex-wrap items-center gap-2">
+      <span class="font-medium">Batches</span>
+      <Badge variant="secondary">{visibleBatches.length}</Badge>
+      {#if !imit && touchBps}<span class="label text-xs">for {percent(touchBps)} touch (one touch can have many batches)</span>{/if}
+     </div>
+     {#if !imit && touchBps}
+      <ToggleGroup.Root type="single" variant="outline" size="sm" value={batchFilterTouch} onValueChange={v => { if (v) batchFilterTouch = v as 'current' | 'all'; }} aria-label="Filter batches by touch">
+       <ToggleGroup.Item value="current" class="px-2.5">This touch ({percent(touchBps)})</ToggleGroup.Item>
+       <ToggleGroup.Item value="all" class="px-2.5">All touches</ToggleGroup.Item>
+      </ToggleGroup.Root>
+     {/if}
+    </div>
+    {#if batchesBusy}
+     <p class="label text-xs">Loading batches…</p>
+    {:else if visibleBatches.length}
+     <div class="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+      {#each visibleBatches as b (b.id)}
+       <div class="flex items-center justify-between gap-2 rounded-md border bg-white px-3 py-2 text-xs">
+        <div class="min-w-0">
+         <div class="truncate font-medium">{b.name}</div>
+         <div class="label truncate tabular-nums">{b.touchBps ? `${percent(b.touchBps)} · ` : ''}{b.labelCount} pc{b.labelCount === 1 ? '' : 's'} · {grams(b.totalNetMg)}{b.rackName ? ` · ${b.rackName}` : ''}</div>
+        </div>
+        <div class="flex shrink-0 items-center gap-1">
+         <Button type="button" size="sm" variant="outline" class="h-7 px-2 text-xs" onclick={() => void openBatch(b)}>View all</Button>
+         {#if canStock}<Button type="button" size="icon" variant="ghost" class="size-7 text-destructive" aria-label={`Delete batch ${b.name}`} onclick={() => void deleteBatch(b)}><Trash2 class="size-3.5"/></Button>{/if}
+        </div>
+       </div>
+      {/each}
+     </div>
+    {:else}
+     <p class="label text-xs">No batches yet{!imit && touchBps && batchFilterTouch === 'current' ? ` at ${percent(touchBps)}` : ''}. Add weighed labels above and click <strong>Save Batch</strong> to see all barcodes together in one view.</p>
+    {/if}
+   </div>
   </div>
 </div>
+
+<Dialog.Root bind:open={batchCreateOpen}>
+ <Dialog.Content class="sm:max-w-md">
+  <Dialog.Header>
+   <Dialog.Title>Save as Batch</Dialog.Title>
+   <Dialog.Description>Save {batchEligibleRows.length} weighed barcode{batchEligibleRows.length === 1 ? '' : 's'} for <strong>{picked.name}</strong>{!imit && touchBps ? ` at ${percent(touchBps)}` : ''} into one batch.</Dialog.Description>
+  </Dialog.Header>
+  <form class="grid gap-3" onsubmit={e => { e.preventDefault(); void createBatch(); }}>
+   <label class="field"><span class="label">Batch name (optional)</span><Input maxlength={80} placeholder="e.g. Morning tray, Batch 1" bind:value={batchName}/></label>
+   <div class="flex justify-end gap-2"><Button type="button" variant="ghost" onclick={() => batchCreateOpen = false}>Cancel</Button><Button type="submit" disabled={batchSaving || !batchEligibleRows.length}>{batchSaving ? 'Saving…' : 'Save Batch'}</Button></div>
+  </form>
+ </Dialog.Content>
+</Dialog.Root>
+
+<Dialog.Root bind:open={activeBatchOpen}>
+ <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+  <Dialog.Header>
+   <Dialog.Title>{activeBatch?.name ?? 'Batch'}{#if activeBatch?.touchBps} · {percent(activeBatch.touchBps)}{/if}</Dialog.Title>
+   <Dialog.Description>{picked.name} · {activeBatchLabels.length} active barcode{activeBatchLabels.length === 1 ? '' : 's'} · {grams(activeBatch?.totalNetMg ?? 0)}{activeBatch?.rackName ? ` · ${activeBatch.rackName}` : ''}</Dialog.Description>
+  </Dialog.Header>
+  {#if activeBatchBusy}
+   <p class="label py-4">Loading barcodes…</p>
+  {:else if activeBatchLabels.length}
+   <div class="flex flex-wrap justify-end gap-2">
+    <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('pdf', batchLabelsToRows(activeBatchLabels))}><FileDown data-icon="inline-start"/>PDF</Button>
+    <Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('print', batchLabelsToRows(activeBatchLabels))}><Printer data-icon="inline-start"/>Print all</Button>
+    {#if !instantReason}<Button type="button" size="sm" variant="outline" disabled={busy} onclick={() => run('instant', batchLabelsToRows(activeBatchLabels))}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
+    {#if canStock && activeBatch}<Button type="button" size="sm" variant="destructive" onclick={() => activeBatch && void deleteBatch(activeBatch)}><Trash2 data-icon="inline-start"/>Delete batch</Button>{/if}
+   </div>
+   <div class="overflow-x-auto rounded-md border">
+    <Table.Root>
+     <Table.Header><Table.Row><Table.Head>#</Table.Head><Table.Head>Tag / Code</Table.Head><Table.Head class="text-right">Gross</Table.Head><Table.Head class="text-right">Bag</Table.Head><Table.Head class="text-right">Net</Table.Head><Table.Head>Size</Table.Head></Table.Row></Table.Header>
+     <Table.Body>
+      {#each activeBatchLabels as lbl, i (lbl.id)}
+       <Table.Row>
+        <Table.Cell class="tabular-nums">{i + 1}</Table.Cell>
+        <Table.Cell><code class="text-xs font-medium" translate="no">{lbl.tag}</code></Table.Cell>
+        <Table.Cell class="text-right tabular-nums">{lbl.grossMg ? grams(lbl.grossMg) : '—'}</Table.Cell>
+        <Table.Cell class="text-right tabular-nums">{lbl.bagMg ? grams(lbl.bagMg) : '—'}</Table.Cell>
+        <Table.Cell class="text-right font-medium tabular-nums">{grams(lbl.netMg)}</Table.Cell>
+        <Table.Cell>{lbl.size || '—'}</Table.Cell>
+       </Table.Row>
+      {/each}
+     </Table.Body>
+    </Table.Root>
+   </div>
+  {:else}
+   <p class="label py-4">All barcodes in this batch have been billed or removed.</p>
+  {/if}
+ </Dialog.Content>
+</Dialog.Root>
 
 <Dialog.Root bind:open={stockOpen}>
  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-2xl">

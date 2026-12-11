@@ -47,7 +47,7 @@ func (a *App) Router() *gin.Engine {
 	a.publicRoutes(r)
 
 	// entitled: the account's plan opens the route's feature and root has not suspended it (plans.go).
-	api := r.Group("/api", a.authenticate, a.localRateLimit("api", 240, time.Minute), a.entitled, ownBody, a.watchStock, a.announce)
+	api := r.Group("/api", a.authenticate, a.localRateLimit("api", 600, time.Minute), a.entitled, ownBody, a.watchStock, a.announce)
 	a.accountRoutes(api)
 	a.companyRoutes(api)
 	a.recordRoutes(api)
@@ -234,6 +234,10 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 	labels := api.Group("/labels")
 	labels.GET("", a.listProductLabels)
 	labels.GET("/summary", a.getProductLabelSummary)
+	labels.GET("/batches", a.listLabelBatches)
+	labels.POST("/batches", a.createLabelBatch)
+	labels.GET("/batches/:id", a.getLabelBatch)
+	labels.DELETE("/batches/:id", a.deleteLabelBatch)
 	labels.POST("", a.createProductLabel)
 	labels.POST("/weight-range", a.addProductWeightRange)
 	labels.DELETE("/weight-range/:rid", a.deleteProductWeightRange)

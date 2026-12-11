@@ -5,6 +5,13 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.60', date: '2026-12-11',
+  changes: [
+   'Added Barcode Batches in Generate Barcode and on Product pages: save weighed barcodes for a touch into a batch (one touch can hold many batches), view or print all barcodes in a batch at once, and delete batches.',
+   'Reduced burst workspace refreshes in Generate Barcode and raised the API rate limit so continuous scale weighing and barcode generation no longer hit Too Many Requests.',
+  ],
+ },
+ {
   version: '1.59', date: '2026-12-11',
   changes: [
    'Fixed updating a product’s informational weight ranges in the product form, and switched barcode label counts and range lists to real-time live matching against the product’s current weight ranges without storing static range IDs.',

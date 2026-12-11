@@ -49,7 +49,8 @@ export interface RangeGroup { id: string; name: string; metal: Metal; parent?: s
 export type RangeType = 'weight_to_sizes' | 'size_to_weights';
 export const rangeTypeLabels: Record<RangeType, string> = { weight_to_sizes: 'Weight → Sizes', size_to_weights: 'Size → Weights' };
 export interface WeightRange { id: string; name?: string; minMg: number; maxMg: number; size?: string; sizes?: string[] }
-export interface ProductLabel { id: string; productId: string; rackId?: string; tag: string; rangeId?: string; touchBps?: number; grossMg?: number; bagMg?: number; netMg: number; size?: string; by?: string; createdAt: string }
+export interface ProductLabel { id: string; productId: string; rackId?: string; batchId?: string; tag: string; rangeId?: string; touchBps?: number; grossMg?: number; bagMg?: number; netMg: number; size?: string; by?: string; createdAt: string }
+export interface LabelBatch { id: string; productId: string; touchBps: number; name: string; rackId?: string; rackName?: string; labelCount: number; totalNetMg: number; by?: string; createdAt: string }
 export interface LabelRangeCount { pieces: number; netMg: number }
 export interface ProductLabelSummary { productId: string; total: LabelRangeCount; ranges: Record<string, LabelRangeCount> }
 export interface ERPRecord {

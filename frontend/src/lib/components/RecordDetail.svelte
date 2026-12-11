@@ -47,7 +47,7 @@
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
  import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type LabelBatch, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
  // A product's page prints its QR code or barcode; Generate Barcode lives on its own page (/products/:id/generate-code).
@@ -85,6 +85,11 @@
  async function removeRangeLabel(item:ProductLabel){try{await api(`/labels/${encodeURIComponent(item.id)}`,'DELETE');rangeLabels=rangeLabels.filter(x=>x.id!==item.id);loadLabelSummary();toast.success(`Removed ${item.tag}`)}catch(e){toast.error((e as Error).message)}}
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind;if(kind!=='products')return;let gone=false;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)labelSummary=res.data??{productId:id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{if(!gone)labelSummary={productId:id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{if(!gone)labelsBusy=false});return()=>{gone=true}});
  let weightRangeRows=$derived.by(()=>{if(r.kind!=='products')return[];const ranges=r.weightRanges??[];const counts=labelSummary.ranges??{};const groups=ranges.map(w=>({range:w,pieces:counts[w.id]?.pieces??0,netMg:counts[w.id]?.netMg??0}));const other=counts._other;return other?.pieces?[...groups,{range:{id:'_other',name:'Other weights',minMg:0,maxMg:0} as WeightRange,pieces:other.pieces,netMg:other.netMg}]:groups});
+ let productBatches=$state<LabelBatch[]>([]);let batchesBusy=$state(false);let openBatchId=$state('');let openBatchLabels=$state<ProductLabel[]>([]);let openBatchBusy=$state(false);
+ $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='batches')return;let gone=false;batchesBusy=true;api<{data:LabelBatch[]}>(`/labels/batches?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)productBatches=res.data??[]}).catch(()=>{if(!gone)productBatches=[]}).finally(()=>{if(!gone)batchesBusy=false});return()=>{gone=true}});
+ let batchesByTouch=$derived.by(()=>{const groups=new Map<number,LabelBatch[]>();for(const b of productBatches){const list=groups.get(b.touchBps)??[];list.push(b);groups.set(b.touchBps,list)}return [...groups.entries()].sort((a,b)=>b[0]-a[0])});
+ async function toggleProductBatch(bid:string){if(openBatchId===bid){openBatchId='';openBatchLabels=[];return}openBatchId=bid;openBatchBusy=true;try{const res=await api<{data:{batch:LabelBatch;labels:ProductLabel[]}}>(`/labels/batches/${encodeURIComponent(bid)}`);openBatchLabels=res.data?.labels??[]}catch{openBatchLabels=[]}finally{openBatchBusy=false}}
+ async function removeProductBatch(b:LabelBatch){try{await api(`/labels/batches/${encodeURIComponent(b.id)}`,'DELETE');productBatches=productBatches.filter(x=>x.id!==b.id);if(openBatchId===b.id){openBatchId='';openBatchLabels=[]}loadLabelSummary();toast.success(`Batch ${b.name} deleted`)}catch(e){toast.error((e as Error).message)}}
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='history')return;let gone=false;historyBusy=true;historyError='';api<{data:Audit[]}>(`/audit?entity=products&recordId=${encodeURIComponent(id)}&action=${encodeURIComponent('adjusted stock')}&limit=200`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)stockHistory=res.data}).catch(e=>{if(!gone)historyError=(e as Error).message}).finally(()=>{if(!gone)historyBusy=false});return()=>{gone=true}});
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
  let slipOpen=$state(false);
@@ -399,7 +404,7 @@
   </div>
   <Tabs.Root bind:value={productView} class="grid gap-3">
    <Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: stocks, racks, range groups, weight ranges and history`}>
-    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+    {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['batches','Batches'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
     {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
@@ -481,6 +486,49 @@
      </tbody></Table.Root></div>
     {:else}
      <p class="label rounded-md border px-3 py-4">No weight ranges configured. Edit this product or open Generate Barcode to add weight ranges.</p>
+    {/if}
+   </Tabs.Content>
+   <Tabs.Content value="batches" class="grid gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+     <h3 class="font-medium">Barcode batches<span class="label font-normal"> · {productBatches.length} batch{productBatches.length===1?'':'es'}</span></h3>
+     <Button size="sm" variant="outline" onclick={()=>go(`/products/${r.id}/generate-code`)}><Tag data-icon="inline-start"/>Generate Barcode</Button>
+    </div>
+    {#if batchesBusy}<p class="label">Loading batches…</p>
+    {:else if batchesByTouch.length}
+     {#each batchesByTouch as [tb, list] (tb)}
+      <div class="grid gap-2 rounded-md border p-3">
+       <div class="flex items-center justify-between gap-2"><span class="font-medium text-sm">{tb?`Touch ${percent(tb)}`:'All stock'}</span><span class="label text-xs">{list.length} batch{list.length===1?'':'es'}</span></div>
+       <div class="grid gap-1.5">
+        {#each list as b (b.id)}
+         <div class="rounded border bg-white">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+           <div class="min-w-0"><span class="font-medium">{b.name}</span><span class="label ml-2 tabular-nums">{b.labelCount} pc{b.labelCount===1?'':'s'} · {grams(b.totalNetMg)}{b.rackName?` · ${b.rackName}`:''}</span></div>
+           <div class="flex items-center gap-1">
+            <Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs" onclick={()=>void toggleProductBatch(b.id)}>{openBatchId===b.id?'Hide':'View all'}</Button>
+            {#if writable}<Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs text-destructive" onclick={()=>void removeProductBatch(b)}><Trash2 class="size-3.5"/>Delete</Button>{/if}
+           </div>
+          </div>
+          {#if openBatchId===b.id}
+           <div class="border-t bg-muted/30 p-2">
+            {#if openBatchBusy}<span class="label">Loading barcodes…</span>
+            {:else if openBatchLabels.length}
+             <div class="grid gap-1">
+              {#each openBatchLabels as lbl (lbl.id)}
+               <div class="flex flex-wrap items-center justify-between gap-2 rounded border bg-white px-2.5 py-1 text-xs tabular-nums">
+                <span><code>{lbl.tag}</code> · Net {grams(lbl.netMg)}{lbl.grossMg?` (G ${grams(lbl.grossMg)}${lbl.bagMg?` − Bag ${grams(lbl.bagMg)}`:''})`:''}{lbl.size?` · Size ${lbl.size}`:''}</span>
+               </div>
+              {/each}
+             </div>
+            {:else}<span class="label">All barcodes in this batch have been billed or removed.</span>{/if}
+           </div>
+          {/if}
+         </div>
+        {/each}
+       </div>
+      </div>
+     {/each}
+    {:else}
+     <p class="label rounded-md border px-3 py-4">No batches yet. Open Generate Barcode and click Save Batch to group barcodes by touch.</p>
     {/if}
    </Tabs.Content>
    <Tabs.Content value="history">

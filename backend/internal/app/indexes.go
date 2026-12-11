@@ -161,7 +161,8 @@ func indexModels() map[string][]docdb.IndexModel {
 		"blocked_devices": {{Keys: bson.D{{Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "lift_at", Value: 1}, {Key: "until", Value: 1}}}},
 		// Generated product labels (labels.go): unique tag per company for instant scan removal,
 		// plus product + newest-first, product + range, and product + net-weight indexes for <10ms range queries.
-		"product_labels": {{Keys: key("tag", 1), Options: unique()}, {Keys: key("pro_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "rng_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "net", 1)}},
+		"product_labels": {{Keys: key("tag", 1), Options: unique()}, {Keys: key("pro_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "rng_id", 1, "c_at", -1)}, {Keys: key("pro_id", 1, "net", 1)}, {Keys: key("bat_id", 1)}},
+		"label_batches":  {{Keys: key("pro_id", 1, "touch", 1, "c_at", -1)}},
 		"product_label_counts": {{Keys: key("pro_id", 1)}},
 	}
 	// Each kind of record has its own collection. Lists and search read one company's records newest first; the

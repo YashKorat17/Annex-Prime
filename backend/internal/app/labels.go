@@ -85,6 +85,7 @@ type ProductLabel struct {
 	TenantID  string    `bson:"tid" json:"-"`
 	ProductID string    `bson:"pro_id" json:"productId"`
 	RackID    string    `bson:"rac_id,omitempty" json:"rackId,omitempty"`
+	BatchID   string    `bson:"bat_id,omitempty" json:"batchId,omitempty"`
 	Tag       string    `bson:"tag" json:"tag"`
 	RangeID   string    `bson:"rng_id,omitempty" json:"rangeId,omitempty"`
 	TouchBps  int64     `bson:"touch,omitempty" json:"touchBps,omitempty"`
@@ -94,6 +95,22 @@ type ProductLabel struct {
 	Size      string    `bson:"size,omitempty" json:"size,omitempty"`
 	By        string    `bson:"by,omitempty" json:"by,omitempty"`
 	CreatedAt time.Time `bson:"c_at" json:"createdAt"`
+}
+
+// LabelBatch groups a set of generated barcodes for one product at one touch so all of them
+// can be viewed, printed, or deleted together as a single batch. One touch can hold many batches.
+type LabelBatch struct {
+	ID         string    `bson:"_id" json:"id"`
+	TenantID   string    `bson:"tid" json:"-"`
+	ProductID  string    `bson:"pro_id" json:"productId"`
+	TouchBps   int64     `bson:"touch" json:"touchBps"`
+	Name       string    `bson:"name" json:"name"`
+	RackID     string    `bson:"rac_id,omitempty" json:"rackId,omitempty"`
+	RackName   string    `bson:"rac_nm,omitempty" json:"rackName,omitempty"`
+	LabelCount int64     `bson:"cnt" json:"labelCount"`
+	TotalNetMg int64     `bson:"net" json:"totalNetMg"`
+	By         string    `bson:"by,omitempty" json:"by,omitempty"`
+	CreatedAt  time.Time `bson:"c_at" json:"createdAt"`
 }
 
 func cleanRangeType(raw string) string {
@@ -660,4 +677,265 @@ func (a *App) consumeProductLabels(ctx context.Context, tid string, lines []Line
 		}
 	}
 	return nil
+}
+
+// listLabelBatches: GET /api/labels/batches?productId=&touchBps= lists batches for a product (optionally filtered by touch),
+// with live remaining barcode counts and net weights from product_labels.
+func (a *App) listLabelBatches(c *gin.Context) {
+	if !requireRead(c, "products") {
+		return
+	}
+	pid := strings.TrimSpace(c.Query("productId"))
+	if pid == "" {
+		fail(c, 400, "Choose a product")
+		return
+	}
+	ctx, tid := c.Request.Context(), tenant(c)
+	filter := bson.M{"tid": tid, "pro_id": pid}
+	if raw := strings.TrimSpace(c.Query("touchBps")); raw != "" {
+		if tb, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			filter["touch"] = tb
+		}
+	}
+	cur, err := a.col("label_batches").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(200))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	batches := []LabelBatch{}
+	if err := cur.All(ctx, &batches); err != nil {
+		dbError(c, err)
+		return
+	}
+	if len(batches) > 0 {
+		ids := make([]string, len(batches))
+		for i, b := range batches {
+			ids[i] = b.ID
+		}
+		lcur, lerr := a.col("product_labels").Find(ctx, bson.M{"tid": tid, "bat_id": bson.M{"$in": ids}},
+			options.Find().SetProjection(bson.M{"bat_id": 1, "net": 1}))
+		if lerr == nil {
+			var rows []struct {
+				BatchID string `bson:"bat_id"`
+				NetMg   int64  `bson:"net"`
+			}
+			if lcur.All(ctx, &rows) == nil {
+				counts := map[string]LabelRangeCount{}
+				for _, r := range rows {
+					c := counts[r.BatchID]
+					c.Pieces++
+					c.NetMg += r.NetMg
+					counts[r.BatchID] = c
+				}
+				for i := range batches {
+					c := counts[batches[i].ID]
+					batches[i].LabelCount = c.Pieces
+					batches[i].TotalNetMg = c.NetMg
+				}
+			}
+		}
+	}
+	ok(c, 200, "Batches", batches)
+}
+
+// createLabelBatch: POST /api/labels/batches creates a batch for a product and touch and saves all its
+// barcodes in one request (attaching existing saved labels by tag or inserting new ones).
+func (a *App) createLabelBatch(c *gin.Context) {
+	if !requireWrite(c, "products") {
+		return
+	}
+	var in struct {
+		ProductID string `json:"productId"`
+		TouchBps  int64  `json:"touchBps"`
+		Name      string `json:"name"`
+		RackID    string `json:"rackId"`
+		Labels    []struct {
+			Tag      string `json:"tag"`
+			TouchBps int64  `json:"touchBps"`
+			GrossMg  int64  `json:"grossMg"`
+			BagMg    int64  `json:"bagMg"`
+			NetMg    int64  `json:"netMg"`
+			Size     string `json:"size"`
+		} `json:"labels"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badBody(c, "Send the batch as JSON", err)
+		return
+	}
+	in.ProductID = strings.TrimSpace(in.ProductID)
+	if in.ProductID == "" || len(in.Labels) == 0 || len(in.Labels) > 500 || in.TouchBps < 0 || in.TouchBps > 10000 {
+		fail(c, 400, "Choose a product, touch, and 1–500 labels for the batch")
+		return
+	}
+	ctx, tid := c.Request.Context(), tenant(c)
+	p, err := a.getRecord(ctx, tid, "products", in.ProductID)
+	if err != nil {
+		operationError(c, err)
+		return
+	}
+	rackName := ""
+	if in.RackID != "" {
+		if r, rerr := a.getRecord(ctx, tid, "racks", in.RackID); rerr == nil {
+			rackName = r.Name
+		} else {
+			in.RackID = ""
+		}
+	}
+	name := strings.TrimSpace(in.Name)
+	if utf8.RuneCountInString(name) > 80 {
+		name = string([]rune(name)[:80])
+	}
+	if name == "" {
+		n, _ := a.col("label_batches").CountDocuments(ctx, bson.M{"tid": tid, "pro_id": p.ID, "touch": in.TouchBps})
+		name = "Batch " + strconv.FormatInt(n+1, 10)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	batchID := uuid.NewString()
+	tags := make([]string, 0, len(in.Labels))
+	for i := range in.Labels {
+		t := strings.ToUpper(strings.TrimSpace(in.Labels[i].Tag))
+		if t == "" || len(t) > 40 {
+			fail(c, 400, "Each label needs a valid tag")
+			return
+		}
+		if in.Labels[i].NetMg <= 0 || in.Labels[i].NetMg > maxWeight {
+			fail(c, 400, "Each label needs a valid net weight")
+			return
+		}
+		in.Labels[i].Tag = t
+		tags = append(tags, t)
+	}
+	existingMap := map[string]ProductLabel{}
+	if cur, e := a.col("product_labels").Find(ctx, bson.M{"tid": tid, "tag": bson.M{"$in": tags}}); e == nil {
+		var existing []ProductLabel
+		if cur.All(ctx, &existing) == nil {
+			for _, ex := range existing {
+				existingMap[ex.Tag] = ex
+			}
+		}
+	}
+	var toInsert []any
+	var toAttach []string
+	saved := make([]ProductLabel, 0, len(in.Labels))
+	var totalNet int64
+	for _, l := range in.Labels {
+		tb := l.TouchBps
+		if tb == 0 {
+			tb = in.TouchBps
+		}
+		sz := cleanRangeSize(l.Size)
+		if ex, ok := existingMap[l.Tag]; ok {
+			toAttach = append(toAttach, ex.ID)
+			ex.BatchID = batchID
+			ex.RangeID = matchWeightRangeForProduct(p, ex.NetMg, ex.Size)
+			saved = append(saved, ex)
+			totalNet += ex.NetMg
+			continue
+		}
+		item := ProductLabel{
+			ID:        uuid.NewString(),
+			TenantID:  tid,
+			ProductID: p.ID,
+			RackID:    in.RackID,
+			BatchID:   batchID,
+			Tag:       l.Tag,
+			TouchBps:  tb,
+			GrossMg:   l.GrossMg,
+			BagMg:     l.BagMg,
+			NetMg:     l.NetMg,
+			Size:      sz,
+			By:        actor(c).Name,
+			CreatedAt: now,
+		}
+		toInsert = append(toInsert, item)
+		item.RangeID = matchWeightRangeForProduct(p, item.NetMg, item.Size)
+		saved = append(saved, item)
+		totalNet += item.NetMg
+	}
+	batch := LabelBatch{
+		ID:         batchID,
+		TenantID:   tid,
+		ProductID:  p.ID,
+		TouchBps:   in.TouchBps,
+		Name:       name,
+		RackID:     in.RackID,
+		RackName:   rackName,
+		LabelCount: int64(len(saved)),
+		TotalNetMg: totalNet,
+		By:         actor(c).Name,
+		CreatedAt:  now,
+	}
+	if _, err := a.col("label_batches").InsertOne(ctx, batch); err != nil {
+		dbError(c, err)
+		return
+	}
+	if len(toInsert) > 0 {
+		if _, err := a.col("product_labels").InsertMany(ctx, toInsert); err != nil {
+			dbError(c, err)
+			return
+		}
+	}
+	if len(toAttach) > 0 {
+		_, _ = a.col("product_labels").UpdateMany(ctx, bson.M{"tid": tid, "_id": bson.M{"$in": toAttach}}, bson.M{"$set": bson.M{"bat_id": batchID}})
+	}
+	ok(c, 201, "Batch "+batch.Name+" saved", map[string]any{"batch": batch, "labels": saved})
+}
+
+// getLabelBatch: GET /api/labels/batches/:id returns one batch and all of its active barcodes in one view.
+func (a *App) getLabelBatch(c *gin.Context) {
+	if !requireRead(c, "products") {
+		return
+	}
+	ctx, tid, id := c.Request.Context(), tenant(c), strings.TrimSpace(c.Param("id"))
+	var batch LabelBatch
+	err := a.col("label_batches").FindOne(ctx, bson.M{"_id": id, "tid": tid}).Decode(&batch)
+	if errors.Is(err, docdb.ErrNoDocuments) {
+		fail(c, 404, "Batch not found")
+		return
+	}
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	cur, err := a.col("product_labels").Find(ctx, bson.M{"tid": tid, "bat_id": id}, options.Find().SetSort(bson.D{{Key: "c_at", Value: 1}}))
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	labels := []ProductLabel{}
+	if err := cur.All(ctx, &labels); err != nil {
+		dbError(c, err)
+		return
+	}
+	if p, perr := a.getRecord(ctx, tid, "products", batch.ProductID); perr == nil {
+		for i := range labels {
+			labels[i].RangeID = matchWeightRangeForProduct(p, labels[i].NetMg, labels[i].Size)
+		}
+	}
+	var totalNet int64
+	for _, l := range labels {
+		totalNet += l.NetMg
+	}
+	batch.LabelCount = int64(len(labels))
+	batch.TotalNetMg = totalNet
+	ok(c, 200, "Batch", map[string]any{"batch": batch, "labels": labels})
+}
+
+// deleteLabelBatch: DELETE /api/labels/batches/:id deletes a batch and all barcodes belonging to it.
+func (a *App) deleteLabelBatch(c *gin.Context) {
+	if !requireWrite(c, "products") {
+		return
+	}
+	ctx, tid, id := c.Request.Context(), tenant(c), strings.TrimSpace(c.Param("id"))
+	res, err := a.col("label_batches").DeleteOne(ctx, bson.M{"_id": id, "tid": tid})
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	if res.DeletedCount == 0 {
+		fail(c, 404, "Batch not found")
+		return
+	}
+	_, _ = a.col("product_labels").DeleteMany(ctx, bson.M{"tid": tid, "bat_id": id})
+	ok(c, 200, "Batch deleted", nil)
 }
