@@ -244,7 +244,8 @@ func (c *Client) applySingleOp(ctx context.Context, op *txOp) error {
 		applied, err = c.session.Query(tbls.qDeleteDoc, op.IDKey, op.ExpectVer).WithContext(ctx).MapScanCAS(m)
 		if err == nil && !applied {
 			if prevLK, _ := m["lk"].(string); prevLK != "" {
-				_ = c.resolveStaleLock(ctx, op.KS, prevLK)
+				mVer, _ := m["v"].(int64)
+				_ = c.resolveStaleLock(ctx, op.KS, tbls, op.IDKey, mVer, prevLK)
 			}
 			c.releaseUniqueKeys(ctx, tbls, op.IDKey, claimedU)
 			return errTxConflict
@@ -258,7 +259,8 @@ func (c *Client) applySingleOp(ctx context.Context, op *txOp) error {
 		}
 		if err == nil && !applied {
 			if prevLK, _ := m["lk"].(string); prevLK != "" {
-				_ = c.resolveStaleLock(ctx, op.KS, prevLK)
+				mVer, _ := m["v"].(int64)
+				_ = c.resolveStaleLock(ctx, op.KS, tbls, op.IDKey, mVer, prevLK)
 			}
 			c.releaseUniqueKeys(ctx, tbls, op.IDKey, claimedU)
 			c.deleteIndexEntries(ctx, tbls, op.IDKey, diffIndexEntries(op.NewX, op.OldX))
@@ -372,7 +374,9 @@ func (c *Client) commitTx(ctx context.Context, tx *txState) error {
 	var lockedOps []lockedOp
 	var lockMu sync.Mutex
 	rollbackLocks := func() {
-		rg, rgctx := errgroup.WithContext(ctx)
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer rcancel()
+		rg, rgctx := errgroup.WithContext(rctx)
 		rg.SetLimit(16)
 		for _, l := range lockedOps {
 			l := l
@@ -403,7 +407,8 @@ func (c *Client) commitTx(ctx context.Context, tx *txState) error {
 				}
 				if !applied {
 					if plk, _ := m["lk"].(string); plk != "" {
-						_ = c.resolveStaleLock(lgctx, coordKS, plk)
+						mVer, _ := m["v"].(int64)
+						_ = c.resolveStaleLock(lgctx, coordKS, tbls, op.IDKey, mVer, plk)
 					}
 					return dupError("_id_1")
 				}
@@ -415,7 +420,8 @@ func (c *Client) commitTx(ctx context.Context, tx *txState) error {
 				}
 				if !applied {
 					if plk, _ := m["lk"].(string); plk != "" {
-						_ = c.resolveStaleLock(lgctx, coordKS, plk)
+						mVer, _ := m["v"].(int64)
+						_ = c.resolveStaleLock(lgctx, coordKS, tbls, op.IDKey, mVer, plk)
 					}
 					return errTxConflict
 				}
@@ -507,16 +513,26 @@ func (c *Client) finishCommittedTx(ctx context.Context, coordKS, txID string, op
 	return nil
 }
 
-// resolveStaleLock finishes a committed tx or cleans up an expired uncommitted lock.
-func (c *Client) resolveStaleLock(ctx context.Context, coordKS, txID string) error {
+// resolveStaleLock finishes a committed tx or cleans up an expired or missing uncommitted lock.
+func (c *Client) resolveStaleLock(ctx context.Context, coordKS string, tbls colTables, idKey []byte, rowVer int64, txID string) error {
 	if txID == "" {
 		return nil
+	}
+	unlock := func() {
+		if rowVer == 0 {
+			_, _ = c.session.Query(tbls.qUnlockDelDoc, idKey, txID).WithContext(ctx).MapScanCAS(map[string]any{})
+			return
+		}
+		_, _ = c.session.Query(tbls.qUnlockUpdDoc, idKey, txID).WithContext(ctx).MapScanCAS(map[string]any{})
 	}
 	var state string
 	var opsRaw []byte
 	var exp time.Time
 	err := c.session.Query(fmt.Sprintf(`SELECT state, ops, exp FROM %s.z_tx WHERE id = ?`, coordKS), txID).WithContext(ctx).Scan(&state, &opsRaw, &exp)
 	if err != nil {
+		if errors.Is(err, gocql.ErrNotFound) {
+			unlock()
+		}
 		return nil
 	}
 	if state == "committed" {
@@ -525,6 +541,13 @@ func (c *Client) resolveStaleLock(ctx context.Context, coordKS, txID string) err
 		}
 		if bson.Unmarshal(opsRaw, &wrap) == nil && len(wrap.Ops) > 0 {
 			return c.finishCommittedTx(ctx, coordKS, txID, wrap.Ops)
+		}
+		return nil
+	}
+	if time.Now().UTC().After(exp) {
+		applied, _ := c.session.Query(fmt.Sprintf(`UPDATE %s.z_tx SET state = 'aborted' WHERE id = ? IF state = ?`, coordKS), txID, state).WithContext(ctx).MapScanCAS(map[string]any{})
+		if applied || state == "aborted" {
+			unlock()
 		}
 	}
 	return nil

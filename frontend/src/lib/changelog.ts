@@ -5,6 +5,14 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.57', date: '2026-12-11',
+  changes: [
+   'Deleting or clearing stocked/boxed labels in Generate Barcode now automatically removes their weight from both product stock and the selected Box / Rack.',
+   'Generate Barcode now checks configured weight ranges when generating weighed labels and suggests creating a product or adding a weight range when a weight falls outside.',
+   'Fixed Remove from stock and product stock edits failing with a concurrent transaction conflict when a stale lock remained on a product or rack.',
+  ],
+ },
+ {
   version: '1.56', date: '2026-12-11',
   changes: [
    'Product Generate Barcode now opens on its own full page (/products/:id/generate-code).',

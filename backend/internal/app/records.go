@@ -2680,6 +2680,7 @@ func (a *App) rackStock(c *gin.Context) {
 		WeightMg  int64  `json:"weightMg"`
 		Pieces    int64  `json:"pieces"` // racks that count pieces
 		KeepStock bool   `json:"keepStock"`
+		Remove    bool   `json:"remove"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.ProductID == "" || in.TouchBps < 0 || in.TouchBps > 10000 || in.WeightMg < 0 || in.WeightMg > maxWeight || in.Pieces < 0 || in.Pieces > 1000000 || in.WeightMg+in.Pieces == 0 {
 		fail(c, 400, "Scan a product, then enter a touch of 0.01–100% and a weight")
@@ -2718,14 +2719,24 @@ func (a *App) rackStock(c *gin.Context) {
 		if !imitation {
 			stockPcs = 0
 		}
+		sign := int64(1)
 		detail := fmt.Sprintf("%s: +%s%s · placed on rack %s", p.Code, qtyLabel(in.WeightMg, in.Pieces), touchAt(in.TouchBps), r.Name)
+		if in.Remove {
+			sign = -1
+			detail = fmt.Sprintf("%s: -%s%s · removed from rack %s", p.Code, qtyLabel(in.WeightMg, in.Pieces), touchAt(in.TouchBps), r.Name)
+		}
 		product = p
 		if in.KeepStock {
-			if e = a.checkPlaced(ctx, tenant(c), p, in.TouchBps, in.WeightMg, stockPcs); e != nil {
-				return e
+			if !in.Remove {
+				if e = a.checkPlaced(ctx, tenant(c), p, in.TouchBps, in.WeightMg, stockPcs); e != nil {
+					return e
+				}
 			}
 		} else if in.WeightMg > 0 || stockPcs > 0 {
-			if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, in.WeightMg, stockPcs); e != nil || !ok {
+			if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, sign*in.WeightMg, sign*stockPcs); e != nil || !ok {
+				if in.Remove && e == nil {
+					return businessError("Product does not hold enough stock to remove")
+				}
 				return cmp.Or(e, error(businessError("Stock changed while saving; retry")))
 			}
 			if product, e = a.getRecord(ctx, tenant(c), "products", p.ID); e != nil {
@@ -2735,7 +2746,7 @@ func (a *App) rackStock(c *gin.Context) {
 				return e
 			}
 		}
-		rack, e = a.moveRack(ctx, c, r.ID, p.ID, in.TouchBps, in.WeightMg, in.Pieces, detail)
+		rack, e = a.moveRack(ctx, c, r.ID, p.ID, in.TouchBps, sign*in.WeightMg, sign*in.Pieces, detail)
 		return e
 	})
 	if err != nil {
@@ -2744,7 +2755,12 @@ func (a *App) rackStock(c *gin.Context) {
 	}
 	a.indexRecords(rack, product)
 	message := fmt.Sprintf("Added %s of %s to rack %s and to stock", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
-	if in.KeepStock || (in.WeightMg == 0 && in.TouchBps > 0) {
+	if in.Remove {
+		message = fmt.Sprintf("Removed %s of %s from rack %s and from stock", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
+		if in.KeepStock || (in.WeightMg == 0 && in.TouchBps > 0) {
+			message = fmt.Sprintf("Removed %s of %s from rack %s", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
+		}
+	} else if in.KeepStock || (in.WeightMg == 0 && in.TouchBps > 0) {
 		message = fmt.Sprintf("Placed %s of %s on rack %s", qtyLabel(in.WeightMg, in.Pieces), product.Name, rack.Name)
 	}
 	ok(c, 200, message, a.named(c.Request.Context(), rack))

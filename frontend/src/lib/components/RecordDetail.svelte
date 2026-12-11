@@ -1,5 +1,5 @@
 <script lang="ts">
- import { onMount } from 'svelte';
+ import { onMount, untrack } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import AesAccept from './AesAccept.svelte';
@@ -215,6 +215,7 @@
  // Adjust stock: Add or Remove, and a typed minus picks Remove (phones whose number keypad has no minus use the switch). The weight
  // and pieces count without their sign; the switch gives it. What the touch holds now and after shows as it is typed.
  let adjOut=$state(false);let adjTouch=$state<number|undefined>();let adjWeight=$state<number|undefined>();let adjPieces=$state<number|undefined>();
+ $effect(()=>{if(stockOpen&&r.kind==='products'&&!imit&&adjTouch===undefined&&r.stocks.length)untrack(()=>{adjTouch=r.stocks[0].touchBps/100})});
  let adjScaleWeight=$derived.by(()=>{const mg=scale.deductedWeightMg();return mg===null?null:Number((mg/1000).toFixed(3))});
  $effect(()=>{if(!stockOpen||r.kind!=='products'||!hasFeature('printing'))return;return scale.acquire()});
  function applyAdjustScale(){const res=scale.readF9();if(res.error){toast.error(res.error);return}

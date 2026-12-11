@@ -33,7 +33,7 @@
  type Mode = 'weight' | 'plain';
  type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
- type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean; boxed: boolean };
+ type Row = { key: string; labelId?: string; productId: string; name: string; code: string; metal: string; touchBps: number; grossMg: number; bagMg: number; netMg: number; precision: Precision; size: string; copies: number; mode: Mode; tag: string; rangeId?: string; rangeLabel?: string; printed: PrintState; stocked: boolean; boxed: boolean; rackId?: string };
 
  const prefsKey = 'annexprime-label-maker';
  type Prefs = { mode: Mode; bag: number; precision: Precision; steadySec: number; auto: boolean; autoPrint: boolean; autoStock: boolean; storeInBox: boolean; rackId: string; symbolText: string; symbolImage: string; showTouch: boolean; showSize: boolean; layoutId: string };
@@ -206,6 +206,10 @@
 
  // Automatically match a weight range when in With weight mode, and surface quick-pick sizes from the range config.
  let matchedDraftRange = $derived(prefs.mode === 'weight' && netMg > 0 ? matchWeightRange(picked, netMg, size) : undefined);
+ let hasWeightRanges = $derived(prefs.mode === 'weight' && productRanges.length > 0 && netMg > 0);
+ let rangeWeightMatches = $derived(hasWeightRanges ? productRanges.filter(wr => netMg >= wr.minMg && (wr.maxMg === 0 || netMg <= wr.maxMg)) : []);
+ let rangeMissingSize = $derived(hasWeightRanges && !matchedDraftRange && productRangeType === 'size_to_weights' && !size.trim() && rangeWeightMatches.length > 1);
+ let outOfWeightRange = $derived(hasWeightRanges && !matchedDraftRange && !rangeMissingSize);
  let quickSizes = $derived.by(() => {
   if (productRangeType === 'size_to_weights') return [...new Set(productRanges.map(r => r.size?.trim() ?? '').filter(Boolean))];
   if (matchedDraftRange?.sizes?.length) return matchedDraftRange.sizes;
@@ -235,7 +239,7 @@
 
  let nextTag = $state(newLabelTag());
  let draft = $derived<Row>({ key: 'draft', productId: picked.id, name: picked.name, code: picked.qrCode || picked.code, metal: picked.metal, touchBps, grossMg, bagMg, netMg, precision: prec, size: size.trim(), copies: prefs.mode === 'weight' ? 1 : Math.max(1, Math.round(copies || 1)), mode: prefs.mode, tag: nextTag, rangeId: matchedDraftRange?.id, rangeLabel: rangeLabelFor(matchedDraftRange), printed: 'no', stocked: false, boxed: false });
- let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : '');
+ let problem = $derived(!picked.id ? 'Pick a product' : !imit && draft.mode === 'weight' && !touchBps ? 'Pick or type a touch' : touchBps > 10000 ? 'A touch is up to 100%' : draft.mode === 'weight' && netMg <= 0 ? 'The net weight must be more than zero' : rangeMissingSize ? 'Pick a size to match one of this product’s weight ranges' : outOfWeightRange ? `Net weight (${w(netMg)}) is outside this product’s weight ranges — create a new product or add a weight range` : '');
 
  // Layouts: show ALL non-hidden layouts (product & non-preset first, then all other layouts).
  let layouts = $state<LabelLayout[]>([]);
@@ -356,9 +360,16 @@
  async function placeInRack(rack: ERPRecord, productRec: ERPRecord, touchBpsVal: number, weightMg: number, pieces: number, keepStock: boolean) {
   await api(`/records/racks/${rack.id}/stock`, 'POST', { productId: productRec.id, touchBps: touchBpsVal, weightMg, pieces, keepStock });
  }
+ async function removeFromRack(rackId: string, productIdVal: string, touchBpsVal: number, weightMg: number, pieces: number, keepStock: boolean) {
+  await api(`/records/racks/${rackId}/stock`, 'POST', { productId: productIdVal, touchBps: touchBpsVal, weightMg, pieces, keepStock, remove: true });
+ }
 
  function add(auto = false) {
-  if (problem) { if (!auto) toast.error(problem); return; }
+  if (problem) {
+   if (!auto) toast.error(problem);
+   else if (outOfWeightRange || rangeMissingSize) toast.error(problem, { id: 'range-mismatch' });
+   return;
+  }
   const row: Row = { ...draft, key: crypto.randomUUID(), tag: draft.mode === 'weight' ? nextTag : '', rangeId: draft.mode === 'weight' ? matchedDraftRange?.id : undefined, rangeLabel: draft.mode === 'weight' ? rangeLabelFor(matchedDraftRange) : undefined };
   rows.push(row);
   nextTag = newLabelTag();
@@ -372,9 +383,10 @@
     const pcs = imit ? (row.mode === 'weight' ? 1 : row.copies) : 0;
     const tb = imit ? 0 : row.touchBps;
     if (prefs.storeInBox && selectedRack && canRack && selectedRack.metal === picked.metal) {
-     void placeInRack(selectedRack, picked, tb, wt, pcs, false).then(() => {
+     const targetRack = selectedRack;
+     void placeInRack(targetRack, picked, tb, wt, pcs, false).then(() => {
       const target = rows.find(x => x.key === row.key);
-      if (target) { target.stocked = true; target.boxed = true; }
+      if (target) { target.stocked = true; target.boxed = true; target.rackId = targetRack.id; }
       void store.refresh();
      }).catch(e => toast.error((e as Error).message || 'Could not add to box & stock'));
     } else {
@@ -388,10 +400,36 @@
   if (prefs.autoPrint) { if (instantReason) toast.error(`Not printed: Instant Print is off (${instantReason})`, { id: 'auto-print-off' }); else void instant([row], true); }
   if (prefs.mode !== 'weight') size = '';
  }
+ async function reverseRow(row: Row) {
+  if (row.labelId) {
+   void api(`/labels/${row.labelId}`, 'DELETE').then(() => refreshSummary()).catch(() => {});
+  }
+  const rowImit = isImitation(settings, row.metal);
+  const wt = row.mode === 'weight' ? row.netMg : 0;
+  const pcs = rowImit ? (row.mode === 'weight' ? 1 : row.copies) : 0;
+  const tb = rowImit ? 0 : row.touchBps;
+  if (wt <= 0 && pcs <= 0) return;
+  try {
+   if (row.boxed && row.rackId) {
+    await removeFromRack(row.rackId, row.productId, tb, wt, pcs, !row.stocked);
+    void store.refresh();
+   } else if (row.stocked) {
+    const p = products.find(x => x.id === row.productId);
+    if (p) await store.action(p, 'stock', { delta: -wt, pieces: -pcs, touchBps: tb, reason: `Deleted generated label: ${row.tag || row.name}` });
+   }
+  } catch (e) {
+   toast.error((e as Error).message || 'Could not remove deleted label from stock / rack');
+  }
+ }
  function remove(key: string) {
   const row = rows.find(r => r.key === key);
-  if (row?.labelId) void api(`/labels/${row.labelId}`, 'DELETE').then(() => refreshSummary()).catch(() => {});
   rows = rows.filter(r => r.key !== key);
+  if (row) void reverseRow(row);
+ }
+ function clearRows() {
+  const prev = rows;
+  rows = [];
+  for (const r of prev) void reverseRow(r);
  }
 
  // The scale: shared stream, F9/F10 settings, auto-deduction, and ~1 second steady auto-add.
@@ -545,7 +583,7 @@
     const wt = fromUnit(s.weight, s.unit), tb = s.imit ? 0 : Math.round((s.touch || 0) * 100), pcs = s.imit ? s.pieces : 0;
     if (prefs.storeInBox && selectedRack && canRack && selectedRack.metal === p.metal) {
      await placeInRack(selectedRack, p, tb, wt, pcs, s.allStocked);
-     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) { row.stocked = true; row.boxed = true; } }
+     for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) { row.stocked = true; row.boxed = true; row.rackId = selectedRack.id; } }
     } else {
      await store.action(p, 'stock', { delta: wt, pieces: pcs, touchBps: tb, reason: `Generate barcode: ${s.labels} label${s.labels === 1 ? '' : 's'}` });
      for (const key of s.keys) { const row = rows.find(x => x.key === key); if (row) row.stocked = true; }
@@ -672,6 +710,18 @@
         <div class="flex flex-wrap items-center gap-2 text-xs">
          <Badge variant="outline" class="border-emerald-400 text-emerald-700">Auto-matched range: {rangeLabelFor(matchedDraftRange)}</Badge>
          <span class="label">{rangeTypeLabels[productRangeType]}</span>
+        </div>
+       {:else if rangeMissingSize}
+        <div class="flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800">
+         <span>Weight {w(netMg)} matches multiple sizes. Pick a size below to match its weight range.</span>
+        </div>
+       {:else if outOfWeightRange}
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-900">
+         <span>Net weight <strong>{w(netMg)}</strong> is outside <strong>{picked.name}</strong>’s weight ranges. Create a new product or add a weight range.</span>
+         <div class="flex flex-wrap items-center gap-1.5">
+          <Button size="sm" variant="outline" class="h-7 bg-white text-xs" href="/products/new"><Plus class="size-3.5"/>Create product</Button>
+          {#if canStock}<Button type="button" size="sm" variant="outline" class="h-7 bg-white text-xs" onclick={() => wrOpen = true}>Add weight range</Button>{/if}
+         </div>
         </div>
        {/if}
        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -847,7 +897,7 @@
       <Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('print')}><Printer data-icon="inline-start"/>Print all</Button>
       {#if !instantReason}<Button size="sm" variant="outline" disabled={!rows.length || busy} onclick={() => run('instant')}><Zap data-icon="inline-start"/>Instant print all</Button>{/if}
       {#if canStock}<Button size="sm" variant="outline" disabled={!unsavedLabels.length || busy || savingLabels} onclick={addLabels} title="Add all generated weighed labels to the database (and match weight ranges when set)"><Tag data-icon="inline-start"/>{savingLabels ? 'Adding…' : 'Add labels'}</Button><Button size="sm" disabled={!unstocked.length || busy} onclick={openStock} title="Add weight to stock (and Box/Rack if selected)"><PackagePlus data-icon="inline-start"/>{prefs.storeInBox && selectedRack ? `Add to ${selectedRack.name}` : 'Add to stock'}</Button>{/if}
-      <Button size="sm" variant="ghost" disabled={!rows.length} onclick={() => rows = []}><Trash2 data-icon="inline-start"/>Clear</Button>
+      <Button size="sm" variant="ghost" disabled={!rows.length} onclick={clearRows}><Trash2 data-icon="inline-start"/>Clear</Button>
      </span>
     </div>
     <div class="overflow-x-auto rounded-md border">
