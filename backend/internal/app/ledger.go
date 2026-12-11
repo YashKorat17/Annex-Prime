@@ -131,10 +131,25 @@ func (a *App) changeStock(ctx context.Context, c *gin.Context, r Record, touchBp
 	} else if len(r.Stocks) >= 100 {
 		return r, businessError("A product can hold up to 100 touches")
 	}
-	if current.WeightMg+delta < 0 || current.WeightMg+delta > maxWeight || current.Pieces+pcs < 0 || current.Pieces+pcs > 1000000 {
-		return r, businessError("Adjustment would put stock below zero or outside the supported range")
+	if current.WeightMg+delta < 0 || current.Pieces+pcs < 0 {
+		rackNote := ""
+		if lines, held, re := a.rackLines(ctx, tenant(c), r.ID, touchBps); re == nil && len(lines) > 0 {
+			rackNote = fmt.Sprintf(" (%s is currently placed across %d rack%s)", qtyLabel(held.WeightMg, held.Pieces), len(lines), map[bool]string{true: "", false: "s"}[len(lines) == 1])
+		}
+		return r, businessError(fmt.Sprintf("Cannot remove %s of %s%s: only %s is currently in stock%s. Part of the stock may have already been billed on an invoice, used in a work, or adjusted elsewhere.", qtyLabel(-min(delta, 0), -min(pcs, 0)), r.Name, touchAt(touchBps), qtyLabel(current.WeightMg, current.Pieces), rackNote))
+	}
+	if current.WeightMg+delta > maxWeight || current.Pieces+pcs > 1000000 {
+		return r, businessError("Adjustment would put stock outside the supported range")
 	}
 	if ok, e := a.moveStock(ctx, tenant(c), r.ID, touchBps, delta, pcs); e != nil || !ok {
+		if e == nil && (delta < 0 || pcs < 0) {
+			nowRec, re := a.getRecord(ctx, tenant(c), "products", r.ID)
+			held := current
+			if re == nil {
+				held = stockAt(nowRec, touchBps)
+			}
+			return r, businessError(fmt.Sprintf("Could not remove %s of %s%s: only %s is in stock now (another invoice, work, or stock change reduced it). Refresh and try again.", qtyLabel(-min(delta, 0), -min(pcs, 0)), r.Name, touchAt(touchBps), qtyLabel(held.WeightMg, held.Pieces)))
+		}
 		return r, cmp.Or(e, error(businessError("Stock changed while saving; retry")))
 	}
 	after, e := a.getRecord(ctx, tenant(c), "products", r.ID)

@@ -2299,24 +2299,24 @@ func (a *App) archiveRecord(c *gin.Context) {
 					uses[doc] = bson.M{"lines.pro_id": r.ID}
 				}
 				uses["racks"] = bson.M{"r_items.pro_id": r.ID}
-				if kind == "customers" { // only documents that can hold a customer's ID or process steps
-					uses = map[string]bson.M{
-						"invoices":  {"cus_id": r.ID},
-						"estimates": {"cus_id": r.ID},
-						"orders":    {"cus_id": r.ID},
-						"payments":  {"cus_id": r.ID},
-						"products":  {"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}},
-						"works":     {"prc_cus": r.ID},
-					}
+			}
+			if kind == "customers" { // only documents that can hold a customer's ID or process steps
+				uses = map[string]bson.M{
+					"invoices":  {"cus_id": r.ID},
+					"estimates": {"cus_id": r.ID},
+					"orders":    {"cus_id": r.ID},
+					"payments":  {"cus_id": r.ID},
+					"products":  {"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"prc.cus_id": r.ID}}},
+					"works":     {"prc_cus": r.ID},
 				}
-				if kind == "employees" { // process steps given to them, and bills and works they are the affiliate partner of
-					for _, k := range recordKinds {
-						uses[k] = bson.M{"cus_id": r.ID}
-					}
-					uses["products"] = bson.M{"$or": bson.A{bson.M{"prc.emp_id": r.ID}, bson.M{"prc.emp_ids": r.ID}}}
-					for _, k := range affiliateKinds {
-						uses[k] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"aff_id": r.ID}}}
-					}
+			}
+			if kind == "employees" { // process steps given to them, and bills and works they are the affiliate partner of
+				for _, k := range recordKinds {
+					uses[k] = bson.M{"cus_id": r.ID}
+				}
+				uses["products"] = bson.M{"$or": bson.A{bson.M{"prc.emp_id": r.ID}, bson.M{"prc.emp_ids": r.ID}}}
+				for _, k := range affiliateKinds {
+					uses[k] = bson.M{"$or": bson.A{bson.M{"cus_id": r.ID}, bson.M{"aff_id": r.ID}}}
 				}
 			}
 			g, gctx := errgroup.WithContext(ctx)
@@ -2324,12 +2324,36 @@ func (a *App) archiveRecord(c *gin.Context) {
 			for k, used := range uses {
 				k, used := k, used
 				g.Go(func() error {
-					n, e := a.col(k).CountDocuments(gctx, merge(bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, used), options.Count().SetLimit(1))
+					cur, e := a.col(k).Find(gctx, merge(bson.M{"tid": tenant(c), "is_delete": bson.M{"$ne": true}}, used), options.Find().SetProjection(bson.M{"code": 1, "name": 1}).SetLimit(3))
 					if e != nil {
 						return e
 					}
-					if n > 0 {
-						return businessError("This record is used by business documents and must be retained")
+					var refs []Record
+					if e = cur.All(gctx, &refs); e != nil {
+						return e
+					}
+					if len(refs) > 0 {
+						names := make([]string, 0, len(refs))
+						for _, ref := range refs {
+							if ref.Code != "" {
+								names = append(names, ref.Code)
+							} else if ref.Name != "" {
+								names = append(names, ref.Name)
+							}
+						}
+						label := r.Name
+						if label == "" {
+							label = r.Code
+						}
+						what := k
+						if s, ok := singular[k]; ok {
+							what = strings.ToLower(s) + "(s)"
+						}
+						refList := strings.Join(names, ", ")
+						if refList != "" {
+							refList = " (" + refList + ")"
+						}
+						return businessError(fmt.Sprintf("Cannot delete %s because it is still referenced in %s%s. Remove or update those records first.", label, what, refList))
 					}
 					return nil
 				})
@@ -2735,7 +2759,8 @@ func (a *App) rackStock(c *gin.Context) {
 		} else if in.WeightMg > 0 || stockPcs > 0 {
 			if ok, e := a.moveStock(ctx, tenant(c), p.ID, in.TouchBps, sign*in.WeightMg, sign*stockPcs); e != nil || !ok {
 				if in.Remove && e == nil {
-					return businessError("Product does not hold enough stock to remove")
+					held := stockAt(p, in.TouchBps)
+					return businessError(fmt.Sprintf("Cannot remove %s of %s%s from %s and product stock: %s only holds %s in stock%s (some stock may have already been billed on an invoice, used in a work, or adjusted elsewhere).", qtyLabel(in.WeightMg, stockPcs), p.Name, touchAt(in.TouchBps), r.Name, p.Name, qtyLabel(held.WeightMg, held.Pieces), touchAt(in.TouchBps)))
 				}
 				return cmp.Or(e, error(businessError("Stock changed while saving; retry")))
 			}
@@ -2784,7 +2809,7 @@ func (a *App) moveRack(ctx context.Context, c *gin.Context, rackID, productID st
 	}
 	switch {
 	case held.WeightMg+delta < 0 || held.Pieces+pcs < 0 || (i < 0 && delta <= 0 && pcs <= 0):
-		return r, businessError(fmt.Sprintf("Rack %s holds %s of that product%s, not %s", r.Name, qtyLabel(held.WeightMg, held.Pieces), touchAt(touchBps), qtyLabel(-min(delta, 0), -min(pcs, 0))))
+		return r, businessError(fmt.Sprintf("Cannot remove %s from %s: %s only holds %s of that product%s (it may have already been billed on an invoice, shifted to another rack, or trimmed when product stock dropped).", qtyLabel(-min(delta, 0), -min(pcs, 0)), r.Name, r.Name, qtyLabel(held.WeightMg, held.Pieces), touchAt(touchBps)))
 	case i >= 0 && held.WeightMg+delta == 0 && held.Pieces+pcs == 0:
 		r.RackItems = slices.Delete(r.RackItems, i, i+1)
 	case i >= 0:

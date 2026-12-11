@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.58', date: '2026-12-11',
+  changes: [
+   'Stock, rack, and record removal errors now give a clear brief explaining what happened and which related documents or racks are holding or referencing the items.',
+  ],
+ },
+ {
   version: '1.57', date: '2026-12-11',
   changes: [
    'Deleting or clearing stocked/boxed labels in Generate Barcode now automatically removes their weight from both product stock and the selected Box / Rack.',
