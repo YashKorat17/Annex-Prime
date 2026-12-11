@@ -620,10 +620,11 @@ type NoteCount struct {
 // PartyBalance is the party's closing amount and fine (in the document's metal) just before and
 // after an invoice was issued or a payment posted.
 type PartyBalance struct {
-	BeforePaise  int64 `bson:"b_amt,omitempty" json:"beforePaise"`
-	BeforeFineMg int64 `bson:"b_fine,omitempty" json:"beforeFineMg"`
-	AfterPaise   int64 `bson:"a_amt,omitempty" json:"afterPaise"`
-	AfterFineMg  int64 `bson:"a_fine,omitempty" json:"afterFineMg"`
+	BeforePaise  int64     `bson:"b_amt,omitempty" json:"beforePaise"`
+	BeforeFineMg int64     `bson:"b_fine,omitempty" json:"beforeFineMg"`
+	AfterPaise   int64     `bson:"a_amt,omitempty" json:"afterPaise"`
+	AfterFineMg  int64     `bson:"a_fine,omitempty" json:"afterFineMg"`
+	At           time.Time `bson:"at,omitempty" json:"at,omitzero"`
 }
 type Comment struct {
 	ID   string    `bson:"id,omitempty" json:"id"`
@@ -885,8 +886,9 @@ type Record struct {
 	// books, so it never goes back to that seller, or to anyone, on AES (shareInvoice, deliver).
 	AESFrom string `bson:"aes_from,omitempty" json:"aesFrom,omitempty"`
 	// Sent with a new invoice, never stored: the order it is made from (Convert to invoice, step by step). Saving the
-	// invoice completes that order and links it (ConvertedID), as convertToInvoice does; see invoiceOrder.
-	FromOrder string `bson:"-" json:"fromOrder,omitempty"`
+	// invoice removes the invoiced lines (FromOrderLines) or completes the order if all lines were invoiced; see invoiceOrder.
+	FromOrder      string `bson:"-" json:"fromOrder,omitempty"`
+	FromOrderLines []int  `bson:"-" json:"fromOrderLines,omitempty"`
 	// When it was made and last saved, and its deletion, stay on the server: replies carry only Rev, a tag that
 	// changes with every save (see revOf), so a form can tell the record changed while it was open.
 	CreatedAt time.Time  `bson:"c_at,omitempty" json:"-"`
@@ -1074,6 +1076,7 @@ const (
 	noticePlan     = "plan"     // the account's plan was paid for, or a transfer was not found
 	noticeAccount  = "account"  // AnnexOne changed the account's plan or suspension
 	noticePayout   = "payout"   // AnnexOne paid out online payments
+	noticeReminder = "reminder" // Annex Reminder due or approaching
 )
 
 // Link is a page shared outside the company and opened by its token (see links.go): a shopping link

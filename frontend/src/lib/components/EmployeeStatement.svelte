@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { onMount } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import { Download, Printer, ReceiptText, Zap } from '@lucide/svelte';
@@ -35,6 +36,16 @@
   catch (error) { exportError = (error as Error).message; }
   finally { busy = ''; }
  }
+ onMount(() => {
+  const onGlobalInstant = (e: Event) => {
+   if (e.defaultPrevented || !result.statement) return;
+   e.preventDefault();
+   if (instantOff()) { toast.error(`Instant Print is off: ${instantOff()}`); return; }
+   if (!busy) void make('instant');
+  };
+  window.addEventListener('annex:instant-print', onGlobalInstant);
+  return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+ });
 </script>
 
 <section class="grid gap-5 pt-1" aria-label={`Statement for ${employee.name}`}>

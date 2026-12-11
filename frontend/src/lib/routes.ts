@@ -42,6 +42,7 @@ export type View =
  | { page: 'list'; kind: Kind }
  | { page: 'form'; kind: Kind; id?: string; invoice?: string }
  | { page: 'detail'; kind: Kind; id: string }
+ | { page: 'generate-code'; kind: 'products'; id: string }
  | { page: 'aes'; bill?: string }
  | { page: 'process'; product: string; customer: string }
  | { page: 'chat'; with?: string }
@@ -73,6 +74,7 @@ export function view(path: string): View {
   if (!b) return { page: 'list', kind };
   if (b === 'new') return d || (c && kind !== 'payments') ? { page: 'missing' } : { page: 'form', kind, invoice: c };
   if (!c) return { page: 'detail', kind, id: b };
+  if (kind === 'products' && c === 'generate-code' && !d) return { page: 'generate-code', kind: 'products', id: b };
   return c === 'edit' && !d ? { page: 'form', kind, id: b } : { page: 'missing' };
  }
  return (appPages as readonly string[]).includes(a) && !b ? { page: a as AppPage } : { page: 'missing' };

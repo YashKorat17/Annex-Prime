@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,4 +210,346 @@ func (a *App) getAudit(c *gin.Context) {
 		return
 	}
 	ok(c, 200, event.Action, event)
+}
+
+// rackHistoryItem tracks one product's presence and last movement inside a rack.
+type rackHistoryProduct struct {
+	ProductID       string    `json:"productId"`
+	ProductName     string    `json:"productName"`
+	ProductCode     string    `json:"productCode,omitempty"`
+	TouchBps        int64     `json:"touchBps"`
+	InRackNow       bool      `json:"inRackNow"`
+	CurrentWeightMg int64     `json:"currentWeightMg"`
+	CurrentPieces   int64     `json:"currentPieces"`
+	LastWeightMg    int64     `json:"lastWeightMg"`
+	LastPieces      int64     `json:"lastPieces"`
+	LastAction      string    `json:"lastAction"`
+	LastDetail      string    `json:"lastDetail"`
+	LastAt          time.Time `json:"lastAt"`
+}
+
+type rackHistoryDelta struct {
+	ProductID      string `json:"productId"`
+	ProductName    string `json:"productName"`
+	TouchBps       int64  `json:"touchBps"`
+	BeforeWeightMg int64  `json:"beforeWeightMg"`
+	AfterWeightMg  int64  `json:"afterWeightMg"`
+	DeltaWeightMg  int64  `json:"deltaWeightMg"`
+	BeforePieces   int64  `json:"beforePieces"`
+	AfterPieces    int64  `json:"afterPieces"`
+	DeltaPieces    int64  `json:"deltaPieces"`
+}
+
+type rackHistoryEvent struct {
+	ID        string             `json:"id"`
+	At        time.Time          `json:"at"`
+	Actor     string             `json:"actor"`
+	ActorRole string             `json:"actorRole,omitempty"`
+	Action    string             `json:"action"`
+	Detail    string             `json:"detail"`
+	Items     []rackHistoryDelta `json:"items,omitempty"`
+}
+
+func auditRackItems(raw any) []RackItem {
+	if raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []RackItem
+	if json.Unmarshal(b, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+type fineHistoryItem struct {
+	ID           string    `json:"id"`
+	At           time.Time `json:"at"`
+	Actor        string    `json:"actor,omitempty"`
+	Detail       string    `json:"detail"`
+	BeforeFineMg int64     `json:"beforeFineMg"`
+	AfterFineMg  int64     `json:"afterFineMg"`
+	DeltaFineMg  int64     `json:"deltaFineMg"`
+}
+
+func auditInt64(raw any) int64 {
+	switch v := raw.(type) {
+	case int64:
+		return v
+	case int32:
+		return int64(v)
+	case int:
+		return int64(v)
+	case float64:
+		return int64(v)
+	}
+	return 0
+}
+
+func auditMetalMap(raw any, metal string) int64 {
+	m, ok := raw.(bson.M)
+	if ok {
+		return auditInt64(m[metal])
+	}
+	if gm, ok := raw.(map[string]any); ok {
+		return auditInt64(gm[metal])
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return 0
+	}
+	var parsed map[string]int64
+	if json.Unmarshal(b, &parsed) == nil {
+		return parsed[metal]
+	}
+	return 0
+}
+
+func auditFineDelta(changes []AuditChange, metal Metal) (beforeMg, afterMg int64, changed bool) {
+	if metal == "" {
+		return 0, 0, false
+	}
+	field := "closingFine"
+	switch metal {
+	case "Gold":
+		field = "closingFineGoldMg"
+	case "Silver":
+		field = "closingFineSilverMg"
+	}
+	for _, ch := range changes {
+		if ch.Field != field {
+			continue
+		}
+		if field == "closingFine" {
+			beforeMg = auditMetalMap(ch.Before, string(metal))
+			afterMg = auditMetalMap(ch.After, string(metal))
+		} else {
+			beforeMg = auditInt64(ch.Before)
+			afterMg = auditInt64(ch.After)
+		}
+		if beforeMg != afterMg {
+			return beforeMg, afterMg, true
+		}
+	}
+	return 0, 0, false
+}
+
+// recordHistory returns historical movements for a rack or recent fine history for a customer/invoice/payment.
+func (a *App) recordHistory(c *gin.Context) {
+	kind := c.Param("kind")
+	if kind == "customers" || kind == "invoices" || kind == "payments" {
+		ctx, tid, recID := c.Request.Context(), tenant(c), c.Param("id")
+		rec, err := a.getRecord(ctx, tid, kind, recID)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		customerID := recID
+		if kind != "customers" {
+			customerID = rec.CustomerID
+		}
+		metal := cmp.Or(Metal(c.Query("metal")), rec.Metal, Metal("Gold"))
+		customer := rec
+		if kind != "customers" && customerID != "" {
+			customer, err = a.getRecord(ctx, tid, "customers", customerID)
+			if err != nil {
+				customer = Record{}
+			}
+		}
+		cur, err := a.db.Collection("audit").Find(ctx,
+			bson.M{"tid": tid, "entity": "customers", "rec_id": customerID, "action": "balance posted", "$nor": masterEntries},
+			options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(40).SetProjection(bson.M{"before": 0, "after": 0}),
+		)
+		if err != nil {
+			dbError(c, err)
+			return
+		}
+		var rows []Audit
+		if err = cur.All(ctx, &rows); err != nil {
+			dbError(c, err)
+			return
+		}
+		var rawItems []struct {
+			reqID string
+			item  fineHistoryItem
+		}
+		for _, row := range rows {
+			bMg, aMg, ok := auditFineDelta(row.Changes, metal)
+			if !ok {
+				continue
+			}
+			rawItems = append(rawItems, struct {
+				reqID string
+				item  fineHistoryItem
+			}{
+				reqID: row.RequestID,
+				item: fineHistoryItem{
+					ID: row.ID, At: row.At, Actor: row.Actor, Detail: row.Detail,
+					BeforeFineMg: bMg, AfterFineMg: aMg, DeltaFineMg: aMg - bMg,
+				},
+			})
+		}
+		// Collapse reversal + repost inside the same request (e.g. editing an invoice/payment) into one net entry.
+		items := make([]fineHistoryItem, 0, 3)
+		for i := 0; i < len(rawItems) && len(items) < 3; i++ {
+			curEntry := rawItems[i]
+			if curEntry.reqID != "" && i+1 < len(rawItems) && rawItems[i+1].reqID == curEntry.reqID {
+				merged := curEntry.item
+				merged.BeforeFineMg = rawItems[i+1].item.BeforeFineMg
+				merged.DeltaFineMg = merged.AfterFineMg - merged.BeforeFineMg
+				i++
+				if merged.DeltaFineMg == 0 {
+					continue
+				}
+				items = append(items, merged)
+				continue
+			}
+			items = append(items, curEntry.item)
+		}
+		var fineAt time.Time
+		if len(items) > 0 {
+			fineAt = items[0].At
+		} else if !customer.UpdatedAt.IsZero() {
+			fineAt = customer.UpdatedAt
+		}
+		var docFineAt time.Time
+		if rec.Balance != nil && !rec.Balance.At.IsZero() {
+			docFineAt = rec.Balance.At
+		} else if !rec.UpdatedAt.IsZero() {
+			docFineAt = rec.UpdatedAt
+		}
+		ok(c, 200, "Fine history", gin.H{
+			"currentFineMg": customer.closingFine(metal),
+			"fineAt":        fineAt,
+			"docFineAt":     docFineAt,
+			"items":         items,
+		})
+		return
+	}
+	if kind != "racks" {
+		fail(c, 404, "History is not available for this record kind")
+		return
+	}
+	ctx, tid, rackID := c.Request.Context(), tenant(c), c.Param("id")
+	rack, err := a.getRecord(ctx, tid, "racks", rackID)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	cur, err := a.db.Collection("audit").Find(ctx,
+		bson.M{"tid": tid, "entity": "racks", "rec_id": rackID, "$nor": masterEntries},
+		options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(250).SetProjection(bson.M{"before": 0, "after": 0}),
+	)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	var rows []Audit
+	if err = cur.All(ctx, &rows); err != nil {
+		dbError(c, err)
+		return
+	}
+	type key struct {
+		productID string
+		touchBps  int64
+	}
+	nowMap := map[key]RackItem{}
+	pids := map[string]bool{}
+	for _, it := range rack.RackItems {
+		nowMap[key{it.ProductID, it.TouchBps}] = it
+		if it.ProductID != "" {
+			pids[it.ProductID] = true
+		}
+	}
+	seenOrder := []key{}
+	seen := map[key]*rackHistoryProduct{}
+	events := make([]rackHistoryEvent, 0, len(rows))
+	for _, row := range rows {
+		var beforeItems, afterItems []RackItem
+		hasRackDiff := false
+		for _, ch := range row.Changes {
+			if ch.Field == "rackItems" {
+				beforeItems = auditRackItems(ch.Before)
+				afterItems = auditRackItems(ch.After)
+				hasRackDiff = true
+				break
+			}
+		}
+		ev := rackHistoryEvent{ID: row.ID, At: row.At, Actor: row.Actor, ActorRole: row.ActorRole, Action: row.Action, Detail: row.Detail}
+		if hasRackDiff {
+			bMap, aMap := map[key]RackItem{}, map[key]RackItem{}
+			keys := []key{}
+			addKey := func(k key) {
+				if k.productID != "" && !slices.Contains(keys, k) {
+					keys = append(keys, k)
+					pids[k.productID] = true
+				}
+			}
+			for _, it := range beforeItems {
+				k := key{it.ProductID, it.TouchBps}
+				bMap[k] = it
+				addKey(k)
+			}
+			for _, it := range afterItems {
+				k := key{it.ProductID, it.TouchBps}
+				aMap[k] = it
+				addKey(k)
+			}
+			for _, k := range keys {
+				bIt, aIt := bMap[k], aMap[k]
+				name := aIt.ProductName
+				if name == "" {
+					name = bIt.ProductName
+				}
+				dW, dP := aIt.WeightMg-bIt.WeightMg, aIt.Pieces-bIt.Pieces
+				if dW != 0 || dP != 0 || aIt.ProductID != bIt.ProductID {
+					ev.Items = append(ev.Items, rackHistoryDelta{
+						ProductID: k.productID, ProductName: name, TouchBps: k.touchBps,
+						BeforeWeightMg: bIt.WeightMg, AfterWeightMg: aIt.WeightMg, DeltaWeightMg: dW,
+						BeforePieces: bIt.Pieces, AfterPieces: aIt.Pieces, DeltaPieces: dP,
+					})
+					if _, exists := seen[k]; !exists {
+						curIt, inNow := nowMap[k]
+						seenOrder = append(seenOrder, k)
+						lastWt, lastPcs := bIt.WeightMg, bIt.Pieces
+						if aIt.WeightMg > 0 || aIt.Pieces > 0 {
+							lastWt, lastPcs = aIt.WeightMg, aIt.Pieces
+						}
+						seen[k] = &rackHistoryProduct{
+							ProductID: k.productID, ProductName: name, TouchBps: k.touchBps,
+							InRackNow: inNow, CurrentWeightMg: curIt.WeightMg, CurrentPieces: curIt.Pieces,
+							LastWeightMg: lastWt, LastPieces: lastPcs, LastAction: row.Action, LastDetail: row.Detail, LastAt: row.At,
+						}
+					}
+				}
+			}
+		}
+		if hasRackDiff || len(events) == 0 || row.Action != "" {
+			events = append(events, ev)
+		}
+	}
+	idList := make([]string, 0, len(pids))
+	for id := range pids {
+		idList = append(idList, id)
+	}
+	prods, _ := a.recordsByID(ctx, tid, "products", idList)
+	products := make([]rackHistoryProduct, 0, len(seenOrder))
+	for _, k := range seenOrder {
+		hp := seen[k]
+		if p, found := prods[k.productID]; found {
+			hp.ProductName, hp.ProductCode = p.Name, p.Code
+		}
+		products = append(products, *hp)
+	}
+	for i := range events {
+		for j := range events[i].Items {
+			if p, found := prods[events[i].Items[j].ProductID]; found {
+				events[i].Items[j].ProductName = p.Name
+			}
+		}
+	}
+	ok(c, 200, "Rack history", gin.H{"products": products, "events": events})
 }

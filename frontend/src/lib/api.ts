@@ -7,8 +7,9 @@ let signedOut = () => {};
 // resume: the company the account was last working in, when the password signed in with does not open it: it asks for its own.
 // access: what the account's plan opens (root console → Plans), and whether root suspended it.
 export interface AuthResponse { user: User; company: Company; csrfToken: string; message?: string; root?: boolean; firms?: Firm[]; resume?: string; access?: Access | null }
+export interface AffectedInvoice { id: string; kind: 'invoices' | 'retail'; code: string; type: string; date: string; customerName?: string; productName: string; fromTouchBps: number; toTouchBps: number }
 // Every API reply carries a message for the person; data holds the record or rows.
-export interface Reply<T = unknown> { message: string; data: T; total?: number; next?: string }
+export interface Reply<T = unknown> { message: string; data: T; total?: number; next?: string; affectedInvoices?: AffectedInvoice[] }
 // A 401 from anything but the sign-in calls means the session ended: back to the sign-in page.
 export const onSignedOut = (fn: () => void) => { signedOut = fn; };
 export const sessionEnded = () => signedOut();

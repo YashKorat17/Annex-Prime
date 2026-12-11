@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { onMount } from 'svelte';
  import { fit } from '$lib/fit';
  import * as Table from '$lib/components/ui/table';
  import AesAccept from './AesAccept.svelte';
@@ -7,7 +8,7 @@
  import { viewImages } from '$lib/imageview.svelte';
  import QRCode from 'qrcode';
  import { Tabs } from 'bits-ui';
- import { Barcode, BadgeCheck, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode } from '@lucide/svelte';
+ import { Barcode, BadgeCheck, ChevronDown, Truck, Mail, MapPin, Network, ShieldCheck, StickyNote, ArrowRight, ArrowDownLeft, ArrowRightLeft, Banknote, PackagePlus, Pencil, Phone, Trash2, Download, BookOpen, FileDown, Printer, MessageSquare, FileStack, Plus, Scale, Hammer, Handshake, ReceiptText, Zap, Ellipsis, Tag, QrCode, ImagePlus, X } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import { Checkbox } from '$lib/components/ui/checkbox';
@@ -19,6 +20,7 @@
  import Combobox from './Combobox.svelte';
  import ScanPanel from './ScanPanel.svelte';
  import BalanceChange from './BalanceChange.svelte';
+ import FineActivity from './FineActivity.svelte';
  import LineTable from './LineTable.svelte';
  import StockShortages from './StockShortages.svelte';
  import { stockShortages } from '$lib/stockcheck';
@@ -42,28 +44,46 @@
  import { instantProduct, instantOff } from '$lib/printroute';
  import { askPrintOptions } from '$lib/printoptions.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
- import ProductLabels from './ProductLabels.svelte';
  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
  import { go, route } from '$lib/router.svelte';
- import { downloadQr, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
- import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Metal, type ProductLabel, type ProductLabelSummary, type WeightRange } from '$lib/types';
+ import { downloadBarcode, downloadQr, printBarcodeLabels, printLabels, productLabel, printRackSheets, getLabelSize } from '$lib/labels';
+ import { unitOf, mgPer, toUnit, fromUnit, unitStep, unitRate, shownUnit, cutKgPaise, partyTypeLabels, partyTypeOf, limitsOf, limitBreach, oldestFirst, ownText, ownPaise, money, grams, signedGrams, percent, dateLabel, stockTotal, isLow, isLowRack, settingsOf, imageSrc, fineLabel, fineOf, metalStock, owed, invoiceTypes, taxLabel, gstRows, byRangeGroup, rangeViews, viewRange, inRange, groupPath, groupRangeLabel, isShort, lineStyle, billPaid, retailPaid, notesLabel, paymentParts, partsOf, payModes, kindLabels, kindPath, canEdit, canDelete, editLock, deleteLock, isPosted, printsPDF, workCell, workTypeOf, workLabel, isAffiliate, isSelfEmployee, isCommission, affRuleLabel, processStatuses, processRows, processHref, stepEmployees, workProcess, canWrite, creditScore, marginTotals, employeeCostTotals, outputUnits, amountOf, isImitation, piecesOf, qtyLabel, stockChip, rackHolds, rackQtyLabels, rackQtyOf, hasDeliverySlip, hasFeature, categoryColor, rangeTypeLabels, rangeTypeOf, weightRangeText, type Audit, type ERPRecord, type Company, type Metal, type ProductLabel, type ProductLabelSummary, type Stock, type WeightRange } from '$lib/types';
  type Action='issue'|'convert'|'stock'|'shift'|'status'|'archive';
  let {record:r,records,company,metal,busy,writable,action,statement,comment,pay,store,settleable,settle}:{record:ERPRecord;records:ERPRecord[];company:Company;metal:Metal;busy:boolean;writable:boolean;action:(action:Action,body?:unknown)=>Promise<void>;statement:()=>void;comment:(r:ERPRecord,text:string)=>Promise<unknown>;pay:(payment:ERPRecord)=>Promise<unknown>;store:WorkspaceStore;settleable:boolean;settle:(party:ERPRecord)=>Promise<unknown>}=$props();
- // A product's page prints its QR code or barcode: download either, instant print either (while AnnexOne Desktop is online),
- // and Print label (ProductLabels: labels with weight from the scale, without it, or for a box of pieces); ?label=1 (a list's
- // Print label) opens that window. The barcode choices, Adjust stock and Call are under More.
- let labelsOpen=$state(false);
- // The touch a stock row's Barcode button opened the labels at (0: the product's first touch).
- let labelTouch=$state(0);
- $effect(()=>{if(r.kind==='products'&&route.query.get('label')){labelsOpen=true;go(route.path,true)}});
+ // A product's page prints its QR code or barcode; Generate Barcode lives on its own page (/products/:id/generate-code).
+ // Redirect legacy ?label=1 links to that page.
+ $effect(()=>{if(r.kind==='products'&&route.query.get('label')){const t=Number(route.query.get('touch'))||0;go(`/products/${r.id}/generate-code${t?`?touch=${t}`:''}`,true)}});
  let qr=$state('');let stockOpen=$state(false);let archiveOpen=$state(false);let error=$state('');let pdfBusy=$state(false);let sending=$state(false);let commentText=$state('');
+ let imgUploading=$state(false);let imgProgress=$state('');
+ async function uploadProductImages(e:Event){
+  const input=e.currentTarget as HTMLInputElement;
+  const files=[...(input.files??[])].slice(0,Math.max(0,8-r.images.length));
+  input.value='';
+  if(!files.length||!store||imgUploading)return;
+  imgUploading=true;error='';
+  const uploaded:string[]=[];
+  try{
+   for(let i=0;i<files.length;i++){
+    imgProgress=`${i+1} / ${files.length}`;
+    uploaded.push(await store.addImage(files[i]));
+   }
+   await store.update({...r,images:[...r.images,...uploaded]});
+   toast.success(uploaded.length===1?'Photo uploaded':`${uploaded.length} photos uploaded`);
+  }catch(err){toast.error((err as Error).message||'Could not upload image')}finally{imgUploading=false;imgProgress=''}
+ }
+ async function removeProductImage(idx:number){
+  if(!store||imgUploading)return;
+  imgUploading=true;
+  try{await store.update({...r,images:r.images.filter((_,i)=>i!==idx)});toast.success('Photo removed')}
+  catch(err){toast.error((err as Error).message)}finally{imgUploading=false}
+ }
  let productView=$state('overview');let stockHistory=$state<Audit[]>([]);let historyBusy=$state(false);let historyError=$state('');
  let labelSummary=$state<ProductLabelSummary>({productId:'',total:{pieces:0,netMg:0},ranges:{}});let labelsBusy=$state(false);
  let rangeOpenId=$state('');let rangeLabels=$state<ProductLabel[]>([]);let rangeListBusy=$state(false);
  function loadLabelSummary(){if(r.kind!=='products')return;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(r.id)}`).then(res=>{labelSummary=res.data??{productId:r.id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{labelSummary={productId:r.id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{labelsBusy=false})}
  async function toggleRangeLabels(rid:string){if(rangeOpenId===rid){rangeOpenId='';rangeLabels=[];return}rangeOpenId=rid;rangeListBusy=true;try{const res=await api<{data:ProductLabel[]}>(`/labels?productId=${encodeURIComponent(r.id)}&rangeId=${encodeURIComponent(rid)}&limit=200`);rangeLabels=res.data??[]}catch{rangeLabels=[]}finally{rangeListBusy=false}}
  async function removeRangeLabel(item:ProductLabel){try{await api(`/labels/${encodeURIComponent(item.id)}`,'DELETE');rangeLabels=rangeLabels.filter(x=>x.id!==item.id);loadLabelSummary();toast.success(`Removed ${item.tag}`)}catch(e){toast.error((e as Error).message)}}
- $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,open=labelsOpen;if(kind!=='products'||open)return;let gone=false;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)labelSummary=res.data??{productId:id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{if(!gone)labelSummary={productId:id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{if(!gone)labelsBusy=false});return()=>{gone=true}});
+ $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind;if(kind!=='products')return;let gone=false;labelsBusy=true;api<{data:ProductLabelSummary}>(`/labels/summary?productId=${encodeURIComponent(id)}`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)labelSummary=res.data??{productId:id,total:{pieces:0,netMg:0},ranges:{}}}).catch(()=>{if(!gone)labelSummary={productId:id,total:{pieces:0,netMg:0},ranges:{}}}).finally(()=>{if(!gone)labelsBusy=false});return()=>{gone=true}});
  let weightRangeRows=$derived.by(()=>{if(r.kind!=='products')return[];const ranges=r.weightRanges??[];const counts=labelSummary.ranges??{};const groups=ranges.map(w=>({range:w,pieces:counts[w.id]?.pieces??0,netMg:counts[w.id]?.netMg??0}));const other=counts._other;return other?.pieces?[...groups,{range:{id:'_other',name:'Other weights',minMg:0,maxMg:0} as WeightRange,pieces:other.pieces,netMg:other.netMg}]:groups});
  $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=productView;if(kind!=='products'||tab!=='history')return;let gone=false;historyBusy=true;historyError='';api<{data:Audit[]}>(`/audit?entity=products&recordId=${encodeURIComponent(id)}&action=${encodeURIComponent('adjusted stock')}&limit=200`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)stockHistory=res.data}).catch(e=>{if(!gone)historyError=(e as Error).message}).finally(()=>{if(!gone)historyBusy=false});return()=>{gone=true}});
  // An employee's pay slip (works since their last payment, what is to pay), on the printer of their choice.
@@ -95,8 +115,14 @@
  // Rack "Shift stock": one line of this rack, all or part of its weight, to another rack.
  let shiftOpen=$state(false);let shiftLine=$state(0);let shiftWeight=$state<number|undefined>();let shiftPieces=$state<number|undefined>();let shiftTo=$state('');
  let shiftItem=$derived(r.rackItems[shiftLine]);
- // A rack lists its stock line by line (Single) or by its products' range groups (Group wise).
+ // A rack lists its stock line by line (Single), by its products' range groups (Group wise), or its history.
+ type RackHistoryProduct={productId:string;productName:string;productCode?:string;touchBps:number;inRackNow:boolean;currentWeightMg:number;currentPieces:number;lastWeightMg:number;lastPieces:number;lastAction:string;lastDetail:string;lastAt:string};
+ type RackHistoryDelta={productId:string;productName:string;touchBps:number;beforeWeightMg:number;afterWeightMg:number;deltaWeightMg:number;beforePieces:number;afterPieces:number;deltaPieces:number};
+ type RackHistoryEvent={id:string;at:string;actor:string;actorRole?:string;action:string;detail:string;items?:RackHistoryDelta[]};
  let rackView=$state('single');
+ let rackHistory=$state<{products:RackHistoryProduct[];events:RackHistoryEvent[]}>({products:[],events:[]});
+ let rackHistoryBusy=$state(false);let rackHistoryError=$state('');
+ $effect(()=>{const id=r.id,rev=r.rev,kind=r.kind,tab=rackView;if(kind!=='racks'||tab!=='history')return;let gone=false;rackHistoryBusy=true;rackHistoryError='';api<{data:{products:RackHistoryProduct[];events:RackHistoryEvent[]}}>(`/records/racks/${encodeURIComponent(id)}/history`).then(res=>{if(!gone&&r.id===id&&r.rev===rev)rackHistory=res.data??{products:[],events:[]}}).catch(e=>{if(!gone)rackHistoryError=(e as Error).message}).finally(()=>{if(!gone)rackHistoryBusy=false});return()=>{gone=true}});
  let grouped=$derived(r.kind==='racks'?byRangeGroup(r.rackItems,i=>i.touchBps,company,r.metal):[]);
  // The range groups a product is in, each with this product's stock in its range and the whole group's.
  let ownRanges=$derived(r.kind==='products'?rangeViews(company,records,r.metal).filter(v=>(v.group.productIds??[]).includes(r.id)):[]);
@@ -160,18 +186,30 @@
  // Print is always this browser's print dialog.
  async function printNow(){if(!printsPDF(r)){print();return}pdfBusy=true;error='';try{const {printRecordPDF}=await import('$lib/pdf');await printRecordPDF(r,company,records,metal)}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  // Instant Print: AnnexOne Desktop on the printing computer prints at once: the same PDF (a rack: its label), or a product's tag or
- // barcode (the two built-in labels, filled by the API from the product).
+ // barcode (the two built-in labels, filled by the API from the product or one specific stock touch).
  let instantBusy=$state(false);
  let instant=$derived(printsPDF(r)||['customers','employees','racks'].includes(r.kind));
  let instantReason=$derived(instantOff(store.printingDevices));
  let instantReady=$derived(!instantReason);
  // A customer's or employee's statement asks its page in the Instant Print window first; closing it prints nothing.
- async function instantNow(label:'qr'|'barcode'='qr'){
+ async function instantNow(label:'qr'|'barcode'='qr',stock?:Stock){
   const options=(r.kind==='customers'||r.kind==='employees')?await askPrintOptions(company,`Statement · ${r.name}`,r.kind==='employees'?'employee':'statement'):undefined;
   if(options===null)return;
   instantBusy=true;error='';
-  try{toast.success(r.kind==='products'?await instantProduct(company,r,label):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack'),options))}
+  try{toast.success(r.kind==='products'?await instantProduct(company,r,label,stock):await (await import('$lib/pdf')).instantPrintRecord(r,company,records,metal,getLabelSize('rack'),options))}
   catch(e){toast.error((e as Error).message||'Could not send it to the printer')}finally{instantBusy=false}}
+ onMount(()=>{
+  const onGlobalInstant=(e:Event)=>{
+   if(e.defaultPrevented)return;
+   if(document.querySelector('[role="dialog"]'))return;
+   if(r.kind!=='products'&&!instant)return;
+   e.preventDefault();
+   if(!instantReady){toast.error(`Instant Print is off: ${instantReason}`);return}
+   if(!instantBusy&&!pdfBusy)void instantNow();
+  };
+  window.addEventListener('annex:instant-print',onGlobalInstant);
+  return ()=>window.removeEventListener('annex:instant-print',onGlobalInstant);
+ });
  async function rackPDF(){pdfBusy=true;error='';try{const {exportRackSheetsPDF}=await import('$lib/pdf');await exportRackSheetsPDF([r],records,getLabelSize('rack'))}catch(e){error=(e as Error).message}finally{pdfBusy=false}}
  async function addComment(e:SubmitEvent){e.preventDefault();error='';try{await comment(r,commentText);commentText=''}catch(err){error=(err as Error).message}}
  // Adjust stock: Add or Remove, and a typed minus picks Remove (phones whose number keypad has no minus use the switch). The weight
@@ -218,8 +256,9 @@
  {#if limit}{@const pct=Math.min(100,Math.max(0,used)*100/limit)}<div class="h-2 overflow-hidden rounded-full bg-muted" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={Math.max(used,0)}><div class={['h-full rounded-full transition-[width]',used>limit?'bg-red-600':pct>=80?'bg-amber-500':fill]} style={`width:${pct}%`}></div></div>{/if}
 </div>{/snippet}
 {#snippet stat(label:string,value:string,sub?:string,dot?:string)}<div class="rounded-lg border p-4"><div class="label flex items-center gap-1.5">{#if dot}<span class={['metal-dot',dot.toLowerCase()]}></span>{/if}{label}</div><div use:fit class="mt-1 text-xl font-semibold tabular-nums break-words">{value}</div>{#if sub}<div class="label mt-1">{sub}</div>{/if}</div>{/snippet}
-{#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-2"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
- <BalanceChange wide fine={!imit} entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg}/></section>{/snippet}
+{#snippet balanceFacts()}{@const b=r.balance!}<section class="grid gap-3"><h3 class="font-medium">{r.direction==='paid'||r.type.startsWith('purchase')?'Supplier':'Customer'} balance{party?` · ${party.name}`:''}</h3>
+ <BalanceChange wide fine={!imit} entry={r.kind==='payments'?'This payment':'This bill'} metal={r.metal} beforePaise={b.beforePaise} afterPaise={b.afterPaise} beforeFineMg={b.beforeFineMg} afterFineMg={b.afterFineMg} at={b.at}/>
+ {#if !imit&&r.customerId}<FineActivity kind={r.kind} id={r.id} metal={r.metal} fallbackFineMg={party?fineOf(party,r.metal):b.afterFineMg} docFineAt={b.at??''} refreshKey={r.rev??''}/>{/if}</section>{/snippet}
 {#snippet partyTabs(tabs:string[][])}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label={`${r.name}: open and settled data`}>
  {#each tabs as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
 </Tabs.List>{/snippet}
@@ -227,7 +266,7 @@
 <svelte:window onkeydown={adjustKey}/>
 <div class="grid gap-5">
  <div class="flex flex-wrap items-start justify-between gap-3">
-  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='retail'?`Retail invoice · ${taxLabel(r)}`:r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='orders'&&r.type==='purchase'?`Purchase order${r.aesTo?` · sent to ${r.aesName||'the supplier'} on AES`:''}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.kind==='retail'?r.code:r.name||r.code}</h2><div class="label">{r.kind==='retail'?r.name:r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
+  <div class="min-w-0"><div class="label flex items-center gap-1.5">{#if r.metal}<span class={['metal-dot',r.metal.toLowerCase()]}></span>{r.metal} · {/if}{r.kind==='retail'?`Retail invoice · ${taxLabel(r)}`:r.kind==='invoices'?`${invoiceTypes[r.type]||'Sales'} invoice · ${taxLabel(r)}`:r.kind==='estimates'?`${invoiceTypes[r.type]||'Sales'} estimate · ${taxLabel(r)}`:r.kind==='payments'?`Payment ${r.direction==='paid'?'paid':'received'}`:r.kind==='orders'&&r.type==='purchase'?`Purchase order${r.aesTo?` · sent to ${r.aesName||'the supplier'} on AES`:''}`:r.kind==='commodities'?`Metal stock · ${r.direction==='check'?'stock check':r.direction==='out'?'removed':'added'}`:kindLabels[r.kind].one}</div><h2 class="text-2xl font-semibold break-words">{r.kind==='retail'?r.code:r.name||r.code}</h2><div class="label">{r.kind==='retail'?r.name:r.name?r.code:r.customerName}{r.date&&!['customers','products','racks','employees'].includes(r.kind)?` · ${dateLabel(r.date)}`:''}</div></div>
   <div class="flex items-center gap-3">{#if r.kind==='commodities'}<Status value={r.direction}/>{:else}<Status value={r.kind==='products'?(isLow(r)?'low':'ok'):r.kind==='customers'?(overLimit?'over':'active'):isLowRack(r,settings)?'low':r.kind==='invoices'?payState(r,records):r.status}/>{/if}<span class="hidden text-right text-xs print:block">{company.name}<br/>{[company.address,company.city].filter(Boolean).join(', ')}{company.gstin?` · GSTIN ${company.gstin}`:''}</span></div>
  </div>
 
@@ -326,7 +365,24 @@
   <dl class="facts"><div><dt>Paid to</dt><dd><a class="hover:underline" href={`/employees/${r.customerId}`}>{r.customerName}</a></dd></div><div><dt>Amount</dt><dd>{money(r.amountPaise)}</dd></div>{#if r.fineMg&&!imit}<div><dt>Weight</dt><dd>{grams(r.fineMg)}</dd></div>{/if}<div><dt>Method</dt><dd>{r.method}</dd></div>
    {#if r.balance}<div><dt>Employee balance after</dt><dd>{owed(r.balance.afterPaise,money)}{#if r.fineMg&&!imit} · {owed(r.balance.afterFineMg,grams)}{/if}</dd></div>{/if}</dl>
  {:else if r.kind==='products'}
-  {#if r.images.length}<div class="flex gap-2 overflow-x-auto">{#each r.images as image,i (image)}<button type="button" class="shrink-0 cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}><img loading="lazy" decoding="async" src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/></button>{/each}</div>{/if}
+ {#if r.images.length||writable}<div class="no-print flex flex-wrap items-center gap-2 overflow-x-auto pb-1">
+   {#each r.images as image,i (image)}
+    <div class="group relative shrink-0">
+     <button type="button" class="block cursor-zoom-in rounded" aria-label={`See ${r.name} image ${i+1} full size`} onclick={()=>viewImages(r.images,i,r.name)}>
+      <img loading="lazy" decoding="async" src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/>
+     </button>
+     {#if writable}<button type="button" class="absolute top-1 right-1 hidden size-6 place-items-center rounded-full bg-black/70 text-white group-hover:grid" aria-label={`Remove image ${i+1}`} onclick={()=>void removeProductImage(i)}><X class="size-3.5"/></button>{/if}
+    </div>
+   {/each}
+   {#if writable&&r.images.length<8}
+    <label class="flex h-32 w-28 shrink-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded border border-dashed text-center text-xs text-muted-foreground hover:border-foreground hover:bg-muted/40">
+     <ImagePlus class="size-5"/>
+     <span>{imgUploading?(imgProgress||'Uploading…'):r.images.length?'Add photo':'Upload photos'}</span>
+     <input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple class="sr-only" disabled={imgUploading} onchange={uploadProductImages}/>
+    </label>
+   {/if}
+  </div>{/if}
+  {#if r.images.length}<div class="hidden gap-2 print:flex">{#each r.images as image,i (image)}<img src={imageSrc(image)} alt={`${r.name} image ${i+1}`} class="h-32 rounded border object-cover"/>{/each}</div>{/if}
   <div class="grid gap-5 sm:grid-cols-[1fr_auto]">
    <dl class="facts">
     <div><dt>Category</dt><dd class="flex items-center gap-1.5">{#if r.category&&categoryColor(company,r.category)}<span class="size-2.5 shrink-0 rounded-full" style:background={categoryColor(company,r.category)}></span>{/if}{r.category||'—'}</dd></div><div><dt>Metal</dt><dd>{r.metal}</dd></div>
@@ -345,11 +401,37 @@
     {#each [['overview','Stocks & details'],['racks','Racks'],['ranges','Range groups'],['weight','Weight ranges'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>
    <Tabs.Content value="overview" class="grid gap-4">
-    {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th></tr></thead><tbody>
-     {#each r.stocks as s}<tr><td>In stock</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td></tr>{:else}<tr><td colspan="3" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
+    {#if imit}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Stock</th><th class="num">Weight</th><th class="num">Pieces</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
+     {#each r.stocks as s}<tr><td>In stock</td><td class="num">{grams(s.weightMg)}</td><td class="num">{(s.pieces??0).toLocaleString('en-IN')}</td><td class="no-print whitespace-nowrap text-right">
+      <DropdownMenu.Root>
+       <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} type="button" size="sm" variant="ghost" class="h-7 gap-1"><Printer class="size-3.5"/>Print / Code</Button>{/snippet}</DropdownMenu.Trigger>
+       <DropdownMenu.Content align="end" class="min-w-48">
+        <DropdownMenu.Item onSelect={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><QrCode/>Print QR code</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={()=>printBarcodeLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Barcode/>Print barcode</DropdownMenu.Item>
+        <DropdownMenu.Item disabled={!instantReady||instantBusy} onSelect={()=>instantNow('qr',s)}><Zap/>Instant print QR</DropdownMenu.Item>
+        <DropdownMenu.Item disabled={!instantReady||instantBusy} onSelect={()=>instantNow('barcode',s)}><Zap/>Instant print barcode</DropdownMenu.Item>
+        <DropdownMenu.Separator/>
+        <DropdownMenu.Item onSelect={()=>go(`/products/${r.id}/generate-code`)}><Tag/>Generate Barcode</DropdownMenu.Item>
+       </DropdownMenu.Content>
+      </DropdownMenu.Root>
+     </td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight and pieces.</td></tr>{/each}
     </tbody></Table.Root></div>
-    {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Barcode</span></th></tr></thead><tbody>
-     {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print text-right"><Button type="button" size="sm" variant="ghost" class="h-7" aria-label={`Print barcode at ${percent(s.touchBps)}`} onclick={()=>{labelTouch=s.touchBps;labelsOpen=true}}><Barcode data-icon="inline-start"/>Barcode</Button></td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
+    {:else}<div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Touch</th><th class="num">Weight</th><th class="num">Fine (weight × touch)</th><th class="no-print w-0"><span class="sr-only">Print</span></th></tr></thead><tbody>
+     {#each r.stocks as s}<tr><td class="tabular-nums">{percent(s.touchBps)}</td><td class="num">{grams(s.weightMg)}</td><td class="num">{grams(Math.round(s.weightMg*s.touchBps/10000))}</td><td class="no-print whitespace-nowrap text-right">
+      <DropdownMenu.Root>
+       <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} type="button" size="sm" variant="ghost" class="h-7 gap-1"><Printer class="size-3.5"/>Print · {percent(s.touchBps)}</Button>{/snippet}</DropdownMenu.Trigger>
+       <DropdownMenu.Content align="end" class="min-w-52">
+        <DropdownMenu.Item onSelect={()=>printLabels([productLabel(r,s.touchBps)]).catch(e=>error=(e as Error).message)}><QrCode/>Print QR ({percent(s.touchBps)})</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={()=>printBarcodeLabels([productLabel(r,s.touchBps)]).catch(e=>error=(e as Error).message)}><Barcode/>Print barcode ({percent(s.touchBps)})</DropdownMenu.Item>
+        <DropdownMenu.Item disabled={!instantReady||instantBusy} onSelect={()=>instantNow('qr',s)}><Zap/>Instant print QR ({percent(s.touchBps)})</DropdownMenu.Item>
+        <DropdownMenu.Item disabled={!instantReady||instantBusy} onSelect={()=>instantNow('barcode',s)}><Zap/>Instant print barcode ({percent(s.touchBps)})</DropdownMenu.Item>
+        <DropdownMenu.Separator/>
+        <DropdownMenu.Item onSelect={()=>downloadQr(r,undefined,`${r.qrCode||r.code}-${(s.touchBps/100).toFixed(2)}`).catch(e=>error=(e as Error).message)}><QrCode/>Download QR</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={()=>downloadBarcode(r,undefined,`${r.qrCode||r.code}-${(s.touchBps/100).toFixed(2)}`).catch(e=>error=(e as Error).message)}><Barcode/>Download barcode</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={()=>go(`/products/${r.id}/generate-code?touch=${s.touchBps}`)}><Tag/>Generate Barcode ({percent(s.touchBps)})</DropdownMenu.Item>
+       </DropdownMenu.Content>
+      </DropdownMenu.Root>
+     </td></tr>{:else}<tr><td colspan="4" class="label">No stock. Use “Adjust stock” to add weight at a touch.</td></tr>{/each}
     </tbody></Table.Root></div>{/if}
     {#if r.notes}<div><div class="label">Product details</div><p class="whitespace-pre-wrap">{r.notes}</p></div>{/if}
    </Tabs.Content>
@@ -436,8 +518,10 @@
    <Button type="submit" disabled={busy}><ArrowRightLeft data-icon="inline-start"/>Shift</Button>
   </form>{/if}
   <Tabs.Root bind:value={rackView} class="grid gap-3">
-   {#if !imit&&holds.weight}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock">
-    {#each [['single','Single'],['group','Group wise']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   {#if !imit&&holds.weight}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
+    {#each [['single','In rack now'],['group','Group wise'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
+   </Tabs.List>{:else}<Tabs.List class="no-print flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Rack stock and history">
+    {#each [['single','In rack now'],['history','History']] as [value,label] (value)}<Tabs.Trigger {value} class="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground hover:text-black data-[state=active]:border-black data-[state=active]:text-black">{label}</Tabs.Trigger>{/each}
    </Tabs.List>{/if}
    <!-- Product, its touch on a precious metal, and what the rack counts: weight, pieces or both. -->
    <Tabs.Content value="single"><div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}{#if holds.weight}<th class="num">Weight</th>{/if}{#if holds.pieces}<th class="num">Pieces</th>{/if}</tr></thead><tbody>
@@ -447,12 +531,52 @@
     {#each grouped as x}<tr><td><a class="hover:underline" href={`/products/${x.productId}`}>{x.lines[0].productName}</a></td><td>{x.group?groupPath(company.rangeGroups??[],x.group):'No group'}</td><td class="tabular-nums">{x.group?groupRangeLabel(company.rangeGroups??[],x.group):x.lines.map(i=>percent(i.touchBps)).join(', ')}</td><td class="num">{grams(x.lines.reduce((s,i)=>s+i.weightMg,0))}</td></tr>{:else}<tr><td colspan="4" class="label">Nothing on this rack yet. Use “Add stock”.</td></tr>{/each}
    </tbody></Table.Root></div>
    {#if grouped.length&&!grouped.some(x=>x.group)}<p class="label">Groups are range groups: tick these products in one under Products → Range groups.</p>{/if}</Tabs.Content>
+   <Tabs.Content value="history" class="grid gap-4">
+    {#if rackHistoryError}<p class="text-destructive text-sm" role="alert">{rackHistoryError}</p>{/if}
+    <div class="grid gap-2">
+     <h3 class="font-medium">Past & current products</h3>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Product</th>{#if !imit}<th>Touch</th>{/if}<th>Status</th><th class="num">{holds.pieces?'Last / now qty':'Last / now weight'}</th><th>Last change</th></tr></thead><tbody>
+      {#each rackHistory.products as p (p.productId+':'+p.touchBps)}
+       <tr>
+        <td><a class="hover:underline" href={`/products/${p.productId}`}>{p.productName}</a>{#if p.productCode}<div class="label">{p.productCode}</div>{/if}</td>
+        {#if !imit}<td class="tabular-nums">{p.touchBps?percent(p.touchBps):'—'}</td>{/if}
+        <td><span class={['inline-flex rounded-full px-2 py-0.5 text-xs font-medium',p.inRackNow?'bg-emerald-500/10 text-emerald-700':'bg-muted text-muted-foreground']}>{p.inRackNow?'In rack now':'Past / removed'}</span></td>
+        <td class="num tabular-nums">{p.inRackNow?qtyLabel(p.currentWeightMg,p.currentPieces):qtyLabel(p.lastWeightMg,p.lastPieces)}</td>
+        <td><div>{p.lastDetail||p.lastAction}</div><div class="label">{when(p.lastAt)}</div></td>
+       </tr>
+      {:else}
+       <tr><td colspan={imit?4:5} class="label">{rackHistoryBusy?'Loading history…':'No products recorded on this rack yet.'}</td></tr>
+      {/each}
+     </tbody></Table.Root></div>
+    </div>
+    <div class="grid gap-2">
+     <h3 class="font-medium">Rack activity log</h3>
+     <div class="overflow-x-auto rounded-md border px-2"><Table.Root class="data-table w-full"><thead><tr><th>Date & time</th><th>By</th><th>Activity</th></tr></thead><tbody>
+      {#each rackHistory.events as ev (ev.id)}
+       <tr>
+        <td class="whitespace-nowrap tabular-nums">{when(ev.at)}</td>
+        <td>{ev.actor}{#if ev.actorRole}<div class="label">{ev.actorRole}</div>{/if}</td>
+        <td>
+         <div class="font-medium">{ev.action}{ev.detail?` · ${ev.detail}`:''}</div>
+         {#if ev.items?.length}<div class="mt-1 grid gap-0.5 text-xs tabular-nums text-muted-foreground">
+          {#each ev.items as it (it.productId+':'+it.touchBps)}
+           <div><a class="hover:underline text-foreground" href={`/products/${it.productId}`}>{it.productName}</a>{!imit&&it.touchBps?` (${percent(it.touchBps)})`:''}: {qtyLabel(it.beforeWeightMg,it.beforePieces)} → {qtyLabel(it.afterWeightMg,it.afterPieces)}{it.deltaWeightMg||it.deltaPieces?` (${it.deltaWeightMg?signedGrams(it.deltaWeightMg):''}${it.deltaWeightMg&&it.deltaPieces?' · ':''}${it.deltaPieces?`${it.deltaPieces>0?'+':''}${it.deltaPieces} pcs`:''})`:''}</div>
+          {/each}
+         </div>{/if}
+        </td>
+       </tr>
+      {:else}
+       <tr><td colspan="3" class="label">{rackHistoryBusy?'Loading…':'No rack activity recorded yet.'}</td></tr>
+      {/each}
+     </tbody></Table.Root></div>
+    </div>
+   </Tabs.Content>
   </Tabs.Root>
   {#if r.notes}<p class="whitespace-pre-wrap">{r.notes}</p>{/if}
  {:else if r.kind==='invoices'||r.kind==='retail'||r.kind==='estimates'||r.kind==='orders'}
   <!-- An order shows its steps. -->
   {#if r.kind==='orders'}<OrderSteps status={r.status} invoiced={!!r.convertedId}/>{/if}
-  <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{r.kind==='invoices'&&r.type.startsWith('purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
+  <dl class="facts">{#if r.kind==='retail'}<div><dt>Buyer</dt><dd>{r.name}{r.businessName?` · ${r.businessName}`:''}</dd></div><div><dt>Phone</dt><dd>{r.phones.join(', ')||'—'}</dd></div>{#if r.city}<div><dt>City</dt><dd>{r.city}</dd></div>{/if}{:else}<div><dt>{((r.kind==='invoices'||r.kind==='estimates')&&r.type.startsWith('purchase'))||(r.kind==='orders'&&r.type==='purchase')?'Supplier':'Customer'}</dt><dd><a class="hover:underline" href={`/customers/${r.customerId}`}>{r.customerName}</a></dd></div>{/if}{#if r.type!=='retail'}<div><dt>{r.kind==='estimates'?'Valid until':r.kind==='orders'?'Delivery due':'Due date'}</dt><dd>{dateLabel(r.dueDate)}</dd></div>{/if}
    {#if converted}<div><dt>Invoice</dt><dd><a class="hover:underline" href={`/invoices/${converted.id}`}>{converted.code}</a></dd></div>{/if}
    {#if r.kind==='orders'&&r.remind&&r.dueDate}<div><dt>Reminder</dt><dd><a class="hover:underline" href="/reminders">Annex Reminder, due {dateLabel(r.dueDate)}</a></dd></div>{/if}
    {#if r.aesTo}<div><dt>Annex Ecosystem</dt><dd>Sent to {r.aesName}</dd></div>{/if}
@@ -533,9 +657,22 @@
     />
    {:else}
     {#if r.kind==='products'}
-     <Button variant="outline" onclick={()=>downloadQr(r).catch(e=>error=(e as Error).message)}><QrCode data-icon="inline-start"/>Download QR code</Button>
-     <Button onclick={()=>instantNow()} disabled={instantBusy||!instantReady} title={instantReason||'Print the QR label at once on the computer running AnnexOne Desktop (Settings → Printing → Products)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant print QR code'}</Button>
-     <Button variant="outline" onclick={()=>{labelTouch=0;labelsOpen=true}}><Barcode data-icon="inline-start"/>Generate Barcode</Button>
+     <DropdownMenu.Root>
+      <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} disabled={instantBusy||!instantReady} title={instantReason||'Instant print whole product or one touch (Ctrl+Shift+P)'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}<ChevronDown class="size-3.5 opacity-70"/></Button>{/snippet}</DropdownMenu.Trigger>
+      <DropdownMenu.Content align="start" class="min-w-56">
+       <DropdownMenu.Item onSelect={()=>instantNow('qr')}><QrCode/>Whole product · QR code</DropdownMenu.Item>
+       <DropdownMenu.Item onSelect={()=>instantNow('barcode')}><Barcode/>Whole product · Barcode</DropdownMenu.Item>
+       {#if !imit&&r.stocks.length}
+        <DropdownMenu.Separator/>
+        <div class="label px-2 py-1 text-[11px] font-medium uppercase">One stock touch</div>
+        {#each r.stocks as s (s.touchBps)}
+         <DropdownMenu.Item onSelect={()=>instantNow('qr',s)}><QrCode/>{percent(s.touchBps)} · QR code</DropdownMenu.Item>
+         <DropdownMenu.Item onSelect={()=>instantNow('barcode',s)}><Barcode/>{percent(s.touchBps)} · Barcode</DropdownMenu.Item>
+        {/each}
+       {/if}
+      </DropdownMenu.Content>
+     </DropdownMenu.Root>
+     {#if writable}<Button variant="outline" onclick={()=>stockOpen=!stockOpen}><PackagePlus data-icon="inline-start"/>Adjust stock</Button>{/if}
     {:else}
     {#if r.kind==='customers'||r.kind==='employees'}<Button onclick={statement}><BookOpen data-icon="inline-start"/>Statement</Button>{:else}<Button variant="outline" onclick={downloadPDF} disabled={pdfBusy}><FileDown data-icon="inline-start"/>{pdfBusy?'Preparing…':'PDF'}</Button>{/if}
     {#if instant}<Button onclick={()=>instantNow()} disabled={pdfBusy||instantBusy||!instantReady} title={instantReason||'Print at once on the computer running AnnexOne Desktop'}><Zap data-icon="inline-start"/>{instantBusy?'Sending…':'Instant Print'}</Button>{/if}
@@ -557,14 +694,29 @@
    {#if hasDeliverySlip(r)}<Button variant="outline" onclick={deliverySlip} disabled={pdfBusy}><Truck data-icon="inline-start"/>Delivery slip</Button>{/if}
    {#if r.kind==='orders'&&['open','in_progress','ready','completed'].includes(r.status)&&!r.convertedId&&r.lines.length}<Button disabled={busy} title={r.type==='purchase'?'Makes a purchase invoice step by step: stock in, owed to the supplier; the order is completed':'Makes a sales invoice step by step: stock out, the customer owes it; the order is completed'} onclick={()=>convertOpen=true}>Convert to invoice<ArrowRight data-icon="inline-end"/></Button>{/if}
    {#if r.kind==='orders'&&next[r.status]}<Button variant={r.status==='ready'?'outline':'default'} disabled={busy} onclick={()=>run('status',{status:next[r.status]})}>Mark {next[r.status].replace('_',' ')}</Button><Button variant="outline" disabled={busy} onclick={()=>run('status',{status:'cancelled'})}>Cancel order</Button>{/if}
-   {#if canEdit(r)}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
-   {#if canDelete(r)}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}
+   {#if canEdit(r)&&r.kind!=='products'}<Button variant="outline" href={`/${kindPath(r.kind)}/${r.id}/edit`}><Pencil data-icon="inline-start"/>Edit</Button>{:else if r.kind!=='products'}<Button variant="outline" disabled title={editLock(r)}><Pencil data-icon="inline-start"/>Edit</Button>{/if}
+   {#if canDelete(r)&&r.kind!=='products'}<Button variant="outline" onclick={()=>archiveOpen=!archiveOpen}><Trash2 data-icon="inline-start"/>Delete</Button>{:else if r.kind!=='products'}<Button variant="outline" disabled title={deleteLock(r)}><Trash2 data-icon="inline-start"/>Delete</Button>{/if}
   {/if}
-  {#if r.kind==='products'&&(writable||r.phones?.length)}<DropdownMenu.Root>
+  {#if r.kind==='products'}<DropdownMenu.Root>
    <DropdownMenu.Trigger>{#snippet child({props})}<Button {...props} variant="outline"><Ellipsis data-icon="inline-start"/>More</Button>{/snippet}</DropdownMenu.Trigger>
    <DropdownMenu.Content align="end" class="min-w-56">
-    {#if writable}<DropdownMenu.Item class="justify-start" onSelect={()=>stockOpen=!stockOpen}><PackagePlus/>Adjust stock</DropdownMenu.Item>{/if}
-    {#if r.phones?.length}{#if writable}<DropdownMenu.Separator/>{/if}<DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
+    {#if writable}<DropdownMenu.Item class="justify-start" disabled={!canEdit(r)} title={editLock(r)||undefined} onSelect={()=>{if(canEdit(r))go(`/products/${r.id}/edit`)}}><Pencil/>Edit</DropdownMenu.Item>{/if}
+    <DropdownMenu.Item class="justify-start" onSelect={()=>go(`/products/${r.id}/generate-code`)}><Tag/>Generate Barcode</DropdownMenu.Item>
+    <DropdownMenu.Separator/>
+    <DropdownMenu.Item class="justify-start" onSelect={()=>downloadQr(r).catch(e=>error=(e as Error).message)}><QrCode/>Download QR code</DropdownMenu.Item>
+    <DropdownMenu.Item class="justify-start" onSelect={()=>downloadBarcode(r).catch(e=>error=(e as Error).message)}><Barcode/>Download barcode</DropdownMenu.Item>
+    <DropdownMenu.Item class="justify-start" onSelect={()=>printLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer/>Print QR label</DropdownMenu.Item>
+    <DropdownMenu.Item class="justify-start" onSelect={()=>printBarcodeLabels([productLabel(r)]).catch(e=>error=(e as Error).message)}><Printer/>Print barcode label</DropdownMenu.Item>
+    {#if !imit&&r.stocks.length}
+     <DropdownMenu.Separator/>
+     <div class="label px-2 py-1 text-[11px] font-medium uppercase">Print single touch</div>
+     {#each r.stocks as s (s.touchBps)}
+      <DropdownMenu.Item class="justify-start" onSelect={()=>printLabels([productLabel(r,s.touchBps)]).catch(e=>error=(e as Error).message)}><QrCode/>Print QR · {percent(s.touchBps)}</DropdownMenu.Item>
+      <DropdownMenu.Item class="justify-start" onSelect={()=>printBarcodeLabels([productLabel(r,s.touchBps)]).catch(e=>error=(e as Error).message)}><Barcode/>Print barcode · {percent(s.touchBps)}</DropdownMenu.Item>
+     {/each}
+    {/if}
+    {#if r.phones?.length}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start" onSelect={()=>location.href=`tel:${r.phones[0].replace(/[^\d+]/g,'')}`}><Phone/>Call</DropdownMenu.Item>{/if}
+    {#if writable}<DropdownMenu.Separator/><DropdownMenu.Item class="justify-start text-destructive" disabled={!canDelete(r)} title={deleteLock(r)||undefined} onSelect={()=>{if(canDelete(r))archiveOpen=!archiveOpen}}><Trash2/>Delete</DropdownMenu.Item>{/if}
    </DropdownMenu.Content>
   </DropdownMenu.Root>{/if}
  </div>
@@ -584,7 +736,6 @@
 
 </div>
 {#if payOpen}<PayDialog bind:open={payOpen} invoice={r} {pay} {company}/>{/if}
-{#if labelsOpen&&r.kind==='products'}<ProductLabels bind:open={labelsOpen} product={r} {store} touchAt={labelTouch}/>{/if}
 {#if convertOpen}<OrderConvert {store} order={r} bind:open={convertOpen}/>{/if}
 {#if settleOpen}<SettleDialog bind:open={settleOpen} party={r} {records} {settle}/>{/if}
 {#if slipOpen}<PaySlips bind:open={slipOpen} {store} employees={[r.id]}/>{/if}

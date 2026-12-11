@@ -5,6 +5,19 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.56', date: '2026-12-11',
+  changes: [
+   'Product Generate Barcode now opens on its own full page (/products/:id/generate-code).',
+   'Converting an order to an invoice now creates a With tax bill by default with a Tax bill option, and removes only invoiced products from the order while keeping left-out products in the order.',
+   'Estimates now include all invoice fields (bill type, With/Without tax, rack picker, stock touch, affiliate partner, and supplier switching) without affecting stock or customer balance until conversion, and auto-remove when converted to an invoice.',
+   'Rack detail pages now include a History tab showing past and current products alongside a chronological movement log.',
+   'Changing a purchase touch or stored stock touch on an invoice now automatically updates stock and affected sales bills’ in-store touch, and opens a pop-up listing affected invoices.',
+   'Annex Reminder alerts now appear in the topbar notification inbox with a spread-wave icon animation and Windows / desktop notifications.',
+   'Product pages now support printing QR codes and barcodes for the whole product or a single stock touch, direct image upload on the view page, Instant Print and Adjust stock kept outer with Edit/Delete/Download QR & Barcode/Generate Barcode in More, and global Instant Print shortcuts (Ctrl+Shift+P / Alt+Shift+I) across all printable pages.',
+   'Invoices and Payments now show the party’s live current fine with exact date and time alongside the last three fine changes (Before → After) in a clean compact view.',
+  ],
+ },
+ {
   version: '1.55', date: '2026-12-10',
   changes: [
    'Generate Barcode now supports Store in Box / Rack (select an existing rack or create a new one, enter Rack / Box weight) and downloading or printing Box / Rack, Weight Group, and Product-wise labels.',

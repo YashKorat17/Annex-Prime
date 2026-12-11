@@ -19,6 +19,7 @@
  import { stockShortages } from '$lib/stockcheck';
  import { patterns } from '$lib/validate';
  import { amountOf, blankRecord, fineOf, fromUnit, grams, inMetal, interState, invoiceSign, invoiceTypes, isImitation, lineTax, money, owed, owedTone, piecesOf, plays, priceLine, qtyLabel, rateFromUnit, rateToUnit, settingsOf, stockTotal, today, toUnit, touchAsked, unitOf, unitStep, unitWeight, type Bag, type ERPRecord, type Line, type LineInput, type WeightUnit } from '$lib/types';
+ import { gstOf, taxFree as isTaxFree } from '$lib/industry';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  // Convert to invoice on an order still open (open, in progress or ready), step by step, as AES's Convert into my books does:
  //   1. bill type (a purchase order is a purchase, any other order a sale) and the party, with their balance and fine now;
@@ -73,9 +74,11 @@
 
  // Step 3: the rest of the bill and its figures, as the API works them out.
  let dueDate=$state('');let notes=$state(untrack(()=>order.notes??''));let noTax=$state(false);
- // A without-tax bill cannot hold With Tax lines.
+ // A without-tax bill cannot hold With Tax lines; if the business is GST-free on sales, sales bills stay without tax.
  let anyQty=$derived(lines.some(l=>l.rateType==='qty'));
- let taxFree=$derived(noTax&&!anyQty);
+ let gstFree=$derived(isTaxFree(gstOf(store.company))&&type==='sales');
+ $effect(()=>{if(gstFree&&!anyQty&&!noTax)noTax=true});
+ let taxFree=$derived((noTax||gstFree)&&!anyQty);
  let igst=$derived(!!party&&!taxFree&&interState(store.company,party));
  let taxes=$derived(taxFree?lines.map(()=>0):lines.map(l=>lineTax(l,igst)));
  let subtotal=$derived(lines.reduce((s,l)=>s+l.amountPaise,0));
@@ -110,9 +113,10 @@
   if(dueDate&&dueDate<date){error='The due date cannot be before the bill date.';return}
   if(shortages.length){error=shortError;return}
   busy=true;try{
-   const r:ERPRecord={...blankRecord('invoices'),fromOrder:order.id,type,customerId:partyId,metal,date,dueDate,noTax:taxFree,notes:notes.trim(),lines:$state.snapshot(lines) as Line[]};
+   const partial=rows.some(x=>!x.keep);
+   const r:ERPRecord={...blankRecord('invoices'),fromOrder:order.id,...(partial?{fromOrderLines:kept}:{}),type,customerId:partyId,metal,date,dueDate,noTax:taxFree,notes:notes.trim(),lines:$state.snapshot(lines) as Line[]};
    const saved=(await store.create('invoices',r)).data;
-   toast.success(`${saved.code} saved from ${order.code}: stock and the ${type==='purchase'?'supplier':'customer'} balance are posted, and the order is completed.`);
+   toast.success(partial?`${saved.code} saved from ${order.code}: invoiced products were removed from the order and remaining items stay in ${order.code}.`:`${saved.code} saved from ${order.code}: stock and the ${type==='purchase'?'supplier':'customer'} balance are posted, and the order is completed.`);
    open=false;if(store.metal!==metal)store.setMetal(metal);go(`/invoices/${saved.id}`)}catch(err){error=(err as Error).message}finally{busy=false}}
  const titles=['Customer and bill type','Products','Details and save'];
 </script>
@@ -138,7 +142,16 @@
      {:else if order.customerId&&!customers.some(c=>c.id===order.customerId)}<p class="label">The order's party is deleted: choose another.</p>{/if}
      {#if party&&!plays(party,role)}<p class="label">{party.name} is saved as a {role==='vendor'?'customer':'vendor'} only.</p>{/if}
     </div>
-    <label class="grid max-w-48 gap-1.5"><span class="label">Date</span><Input type="date" bind:value={date}/></label>
+    <div class="grid gap-3 sm:grid-cols-2">
+     <label class="grid gap-1.5"><span class="label">Date</span><Input type="date" bind:value={date}/></label>
+     <div class="grid gap-1.5">
+      <span class="label">Tax bill</span>
+      <ToggleGroup.Root type="single" variant="outline" size="sm" value={String(taxFree)} onValueChange={v=>{if(v)noTax=v==='true'}} aria-label="Tax bill">
+       <ToggleGroup.Item value="false" disabled={gstFree}>With tax</ToggleGroup.Item>
+       <ToggleGroup.Item value="true" disabled={anyQty}>Without tax</ToggleGroup.Item>
+      </ToggleGroup.Root>
+     </div>
+    </div>
    </div>
   {:else if step===2}
    <div class="grid gap-3">
@@ -179,7 +192,7 @@
      <label class="field"><span class="label">Due date</span><Input type="date" min={date} bind:value={dueDate}/></label>
      <label class="field"><span class="label">Notes</span><Textarea rows={2} bind:value={notes}/></label>
     </div>
-    {#if !anyQty}<label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={noTax}/>Without tax: no GST on any line</label>{/if}
+    {#if !anyQty&&!gstFree}<label class="flex items-center gap-2 text-sm"><Checkbox bind:checked={noTax}/>Without tax: no GST on any line</label>{/if}
     <p class="label">{invoiceTypes[type]} invoice to {party?.name} on {date}{taxFree?', without tax':`, ${igst?'IGST (another state)':'CGST and SGST (your state)'}`}.</p>
     <div class="-mx-2 overflow-x-auto"><LineTable {lines} {style} unit={wUnit} taxOf={(_,i)=>taxes[i]??0}/></div>
     <div class="grid gap-4 sm:grid-cols-2 sm:items-start">
@@ -193,7 +206,7 @@
      </dl>
     </div>
     {#if shortages.length}<StockShortages {shortages} unit={wUnit} imitation={imit} code={order.code} {store} onedit={editLine}/>{/if}
-    {#if rows.some(r=>!r.keep)}<p class="flex items-start gap-1.5 text-sm"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>Left out: line{rows.filter(r=>!r.keep).length>1?'s':''} {rows.map((r,i)=>r.keep?0:i+1).filter(Boolean).join(', ')}. The order is completed all the same.</p>{/if}
+    {#if rows.some(r=>!r.keep)}<p class="flex items-start gap-1.5 text-sm"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>Left out: line{rows.filter(r=>!r.keep).length>1?'s':''} {rows.map((r,i)=>r.keep?0:i+1).filter(Boolean).join(', ')}. Only invoiced lines are removed; left-out products stay in {order.code}.</p>{/if}
    </div>
   {/if}
 

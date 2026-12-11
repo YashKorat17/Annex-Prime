@@ -226,6 +226,7 @@ func (a *App) recordRoutes(api *gin.RouterGroup) {
 	one.POST("/convert", a.convertToInvoice)
 	one.POST("/stock", a.adjustStock)
 	one.POST("/shift", a.shiftRack)
+	one.GET("/history", a.recordHistory)
 	one.PUT("/marginers", a.saveMarginers)
 	one.PUT("/costs", a.saveEmployeeCosts)
 	labels := api.Group("/labels")

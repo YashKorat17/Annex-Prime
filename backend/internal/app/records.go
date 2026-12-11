@@ -659,7 +659,7 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 	// A business under the composition scheme, or not registered, charges no GST: what it sells goes without tax
 	// (its purchases still carry their seller's).
 	gst := gstOf(company)
-	if gst.taxFree() && (r.Kind == "retail" || r.Kind == "estimates" || (r.Kind == "invoices" && (r.Type == "sales" || r.Type == "sales_return"))) {
+	if gst.taxFree() && (r.Kind == "retail" || ((r.Kind == "invoices" || r.Kind == "estimates") && (typeOf(r.Type) == "sales" || typeOf(r.Type) == "sales_return"))) {
 		r.NoTax = true
 	}
 	r.IGST = !r.NoTax && r.Kind != "retail" && interState(company, party)
@@ -761,7 +761,7 @@ func (a *App) priceLines(ctx context.Context, tid string, r *Record) error {
 			}
 		}
 		line.RangeID = strings.TrimSpace(line.RangeID)
-		if len(line.RangeID) > 64 || line.ProductID == "" || (r.Kind != "invoices" && r.Kind != "retail") {
+		if len(line.RangeID) > 64 || line.ProductID == "" || (r.Kind != "invoices" && r.Kind != "retail" && r.Kind != "estimates") {
 			line.RangeID = ""
 			line.RangeRemoveCount = 0
 		}
@@ -1000,7 +1000,11 @@ func (a *App) createRecord(c *gin.Context) {
 			return
 		}
 	} else if kind == "estimates" {
-		r.Type = "sales"
+		r.Type = typeOf(r.Type)
+		if r.Type == "retail" || invoiceSign[r.Type] == 0 {
+			fail(c, 400, "Choose sales, purchase, sales return or purchase return")
+			return
+		}
 	} else if kind == "orders" {
 		r.Type = orderType(r.Type)
 	} else if kind == "retail" {
@@ -1015,11 +1019,13 @@ func (a *App) createRecord(c *gin.Context) {
 	if kind != "works" {
 		r.ReturnMg, r.NetMg = 0, 0
 	}
-	if kind != "invoices" && kind != "retail" {
+	if kind != "invoices" && kind != "retail" && kind != "estimates" {
 		r.NoTax = false
 		if kind != "retail" {
 			r.DiscountPaise = 0
 		}
+	} else if kind != "retail" {
+		r.DiscountPaise = 0
 	}
 	// A new form starts with every field's default (GST 3%, Bank transfer); only the kinds that use them keep them.
 	if kind != "products" {
@@ -1332,6 +1338,278 @@ func (a *App) createRecord(c *gin.Context) {
 	}
 	ok(c, 201, message, a.named(c.Request.Context(), r))
 }
+type affectedTouchDoc struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Code         string `json:"code"`
+	Type         string `json:"type"`
+	Date         string `json:"date"`
+	CustomerName string `json:"customerName,omitempty"`
+	ProductName  string `json:"productName"`
+	FromTouchBps int64  `json:"fromTouchBps"`
+	ToTouchBps   int64  `json:"toTouchBps"`
+}
+
+// prepareTouchMigration updates posted stock-out sales/retail bills when a stock-in invoice changes a product's
+// purchase touch or in-store stock touch (oldTouch -> newTouch). Call preUnpost() before unposting the edited
+// purchase invoice, and call postRepost() after re-posting it so sales re-deduct from newTouch safely.
+func (a *App) prepareTouchMigration(ctx context.Context, c *gin.Context, before Record, inLines []Line) (affected []affectedTouchDoc, preUnpost func() error, postRepost func() ([]Record, error), err error) {
+	if invoiceSign[typeOf(before.Type)] >= 0 {
+		return nil, nil, nil, nil
+	}
+	tid := tenant(c)
+	s, e := a.settingsFor(ctx, tid)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	if isImitation(s, before.Metal) {
+		return nil, nil, nil, nil
+	}
+	type pair struct {
+		productID string
+		oldTouch  int64
+		newTouch  int64
+	}
+	// Match positional occurrences of each product between old and new lines to detect touch renames.
+	oldByProd := map[string][]Line{}
+	for _, l := range before.Lines {
+		if l.ProductID != "" {
+			oldByProd[l.ProductID] = append(oldByProd[l.ProductID], l)
+		}
+	}
+	newByProd := map[string][]Line{}
+	for _, l := range inLines {
+		if l.ProductID != "" {
+			newByProd[l.ProductID] = append(newByProd[l.ProductID], l)
+		}
+	}
+	seenMove := map[pair]bool{}
+	var moves []pair
+	needWeight := map[struct {
+		pid   string
+		touch int64
+	}]int64{}
+	for pid, oldList := range oldByProd {
+		newList := newByProd[pid]
+		for i, ol := range oldList {
+			if i >= len(newList) {
+				break
+			}
+			ot, nt := ol.stockTouch(), newList[i].stockTouch()
+			if ot > 0 && nt > 0 && ot != nt {
+				k := pair{pid, ot, nt}
+				if !seenMove[k] {
+					seenMove[k] = true
+					moves = append(moves, k)
+				}
+				net := ol.NetWeightMg
+				if net == 0 {
+					net = ol.WeightMg
+				}
+				needWeight[struct {
+					pid   string
+					touch int64
+				}{pid, ot}] += net
+			}
+		}
+	}
+	if len(moves) == 0 {
+		return nil, nil, nil, nil
+	}
+	type linePatch struct {
+		lineIndex int
+		productID string
+		netMg     int64
+		rackID    string
+		oldTouch  int64
+		newTouch  int64
+	}
+	type docPlan struct {
+		before  Record
+		after   Record
+		patches []linePatch
+	}
+	var plans []docPlan
+	prodIDs := map[string]bool{}
+	for _, m := range moves {
+		prodIDs[m.productID] = true
+	}
+	prodNames := map[string]string{}
+	pidList := make([]string, 0, len(prodIDs))
+	for pid := range prodIDs {
+		pidList = append(pidList, pid)
+	}
+	prods, e := a.recordsByID(ctx, tid, "products", pidList)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	for pid, p := range prods {
+		prodNames[pid] = p.Name
+	}
+	// Inspect posted stock-out invoices and retail bills of this metal.
+	var candidates []Record
+	invRows, e := a.findRecords(ctx, "invoices", bson.M{
+		"tid": tid, "c": metalBSON(before.Metal), "is_delete": bson.M{"$ne": true}, "status": bson.M{"$ne": "draft"},
+		"type":         bson.M{"$in": []string{"", "sales", "purchase_return", "retail"}},
+		"lines.pro_id": bson.M{"$in": pidList},
+	})
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	candidates = append(candidates, invRows...)
+	retRows, e := a.findRecords(ctx, "retail", bson.M{
+		"tid": tid, "c": metalBSON(before.Metal), "is_delete": bson.M{"$ne": true},
+		"lines.pro_id": bson.M{"$in": pidList},
+	})
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	candidates = append(candidates, retRows...)
+	slices.SortFunc(candidates, func(x, y Record) int {
+		if x.Date != y.Date {
+			return cmp.Compare(x.Date, y.Date)
+		}
+		return cmp.Compare(x.CreatedAt.UnixMilli(), y.CreatedAt.UnixMilli())
+	})
+	a.withNames(ctx, candidates)
+	for _, m := range moves {
+		budget := needWeight[struct {
+			pid   string
+			touch int64
+		}{m.productID, m.oldTouch}]
+		// Prefer bills on or after the purchase date; include earlier bills only if stock at oldTouch is still short.
+		curProd := prods[m.productID]
+		curOld := stockAt(curProd, m.oldTouch).WeightMg
+		short := max(int64(0), budget-curOld)
+		onOrAfter := make([]int, 0)
+		earlier := make([]int, 0)
+		for ci, cand := range candidates {
+			has := false
+			for _, l := range cand.Lines {
+				if l.ProductID == m.productID && l.stockTouch() == m.oldTouch {
+					has = true
+					break
+				}
+			}
+			if !has {
+				continue
+			}
+			if cand.Date >= before.Date {
+				onOrAfter = append(onOrAfter, ci)
+			} else {
+				earlier = append(earlier, ci)
+			}
+		}
+		slices.Reverse(earlier)
+		ordered := append(onOrAfter, earlier...)
+		migratedWt := int64(0)
+		for _, ci := range ordered {
+			isEarly := candidates[ci].Date < before.Date
+			if isEarly && migratedWt >= short {
+				continue
+			}
+			if !isEarly && budget > 0 && migratedWt >= budget && migratedWt >= short {
+				break
+			}
+			doc := candidates[ci]
+			pi := slices.IndexFunc(plans, func(p docPlan) bool { return p.before.Kind == doc.Kind && p.before.ID == doc.ID })
+			var dp *docPlan
+			if pi < 0 {
+				afterDoc := doc
+				afterDoc.Lines = append([]Line(nil), doc.Lines...)
+				plans = append(plans, docPlan{before: doc, after: afterDoc})
+				dp = &plans[len(plans)-1]
+			} else {
+				dp = &plans[pi]
+			}
+			var lineWt int64
+			for li := range dp.after.Lines {
+				l := &dp.after.Lines[li]
+				if l.ProductID == m.productID && l.stockTouch() == m.oldTouch {
+					net := l.NetWeightMg
+					if net == 0 {
+						net = l.WeightMg
+					}
+					if l.TouchBps == m.newTouch {
+						l.StockTouchBps = 0
+					} else {
+						l.StockTouchBps = m.newTouch
+					}
+					dp.patches = append(dp.patches, linePatch{
+						lineIndex: li, productID: m.productID, netMg: net, rackID: l.RackID,
+						oldTouch: m.oldTouch, newTouch: m.newTouch,
+					})
+					lineWt += net
+				}
+			}
+			if lineWt > 0 {
+				migratedWt += lineWt
+				affected = append(affected, affectedTouchDoc{
+					ID: doc.ID, Kind: doc.Kind, Code: doc.Code, Type: typeOf(doc.Type),
+					Date: doc.Date, CustomerName: doc.CustomerName,
+					ProductName: prodNames[m.productID], FromTouchBps: m.oldTouch, ToTouchBps: m.newTouch,
+				})
+			}
+		}
+	}
+	if len(plans) == 0 {
+		return nil, nil, nil, nil
+	}
+	preUnpost = func() error {
+		for _, dp := range plans {
+			for _, lp := range dp.patches {
+				if _, e := a.moveStock(ctx, tid, lp.productID, lp.oldTouch, lp.netMg, 0); e != nil {
+					return e
+				}
+				if lp.rackID != "" {
+					if rack, err := a.getRecord(ctx, tid, "racks", lp.rackID); err == nil && !rack.IsDelete {
+						_, _ = a.moveRack(ctx, c, lp.rackID, lp.productID, lp.oldTouch, lp.netMg, 0, dp.before.Code+" touch shift reversal")
+					}
+				}
+			}
+		}
+		return nil
+	}
+	postRepost = func() ([]Record, error) {
+		var out []Record
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		for _, dp := range plans {
+			for _, lp := range dp.patches {
+				ok, e := a.moveStock(ctx, tid, lp.productID, lp.newTouch, -lp.netMg, 0)
+				if e != nil {
+					return nil, e
+				}
+				if !ok {
+					return nil, businessError(fmt.Sprintf("Insufficient stock for %s%s when updating %s", prodNames[lp.productID], touchAt(lp.newTouch), dp.before.Code))
+				}
+				if lp.rackID != "" {
+					if rack, err := a.getRecord(ctx, tid, "racks", lp.rackID); err == nil && !rack.IsDelete {
+						if held := heldOn(rack, lp.productID, lp.newTouch); held.WeightMg > 0 {
+							take := min(lp.netMg, held.WeightMg)
+							if take > 0 {
+								_, _ = a.moveRack(ctx, c, lp.rackID, lp.productID, lp.newTouch, -take, 0, dp.before.Code+" touch shifted")
+							}
+						}
+					}
+				}
+				if afterProd, err := a.getRecord(ctx, tid, "products", lp.productID); err == nil {
+					_ = a.trimRacks(ctx, c, afterProd, lp.newTouch, dp.before.Code+" touch shifted")
+				}
+			}
+			dp.after.UpdatedAt = now
+			if e := a.saveRecord(ctx, dp.after); e != nil {
+				return nil, e
+			}
+			if e := a.auditChange(ctx, c, "updated in-store touch", dp.after.Kind, dp.after.ID, dp.after.Code+" · from "+before.Code, dp.before, dp.after); e != nil {
+				return nil, e
+			}
+			out = append(out, dp.after)
+		}
+		return out, nil
+	}
+	return affected, preUnpost, postRepost, nil
+}
+
 func (a *App) updateRecord(c *gin.Context) {
 	kind := c.Param("kind")
 	if _, ok := kinds[kind]; !ok {
@@ -1350,11 +1628,12 @@ func (a *App) updateRecord(c *gin.Context) {
 	defer unlock()
 	var saved Record
 	var extra []Record
+	var affected []affectedTouchDoc
 	var reached Company // a customer whose new username or GSTIN sent its invoices somewhere
 	var sent int64
 	wasTo, relinked := "", false
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
-		extra, sent = nil, 0 // a retried transaction starts again
+		extra, affected, sent = nil, nil, 0 // a retried transaction starts again
 		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
 		if e != nil {
 			return e
@@ -1681,7 +1960,19 @@ func (a *App) updateRecord(c *gin.Context) {
 			}
 			// An issued invoice is reversed (stock and balance) and the corrected one posted again.
 			posted := kind == "invoices" && r.Status != "draft"
+			var postTouchRepost func() ([]Record, error)
 			if posted {
+				var preTouchUnpost func() error
+				var e error
+				affected, preTouchUnpost, postTouchRepost, e = a.prepareTouchMigration(ctx, c, r, in.Lines)
+				if e != nil {
+					return e
+				}
+				if preTouchUnpost != nil {
+					if e = preTouchUnpost(); e != nil {
+						return e
+					}
+				}
 				if e = a.unpostInvoice(ctx, c, r); e != nil {
 					return e
 				}
@@ -1693,11 +1984,17 @@ func (a *App) updateRecord(c *gin.Context) {
 			if e = a.sameBook(ctx, tenant(c), customer, r.Metal); e != nil {
 				return e
 			}
-			if kind == "invoices" {
-				if _, ok := invoiceSign[typeOf(in.Type)]; !ok {
-					return businessError("Choose sales, retail, purchase, sales return or purchase return")
+			if kind == "invoices" || kind == "estimates" {
+				t := typeOf(in.Type)
+				if _, ok := invoiceSign[t]; !ok || (kind == "estimates" && t == "retail") {
+					return businessError("Choose sales, purchase, sales return or purchase return")
 				}
-				r.Type, r.NoTax, r.DiscountPaise = typeOf(in.Type), in.NoTax, in.DiscountPaise
+				r.Type, r.NoTax = t, in.NoTax
+				if kind == "invoices" {
+					r.DiscountPaise = in.DiscountPaise
+				} else {
+					r.DiscountPaise = 0
+				}
 				r.AffiliateID, r.AffiliateBps = in.AffiliateID, in.AffiliateBps
 			}
 			if kind == "orders" {
@@ -1719,6 +2016,13 @@ func (a *App) updateRecord(c *gin.Context) {
 			if kind == "invoices" {
 				if r.Balance, e = a.postInvoice(ctx, c, r); e != nil {
 					return e
+				}
+				if postTouchRepost != nil {
+					moreTouch, e := postTouchRepost()
+					if e != nil {
+						return e
+					}
+					extra = append(extra, moreTouch...)
 				}
 				if r.Status == "draft" {
 					r.Status = "issued"
@@ -1753,6 +2057,14 @@ func (a *App) updateRecord(c *gin.Context) {
 	a.emitDelivered(reached.ID, sent)
 	if relinked {
 		a.spawn("customer check", func() { a.askCustomer(saved) })
+	}
+	if len(affected) > 0 {
+		c.JSON(200, gin.H{
+			"message":          labelOf(saved) + " " + saved.Code + " updated",
+			"data":             a.named(c.Request.Context(), saved),
+			"affectedInvoices": affected,
+		})
+		return
 	}
 	ok(c, 200, labelOf(saved)+" "+saved.Code+" updated", a.named(c.Request.Context(), saved))
 }
@@ -1940,7 +2252,7 @@ func (a *App) archiveRecord(c *gin.Context) {
 				return e
 			}
 			for source, status := range map[string]string{"estimates": "draft", "orders": "ready"} {
-				if _, e = a.col(source).UpdateOne(ctx, bson.M{"tid": tenant(c), "conv_id": r.ID}, bson.M{"$set": bson.M{"status": status}, "$unset": bson.M{"conv_id": ""}}); e != nil {
+				if _, e = a.col(source).UpdateOne(ctx, bson.M{"tid": tenant(c), "conv_id": r.ID, "is_delete": bson.M{"$ne": true}}, bson.M{"$set": bson.M{"status": status}, "$unset": bson.M{"conv_id": ""}}); e != nil {
 					return e
 				}
 			}
@@ -2151,6 +2463,31 @@ func (a *App) invoiceOrder(ctx context.Context, c *gin.Context, inv Record) erro
 	if o.Metal != inv.Metal {
 		return businessError(o.Code + " is in " + string(o.Metal) + ": its invoice must be in " + string(o.Metal) + " too")
 	}
+	picked := map[int]bool{}
+	for _, idx := range inv.FromOrderLines {
+		if idx < 0 || idx >= len(o.Lines) {
+			return businessError("Selected order line is out of range")
+		}
+		picked[idx] = true
+	}
+	if len(picked) > 0 && len(picked) < len(o.Lines) {
+		remaining := make([]Line, 0, len(o.Lines)-len(picked))
+		for i, l := range o.Lines {
+			if !picked[i] {
+				remaining = append(remaining, l)
+			}
+		}
+		after := o
+		after.Lines = remaining
+		after.UpdatedAt = inv.CreatedAt
+		if err = a.priceLines(ctx, tenant(c), &after); err != nil {
+			return err
+		}
+		if _, err = a.col("orders").UpdateOne(ctx, bson.M{"_id": o.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"lines": after.Lines, "amt": after.AmountPaise, "igst": after.IGST, "u_at": inv.CreatedAt}}); err != nil {
+			return err
+		}
+		return a.auditChange(ctx, c, "partially invoiced order", "orders", o.ID, inv.Code, o, after)
+	}
 	after := o
 	after.Status, after.ConvertedID, after.UpdatedAt = "completed", inv.ID, inv.CreatedAt
 	if _, err = a.col("orders").UpdateOne(ctx, bson.M{"_id": o.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": inv.ID, "u_at": inv.CreatedAt}}); err != nil {
@@ -2181,8 +2518,14 @@ func (a *App) convertToInvoice(c *gin.Context) {
 	if !requireWrite(c, "invoices") {
 		return
 	}
+	var opts struct {
+		NoTax *bool `json:"noTax"`
+	}
+	_ = c.ShouldBindJSON(&opts)
 	var result Record
+	var extra []Record
 	err := a.tx(c.Request.Context(), func(ctx context.Context) error {
+		extra = nil
 		r, e := a.getRecord(ctx, tenant(c), kind, c.Param("id"))
 		if e != nil {
 			return e
@@ -2199,10 +2542,16 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		}
 		result = r
 		result.ID = uuid.NewString()
-		// A purchase order becomes a purchase invoice (stock in, owed to the supplier); any other order or estimate a sale.
+		// Estimates keep their own bill type (sales, purchase, sales return, purchase return) and tax choice;
+		// purchase orders become purchase invoices.
 		billType := "sales"
 		if kind == "orders" && r.Type == "purchase" {
 			billType = "purchase"
+		} else if kind == "estimates" && invoiceSign[typeOf(r.Type)] != 0 && typeOf(r.Type) != "retail" {
+			billType = typeOf(r.Type)
+		}
+		if opts.NoTax != nil {
+			result.NoTax = *opts.NoTax
 		}
 		result.Kind, result.Type, result.Status, result.Name, result.Comments, result.CustomerName = "invoices", billType, "issued", "", nil, customer.Name
 		result.AESAdded, result.AESRemind, result.AESConv = nil, nil, ""
@@ -2214,6 +2563,9 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		if e = a.priceLines(ctx, tenant(c), &result); e != nil {
 			return e
 		}
+		if e = a.priceAffiliate(ctx, tenant(c), &result); e != nil {
+			return e
+		}
 		if result.Balance, e = a.postInvoice(ctx, c, result); e != nil {
 			return e
 		}
@@ -2223,11 +2575,23 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		if e = a.saveRecord(ctx, result); e != nil {
 			return e
 		}
+		more, e := a.syncCommission(ctx, c, result, true)
+		if e != nil {
+			return e
+		}
+		extra = append(extra, more...)
 		after := r
 		after.Status = map[string]string{"estimates": "converted", "orders": "completed"}[kind]
 		after.ConvertedID = result.ID
 		after.UpdatedAt = result.CreatedAt
-		if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": bson.M{"status": after.Status, "conv_id": result.ID, "u_at": result.CreatedAt}}); e != nil {
+		set := bson.M{"status": after.Status, "conv_id": result.ID, "u_at": result.CreatedAt}
+		// Converted estimates auto-remove from the estimates list so they don't linger beside the issued invoice.
+		if kind == "estimates" {
+			by := actor(c).ID
+			after.IsDelete, after.DeletedAt, after.DeletedBy = true, &result.CreatedAt, by
+			set["is_delete"], set["d_at"], set["d_by"] = true, result.CreatedAt, by
+		}
+		if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": r.ID, "tid": tenant(c)}, bson.M{"$set": set}); e != nil {
 			return e
 		}
 		// Invoiced, the order is done: its reminder closes.
@@ -2243,7 +2607,7 @@ func (a *App) convertToInvoice(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
-	a.indexRecords(result)
+	a.indexRecords(append(extra, result)...)
 	a.emitShared("", result)
 	if result.Type == "purchase" {
 		ok(c, 201, "Purchase invoice "+result.Code+" issued. Stock and the supplier balance are posted.", result)

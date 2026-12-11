@@ -92,7 +92,7 @@ export function recordMenu(r: ERPRecord, c: RecordMenu, extra: MenuList = []): M
     ...extra,
     // A product prints its QR code or barcode: as a picture, at once on AnnexOne Desktop, or as labels (its page's Print label window).
     ...(r.kind === 'products'
-      ? [{ label: 'Download QR code', icon: QrCode, run: () => downloadQr(r).catch(fail), separator: true }, { label: 'Download barcode', icon: Barcode, run: () => downloadBarcode(r).catch(fail) }, { label: 'Instant print QR code', icon: Zap, run: () => instantRow(r, c), disabled: instant }, { label: 'Instant print barcode', icon: Zap, run: () => instantRow(r, c, 'barcode'), disabled: instant }, { label: 'Print label', icon: Tag, href: `${recordHref(r)}?label=1` }]
+      ? [{ label: 'Download QR code', icon: QrCode, run: () => downloadQr(r).catch(fail), separator: true }, { label: 'Download barcode', icon: Barcode, run: () => downloadBarcode(r).catch(fail) }, { label: 'Instant print QR code', icon: Zap, run: () => instantRow(r, c), disabled: instant }, { label: 'Instant print barcode', icon: Zap, run: () => instantRow(r, c, 'barcode'), disabled: instant }, { label: 'Generate Barcode', icon: Tag, href: `${recordHref(r)}/generate-code` }]
       : [{ label: r.kind === 'racks' ? 'Print label' : 'Print', icon: Printer, run: () => printRow(r, c), separator: true }, { label: 'Instant Print', icon: Zap, run: () => instantRow(r, c), disabled: instant }]),
     pdf && { label: r.kind === 'racks' ? 'Label PDF' : r.kind === 'customers' || r.kind === 'employees' ? 'Statement PDF' : 'Download PDF', icon: FileDown, run: () => pdfRow(r, c) },
     // An order's slip for the party: what to make or send, without prices, with each line's name for them and comment.

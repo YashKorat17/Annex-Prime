@@ -16,8 +16,29 @@ export function getLabelSize(use: LabelUse = 'product'): LabelSize {
 }
 export function setLabelSize(use: LabelUse, size: LabelSize) { try { localStorage.setItem(keys[use], JSON.stringify(size)); } catch { /* no storage */ } }
 export interface Label { qr: string; title: string; lines: string[] }
-// The QR value is the record's QR code, so the search box or a scanner opens it.
-export const productLabel = (p: ERPRecord): Label => ({ qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] });
+// The QR value is the record's QR code, so the search box or a scanner opens it. Optionally narrow to one stock touch.
+export const productLabel = (p: ERPRecord, touchBps?: number): Label => {
+ if (touchBps) {
+  const s = p.stocks.find(x => x.touchBps === touchBps);
+  return { qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${percent(touchBps)} · ${qtyLabel(s?.weightMg ?? 0, s?.pieces ?? 0)}`] };
+ }
+ return { qr: p.qrCode || p.code, title: p.name, lines: [p.qrCode || p.code, `${p.metal} · ${qtyLabel(stockTotal(p), piecesOf(p.stocks))}`] };
+};
+
+export async function printBarcodeLabels(labels: Label[], size = getLabelSize()) {
+ const { default: JsBarcode } = await import('jsbarcode');
+ const imgs = labels.map(l => {
+  const canvas = document.createElement('canvas');
+  JsBarcode(canvas, l.qr, { format: 'CODE128', displayValue: true, height: 90, width: 2.4, fontSize: 22, margin: 10 });
+  return canvas.toDataURL('image/png');
+ });
+ const pt = Math.max(5, Math.min(10, Math.min(size.w, size.h) / 4));
+ const body = labels.map((l, i) => `<div class="l"><div class="h"><b>${esc(l.title)}</b>${l.lines.length ? `<span>${esc(l.lines.join(' · '))}</span>` : ''}</div><img src="${imgs[i]}" alt="${esc(l.qr)}"/></div>`).join('');
+ printPage('Barcode labels', `@page{size:${size.w}mm ${size.h}mm;margin:0}*{box-sizing:border-box;margin:0}body{font:${pt}pt Inter,Arial,sans-serif;color:#000}
+.l{width:${size.w}mm;height:${size.h}mm;padding:${size.m}mm;display:flex;flex-direction:column;justify-content:space-between;align-items:center;overflow:hidden;break-after:page}
+.h{width:100%;text-align:center;min-width:0}b{display:block;font-size:1.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}span{display:block;font-size:0.85em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+img{max-width:100%;max-height:70%;object-fit:contain}`, body);
+}
 /** Download barcode: the record's QR code value as a Code 128 barcode, a PNG named after it. */
 export async function downloadBarcode(r: Pick<ERPRecord,'qrCode'|'code'>, overrideCode?: string, fileBase?: string) {
  const text = overrideCode || r.qrCode || r.code;

@@ -11,12 +11,12 @@
  import * as Alert from '$lib/components/ui/alert';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
  import { WorkspaceStore } from '$lib/workspace.svelte';
- import { hasSessionHint, onSignedOut, type Reply } from '$lib/api';
+ import { hasSessionHint, onSignedOut, type AffectedInvoice, type Reply } from '$lib/api';
  import { route, go, goBack, canGoBack } from '$lib/router.svelte';
  import { desktop } from '$lib/desktop';
  import { authPages, authTitles, canonical, isWorkspacePath, nextPath, sitePages, siteTitles, pageTitles, view as viewOf, type View } from '$lib/routes';
  import { industryOf } from '$lib/industry';
- import { accessLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
+ import { accessLabel, featureLabels, fullAi, canLiveRate, hasFeature, kindFeatures, pageFeatures, canRead, canSettle, canWrite, kindLabels, kindPath, metalsOfRecord, printsPDF, isImitation, hasDeliverySlip, settingsOf, unitOf, dateLabel, percent, invoiceTypes, type Kind, type ERPRecord, type User, type Metal } from '$lib/types';
  import { gates, loadSiteFlags } from '$lib/gates.svelte';
  import { title as titleCase, patterns } from '$lib/validate';
  import type { AfterSave } from '$lib/rowmenu';
@@ -38,6 +38,7 @@
  const RecordsView = lazy(() => import('$lib/components/Records.svelte'));
  const RecordFormView = lazy(() => import('$lib/components/RecordForm.svelte'));
  const RecordDetailView = lazy(() => import('$lib/components/RecordDetail.svelte'));
+ const ProductLabelsView = lazy(() => import('$lib/components/ProductLabels.svelte'));
  const CustomerStatementView = lazy(() => import('$lib/components/CustomerStatement.svelte'));
  const EmployeeStatementView = lazy(() => import('$lib/components/EmployeeStatement.svelte'));
  const ActivityLogView = lazy(() => import('$lib/components/ActivityLog.svelte'));
@@ -85,7 +86,7 @@
  // Phones: toasts drop from the top, clear of the tab bar and the thumb.
  const phone=new MediaQuery('(max-width: 639.98px)');
  try{collapsed=localStorage.getItem('annexprime-sidebar')==='collapsed'}catch{/* no storage */}
- let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);
+ let statementOpen=$state(false);let teamOpen=$state(false);let searchOpen=$state(false);let keysOpen=$state(false);let ratesOpen=$state(false);let affectedPopup=$state<AffectedInvoice[]|null>(null);
  let searchEver=$state(false);let ratesEver=$state(false);let reportEver=$state(false);
  $effect(()=>{if(searchOpen)searchEver=true});
  $effect(()=>{if(ratesOpen)ratesEver=true});
@@ -126,7 +127,7 @@
   if(view.page==='tag')return [{label:'Profile',href:'/profile'},{label:`#${view.tag}`}];
   if(view.page==='chat')return view.with?[{label:'Messages',href:'/chat'},{label:'Conversation'}]:[{label:'Messages'}];
   if(view.page==='process'){const id=view.product;return [{label:'Processes',href:'/processes'},{label:store.records.find(x=>x.kind==='products'&&x.id===id)?.name??'Process'}]}
-  if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});return c}
+  if('kind' in view){const k=kindLabels[view.kind];c.push(listHome);if(view.page==='form')c.push({label:view.id?`Edit ${record?.code||k.one.toLowerCase()}`:`New ${k.one.toLowerCase()}`});if(view.page==='detail')c.push({label:record?.name&&!['invoices','retail','estimates','payments','orders'].includes(view.kind)?record.name:record?.code||'Record'});if(view.page==='generate-code')c.push({label:record?.name||record?.code||'Product',href:`/products/${view.id}`},{label:'Generate Barcode'});return c}
   // AI insights is Statistics for those root has not let use every model.
   if(view.page==='ai'&&!fullAi(user))return [{label:'Statistics'}];
   return [{label:pageTitles[view.page]}]});
@@ -148,6 +149,8 @@
    if(desktop&&e.ctrlKey&&!e.altKey&&e.key===','){e.preventDefault();desktop.settings();return}
    if(!store.user)return;
    if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();searchOpen=true;return}
+   if(((e.metaKey||e.ctrlKey)&&e.shiftKey&&!e.altKey&&(e.code==='KeyP'||e.key==='P'||e.key==='p'))||(e.altKey&&e.shiftKey&&!e.metaKey&&!e.ctrlKey&&(e.code==='KeyI'||e.key==='I'||e.key==='i'))){
+    e.preventDefault();const ev=new CustomEvent('annex:instant-print',{cancelable:true});window.dispatchEvent(ev);if(!ev.defaultPrevented)toast.info('Open a printable record, statement, or barcode page to use Instant Print.');return}
    const typing=(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable]');
    if(!typing&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
     if(e.key==='Escape'&&!e.defaultPrevented&&!searchOpen&&!keysOpen&&!ratesOpen&&!statementOpen&&!teamOpen&&!menu&&!document.querySelector('[role="dialog"],[role="alertdialog"],[data-bits-floating-content-wrapper]')&&canGoBack()){e.preventDefault();goBack('/')}
@@ -192,7 +195,7 @@
  async function save(r:ERPRecord|ERPRecord[],after?:AfterSave){if(view.page!=='form')return;const {kind}=view;const editing=!!view.id;let saved=undefined as ERPRecord|undefined;
   // A saved invoice or retail bill that hands goods over offers its delivery slip (Settings → Printing → Delivery slip).
   const slip=()=>{const done=saved;if(!done||after==='slip'||!hasDeliverySlip(done))return undefined;return {label:'Delivery slip',onClick:()=>void import('$lib/rowmenu').then(({deliveryRow})=>deliveryRow(store.records.find(x=>x.id===done.id)??done,{company:store.company,records:store.records,metal:store.metal,writable:true}))}};
-  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;return reply},'Saved',slip);
+  await run(async()=>{if(Array.isArray(r))return store.createMany(kind,r);const reply=await (editing?store.update(r):store.create(kind,r));saved=reply.data;if(reply.affectedInvoices?.length)affectedPopup=reply.affectedInvoices;return reply},'Saved',slip);
   // The success animation plays over the page while it moves on (run threw, and this never ran, if the save failed).
   celebrate(editing?'Saved':'Created');
   // A retail bill goes straight on to taking its payment; work added from an employee's page goes back there.
@@ -208,7 +211,7 @@
  async function addMember(e:SubmitEvent){e.preventDefault();const f=new FormData(e.currentTarget as HTMLFormElement);if(await run(()=>store.addUser({name:String(f.get('name')),email:String(f.get('email')),username:String(f.get('username')).trim().toLowerCase(),password:String(f.get('password')),role:String(f.get('role'))})).catch(()=>false))teamOpen=false}
  $effect(()=>{if(!canLiveRate(user))ratesOpen=false});
  let shortcuts=$derived<[string,[string,string][]][]>([
-  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
+  ['Anywhere',[['Ctrl+K','Search'],...(desktop?[['Ctrl+,','Desktop settings (this computer)'] as [string,string]]:[]),['Ctrl+Shift+P Alt+Shift+I','Instant Print (any printable page)'],['Esc','Go back'],...(canLiveRate(user)?[['Alt+R','Live rates (MCX and bullion feeds)'] as [string,string],['Alt+Shift+G','MCX Gold rate into the field (a g or kg)'] as [string,string],['Alt+Shift+S','MCX Silver rate into the field (a g or kg)'] as [string,string]]:[]),['Alt+N','New record of this module'],['Alt+I','Invoices'],['Alt+P','Payments'],['Alt+O','Orders'],...(gates.metalStock?[['Alt+M','Metal stock'] as [string,string]]:[]),['/','Search this list'],['?','These shortcuts']]],
   ['Invoices, orders and estimates',[['F2','Product search'],['F4','Customer or supplier'],['F9 / Alt+W','Scale weight directly'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Enter','Add the line (in weight, touch, wastage or rate)'],['Alt+L','Add the line'],['Alt+C','Retail: price at touch + wastage into the fine rate'],['F8','Scan with phone'],['Alt+S Ctrl+Enter','Save']]],
   ['Payments',[['F4','Customer or vendor'],['Ctrl+P','Print'],['Ctrl+Shift+P','Instant Print'],['Ctrl+Shift+S','Save PDF'],['Alt+1','Cash row'],['Alt+2','Fine row'],['Alt+3','Fine cut row'],['Alt+Shift+R','Received or paid'],['Alt+S','Record payment']]],
   ['Metal stock',[['Alt+Shift+R','Add or remove'],['Alt+S','Save']]],
@@ -287,6 +290,11 @@
     <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if RecordDetailView.current}{@const C=RecordDetailView.current}{#key record.id}<C {record} records={store.records} company={store.company} metal={store.metal} {busy} writable={canWrite(user.role,record.kind)} {action} statement={()=>statementOpen=true} comment={(r,text)=>run(()=>store.comment(r,text))} pay={p=>run(()=>record?.kind==='retail'?store.payRetail(record,p):store.pay(p))} {store} settleable={canSettle(user.role,record.kind)} settle={r=>run(()=>store.settle(r))}/>{/key}{/if}</section></div>
    {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
    {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This record was not found. It may have been deleted.</p><Button variant="outline" href={`/${kindPath(view.kind)}`}>Back to {kindLabels[view.kind].many.toLowerCase()}</Button></div>{/if}
+  {:else if view.page==='generate-code'}
+   {#if record}<div class="mx-auto grid max-w-5xl gap-3"><Button variant="ghost" size="sm" class="no-print justify-self-start" onclick={()=>goBack(`/products/${record.id}`)}><ArrowLeft data-icon="inline-start"/>Back</Button>
+    <section class="rounded-lg border bg-white p-4 md:p-6 print:border-0 print:p-0">{#if ProductLabelsView.current}{@const C=ProductLabelsView.current}{#key record.id}<C product={record} {store} touchAt={Number(route.query.get('touch'))||0}/>{/key}{/if}</section></div>
+   {:else if !store.recordsLoaded}<p class="label py-12 text-center">Loading…</p>
+   {:else}<div class="grid justify-items-center gap-3 py-16 text-center"><p class="font-medium">This product was not found. It may have been deleted.</p><Button variant="outline" href="/products">Back to products</Button></div>{/if}
   {:else if view.page==='profile'}{#if ProfilePageView.current}{@const C=ProfilePageView.current}{#key view.tid}<C {store} tid={view.tid} changes={(store.changes.posts??0)+(store.changes.follows??0)}/>{/key}{/if}
   {:else if view.page==='tag'}{#if TagPageView.current}{@const C=TagPageView.current}{#key view.tag}<C tag={view.tag} changes={store.changes.posts??0}/>{/key}{/if}
   {:else if view.page==='reels'}{#if ReelsPageView.current}{@const C=ReelsPageView.current}<C canFollow={canWrite(user.role,'posts')}/>{/if}
@@ -365,4 +373,26 @@
  <form class="grid gap-3" onsubmit={saveUsername}><Input bind:value={username} aria-label="Username" required pattern={patterns.username} minlength={3} maxlength={30} autocapitalize="none" autocomplete="username" placeholder="ramesh.patel" title="3–30 letters, numbers, dots, hyphens or underscores"/>{#if usernameError}<p class="text-destructive text-sm" role="alert">{usernameError}</p>{/if}<div class="flex flex-wrap gap-2"><Button type="submit" disabled={busy}>{busy?'Saving…':'Save username'}</Button><Button type="button" variant="ghost" onclick={logout}>Log out</Button></div></form>
 </Dialog.Content></Dialog.Root>
 {#if reportEver&&ReportProblemView.current}{@const C=ReportProblemView.current}<C {store} bind:open={reporting}/>{/if}
+<Dialog.Root open={!!affectedPopup?.length} onOpenChange={v=>{if(!v)affectedPopup=null}}>
+ <Dialog.Content class="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+  <Dialog.Header>
+   <Dialog.Title>Affected invoices updated</Dialog.Title>
+   <Dialog.Description>Because stock touch changed on this invoice, the in-store touch and stock of these bills were automatically updated to match.</Dialog.Description>
+  </Dialog.Header>
+  {#if affectedPopup?.length}
+   <div class="grid gap-2">
+    {#each affectedPopup as item, i (item.id+':'+item.productName+':'+i)}
+     <a href={`/${item.kind}/${item.id}`} onclick={()=>affectedPopup=null} class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 hover:bg-muted">
+      <div class="min-w-0">
+       <div class="font-medium tabular-nums">{item.code} · {item.productName}</div>
+       <div class="label">{invoiceTypes[item.type]??item.type}{item.customerName?` · ${item.customerName}`:''} · {dateLabel(item.date)}</div>
+      </div>
+      <div class="shrink-0 rounded bg-muted px-2 py-1 text-xs font-medium tabular-nums">{percent(item.fromTouchBps)} → {percent(item.toTouchBps)}</div>
+     </a>
+    {/each}
+   </div>
+  {/if}
+  <div class="flex justify-end"><Button onclick={()=>affectedPopup=null}>Done</Button></div>
+ </Dialog.Content>
+</Dialog.Root>
 {/if}

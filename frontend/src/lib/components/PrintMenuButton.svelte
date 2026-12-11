@@ -2,6 +2,7 @@
 	// Menu button for Invoice and Payment pages: Print, Instant Print and Save PDF options with shortcut keys, and on an invoice or
 	// retail bill its delivery slip (onSlip; Alt+Shift+D). If AnnexOne Desktop is not set up (no computer signed in for printing),
 	// Instant Print is off.
+	import { onMount } from 'svelte';
 	import { Printer, Zap, FileDown, ChevronDown, Truck } from '@lucide/svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '$lib/components/ui/button';
@@ -82,17 +83,6 @@
 			return;
 		}
 
-		// Ctrl+Shift+P or Alt+Shift+I -> Instant Print
-		if (
-			(isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'P' || e.key === 'p')) ||
-			(e.altKey && e.shiftKey && !isCtrlOrMeta && (e.code === 'KeyI' || e.key === 'I' || e.key === 'i'))
-		) {
-			e.preventDefault();
-			e.stopPropagation();
-			handleInstant();
-			return;
-		}
-
 		// Ctrl+Shift+S -> Save PDF (Alt+Shift+S puts the MCX Silver rate in a field, App.svelte)
 		if (isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyS' || e.key === 'S' || e.key === 's')) {
 			e.preventDefault();
@@ -101,6 +91,16 @@
 			return;
 		}
 	}
+
+	onMount(() => {
+		const onGlobalInstant = (e: Event) => {
+			if (e.defaultPrevented) return;
+			e.preventDefault();
+			handleInstant();
+		};
+		window.addEventListener('annex:instant-print', onGlobalInstant);
+		return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+	});
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} />

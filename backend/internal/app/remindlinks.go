@@ -91,6 +91,9 @@ func (a *App) syncReminder(ctx context.Context, tid string, l reminderLink) (cha
 		}
 		r = Reminder{ID: uuid.NewString(), TenantID: tid, Title: title, Type: l.Type, DueDate: l.Due, Day: day.Day(), Repeat: "once", PartyKind: l.PartyKind, PartyID: l.PartyID, Notes: notes, RemindDays: min(max(l.RemindDays, 0), 60), SrcKind: l.Kind, SrcID: l.ID, CreatedAt: now, UpdatedAt: now}
 		_, err = col.InsertOne(ctx, r)
+		if err == nil && l.Open {
+			a.notifyReminderIfDue(ctx, r)
+		}
 		return err == nil, err
 	}
 	next := r
@@ -113,6 +116,9 @@ func (a *App) syncReminder(ctx context.Context, tid string, l reminderLink) (cha
 	}
 	next.UpdatedAt = now
 	_, err = col.ReplaceOne(ctx, bson.M{"_id": r.ID, "tid": tid}, next)
+	if err == nil && !next.Done {
+		a.notifyReminderIfDue(ctx, next)
+	}
 	return err == nil, err
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { Download, Printer, ReceiptText, Zap } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { Button } from '$lib/components/ui/button';
@@ -48,6 +49,16 @@
     } catch (error) { exportError = (error as Error).message; }
     finally { printing = false; }
   }
+  onMount(() => {
+    const onGlobalInstant = (e: Event) => {
+      if (e.defaultPrevented || demo || !result.statement) return;
+      e.preventDefault();
+      if (instantOff()) { toast.error(`Instant Print is off: ${instantOff()}`); return; }
+      if (!printing) void printIt(true);
+    };
+    window.addEventListener('annex:instant-print', onGlobalInstant);
+    return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+  });
 </script>
 
 <section class="customer-statement" aria-label={`Statement for ${customer.name}`}>

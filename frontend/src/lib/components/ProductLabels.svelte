@@ -1,5 +1,5 @@
 <script lang="ts">
- import { onDestroy, untrack } from 'svelte';
+ import { onDestroy, onMount, untrack } from 'svelte';
  import QRCode from 'qrcode';
  import { Barcode, Box, Check, FileDown, ImagePlus, LayoutTemplate, PackagePlus, Plus, Printer, QrCode, RotateCcw, Scale, Tag, Trash2, X, Zap } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
@@ -29,7 +29,7 @@
  //  - With weight: gross comes from the scale (or typed / F9), less bag weight = net weight; automatically matches any product Weight Range.
  //  - Without weight: code, name and QR code (touch and size if chosen), as many copies as asked.
  //  - Weight Group Barcodes: download or print barcodes for each configured weight range (Weight -> Sizes or Size -> Weights).
- let { open = $bindable(false), product, store, touchAt = 0 }: { open?: boolean; product: ERPRecord; store: WorkspaceStore; touchAt?: number } = $props();
+ let { product, store, touchAt = 0 }: { product: ERPRecord; store: WorkspaceStore; touchAt?: number } = $props();
  type Mode = 'weight' | 'plain';
  type Precision = 0 | 1 | 2 | 3;
  type PrintState = 'no' | 'busy' | 'yes' | 'failed';
@@ -51,8 +51,8 @@
  $effect(() => { const p = $state.snapshot(prefs); try { localStorage.setItem(prefsKey, JSON.stringify(p)); } catch { /* no storage, or the image is too big for it */ } });
 
  let products = $derived(store.records.filter(r => r.kind === 'products'));
- let productId = $state('');
- $effect(() => { if (open && !productId) productId = product.id; });
+ let productId = $state(untrack(() => product.id));
+ $effect(() => { if (product.id && productId !== product.id) productId = product.id; });
  let picked = $derived(products.find(p => p.id === productId) ?? product);
  let settings = $derived(settingsOf(store.company));
  let imit = $derived(isImitation(settings, picked.metal));
@@ -125,12 +125,12 @@
  let productRanges = $derived(picked.weightRanges ?? []);
  let labelSummary = $state<ProductLabelSummary>({ productId: '', total: { pieces: 0, netMg: 0 }, ranges: {} });
  function refreshSummary() {
-  if (!open || !picked.id) return;
+  if (!picked.id) return;
   api<{ data: ProductLabelSummary }>(`/labels/summary?productId=${encodeURIComponent(picked.id)}`).then(res => {
    labelSummary = res.data ?? { productId: picked.id, total: { pieces: 0, netMg: 0 }, ranges: {} };
   }).catch(() => { labelSummary = { productId: picked.id, total: { pieces: 0, netMg: 0 }, ranges: {} }; });
  }
- $effect(() => { void pickedId; void open; refreshSummary(); });
+ $effect(() => { void pickedId; refreshSummary(); });
 
  let wrOpen = $state(false);
  let wrType = $state<RangeType>('weight_to_sizes');
@@ -406,7 +406,7 @@
   steadyTarget = -1;
  }
  function heard(d: DeviceInput) {
-  if (!open || prefs.mode !== 'weight') return;
+  if (prefs.mode !== 'weight') return;
   const raw = scale.rawWeightMg(d);
   if (raw === null) return;
   const mg = roundPrecMg(scale.applyDeduction(raw), wUnit, prec);
@@ -423,7 +423,7 @@
    const delayMs = Math.max(400, Math.min(10000, Math.round((prefs.steadySec || 1) * 1000)));
    steadyTimer = setTimeout(() => {
     steadyTimer = null;
-    if (!open || prefs.mode !== 'weight' || !prefs.auto || !armed) return;
+    if (prefs.mode !== 'weight' || !prefs.auto || !armed) return;
     if (steadyTarget > bagMg) {
      armed = false;
      if (follow) gross = Number((steadyTarget / mgPer(wUnit)).toFixed(prec));
@@ -433,11 +433,22 @@
   }
  }
  $effect(() => {
-  if (!open || !hasFeature('printing')) { resetSteady(); return; }
+  if (!hasFeature('printing')) { resetSteady(); return; }
   const release = scale.acquire(heard);
   return () => { release(); resetSteady(); };
  });
  onDestroy(() => resetSteady());
+ onMount(() => {
+  const onGlobalInstant = (e: Event) => {
+   if (e.defaultPrevented) return;
+   e.preventDefault();
+   if (instantReason) { toast.error(`Instant Print is off: ${instantReason}`); return; }
+   if (rows.length) void run('instant');
+   else if (picked.id) void runBaseProduct('print');
+  };
+  window.addEventListener('annex:instant-print', onGlobalInstant);
+  return () => window.removeEventListener('annex:instant-print', onGlobalInstant);
+ });
 
  function applyF9() {
   const r = scale.readF9();
@@ -459,7 +470,7 @@
   }
  }
  function onWinKey(e: KeyboardEvent) {
-  if (open && e.key === 'F9' && hasFeature('printing')) {
+  if (e.key === 'F9' && hasFeature('printing')) {
    e.preventDefault();
    applyF9();
   }
@@ -550,14 +561,15 @@
 
 <svelte:window onkeydown={onWinKey} />
 
-<Dialog.Root bind:open>
- <Dialog.Content class="max-h-[94vh] overflow-y-auto sm:max-w-5xl">
-  <Dialog.Header>
-   <Dialog.Title class="flex items-center gap-2"><Tag class="size-5"/>Generate Barcode</Dialog.Title>
-   <Dialog.Description>Store pieces in a Box / Rack, make product or weight-group barcodes, check them in the table, and print or download them. Press F9 for scale weight, or F10 for scale settings.</Dialog.Description>
-  </Dialog.Header>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="grid gap-4" onkeydown={keys}>
+<div class="grid gap-5">
+ <div class="flex flex-wrap items-start justify-between gap-2">
+  <div>
+   <h2 class="flex items-center gap-2 text-2xl font-semibold"><Tag class="size-5"/>Generate Barcode</h2>
+   <p class="label mt-1">Store pieces in a Box / Rack, make product or weight-group barcodes, check them in the table, and print or download them. Press F9 for scale weight, or F10 for scale settings.</p>
+  </div>
+ </div>
+ <!-- svelte-ignore a11y_no_static_element_interactions -->
+ <div class="grid gap-4" onkeydown={keys}>
 
    <!-- 1. Store in Box (Rack: Select Rack or Create a Rack) & Rack / Box Weight -->
    <div class={['grid gap-3 rounded-md border p-3', prefs.storeInBox && 'border-sky-300 bg-sky-50/40']}>
@@ -870,8 +882,7 @@
     </div>
    </div>
   </div>
- </Dialog.Content>
-</Dialog.Root>
+</div>
 
 <Dialog.Root bind:open={stockOpen}>
  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-2xl">

@@ -22,6 +22,7 @@
  import ProcessLink from './ProcessLink.svelte';
  import ProcessPrices, { type PriceChoice } from './ProcessPrices.svelte';
  import BalanceChange from './BalanceChange.svelte';
+ import FineActivity from './FineActivity.svelte';
  import LineTable from './LineTable.svelte';
  import StockShortages from './StockShortages.svelte';
  import PrintMenuButton from './PrintMenuButton.svelte';
@@ -100,7 +101,7 @@
  // saves those bills without tax whatever is sent); products taxed by price take the setup's slab by one piece's value on each line.
  let gstSet=$derived(gstOf(company));let gstInd=$derived(industryOf(company));
  let invType=$state(startType);let noTax=$state(untrack(()=>!start.id&&kind==='retail'?!!settingsOf(company).retailNoTax:start.noTax));
- let gstFree=$derived(taxFree(gstSet)&&(kind==='retail'||kind==='estimates'||(kind==='invoices'&&(invType==='sales'||invType==='sales_return'))));
+ let gstFree=$derived(taxFree(gstSet)&&(kind==='retail'||((kind==='invoices'||kind==='estimates')&&(invType==='sales'||invType==='sales_return'))));
  $effect(()=>{if(gstFree&&!noTax)noTax=true});
  let gstNote=$derived(gstSet.scheme==='composition'?'Composition scheme: no GST is charged (a bill of supply). Settings → Business → GST setup.':'Not registered for GST: no GST is charged. Settings → Business → GST setup.');let direction=$state(startInvoice?.type==='purchase'?'paid':start.direction||'received');
  // A retail bill names its customer here: one already saved, or new details saved with the bill.
@@ -343,12 +344,12 @@
  }
  // What the line entry asks for: retail, With Tax (name, HSN, qty, rate, GST, amount), or the full weight, touch and bag entry.
  // A tax bill saved with full lines keeps the full entry.
- let entry=$derived<'retail'|'tax'|'full'>(isRetail&&!imit?'retail':kind==='invoices'&&!noTax&&lines.every(l=>l.rateType==='qty')?'tax':'full');
+ let entry=$derived<'retail'|'tax'|'full'>(isRetail&&!imit?'retail':(kind==='invoices'||kind==='estimates')&&!noTax&&lines.every(l=>l.rateType==='qty')?'tax':'full');
  let subtotal=$derived(lines.reduce((s,x)=>s+x.amountPaise,0));
  let discountPaise=$derived(isRetail?Math.round((discount||0)*100):0);
  // The party's state decides the tax, so it follows the party chosen, even for lines already added.
  let igst=$derived(!!customer&&interState(company,customer));
- let taxed=$derived.by(()=>{if(noTax&&(kind==='invoices'||kind==='retail'))return [];const shares=discountShares(lines,discountPaise);
+ let taxed=$derived.by(()=>{if(noTax&&(kind==='invoices'||kind==='retail'||kind==='estimates'))return [];const shares=discountShares(lines,discountPaise);
   return lines.map((l,i)=>{const taxable=l.amountPaise-shares[i],taxBps=lineSlab(gstSet,l,!!products.find(p=>p.id===l.productId)?.taxByPrice,taxable);return {...l,taxBps,taxPaise:lineTax({amountPaise:taxable,taxBps},igst)}})});
  let tax=$derived(taxed.reduce((s,x)=>s+x.taxPaise,0));
  let total=$derived(subtotal-discountPaise+tax);
@@ -405,7 +406,7 @@
    case 'debit fine':return `Debit fine limit exceeded by ${grams(-fine-l.debitFineMg)}: you would owe ${who} ${grams(-fine)} fine ${recordMetal.toLowerCase()}; the limit is ${grams(l.debitFineMg)}.`;
   }
   return ''});
- let isVendor=$derived(((kind==='invoices'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'&&payParty==='vendor'));
+ let isVendor=$derived(((kind==='invoices'||kind==='estimates'||kind==='orders')&&invType.startsWith('purchase'))||(kind==='payments'&&direction==='paid'&&payParty==='vendor'));
  // Purchases and sales returns bring stock in, so their lines are stored on a rack; the rest take it off one.
  let stockIn=$derived(docSign<0);
  // When taking stock out for a chosen product on an invoice, show only racks that hold that product;
@@ -415,7 +416,7 @@
   return (lineProduct&&!stockIn?list.filter(x=>x.has):list).sort((a,b)=>Number(b.has)-Number(a.has));
  });
  // A sale takes its line off a rack; the rack holding the most at a touch goes with that touch.
- let takesRack=$derived(kind==='invoices'&&!stockIn&&!isRetail);
+ let takesRack=$derived((kind==='invoices'||kind==='estimates')&&!stockIn&&!isRetail);
  const heaviestRack=(touchBps:number)=>racks.map(r=>({r,held:r.rackItems.find(i=>i.productId===lineProduct&&i.touchBps===touchBps)?.weightMg??0})).filter(x=>x.held).sort((a,b)=>b.held-a.held)[0]?.r;
  // Touches to offer: the lines of the rack chosen by hand, otherwise all the product's stock.
  let onRack=$derived(lineRack&&!rackAuto?racks.find(r=>r.id===lineRack)?.rackItems.filter(i=>i.productId===lineProduct)??[]:[]);
@@ -437,7 +438,7 @@
  // Bills that take stock out warn before saving when the stock line holds too little.
  let lineStock=$derived(Math.round(((entry!=='tax'&&lineStockTouch)||lineTouch||0)*100));
  // The range groups a bill line's stock goes to (or comes from): the product's whose range holds the stock touch.
- let lineRanges=$derived(product&&lineStock&&(kind==='invoices'||kind==='retail')?rangesAt(company,product.id,recordMetal,lineStock).map(g=>g.name):[]);
+ let lineRanges=$derived(product&&lineStock&&(kind==='invoices'||kind==='retail'||kind==='estimates')?rangesAt(company,product.id,recordMetal,lineStock).map(g=>g.name):[]);
  let stockNote=$derived.by(()=>{if(!product&&lineDescription)return `${lineDescription} is not in your products: stock is not touched.`;if(product&&imit&&!stockIn&&draft){const held=product.stocks[0];return draft.netWeightMg>(held?.weightMg??0)||draft.pieces>(held?.pieces??0)?`Only ${qtyLabel(held?.weightMg??0,held?.pieces??0)} in stock.`:''}
   if(!product||stockIn||!lineStock)return '';const held=product.stocks.find(s=>s.touchBps===lineStock)?.weightMg??0;return draft&&draft.netWeightMg>held?`Only ${grams(held)} in stock at ${percent(lineStock)}.`:''});
  // A bill that takes stock out, line by line, against the product's stock and the line's rack (stockcheck.ts): what is short warns
@@ -630,7 +631,7 @@
  let partner=$derived(partners.find(x=>x.id===affiliateId));
  function pickPartner(id:string){const p=partners.find(x=>x.id===id);if(p?.affInvoiceBps)affiliatePct=p.affInvoiceBps/100}
  // Sales bills earn it (a sales return takes it back); purchases do not. Before tax, after the discount, as the API works it out.
- let earnsOnBill=$derived(kind==='retail'||(kind==='invoices'&&['sales','retail','sales_return'].includes(invType)));
+ let earnsOnBill=$derived(kind==='retail'||((kind==='invoices'||kind==='estimates')&&['sales','retail','sales_return'].includes(invType)));
  let billCommission=$derived(partner&&earnsOnBill?Math.round((subtotal-discountPaise)*Math.round((affiliatePct||0)*100)/10000):0);
  let workRule=$derived(kind==='works'&&partner?partner.affWorks?.find(x=>x.templateId===templateId):undefined);
  let workCommission=$derived(!workRule?0:workRule.mode==='amt'?workRule.value:Math.round((workOut?.amountPaise??0)*workRule.value/10000));
@@ -920,7 +921,7 @@
    if(r.removeStock&&!imit&&r.workItems.some(p=>p.productId&&p.touchBps<1)){formError='Enter the touch of each product to take its weight off stock.';return}
    r.processId=processProduct?processId:'';r.processProductId=r.processId?processProduct:'';r.markDone=markDone;
    r.affiliateId=affiliateId;r.affiliateBps=0;if(partner&&!workRule){formError=`${partner.name} has no commission on this work's template. Set it on their page, or choose no partner.`;return}}
-  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'?invType:kind==='retail'?'retail':kind==='estimates'?'sales':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=(kind==='invoices'||kind==='retail')&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
+  if(isDocument){if(!lines.length){formError='Add at least one product line.';return}r.lines=lines.map(x=>({...x}));r.type=kind==='invoices'||kind==='estimates'?invType:kind==='retail'?'retail':kind==='orders'&&invType==='purchase'?'purchase':'';r.noTax=(kind==='invoices'||kind==='retail'||kind==='estimates')&&noTax;r.discountPaise=discountPaise;if(discountPaise<0||discountPaise>subtotal){formError='The discount cannot be more than the bill.';return}}
   if(isDocument){r.affiliateId='';r.affiliateBps=0;if(earnsOnBill&&partner){r.affiliateId=partner.id;r.affiliateBps=Math.round((affiliatePct||0)*100);if(r.affiliateBps<1||r.affiliateBps>10000){formError=`Enter the commission of ${partner.name} on this bill: 0.01–100%.`;return}}}
   if(kind==='commodities'&&!start.paymentId){r.direction=metalDir;
    if(!isCheck){if(metalPurity!==undefined&&metalPurity!==null&&(metalPurity<0.01||metalPurity>100)){formError='Purity is 0.01–100%; leave it blank for 100%.';return}r.weightMg=metalFineMg;r.purity=`${Math.round((metalPurity||100)*100)/100}%`}
@@ -966,7 +967,7 @@
 {#snippet worked(label:string,value:string)}<div class="field"><span class="label">{label}</span><div class="flex h-9 items-center justify-end rounded-md bg-muted px-2.5 font-medium tabular-nums">{value}</div></div>{/snippet}
 {#snippet productField()}<div class="field col-span-full"><span class="label">{entry==='tax'?'Name':'Product'}</span><Combobox label="Product" placeholder={boxes.length?'Name, code, QR code or a box':'Name, code or QR code'} options={boxOptions.length?[...productOptions,...boxOptions]:productOptions} search={productSearch} rank={wanted} bind:value={lineProduct} typed={lineProduct?undefined:lineDescription} shape={titleWords} free={typeProduct} code={labelTyped} onchange={pickLine}/></div>{/snippet}
 {#snippet touchChips()}{#if touchPicks.length}<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Suggested touches"><span class="label">{onRack.length?`On ${racks.find(r=>r.id===lineRack)?.name}`:'In stock'}:</span>{#each touchPicks as s}{@const tag=touchTag(touches,s)}{@const rack=takesRack&&!onRack.length?heaviestRack(s.touchBps):undefined}<Button type="button" size="sm" variant={lineStock===s.touchBps?'default':'outline'} class="h-auto py-1 tabular-nums" onclick={()=>pickTouch(s)}>{s.touchBps?`${percent(s.touchBps)} · ${grams(s.weightMg)}`:qtyLabel(s.weightMg,s.pieces)}{rack?` · ${rack.name}`:''}{tag?` · ${tag}`:''}</Button>{/each}{#if touches.sorted.length>touches.top}<span class="label">+{touches.sorted.length-touches.top} more in the Touch list</span>{/if}</div>{:else if !product&&!productOptions.length}<p class="label">No {recordMetal.toLowerCase()} products yet. Add one under Products, or switch metal in the header.</p>{/if}{#if lineRanges.length}<p class="label tabular-nums">{stockIn?'Goes to':'Comes from'} range group{lineRanges.length===1?'':'s'} {lineRanges.join(', ')} at {percent(lineStock)}</p>{/if}{/snippet}
-{#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if kind==='invoices'&&!isRetail}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
+{#snippet rackField(wide=false)}<!-- wide: two columns of a row of narrow fields, as its search and its buttons need the room. -->{#if (kind==='invoices'||kind==='estimates')&&!isRetail}<RackPicker class={wide?'col-span-2':''} label={stockIn?'Store on rack':'Take from rack'} choices={rackChoices} bind:value={lineRack} onchange={()=>{rackAuto=false;if(takesRack&&lineRack&&touchPicks[0])pickTouch(touchPicks[0])}}/>{/if}{/snippet}
 {#snippet stockPurity()}<label class="field"><span class="label">{stockIn?'Stored in stock at (%)':'Taken from stock at (%)'}</span><Input type="number" min="0.01" max="100" step="0.01" list="line-touches" placeholder={lineTouch?String(lineTouch):'Same as touch'} bind:value={lineStockTouch}/></label>{/snippet}
 {#snippet employeeField()}<div class="field"><span class="label">Employee: search by name, phone or code</span><Combobox label="Employee" placeholder="Start typing a name or phone" options={customerOptions} bind:value={customerId} onchange={pickEmployee}/></div>
  {#if customer}<dl class="grid gap-1.5 rounded-md bg-muted px-3 py-2.5"><div class="sum-row"><dt>Balance now</dt><dd>{owed(basePaise,money)}</dd></div><div class="sum-row font-semibold"><dt>After this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterWork,money)}</dd></div>{#if showEmpWeight}<div class="sum-row border-t pt-1.5"><dt>Weight now ({recordMetal.toLowerCase()})</dt><dd>{owed(baseFine,grams)}</dd></div><div class="sum-row font-semibold"><dt>Weight after this {kind==='wages'?'payment':'work'}</dt><dd>{owed(afterEmpFine,grams)}</dd></div>{/if}</dl>
@@ -1281,9 +1282,9 @@
       <!-- A purchase order goes to a supplier; one on AnnexOne gets it on its AES page. Invoicing it makes a purchase invoice. -->
       <div class="field"><span class="label">Type</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={invType} onValueChange={v=>{if(v)invType=v as typeof invType}} aria-label="Order type">{#each [['sales','Customer order'],['purchase','Purchase order']] as [value,label] (value)}<ToggleGroup.Item {value}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
      {/if}
-     {#if kind==='invoices'}
+     {#if kind==='invoices'||kind==='estimates'}
       <div class="grid gap-3 @md:grid-cols-[minmax(0,1fr)_auto]">
-       <div class="field"><span class="label">Type</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={invType} onValueChange={v=>{if(v)invType=v as typeof invType}} aria-label="Invoice type">{#each Object.entries(invoiceTypes).filter(([v])=>v!=='retail'||(start.type==='retail'&&!imit)) as [value,label] (value)}<ToggleGroup.Item {value} disabled={lines.length>0&&(value==='retail')!==isRetail} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
+       <div class="field"><span class="label">Type</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={invType} onValueChange={v=>{if(v)invType=v as typeof invType}} aria-label={kind==='estimates'?'Estimate type':'Invoice type'}>{#each Object.entries(invoiceTypes).filter(([v])=>kind==='estimates'?v!=='retail':(v!=='retail'||(start.type==='retail'&&!imit))) as [value,label] (value)}<ToggleGroup.Item {value} disabled={lines.length>0&&(value==='retail')!==isRetail} title={lines.length&&(value==='retail')!==isRetail?'Remove the lines to change this':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
        <div class="field"><span class="label">Tax</span><ToggleGroup.Root type="single" variant="outline" size="sm" value={String(noTax)} onValueChange={v=>{if(v)noTax=v==='true'}} aria-label="Tax">{#each [['false','With tax'],['true','Without tax']] as [value,label] (value)}<ToggleGroup.Item {value} disabled={(lines.length>0&&!isRetail&&(value==='true')!==noTax)||(gstFree&&value==='false')} title={gstFree&&value==='false'?gstNote:lines.length&&!isRetail&&(value==='true')!==noTax?'Remove the lines to change this':undefined}>{label}</ToggleGroup.Item>{/each}</ToggleGroup.Root></div>
        {#if gstFree}<span class="label @md:col-span-2">{gstNote}</span>{/if}
       </div>
@@ -1465,7 +1466,7 @@
      {#if imit}<div class="sum-row"><dt>Pieces</dt><dd>{lines.reduce((s,l)=>s+l.pieces,0)}</dd></div>{/if}
      <div class="sum-row"><dt>Subtotal</dt><dd>{money(subtotal)}</dd></div>
      {#if isRetail}<label class="sum-row items-center"><span>Discount (₹)</span><Input class="h-8 w-28 text-right" type="number" min="0" step="0.01" placeholder="0.00" bind:value={discount}/></label>{/if}
-     {#if (kind==='invoices'||kind==='retail')&&noTax}<div class="sum-row"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(taxed,igst) as x}<div class="sum-row"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
+     {#if (kind==='invoices'||kind==='retail'||kind==='estimates')&&noTax}<div class="sum-row"><dt>Tax</dt><dd>Without tax</dd></div>{:else}{#each gstRows(taxed,igst) as x}<div class="sum-row"><dt>{x.label}</dt><dd>{money(x.paise)}</dd></div>{/each}{/if}
      <div class="sum-row border-t pt-2 text-base font-semibold"><dt>Total</dt><dd>{money(total)}</dd></div>
     </dl>
     {#if earnsOnBill&&partners.length}<div class="grid gap-2 border-t pt-3">
@@ -1474,8 +1475,10 @@
       <div class="sum-row"><dt>{invType==='sales_return'?`Commission taken back from ${partner.name}`:`Commission to ${partner.name}`}</dt><dd>{money(billCommission)}</dd></div>
       <p class="label">Of the bill before tax. It goes on {partner.name}'s balance as their own entry, and follows this bill when it changes.</p>{/if}
     </div>{/if}
-    {#if kind==='invoices'&&customer}<BalanceChange fine={!imit} entry={own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine}/>{:else if kind==='invoices'&&!isRetail}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'} now and after this bill.</p>{/if}
-    <p class="label">{entry==='full'?`Amount = net (${wUnit}) × rate per ${wUnit}, or pieces × rate. `:''}{isRetail?'Saving issues the bill and removes stock, then asks how it was paid: cash or UPI. ':''}{isRetail?'':kind==='invoices'&&own?'This invoice is issued: saving reverses its stock and balance and posts the corrected one.':kind==='invoices'?`Saving issues it at once: it ${docSign>0?`removes stock and adds the ${entry==='tax'||imit?'':'fine and '}amount to`:`adds stock and takes the ${entry==='tax'||imit?'':'fine and '}amount off`} the ${isVendor?'supplier':'customer'}'s balance.`:kind==='orders'?'An order changes no stock or balance. When it is ready, invoice it to make a draft sales invoice from these lines.':'An estimate changes no stock or balance.'}{entry==='tax'?' A With Tax bill is in rupees, so no fine moves.':''}</p>
+    {#if (kind==='invoices'||kind==='estimates')&&customer}<BalanceChange fine={!imit} entry={kind==='estimates'?'On convert (estimate)':own?'This bill (edited)':'This bill'} metal={recordMetal} beforePaise={basePaise} afterPaise={projected} beforeFineMg={baseFine} afterFineMg={baseFine+docSign*lineFine} at={start.balance?.at}/>
+     {#if kind==='invoices'&&!imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
+    {:else if (kind==='invoices'||kind==='estimates')&&!isRetail}<p class="label">Choose the {isVendor?'supplier':'customer'} to see their balance{imit?'':' and fine'}{kind==='estimates'?' when converted':''}.</p>{/if}
+    <p class="label">{entry==='full'?`Amount = net (${wUnit}) × rate per ${wUnit}, or pieces × rate. `:''}{isRetail?'Saving issues the bill and removes stock, then asks how it was paid: cash or UPI. ':''}{isRetail?'':kind==='invoices'&&own?'This invoice is issued: saving reverses its stock and balance and posts the corrected one.':kind==='invoices'?`Saving issues it at once: it ${docSign>0?`removes stock and adds the ${entry==='tax'||imit?'':'fine and '}amount to`:`adds stock and takes the ${entry==='tax'||imit?'':'fine and '}amount off`} the ${isVendor?'supplier':'customer'}'s balance.`:kind==='orders'?'An order changes no stock or balance. When it is ready, invoice it to make a draft sales invoice from these lines.':`An estimate changes no stock or customer balance until it is converted to an invoice (converting it ${docSign>0?'takes stock out and adds to':'brings stock in and takes off'} their balance, and removes the estimate).`}{entry==='tax'?' A With Tax bill is in rupees, so no fine moves.':''}</p>
    </aside>
   </div>
  {:else if kind==='payments'}
@@ -1525,7 +1528,9 @@
      <div class="sum-row"><dt>Fine cut{cutMg?` · ${grams(cutMg)}`:''}</dt><dd>{cutMg?money(cutPaise):'—'}</dd></div>{/if}
     </dl>
     {#if anyMinus}<p class="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800" role="alert"><TriangleAlert class="mt-0.5 size-4 shrink-0"/>This payment has minus rows: they go the other way. Check them before saving.</p>{/if}
-    {#if customer}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine}/>{:else}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
+    {#if customer}<BalanceChange fine={!imit} entry={own?'This payment (edited)':'This payment'} metal={recordMetal} beforePaise={basePaise} afterPaise={afterPaise} beforeFineMg={baseFine} afterFineMg={afterFine} at={start.balance?.at}/>
+     {#if !imit}<FineActivity kind="customers" id={customer.id} metal={recordMetal} fallbackFineMg={fineOf(customer,recordMetal)} docFineAt={start.balance?.at??''} refreshKey={`${customer.rev??''}:${start.rev??''}`} onLiveFine={mg=>{if(customer&&mg!==fineOf(customer,recordMetal))void store?.refresh()}}/>{/if}
+    {:else}<p class="label">Choose the {isVendor?'vendor':'customer'} to see their balance before and after.</p>{/if}
     <p class="label">{direction==='paid'?'Cash and fine paid lower what you owe them.':'Cash and fine received lower what they owe.'} A fine cut takes its fine off the fine balance and puts its amount (fine × rate) on the ₹ balance.</p>
    </aside>
   </div>

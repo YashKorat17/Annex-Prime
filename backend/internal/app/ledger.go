@@ -56,7 +56,7 @@ func (a *App) postParty(ctx context.Context, c *gin.Context, kind, customerID, d
 	if _, e = a.col(kind).UpdateOne(ctx, bson.M{"_id": customerID, "tid": tenant(c)}, bson.M{"$inc": inc, "$set": bson.M{"u_at": after.UpdatedAt}}); e != nil {
 		return nil, e
 	}
-	return &PartyBalance{amount(before), before.closingFine(metal), amount(after), after.closingFine(metal)}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
+	return &PartyBalance{amount(before), before.closingFine(metal), amount(after), after.closingFine(metal), after.UpdatedAt}, a.auditChange(ctx, c, "balance posted", kind, customerID, detail, before, after)
 }
 
 // moveStock adds or removes weight and pieces at one touch of a product (pieces only on an imitation

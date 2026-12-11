@@ -1,11 +1,12 @@
 <script lang="ts">
- import { onMount, untrack } from 'svelte';
- import { Archive, ArchiveRestore, BadgeCheck, Bell, Bug, Check, Clock, CreditCard, FileText, Hammer, Heart, IndianRupee, Inbox, LifeBuoy, MessageSquare, MessagesSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
+ import { onDestroy, onMount, untrack } from 'svelte';
+ import { Archive, ArchiveRestore, BadgeCheck, Bell, BellRing, Bug, Check, Clock, CreditCard, FileText, Hammer, Heart, IndianRupee, Inbox, LifeBuoy, MessageSquare, MessagesSquare, ShieldAlert, ShoppingBag, UserCog, Wallet, Workflow } from '@lucide/svelte';
  import { toast } from 'svelte-sonner';
  import { Button } from '$lib/components/ui/button';
  import * as Dialog from '$lib/components/ui/dialog';
  import * as Tabs from '$lib/components/ui/tabs';
  import * as ToggleGroup from '$lib/components/ui/toggle-group';
+ import { desktop } from '$lib/desktop';
  import { go } from '$lib/router.svelte';
  import type { WorkspaceStore } from '$lib/workspace.svelte';
  import { hasFeature, noticeKind, type Notice, type NoticeKind } from '$lib/types';
@@ -29,6 +30,7 @@
   problem:{label:'Problem report',icon:Bug,tone:'bg-rose-50 text-rose-700'},
   due:{label:'Customer dues',icon:Clock,tone:'bg-amber-50 text-amber-800'},
   'work-due':{label:'Works due',icon:Hammer,tone:'bg-yellow-50 text-yellow-800'},
+  reminder:{label:'Reminder',icon:Bell,tone:'bg-amber-50 text-amber-800'},
   message:{label:'Message',icon:MessagesSquare,tone:'bg-cyan-50 text-cyan-700'},
   social:{label:'AnnexMart',icon:Heart,tone:'bg-pink-50 text-pink-700'},
   security:{label:'Security',icon:ShieldAlert,tone:'bg-red-50 text-red-700'},
@@ -52,11 +54,30 @@
   return mins<1?'Just now':mins<60?`${mins} min ago`:new Intl.DateTimeFormat('en-IN',{hour:'2-digit',minute:'2-digit'}).format(new Date(at))};
  // Undefined until the first check, so opening the app does not announce what already waited.
  let seen:string[]|undefined;
+ let wave=$state(false);
+ let waveTimer:ReturnType<typeof setTimeout>|null=null;
+ let notifSupported=typeof window!=='undefined'&&'Notification' in window;
+ let notifPerm=$state<NotificationPermission>(typeof window!=='undefined'&&'Notification' in window?Notification.permission:'denied');
+ function triggerWave(){wave=true;if(waveTimer)clearTimeout(waveTimer);waveTimer=setTimeout(()=>{wave=false;waveTimer=null},15000)}
+ async function requestDesktopPermission(){if(!notifSupported)return;try{notifPerm=await Notification.requestPermission()}catch{}}
+ function sendDesktopNotifications(items:Notice[]){
+  if(!items.length||!notifSupported)return;
+  if(Notification.permission!=='granted')return;
+  try{
+   const one=items[0];
+   const title=items.length===1?`${kindOf(one).label} · AnnexOne`:`${items.length} new notifications · AnnexOne`;
+   const body=items.length===1?one.text:items.slice(0,3).map(n=>`${kindOf(n).label}: ${n.text}`).join('\n');
+   const n=new Notification(title,{body,tag:items.length===1?`annex-${one.id}`:`annex-batch-${one.id}`});
+   n.onclick=()=>{window.focus();open=false;if(items.length===1)go(one.link);else open=true};
+  }catch{/* OS blocked notification */}
+ }
  // A live update brings a notification at once (and read marks from other devices); the minute's check covers a stream that was down.
  async function check(){try{await store.loadNotices();const fresh=seen?store.notices.filter(n=>!n.read&&!seen!.includes(n.id)):[];seen=store.notices.map(n=>n.id);
-  if(fresh.length){const one=fresh[0];toast.info(fresh.length===1?`${kindOf(one).label}: ${one.text}`:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});if(hasFeature('aes'))await store.loadAes()}}catch{/* the next check catches up */}}
+  if(fresh.length){triggerWave();const one=fresh[0];toast.info(fresh.length===1?`${kindOf(one).label}: ${one.text}`:`${fresh.length} new notifications`,{action:{label:'Open',onClick:()=>open=true}});sendDesktopNotifications(fresh);if(hasFeature('aes'))await store.loadAes()}}catch{/* the next check catches up */}}
+ function openInbox(){open=true;wave=false;if(notifSupported&&Notification.permission==='default')void requestDesktopPermission()}
  $effect(()=>{void store.changes.notices;void store.changes.all;untrack(()=>void check())});
- onMount(()=>{const timer=setInterval(check,60000);return()=>clearInterval(timer)});
+ onMount(()=>{if(desktop&&notifSupported&&Notification.permission==='default')void requestDesktopPermission();const onVis=()=>{if(document.visibilityState==='visible')void check()};document.addEventListener('visibilitychange',onVis);const timer=setInterval(check,60000);return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',onVis)}});
+ onDestroy(()=>{if(waveTimer)clearTimeout(waveTimer)});
  // The archived tab loads when it opens, and again on each live change while it is open.
  $effect(()=>{if(open&&box==='archived'){void store.changes.notices;untrack(()=>{archLoading=true;void store.loadArchivedNotices().catch(e=>toast.error((e as Error).message)).finally(()=>archLoading=false)})}});
  $effect(()=>{void box;untrack(()=>{if(kind&&!kinds.some(x=>x.k===kind))kind=''})});
@@ -69,9 +90,18 @@
  const archiveRead=()=>run(async()=>{const r=await store.archiveNotices([]);toast.success(r.message)});
  const boxes:[Box,string][]=[['inbox','Inbox'],['unread','Unread'],['archived','Archived']];
 </script>
-<Button variant="outline" size="icon" class="relative" aria-label={unread?`${unread} unread notifications`:'Notifications'} title="Notifications" onclick={()=>open=true}><Inbox/>{#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}</Button>
+<Button variant="outline" size="icon" class="relative overflow-visible" aria-label={unread?`${unread} unread notifications`:'Notifications'} title="Notifications" onclick={openInbox}>
+ {#if wave}
+  <span class="pointer-events-none absolute -inset-1 rounded-lg bg-amber-400/30 animate-ping" aria-hidden="true"></span>
+  <span class="pointer-events-none absolute -inset-2 rounded-xl ring-2 ring-amber-500/60 animate-ping [animation-delay:280ms]" aria-hidden="true"></span>
+ {:else if unread}
+  <span class="pointer-events-none absolute -inset-0.5 rounded-md ring-2 ring-destructive/45 animate-ping" aria-hidden="true"></span>
+ {/if}
+ {#if unread||wave}<BellRing class={wave?'animate-bounce':''}/>{:else}<Inbox/>{/if}
+ {#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}
+</Button>
 <Dialog.Root bind:open><Dialog.Content class="flex max-h-[92vh] flex-col gap-3 sm:max-w-xl">
- <Dialog.Header><Dialog.Title>Notifications</Dialog.Title><Dialog.Description>What came in for this company: invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title class="flex flex-wrap items-center justify-between gap-2 pr-6"><span>Notifications</span>{#if notifSupported&&notifPerm==='default'}<Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={requestDesktopPermission}><Bell class="size-3.5"/>Enable Windows / desktop alerts</Button>{/if}</Dialog.Title><Dialog.Description>What came in for this company: reminders due, invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
  <div class="flex flex-wrap items-center justify-between gap-2">
   <Tabs.Root value={box} onValueChange={v=>box=v as Box}><Tabs.List aria-label="Notifications">{#each boxes as [v,text] (v)}<Tabs.Trigger value={v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
   {#if box==='inbox'||box==='unread'}<div class="flex gap-2">

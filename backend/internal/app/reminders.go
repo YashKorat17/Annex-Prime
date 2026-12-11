@@ -77,10 +77,12 @@ type Reminder struct {
 	Notes       string         `bson:"notes,omitempty" json:"notes,omitempty"`
 	RemindDays  int            `bson:"before,omitempty" json:"remindDays"`
 	Mail        bool           `bson:"mail,omitempty" json:"mail"`
-	MailTo      []string       `bson:"ml_to,omitempty" json:"mailTo,omitempty"`
-	MailFor     string         `bson:"ml_for,omitempty" json:"-"`
-	MailStep    int            `bson:"ml_st,omitempty" json:"-"`
-	MailedAt    *time.Time     `bson:"ml_at,omitempty" json:"mailedAt,omitempty"`
+	MailTo     []string   `bson:"ml_to,omitempty" json:"mailTo,omitempty"`
+	MailFor    string     `bson:"ml_for,omitempty" json:"-"`
+	MailStep   int        `bson:"ml_st,omitempty" json:"-"`
+	NoticeFor  string     `bson:"ntf_for,omitempty" json:"-"`
+	NoticeStep int        `bson:"ntf_st,omitempty" json:"-"`
+	MailedAt   *time.Time `bson:"ml_at,omitempty" json:"mailedAt,omitempty"`
 	Done        bool           `bson:"done,omitempty" json:"done"`
 	Paid        []ReminderPaid `bson:"paid,omitempty" json:"paid,omitempty"`
 	// SrcKind and SrcID: the record this reminder follows, "orders" and the order's ID or "planners" and
@@ -344,6 +346,7 @@ func (a *App) saveReminder(c *gin.Context) {
 	if saved.SrcKind == "planners" {
 		a.changed(tenant(c), "planner", "")
 	}
+	a.notifyReminderIfDue(c.Request.Context(), saved)
 	ok(c, map[bool]int{true: 201, false: 200}[id == ""], "Reminder "+saved.Title+" saved", saved)
 }
 
@@ -697,12 +700,66 @@ func (a *App) emailReminder(c *gin.Context) {
 	ok(c, 200, "Emailed "+r.Title+" to "+strings.Join(sent, ", "), nil)
 }
 
-// autoMailReminders emails the reminders that ask for it, hourly.
+// autoMailReminders sends in-app reminder notifications (24x7) and reminder emails (from 8 AM IST).
 func (a *App) autoMailReminders() {
-	time.Sleep(4 * time.Minute)
+	time.Sleep(15 * time.Second)
 	for {
+		safely("reminder notices", a.notifyReminders)
 		safely("reminder emails", a.mailReminders)
-		time.Sleep(time.Hour)
+		time.Sleep(30 * time.Minute)
+	}
+}
+
+// notifyReminderIfDue creates an in-app topbar notification once per reminder due step (approaching, due today, overdue).
+func (a *App) notifyReminderIfDue(ctx context.Context, r Reminder) {
+	if r.Done || r.DueDate == "" {
+		return
+	}
+	today := time.Now().In(ist).Format(time.DateOnly)
+	step := reminderStep(r, today)
+	if step <= 0 || (r.NoticeFor == r.DueDate && r.NoticeStep >= step) {
+		return
+	}
+	res, e := a.db.Collection("reminders").UpdateOne(ctx,
+		bson.M{"_id": r.ID, "tid": r.TenantID, "due": r.DueDate, "done": bson.M{"$ne": true}, "$or": bson.A{bson.M{"ntf_for": bson.M{"$ne": r.DueDate}}, bson.M{"ntf_st": bson.M{"$lt": step}}}},
+		bson.M{"$set": bson.M{"ntf_for": r.DueDate, "ntf_st": step}},
+	)
+	if e != nil || res.ModifiedCount == 0 {
+		return
+	}
+	text := r.Title + " · " + reminderWhen(r, today)
+	if r.AmountPaise > 0 {
+		text += " (" + rupees(r.AmountPaise) + ")"
+	}
+	party := a.reminderParty(ctx, r)
+	from := cmp.Or(party, reminderTypeNames[r.Type])
+	a.notice(ctx, r.TenantID, Notice{Kind: noticeReminder, Text: text, Link: "/reminders", From: from, Ref: r.Title}, false)
+}
+
+// notifyReminders scans active reminders whose remind window is reached and emits topbar notifications once per step.
+func (a *App) notifyReminders() {
+	now := time.Now().In(ist)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cur, err := a.db.Collection("reminders").Find(ctx, bson.M{"done": bson.M{"$ne": true}, "due": bson.M{"$lte": now.AddDate(0, 0, 60).Format(time.DateOnly)}}, options.Find().SetLimit(20000))
+	if err != nil {
+		log.Printf("reminder notices: %v", err)
+		return
+	}
+	var list []Reminder
+	if err = cur.All(ctx, &list); err != nil {
+		log.Printf("reminder notices: %v", err)
+		return
+	}
+	today := now.Format(time.DateOnly)
+	for _, r := range list {
+		if step := reminderStep(r, today); step > 0 && (r.NoticeFor != r.DueDate || r.NoticeStep < step) {
+			var company Company
+			if a.readCompany(ctx, r.TenantID, &company) != nil || company.DeleteAt != nil {
+				continue
+			}
+			a.notifyReminderIfDue(ctx, r)
+		}
 	}
 }
 

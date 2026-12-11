@@ -61,8 +61,9 @@ export interface ERPRecord {
  pays?: RetailPay[];
  // Customers: who they are to the business; blank is both (saved before). Sales take customers and both, purchases vendors and both.
  partyType?: PartyType; aesOk?: string; aesNo?: string; aesTo?: string; aesName?: string; aesAdded?: string; aesConverted?: string; aesFrom?: string; aesAccept?: AesAcceptance;
- // A new invoice made from an order (Convert to invoice, OrderConvert): sent, never stored; saving it completes the order.
+ // A new invoice made from an order (Convert to invoice, OrderConvert): sent, never stored; invoiced lines leave the order.
  fromOrder?: string;
+ fromOrderLines?: number[];
  openingFineGoldMg: number; openingFineSilverMg: number; openingPaise: number; creditLimitPaise: number; debitLimitPaise: number;
  // Customers: the fine they may owe you (credit) and you may hold for them (debit), by metal name; a metal without one has no limit.
  creditFineMg?: Record<string, number>; debitFineMg?: Record<string, number>;
@@ -124,8 +125,8 @@ export interface ERPRecord {
  marginers?: Marginer[];
  // Employees: cost estimates of their work (employee cost estimator), saved only through PUT /records/employees/:id/costs.
  employeeCosts?: EmployeeCost[];
- // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting.
- balance?: { beforePaise: number; beforeFineMg: number; afterPaise: number; afterFineMg: number };
+ // Issued invoices and payments: the party's balance (₹, and fine in the record's metal) just before and after posting, and when.
+ balance?: { beforePaise: number; beforeFineMg: number; afterPaise: number; afterFineMg: number; at?: string };
  // Sent with an edit, never returned. Product form: stock changes as signed weights per touch, with their reason.
  // Rack form: keepStock leaves product stock alone; rev (above) is the rack the form opened, so a change meanwhile is refused.
  stockMoves?: Stock[]; stockReason?: string; keepStock?: boolean;
@@ -422,7 +423,7 @@ export interface AesJob { id: string; code: string; name: string; status: Proces
 // One entry in the company's notifications; link is the page it opens.
 // A notification: kind says what it is about (blank on ones from before kinds: noticeKind reads it from the page it opens),
 // from whom it came or whom it is about, ref the code it names. Archived ones leave the inbox.
-export type NoticeKind = 'aes'|'match'|'process'|'order'|'payment'|'comment'|'care'|'problem'|'due'|'work-due'|'message'|'social'|'security'|'plan'|'account'|'payout'|'other';
+export type NoticeKind = 'aes'|'match'|'process'|'order'|'payment'|'comment'|'care'|'problem'|'due'|'work-due'|'reminder'|'message'|'social'|'security'|'plan'|'account'|'payout'|'other';
 export interface Notice { id: string; kind?: NoticeKind; text: string; link: string; from?: string; ref?: string; read: boolean; archived?: boolean; at: string }
 // Mirrors the links each kind's notices open (the notice* kinds in models.go).
 export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
@@ -434,6 +435,7 @@ export function noticeKind(n: Pick<Notice,'kind'|'link'>): NoticeKind {
  if (path.startsWith('/root')) return 'problem';
  if (path.startsWith('/customers')) return 'due';
  if (path.startsWith('/works')) return 'work-due';
+ if (path.startsWith('/reminders')) return 'reminder';
  if (path.startsWith('/chat')) return 'message';
  if (path.startsWith('/profile')) return 'social';
  if (path.startsWith('/plans')) return 'plan';

@@ -28,7 +28,7 @@ import (
 // entry carries the difference.
 
 // affiliateKinds are the documents that can name a partner.
-var affiliateKinds = []string{"invoices", "retail", "works"}
+var affiliateKinds = []string{"invoices", "retail", "estimates", "works"}
 
 // commissionType is the Type of a partner's commission entry among works.
 const commissionType = "commission"
