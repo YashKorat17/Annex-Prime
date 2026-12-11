@@ -5,6 +5,12 @@ export interface Release { version: string; date: string; changes: string[]; des
 
 export const changelog: Release[] = [
  {
+  version: '1.59', date: '2026-12-11',
+  changes: [
+   'Fixed updating a product’s informational weight ranges in the product form, and switched barcode label counts and range lists to real-time live matching against the product’s current weight ranges without storing static range IDs.',
+  ],
+ },
+ {
   version: '1.58', date: '2026-12-11',
   changes: [
    'Stock, rack, and record removal errors now give a clear brief explaining what happened and which related documents or racks are holding or referencing the items.',

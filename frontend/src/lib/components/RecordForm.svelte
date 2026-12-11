@@ -176,7 +176,7 @@
  let retailForm=$state(retailRows(start.retail));
  let onProfile=$state(!!start.onProfile);
  let rangeType=$state<RangeType>(rangeTypeOf(start));
- let weightRanges=$state<{id:string;name:string;min:number|undefined;max:number|undefined;size:string;sizesText:string}[]>((start.weightRanges??[]).map(w=>({id:w.id,name:w.name??'',min:w.minMg?toUnit(w.minMg,unitOf(settingsOf(company),start.metal||metal)):0,max:w.maxMg?toUnit(w.maxMg,unitOf(settingsOf(company),start.metal||metal)):undefined,size:w.size??'',sizesText:(w.sizes??[]).join(', ')})));
+ let weightRanges=$state<{id:string;name:string;min:number|undefined;max:number|undefined;size:string;sizesText:string}[]>((start.weightRanges??[]).map(w=>({id:w.id||crypto.randomUUID(),name:w.name??'',min:w.minMg?toUnit(w.minMg,unitOf(settingsOf(company),start.metal||metal)):0,max:w.maxMg?toUnit(w.maxMg,unitOf(settingsOf(company),start.metal||metal)):undefined,size:w.size??'',sizesText:(w.sizes??[]).join(', ')})));
  // The product's category, picked in a searchable list (Combobox) and sent with the form.
  let productCategory=$state(untrack(()=>start.category??''));
  let categories=$derived([...(store?.categories??[]),...[start.category,...newCats].filter((c,i,all)=>c&&all.indexOf(c)===i&&!(store?.categories??[]).some(x=>x.toLowerCase()===c.toLowerCase()))]);

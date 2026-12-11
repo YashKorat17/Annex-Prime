@@ -18,20 +18,20 @@ import (
 )
 
 // Generated product barcode labels (/api/labels): when a weighed label is generated in Print label
-// (ProductLabels.svelte), it is saved here and matched to the product's informational WeightRanges.
-// Per-range piece counts and net weights are maintained in product_label_counts for <10 ms reads even
-// when a product holds millions of generated labels. When an invoice scans that label (*N tag) or
-// removes labels manually by range and posts, the label is removed from here automatically.
+// (ProductLabels.svelte), it is saved here without storing a static weight range ID. When fetched
+// (/api/labels/summary or /api/labels), labels are matched in real time against the product's current
+// WeightRanges and RangeType so any range edit immediately updates all counts and lists. When an invoice
+// scans that label (*N tag) or removes labels manually by range and posts, the label is removed here automatically.
 
 const maxWeightRanges = 50
 
-// LabelRangeCount holds the pre-aggregated piece count and total net weight for one weight range.
+// LabelRangeCount holds the piece count and total net weight for one weight range.
 type LabelRangeCount struct {
 	Pieces int64 `bson:"pcs" json:"pieces"`
 	NetMg  int64 `bson:"net" json:"netMg"`
 }
 
-// ProductLabelSummary is one O(1) document per product holding total and per-range piece counts.
+// ProductLabelSummary holds live total and per-range piece counts for one product.
 type ProductLabelSummary struct {
 	ID        string                     `bson:"_id" json:"-"`
 	TenantID  string                     `bson:"tid" json:"-"`
@@ -40,7 +40,6 @@ type ProductLabelSummary struct {
 	Ranges    map[string]LabelRangeCount `bson:"rng" json:"ranges"`
 }
 
-func summaryID(tid, pid string) string { return tid + "/" + pid }
 func rangeKey(id string) string {
 	if id == "" {
 		return "_other"
@@ -48,57 +47,27 @@ func rangeKey(id string) string {
 	return id
 }
 
-func (a *App) bumpLabelSummary(ctx context.Context, tid, pid, rngID string, deltaPcs, deltaNetMg int64) error {
-	rk := rangeKey(rngID)
-	_, err := a.col("product_label_counts").UpdateOne(ctx,
-		bson.M{"_id": summaryID(tid, pid), "tid": tid},
-		bson.M{
-			"$setOnInsert": bson.M{"tid": tid, "pro_id": pid},
-			"$inc": bson.M{
-				"tot.pcs":             deltaPcs,
-				"tot.net":             deltaNetMg,
-				"rng." + rk + ".pcs": deltaPcs,
-				"rng." + rk + ".net": deltaNetMg,
-			},
-		},
-		options.UpdateOne().SetUpsert(true),
-	)
-	return err
-}
-
-// rebuildLabelSummary computes per-range piece counts for a product from product_labels once and caches it,
-// reconciling any labels whose stored rangeId differs from the current weight range definitions.
-func (a *App) rebuildLabelSummary(ctx context.Context, tid, pid string, p Record) (ProductLabelSummary, error) {
+// computeLabelSummary computes per-range piece counts and net weights for a product in real time
+// by matching each saved label's net weight and size against the product's current WeightRanges.
+func (a *App) computeLabelSummary(ctx context.Context, tid, pid string, p Record) (ProductLabelSummary, error) {
 	sum := ProductLabelSummary{
-		ID:        summaryID(tid, pid),
-		TenantID:  tid,
 		ProductID: pid,
 		Ranges:    map[string]LabelRangeCount{},
 	}
 	cur, err := a.col("product_labels").Find(ctx, bson.M{"tid": tid, "pro_id": pid},
-		options.Find().SetProjection(bson.M{"_id": 1, "net": 1, "size": 1, "rng_id": 1}))
+		options.Find().SetProjection(bson.M{"net": 1, "size": 1}))
 	if err != nil {
 		return sum, err
 	}
 	var rows []struct {
-		ID      string `bson:"_id"`
-		NetMg   int64  `bson:"net"`
-		Size    string `bson:"size"`
-		RangeID string `bson:"rng_id"`
+		NetMg int64  `bson:"net"`
+		Size  string `bson:"size"`
 	}
 	if err := cur.All(ctx, &rows); err != nil {
 		return sum, err
 	}
-	var updates []docdb.WriteModel
 	for _, row := range rows {
 		matched := matchWeightRangeForProduct(p, row.NetMg, row.Size)
-		if matched != row.RangeID {
-			if matched == "" {
-				updates = append(updates, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": row.ID, "tid": tid}).SetUpdate(bson.M{"$unset": bson.M{"rng_id": ""}}))
-			} else {
-				updates = append(updates, docdb.NewUpdateOneModel().SetFilter(bson.M{"_id": row.ID, "tid": tid}).SetUpdate(bson.M{"$set": bson.M{"rng_id": matched}}))
-			}
-		}
 		rk := rangeKey(matched)
 		c := sum.Ranges[rk]
 		c.Pieces++
@@ -107,16 +76,7 @@ func (a *App) rebuildLabelSummary(ctx context.Context, tid, pid string, p Record
 		sum.Total.Pieces++
 		sum.Total.NetMg += row.NetMg
 	}
-	for i := 0; i < len(updates); i += 500 {
-		end := min(i+500, len(updates))
-		_, _ = a.col("product_labels").BulkWrite(ctx, updates[i:end], options.BulkWrite().SetOrdered(false))
-	}
-	_, err = a.col("product_label_counts").ReplaceOne(ctx, bson.M{"_id": sum.ID, "tid": tid}, sum, options.Replace().SetUpsert(true))
-	return sum, err
-}
-
-func (a *App) reconcileProductLabelRanges(ctx context.Context, tid string, p Record) {
-	_, _ = a.rebuildLabelSummary(ctx, tid, p.ID, p)
+	return sum, nil
 }
 
 // ProductLabel is one generated weighed label stored for tracking inside a product's weight ranges.
@@ -286,20 +246,15 @@ func (a *App) listProductLabels(c *gin.Context) {
 		fail(c, 400, "Choose a product")
 		return
 	}
-	filter := bson.M{"tid": tenant(c)}
+	tid := tenant(c)
+	filter := bson.M{"tid": tid}
 	if pid != "" {
 		filter["pro_id"] = pid
 	}
 	if tag != "" {
 		filter["tag"] = tag
 	}
-	if rid := strings.TrimSpace(c.Query("rangeId")); rid != "" && rid != "_all" {
-		if rid == "_other" {
-			filter["$or"] = []bson.M{{"rng_id": ""}, {"rng_id": bson.M{"$exists": false}}}
-		} else {
-			filter["rng_id"] = rid
-		}
-	}
+	rid := strings.TrimSpace(c.Query("rangeId"))
 	limit := int64(2000)
 	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 && n <= 5000 {
@@ -307,8 +262,11 @@ func (a *App) listProductLabels(c *gin.Context) {
 		}
 	}
 	ctx := c.Request.Context()
-	cur, err := a.col("product_labels").Find(ctx, filter,
-		options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}}).SetLimit(limit))
+	findOpts := options.Find().SetSort(bson.D{{Key: "c_at", Value: -1}})
+	if pid == "" || rid == "" || rid == "_all" {
+		findOpts.SetLimit(limit)
+	}
+	cur, err := a.col("product_labels").Find(ctx, filter, findOpts)
 	if err != nil {
 		dbError(c, err)
 		return
@@ -318,11 +276,31 @@ func (a *App) listProductLabels(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
+	if pid != "" {
+		if p, perr := a.getRecord(ctx, tid, "products", pid); perr == nil {
+			filtered := make([]ProductLabel, 0, len(items))
+			for _, item := range items {
+				matched := matchWeightRangeForProduct(p, item.NetMg, item.Size)
+				item.RangeID = matched
+				if rid == "_other" && matched != "" {
+					continue
+				}
+				if rid != "" && rid != "_all" && rid != "_other" && matched != rid {
+					continue
+				}
+				filtered = append(filtered, item)
+				if int64(len(filtered)) >= limit {
+					break
+				}
+			}
+			items = filtered
+		}
+	}
 	ok(c, 200, "Labels", items)
 }
 
-// getProductLabelSummary: GET /api/labels/summary?productId= returns O(1) pre-aggregated piece counts
-// and net weights per weight range in <10 ms, even when a product holds millions of generated labels.
+// getProductLabelSummary: GET /api/labels/summary?productId= computes live piece counts and net weights
+// per weight range in real time against the product's current WeightRanges.
 func (a *App) getProductLabelSummary(c *gin.Context) {
 	if !requireRead(c, "products") {
 		return
@@ -333,22 +311,15 @@ func (a *App) getProductLabelSummary(c *gin.Context) {
 		return
 	}
 	ctx, tid := c.Request.Context(), tenant(c)
-	var sum ProductLabelSummary
-	err := a.col("product_label_counts").FindOne(ctx, bson.M{"_id": summaryID(tid, pid), "tid": tid}).Decode(&sum)
-	if errors.Is(err, docdb.ErrNoDocuments) {
-		p, perr := a.getRecord(ctx, tid, "products", pid)
-		if perr != nil {
-			operationError(c, perr)
-			return
-		}
-		sum, err = a.rebuildLabelSummary(ctx, tid, pid, p)
+	p, err := a.getRecord(ctx, tid, "products", pid)
+	if err != nil {
+		operationError(c, err)
+		return
 	}
+	sum, err := a.computeLabelSummary(ctx, tid, pid, p)
 	if err != nil {
 		dbError(c, err)
 		return
-	}
-	if sum.Ranges == nil {
-		sum.Ranges = map[string]LabelRangeCount{}
 	}
 	ok(c, 200, "Label summary", sum)
 }
@@ -413,9 +384,6 @@ func (a *App) addProductWeightRange(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	p.RangeType, p.WeightRanges = rt, cleaned
-	_, _ = a.col("product_label_counts").DeleteOne(ctx, bson.M{"_id": summaryID(tid, p.ID), "tid": tid})
-	a.reconcileProductLabelRanges(ctx, tid, p)
 	ok(c, 200, "Weight range saved", map[string]any{"rangeType": rt, "weightRanges": cleaned})
 }
 
@@ -445,9 +413,6 @@ func (a *App) deleteProductWeightRange(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	p.WeightRanges = next
-	_, _ = a.col("product_label_counts").DeleteOne(ctx, bson.M{"_id": summaryID(tid, p.ID), "tid": tid})
-	a.reconcileProductLabelRanges(ctx, tid, p)
 	ok(c, 200, "Weight range removed", map[string]any{"rangeType": p.RangeType, "weightRanges": next})
 }
 
@@ -503,7 +468,6 @@ func (a *App) createProductLabel(c *gin.Context) {
 		ProductID: p.ID,
 		RackID:    in.RackID,
 		Tag:       in.Tag,
-		RangeID:   matchWeightRangeForProduct(p, in.NetMg, in.Size),
 		TouchBps:  in.TouchBps,
 		GrossMg:   in.GrossMg,
 		BagMg:     in.BagMg,
@@ -516,7 +480,7 @@ func (a *App) createProductLabel(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	_ = a.bumpLabelSummary(ctx, tid, p.ID, item.RangeID, 1, item.NetMg)
+	item.RangeID = matchWeightRangeForProduct(p, in.NetMg, in.Size)
 	ok(c, 201, "Label saved", item)
 }
 
@@ -545,7 +509,6 @@ func (a *App) deleteProductLabel(c *gin.Context) {
 		fail(c, 404, "Label not found")
 		return
 	}
-	_ = a.bumpLabelSummary(ctx, tid, item.ProductID, item.RangeID, -1, -item.NetMg)
 	ok(c, 200, "Label removed", nil)
 }
 
@@ -572,26 +535,46 @@ func (a *App) removeProductLabels(c *gin.Context) {
 	}
 	ctx, tid := c.Request.Context(), tenant(c)
 	filter := bson.M{"tid": tid, "pro_id": in.ProductID}
-	var opts = options.Find().SetProjection(bson.M{"_id": 1, "pro_id": 1, "rng_id": 1, "net": 1})
+	opts := options.Find().SetProjection(bson.M{"_id": 1, "net": 1, "size": 1})
 	if len(in.IDs) > 0 {
 		filter["_id"] = bson.M{"$in": in.IDs}
 	} else {
-		if in.RangeID == "_other" {
-			filter["$or"] = []bson.M{{"rng_id": ""}, {"rng_id": bson.M{"$exists": false}}}
-		} else if in.RangeID != "" && in.RangeID != "_all" {
-			filter["rng_id"] = in.RangeID
+		opts = opts.SetSort(bson.D{{Key: "c_at", Value: 1}})
+		if in.RangeID == "" || in.RangeID == "_all" {
+			opts = opts.SetLimit(in.Count)
 		}
-		opts = opts.SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(in.Count)
 	}
 	cur, err := a.col("product_labels").Find(ctx, filter, opts)
 	if err != nil {
 		dbError(c, err)
 		return
 	}
-	var picked []ProductLabel
-	if err := cur.All(ctx, &picked); err != nil {
+	var all []ProductLabel
+	if err := cur.All(ctx, &all); err != nil {
 		dbError(c, err)
 		return
+	}
+	picked := all
+	if len(in.IDs) == 0 && in.RangeID != "" && in.RangeID != "_all" {
+		p, perr := a.getRecord(ctx, tid, "products", in.ProductID)
+		if perr != nil {
+			operationError(c, perr)
+			return
+		}
+		picked = make([]ProductLabel, 0, min(int(in.Count), len(all)))
+		for _, item := range all {
+			matched := matchWeightRangeForProduct(p, item.NetMg, item.Size)
+			if in.RangeID == "_other" && matched != "" {
+				continue
+			}
+			if in.RangeID != "_other" && matched != in.RangeID {
+				continue
+			}
+			picked = append(picked, item)
+			if int64(len(picked)) >= in.Count {
+				break
+			}
+		}
 	}
 	if len(picked) == 0 {
 		fail(c, 404, "No matching labels found in that range")
@@ -606,13 +589,10 @@ func (a *App) removeProductLabels(c *gin.Context) {
 		dbError(c, err)
 		return
 	}
-	for _, item := range picked {
-		_ = a.bumpLabelSummary(ctx, tid, item.ProductID, item.RangeID, -1, -item.NetMg)
-	}
 	ok(c, 200, "Removed "+strconv.FormatInt(res.DeletedCount, 10)+" label(s)", map[string]any{"removed": res.DeletedCount})
 }
 
-// consumeProductLabels removes generated labels scanned onto an invoice (or manually chosen by range) from the database and decrements counts.
+// consumeProductLabels removes generated labels scanned onto an invoice (or manually chosen by range) from the database.
 func (a *App) consumeProductLabels(ctx context.Context, tid string, lines []Line) error {
 	var tags []string
 	for _, l := range lines {
@@ -626,26 +606,8 @@ func (a *App) consumeProductLabels(ctx context.Context, tid string, lines []Line
 		}
 	}
 	if len(tags) > 0 {
-		cur, err := a.col("product_labels").Find(ctx, bson.M{"tid": tid, "tag": bson.M{"$in": tags}},
-			options.Find().SetProjection(bson.M{"_id": 1, "pro_id": 1, "rng_id": 1, "net": 1}))
-		if err != nil {
+		if _, err := a.col("product_labels").DeleteMany(ctx, bson.M{"tid": tid, "tag": bson.M{"$in": tags}}); err != nil {
 			return err
-		}
-		var removed []ProductLabel
-		if err := cur.All(ctx, &removed); err != nil {
-			return err
-		}
-		if len(removed) > 0 {
-			ids := make([]string, len(removed))
-			for i, item := range removed {
-				ids[i] = item.ID
-			}
-			if _, err := a.col("product_labels").DeleteMany(ctx, bson.M{"tid": tid, "_id": bson.M{"$in": ids}}); err != nil {
-				return err
-			}
-			for _, item := range removed {
-				_ = a.bumpLabelSummary(ctx, tid, item.ProductID, item.RangeID, -1, -item.NetMg)
-			}
 		}
 	}
 	// Manual removal by range when the user did not scan individual barcodes.
@@ -653,20 +615,32 @@ func (a *App) consumeProductLabels(ctx context.Context, tid string, lines []Line
 		if l.RangeRemoveCount <= 0 || l.ProductID == "" {
 			continue
 		}
-		filter := bson.M{"tid": tid, "pro_id": l.ProductID}
-		if l.RangeID == "_other" {
-			filter["$or"] = []bson.M{{"rng_id": ""}, {"rng_id": bson.M{"$exists": false}}}
-		} else if l.RangeID != "" && l.RangeID != "_all" {
-			filter["rng_id"] = l.RangeID
-		}
-		cur, err := a.col("product_labels").Find(ctx, filter,
-			options.Find().SetProjection(bson.M{"_id": 1, "pro_id": 1, "rng_id": 1, "net": 1, "c_at": 1}).SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(500))
+		cur, err := a.col("product_labels").Find(ctx, bson.M{"tid": tid, "pro_id": l.ProductID},
+			options.Find().SetProjection(bson.M{"_id": 1, "net": 1, "size": 1, "c_at": 1}).SetSort(bson.D{{Key: "c_at", Value: 1}}).SetLimit(500))
 		if err != nil {
 			return err
 		}
-		var candidates []ProductLabel
-		if err := cur.All(ctx, &candidates); err != nil {
+		var all []ProductLabel
+		if err := cur.All(ctx, &all); err != nil {
 			return err
+		}
+		candidates := all
+		if l.RangeID != "" && l.RangeID != "_all" {
+			p, perr := a.getRecord(ctx, tid, "products", l.ProductID)
+			if perr != nil {
+				continue
+			}
+			candidates = make([]ProductLabel, 0, len(all))
+			for _, item := range all {
+				matched := matchWeightRangeForProduct(p, item.NetMg, item.Size)
+				if l.RangeID == "_other" && matched != "" {
+					continue
+				}
+				if l.RangeID != "_other" && matched != l.RangeID {
+					continue
+				}
+				candidates = append(candidates, item)
+			}
 		}
 		if len(candidates) == 0 {
 			continue
@@ -683,10 +657,6 @@ func (a *App) consumeProductLabels(ctx context.Context, tid string, lines []Line
 		}
 		if _, err := a.col("product_labels").DeleteMany(ctx, bson.M{"tid": tid, "_id": bson.M{"$in": ids}}); err != nil {
 			return err
-		}
-		for i := range take {
-			item := candidates[i]
-			_ = a.bumpLabelSummary(ctx, tid, item.ProductID, item.RangeID, -1, -item.NetMg)
 		}
 	}
 	return nil
