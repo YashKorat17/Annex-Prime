@@ -1017,6 +1017,40 @@ func (a *App) printerUpdatePorts(c *gin.Context) {
 	ok(c, 200, "Ports updated", nil)
 }
 
+// printerNotices: GET /api/desktop/notices returns recent unread reminder and company notices so AnnexOne Desktop
+// can pop Windows notifications for due reminders even if the desktop app was closed when they fired.
+func (a *App) printerNotices(c *gin.Context) {
+	dev := printerOf(c)
+	ctx := c.Request.Context()
+	cur, err := a.db.Collection("notices").Find(ctx,
+		bson.M{"tid": dev.TenantID, "arch": bson.M{"$ne": true}, "read": bson.M{"$ne": true}},
+		options.Find().SetSort(bson.D{{Key: "at", Value: -1}, {Key: "_id", Value: 1}}).SetLimit(25),
+	)
+	if err != nil {
+		dbError(c, err)
+		return
+	}
+	var rows []Notice
+	if err = cur.All(ctx, &rows); err != nil {
+		dbError(c, err)
+		return
+	}
+	out := make([]gin.H, 0, len(rows))
+	for _, n := range rows {
+		out = append(out, gin.H{
+			"id":    n.ID,
+			"kind":  n.Kind,
+			"title": noticeTitle(n),
+			"body":  n.Text,
+			"link":  n.Link,
+			"from":  n.From,
+			"ref":   n.Ref,
+			"at":    n.At,
+		})
+	}
+	ok(c, 200, fmt.Sprintf("%d unread notices", len(out)), out)
+}
+
 // sendDeviceInput: POST /api/printing/input lets the web app push manual scale/scanner data.
 func (a *App) sendDeviceInput(c *gin.Context) {
 	tid, ctx := tenant(c), c.Request.Context()

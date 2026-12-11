@@ -232,6 +232,37 @@ func (a *App) shareNotice(was string, r Record) {
 }
 
 // notice adds to a company's notifications; email also sends it to the company's addresses.
+func noticeTitle(n Notice) string {
+	switch n.Kind {
+	case noticeReminder:
+		return "Annex Reminder · AnnexOne"
+	case noticeDue:
+		return "Customer dues · AnnexOne"
+	case noticeWorkDue:
+		return "Works due · AnnexOne"
+	case noticeOrder:
+		return "New order · AnnexOne"
+	case noticePayment:
+		return "Payment · AnnexOne"
+	case noticeAES:
+		return "Annex Ecosystem · AnnexOne"
+	case noticeMatch:
+		return "GSTIN match · AnnexOne"
+	case noticeProcess:
+		return "Process update · AnnexOne"
+	case noticeComment:
+		return "Product comment · AnnexOne"
+	case noticeCare:
+		return "Customer care · AnnexOne"
+	case noticeProblem:
+		return "Problem report · AnnexOne"
+	case noticeMessage:
+		return "New message · AnnexOne"
+	default:
+		return "Notification · AnnexOne"
+	}
+}
+
 // A missed notice costs less than a refused save, so a failure is only logged.
 func (a *App) notice(ctx context.Context, tid string, n Notice, email bool) {
 	n.ID, n.TenantID, n.Read, n.Archived, n.At = uuid.NewString(), tid, false, false, time.Now().UTC().Truncate(time.Millisecond)
@@ -241,7 +272,21 @@ func (a *App) notice(ctx context.Context, tid string, n Notice, email bool) {
 	}
 	// ponytail: a notice may be written inside a transaction, so its pages hear of it a second later, once
 	// it has committed; pass the announcement out of the transaction if a slow commit ever beats that.
-	time.AfterFunc(time.Second, func() { a.changed(tid, "notices", "") })
+	time.AfterFunc(time.Second, func() {
+		a.changed(tid, "notices", "")
+		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = a.toPrinter(bg, tid, "", "notice", gin.H{
+			"id":    n.ID,
+			"kind":  n.Kind,
+			"title": noticeTitle(n),
+			"body":  n.Text,
+			"link":  n.Link,
+			"from":  n.From,
+			"ref":   n.Ref,
+			"at":    n.At,
+		})
+	})
 	if email {
 		a.spawn("notice email", func() {
 			a.mailCompany(tid, "Annex Ecosystem update on AnnexOne", text+".\r\n\r\nSee it in AnnexOne under AES invoices. Turn this off in Settings, Annex Ecosystem.\r\n")

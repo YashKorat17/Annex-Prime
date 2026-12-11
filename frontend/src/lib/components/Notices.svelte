@@ -61,13 +61,15 @@
  function triggerWave(){wave=true;if(waveTimer)clearTimeout(waveTimer);waveTimer=setTimeout(()=>{wave=false;waveTimer=null},15000)}
  async function requestDesktopPermission(){if(!notifSupported)return;try{notifPerm=await Notification.requestPermission()}catch{}}
  function sendDesktopNotifications(items:Notice[]){
-  if(!items.length||!notifSupported)return;
-  if(Notification.permission!=='granted')return;
+  if(!items.length)return;
+  const one=items[0];
+  const title=items.length===1?`${kindOf(one).label} · AnnexOne`:`${items.length} new notifications · AnnexOne`;
+  const body=items.length===1?one.text:items.slice(0,3).map(n=>`${kindOf(n).label}: ${n.text}`).join('\n');
+  const tag=items.length===1?one.id:`batch-${one.id}`;
+  if(desktop?.notify){desktop.notify(title,body,tag);return}
+  if(!notifSupported||Notification.permission!=='granted')return;
   try{
-   const one=items[0];
-   const title=items.length===1?`${kindOf(one).label} · AnnexOne`:`${items.length} new notifications · AnnexOne`;
-   const body=items.length===1?one.text:items.slice(0,3).map(n=>`${kindOf(n).label}: ${n.text}`).join('\n');
-   const n=new Notification(title,{body,tag:items.length===1?`annex-${one.id}`:`annex-batch-${one.id}`});
+   const n=new Notification(title,{body,tag:`annex-${tag}`});
    n.onclick=()=>{window.focus();open=false;if(items.length===1)go(one.link);else open=true};
   }catch{/* OS blocked notification */}
  }
@@ -101,7 +103,7 @@
  {#if unread}<span class="bg-destructive absolute -top-1.5 -right-1.5 rounded-full px-1.5 text-xs font-semibold text-white tabular-nums">{unread}</span>{/if}
 </Button>
 <Dialog.Root bind:open><Dialog.Content class="flex max-h-[92vh] flex-col gap-3 sm:max-w-xl">
- <Dialog.Header><Dialog.Title class="flex flex-wrap items-center justify-between gap-2 pr-6"><span>Notifications</span>{#if notifSupported&&notifPerm==='default'}<Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={requestDesktopPermission}><Bell class="size-3.5"/>Enable Windows / desktop alerts</Button>{/if}</Dialog.Title><Dialog.Description>What came in for this company: reminders due, invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
+ <Dialog.Header><Dialog.Title class="flex flex-wrap items-center justify-between gap-2 pr-6"><span>Notifications</span>{#if notifSupported&&!desktop?.notify&&notifPerm==='default'}<Button type="button" size="sm" variant="outline" class="h-7 text-xs" onclick={requestDesktopPermission}><Bell class="size-3.5"/>Enable Windows / desktop alerts</Button>{/if}</Dialog.Title><Dialog.Description>What came in for this company: reminders due, invoices from other businesses, orders and payments on your links, reports, dues and works past their dates.</Dialog.Description></Dialog.Header>
  <div class="flex flex-wrap items-center justify-between gap-2">
   <Tabs.Root value={box} onValueChange={v=>box=v as Box}><Tabs.List aria-label="Notifications">{#each boxes as [v,text] (v)}<Tabs.Trigger value={v}>{text}{#if v==='unread'&&unread} <span class="tabular-nums">({unread})</span>{/if}</Tabs.Trigger>{/each}</Tabs.List></Tabs.Root>
   {#if box==='inbox'||box==='unread'}<div class="flex gap-2">

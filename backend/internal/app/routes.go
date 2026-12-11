@@ -120,6 +120,8 @@ func (a *App) desktopRoutes(r *gin.Engine) {
 		// 6. Scales, scanners and COM ports: a reading, and this computer's ports.
 		p.POST("/input", a.printerDeviceInput)
 		p.POST("/ports", a.printerUpdatePorts)
+		// 7. Unread reminder and alert notices for Windows desktop toast notifications.
+		p.GET("/notices", a.printerNotices)
 		if base == legacyDesktopAPI {
 			// The company's print settings, read by AnnexOne Desktop 1.6 alone.
 			p.GET("/print-settings", a.printerPrintSettings)

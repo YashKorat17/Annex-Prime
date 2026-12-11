@@ -6,7 +6,7 @@
 // From 1.7 the app's windows have no Windows frame: frame is true and window minimizes, maximizes (or restores) and closes
 // the main window. This page then draws the window's title bar itself (DesktopFrame.svelte): the round buttons and a strip
 // that drags the window, above the app's own header. The app before 1.7 has its Windows frame and neither.
-type Desktop = { version: string; settings(page?: string): void; newWindow?(path?: string): void; frame?: boolean; window?: { minimize(): void; maximize(): void; close(): void } };
+type Desktop = { version: string; settings(page?: string): void; newWindow?(path?: string): void; notify?(title: string, body: string, id?: string): void; frame?: boolean; window?: { minimize(): void; maximize(): void; close(): void } };
 export const desktop = (globalThis as { annexoneDesktop?: Desktop }).annexoneDesktop;
 /** The app draws no frame of its own: this page draws the title bar. */
 export const desktopFrame = !!(desktop?.frame && desktop.window);
